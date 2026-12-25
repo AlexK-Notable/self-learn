@@ -2,8 +2,9 @@
 
 The only honest test of a model of somebody is a decision it has not seen.
 Each new moment in which they chose between real alternatives is put to the
-model as it stood before that moment was learned; a separate session then
-compares the guess with what they did. The misses are the most useful thing
+model as it stood before that moment was learned, in words written without
+sight of the answer (`framing.py`); a separate session then compares the guess
+with what they did. The misses are the most useful thing
 the distiller reads."""
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from typing import Any
 from .. import user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import moments, view
+from . import framing, moments, view
 from .call import CallFailed, answer, as_json
 
 TIMEOUT = 900.0
@@ -29,9 +30,9 @@ SORTING = """\
 In "topic", name what was being decided in two to eight plain words, as a heading ("speeds on the test plates")."""
 
 GUESS = """\
-You will be told what is known about a person, then a number of decisions they faced. For each one,
-say what you think they decided. Commit to one answer even when you are unsure; a vague answer that
-would fit anything is worth nothing. You do not know what they did and must not pretend to.
+You will be told what is known about a person, then a decision they faced. Say what you think they
+decided; where several things were open, cover each. Commit to one answer even when you are unsure;
+a vague answer that would fit anything is worth nothing. You do not know what they did and must not pretend to.
 Answer with one JSON object and nothing else:
 {"guesses": [{"n": 1, "guess": "what they decided, one sentence, specific",
   "because": "what about them makes you think so, one sentence",
@@ -39,7 +40,9 @@ Answer with one JSON object and nothing else:
 
 COMPARE = f"""\
 For each decision below you have what was being decided, one guess at what a person would do, and what
-they did. Compare the guess with what they did.
+they did: a reader's summary, then their own words from that moment and what they clicked, where there
+are any. Compare the guess with what they did. Their words and their click are what happened. The summary
+may have lost or bent something: where it differs from them, go by them and say so in "why".
 "same": someone acting on the guess would have done what they wanted.
 "partly": right direction, but they would have had to correct something that mattered to them.
 "different": acting on the guess would have gone against them, or the guess is too vague to act on.
@@ -82,29 +85,50 @@ def _numbered(items: Any, key: str) -> dict[int, dict]:
             and isinstance(i.get(key), str)} if isinstance(items, list) else {}
 
 
-def guess(home: Path, *, limit: int) -> int:
+def guess(home: Path, *, limit: int, skipped: dict[str, int] | None = None) -> int:
     """Try the newest *limit* decisions not learned from yet; how many were
-    compared. Nothing happens before there are principles to guess from."""
+    compared. Nothing happens before there are principles to guess from.
+    *skipped* is given how many could not be put to the model, by reason."""
     learned = str(view.portrait(home).get("learned") or "")
     if not learned:
         return 0
-    done = {r.get("moment") for r in rows(home)}
+    done = {r.get("moment") for r in moments.jsonl(path(home)) if r.get("verdict") in VERDICTS or r.get("skipped")}
     due = [m for m in moments.load(home).moments.values()
            if m.get("call") and str(m["at"]) > learned and m["id"] not in done][-limit:]
     if not due:
         return 0
     stamp = f"{int(time.time()):x}"
     entries = {e["id"] for c in user_model.show(home)["containers"].values() for e in c}
-    asked = "\n\n".join(f"{n}. ({m['project']}) {m['call']['before']}" for n, m in enumerate(due, 1))
-    guesses = _numbered(as_json(answer(
-        home, task="user_distiller", name=f"guess-{stamp}", doctrine=GUESS, timeout=TIMEOUT,
-        prompt=f"WHAT IS KNOWN ABOUT THEM\n\n{view.for_agents(home)}\n\nTHE DECISIONS\n\n{asked}\n\n{GUESS}",
-    )).get("guesses"), "guess")
+    framed, passed = framing.frame(home, due, stamp)
+    for why in passed.values():
+        if skipped is not None:
+            skipped[why] = skipped.get(why, 0) + 1
+    if never := [{"moment": i, "at": chrono.now_iso(), "skipped": why} for i, why in passed.items() if why in framing.FINAL]:
+        moments.append(home, path(home), never, subject=f"self-learn: user-model {len(never)} decisions not guessed")
+    due = [m for m in due if m["id"] in framed]
+    if not due:
+        return 0
+    known = view.for_agents(home)
+
+    def ask(n: int, m: dict) -> dict | None:
+        # One decision a call: what came later in a day often tells what was decided earlier in it.
+        return _numbered(as_json(answer(
+            home, task="user_distiller", name=f"guess-{stamp}-{n}", doctrine=GUESS, timeout=TIMEOUT,
+            prompt=f"WHAT IS KNOWN ABOUT THEM\n\n{known}\n\nTHE DECISION\n\n1. ({m['project']}) {framed[m['id']]}\n\n{GUESS}",
+        )).get("guesses"), "guess").get(1)
+
+    found = framing.side_by_side(ask, due)
+    guesses = {n: g for n, g in enumerate(found, 1) if g}
     if not guesses:
         raise CallFailed("The guesses came back empty.")
+
+    def did(m: dict) -> str:
+        return (m["call"]["did"] + (f"\n   In their own words: {json.dumps(m['quote'], ensure_ascii=False)}" if m.get("quote") else "")
+                + (f"\n   They clicked: {m['picked']}" if m.get("picked") else ""))
+
     both = "\n\n".join(
-        f"{n}. Being decided: {m['call']['before']}\n   The guess: {guesses[n]['guess']}\n"
-        f"   What they did: {m['call']['did']}" for n, m in enumerate(due, 1) if n in guesses)
+        f"{n}. Being decided: {framed[m['id']]}\n   The guess: {guesses[n]['guess']}\n"
+        f"   What they did, summed up: {did(m)}" for n, m in enumerate(due, 1) if n in guesses)
     verdicts = _numbered(as_json(answer(
         home, task="user_reader", name=f"compare-{stamp}", doctrine=COMPARE, timeout=TIMEOUT,
         prompt=f"{both}\n\n{COMPARE}")).get("verdicts"), "verdict")
@@ -114,7 +138,7 @@ def guess(home: Path, *, limit: int) -> int:
         if n not in guesses or verdict is None or verdict["verdict"] not in VERDICTS:
             continue
         row = {"at": m["at"], "guessed_at": chrono.now_iso(), "moment": m["id"],
-               "situation": m["call"]["before"], "guessed": guesses[n]["guess"],
+               "situation": framed[m["id"]], "blind": True, "guessed": guesses[n]["guess"],
                "because": str(guesses[n].get("because") or ""), "did": m["call"]["did"],
                "verdict": verdict["verdict"], "why": str(verdict.get("why") or "")}
         went_by = guesses[n].get("from")

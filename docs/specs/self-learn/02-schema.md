@@ -6464,7 +6464,8 @@ from and the times it did not hold.
   picked, situation, told, shows, mood, call}`. A later row with the same id takes
   the place of an earlier one; nothing in the file is rewritten. A quote that is not in the turn, or a
   row that trips the secret scan, is dropped. `call: {before, did}` is a
-  decision as it stood before they made it, and what they did. A
+  decision as it stood before they made it, and what they did, both told by the
+  reader, which had seen the answer; `before` is never what a guess is made from. A
   `{op: read, through, turns, sessions, refused, passed_over?, from?, turn_ids?}` row committed
   with each stretch is the bookmark. A stretch that fails three times for its
   own sake is passed over and records its start in `from`; a missing login or
@@ -6472,8 +6473,27 @@ from and the times it did not hold.
   the cache until its waiting turns are handled or the transcript disappears.
   While a retry is pending, committed reading rows record `turn_ids` to avoid
   replaying resumed or forked copies.
+- **What the reader sees** *(S-264, `portrait/words.py`)*. Beside each turn, the
+  agent's last message before it, whole up to 8,000 characters (a longer one loses
+  its middle and says so), and, where they were answering a question form, by picking
+  or by typing instead, every question with each option's label, description and
+  preview, never cut.
+- **Worded without the answer** *(S-264, `portrait/framing.py`)*. What is put to the
+  guesser comes from a session of its own for each decision, shown the
+  conversation up to the agent's last words before the reply: at most about 24,000
+  characters, following each row's `parentUuid` back (`logicalParentUuid` past a
+  compaction), so that nothing of the reply, of a stretch they rewound, or of what came
+  later is in it. The guess, too, is made one decision a call. The row keeps those words as its `situation` and
+  has `blind: true`; a row without `blind` is from before this, was worded by the reader,
+  and counts as not blind (`blind: false` in the page's read). A decision that cannot be worded this way is not guessed: the
+  transcript is gone, or the conversation does not say what was open. That is
+  recorded as `{moment, at, skipped: <why>}`, a row with no `verdict` that no count reads, and it
+  is not tried again. A transcript that could not be read, or a session that failed, is tried the next night. The run's result has
+  `not_guessed`, how many by reason.
 - **Foresight.** Decisions newer than what the model learned are guessed from
-  the model first; a second session compares (`same | partly | different`).
+  the model first; a second session compares (`same | partly | different`). It is given the
+  reader's `did` with the person's `quote` and what they `picked` beside it, and goes by those
+  two where they differ; the guesser is given none of the three.
   *(S-264.)* A row also keeps `from` (the entries the guess went by), `topic` (a
   short heading) and, for a miss, `missed`: `more`, `less` or `other`. Older rows
   get the last two later, below.

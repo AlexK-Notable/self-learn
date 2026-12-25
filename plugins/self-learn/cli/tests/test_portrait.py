@@ -78,6 +78,27 @@ def model(monkeypatch, *replies, fits=True):
     return prompts
 
 
+def predicting(monkeypatch, *, frames=("Glue or sew?",), guesses=(), verdicts=()):
+    """The three kinds of session behind a prediction, each told apart by its
+    prompt; the framing and guessing ones by their number too, since they run
+    side by side. Returns the prompts by kind, in that order."""
+    sent = {"frame": {}, "guess": {}, "compare": {}}
+
+    def session(spec):
+        kind, _stamp, n = (spec.sidecar_key.removeprefix("portrait-") + "-1").split("-")[:3]
+        sent[kind][int(n)] = spec.prompt
+        if kind == "frame":
+            reply = {"decision": frames[(int(n) - 1) % len(frames)]}
+        elif kind == "guess":
+            reply = {"guesses": [{"n": 1, **guesses[int(n) - 1]}]}
+        else:
+            reply = {"verdicts": [{"n": i, "why": "w", **v} for i, v in enumerate(verdicts, 1)]}
+        return SimpleNamespace(ok=True, stdout=json.dumps(reply), cost_usd=0)
+
+    monkeypatch.setattr(ask, "summary_session", session)
+    return sent
+
+
 def all_fit(spec):
     held = {e["id"]: e for c in user_model.show(spec.ledger_home)["containers"].values() for e in c}
     return {"conclusions": [{"id": i, "acting": held[i].get("moments") or [], "against": held[i].get("against") or []}
@@ -363,13 +384,21 @@ def test_guesses_are_made_only_on_what_was_not_learned(home, monkeypatch):
     assert foresight.guess(home, limit=5) == 0
     model(monkeypatch, proposal(ids))
     distil.distil(home)
-    seed(home, 1, start=10, call={"before": "Glue or sew?", "did": "Chose to sew."})
-    seed(home, 1, start=12, call={"before": "Glue or sew?", "did": "Chose to sew."})
-    prompts = model(monkeypatch, {"guesses": [{"n": 1, "guess": "Sew", "because": "It holds longer."},
-                                              {"n": 2, "guess": "Glue"}]},
-                    {"verdicts": [{"n": 1, "verdict": "same", "why": "w"}, {"n": 2, "verdict": "different", "why": "w"}]})
+    seed(home, 1, start=10, call={"before": "Sew, as ever?", "did": "Chose to sew."})
+    seed(home, 1, start=12, call={"before": "Sew, as ever?", "did": "Chose to sew."})
+    write(home, S1, said("The spine cracked. Glue it?"), typed("bind it properly 10", "2026-01-10T10:00:00.000Z", "u10"),
+          said("And this one?"), typed("bind it properly 12", "2026-01-12T10:00:00.000Z", "u12"))
+    sent = predicting(monkeypatch, guesses=[{"guess": "Sew", "because": "It holds longer."}, {"guess": "Glue"}],
+                      verdicts=[{"verdict": "same"}, {"verdict": "different"}])
     assert foresight.guess(home, limit=5) == 2
-    assert "Glue or sew?" in prompts[0] and "Chose to sew." not in prompts[0] and "bind it properly 10" not in prompts[0]
+    assert len(sent["guess"]) == 2 and all("Glue or sew?" in p for p in sent["guess"].values())
+    # Neither the session that words the decision nor the one that guesses is told how it went,
+    # nor is given the words of the reader, which had seen it.
+    for prompt in [*sent["frame"].values(), *sent["guess"].values()]:
+        assert "Chose to sew." not in prompt and "Sew, as ever?" not in prompt
+    assert "Glue it?" in sent["frame"][1] and "bind it properly 10" not in sent["frame"][1] + sent["guess"][1]
+    assert "bind it properly 10" in sent["frame"][2] and "bind it properly 12" not in sent["frame"][2] + sent["guess"][2]
+    assert [(r["situation"], r["blind"]) for r in foresight.rows(home)] == [("Glue or sew?", True)] * 2
     shown = page.data(home)["foresight"]
     assert (shown["total"], shown["same"], shown["different"]) == (2, 1, 1)
     assert shown["by_week"] == [

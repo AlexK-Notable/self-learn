@@ -15,7 +15,7 @@ from self_learn import cases, cli, gitops, user_model
 from self_learn.portrait import call, decided, discuss, distil, fit, foresight, job, moments, page
 from support import make_behavior
 from test_cases import _record
-from test_portrait import ACTS, S1, home, model, proposal, seed  # noqa: F401  (home is a fixture)
+from test_portrait import ACTS, S1, S2, home, model, predicting, proposal, said, seed, typed, write  # noqa: F401  (home is a fixture)
 
 def held(home, entry_id=None):  # noqa: F811
     found = {e["id"]: e for c in user_model.show(home)["containers"].values() for e in c}
@@ -512,9 +512,10 @@ def test_a_prediction_comes_with_their_words_and_what_it_went_by(home, monkeypat
     assert shown["portrait"]["parts"][0]["moment"]["quote"] == "bind it properly 3"
     assert shown["portrait"]["paragraphs"] == ["You fix things once."]
     seed(home, 2, start=10, call={"before": "Glue or sew?", "did": "Chose to sew."})
-    model(monkeypatch, {"guesses": [{"n": 1, "guess": "Glue", "from": [entry, "um-zzzz"]}, {"n": 2, "guess": "Sew"}]},
-          {"verdicts": [{"n": 1, "verdict": "different", "why": "w", "missed": "more", "topic": "a cracked spine"},
-                        {"n": 2, "verdict": "same", "why": "w"}]})
+    write(home, S1, said("Glue or sew?"), typed("bind it properly 10", "2026-01-10T10:00:00.000Z", "u10"))
+    write(home, S2, said("Glue or sew?"), typed("bind it properly 11", "2026-01-11T10:00:00.000Z", "u11"))
+    predicting(monkeypatch, guesses=[{"guess": "Glue", "from": [entry, "um-zzzz"]}, {"guess": "Sew"}],
+               verdicts=[{"verdict": "different", "missed": "more", "topic": "a cracked spine"}, {"verdict": "same"}])
     assert foresight.guess(home, limit=5) == 2
     found = page.data(home)["foresight"]
     same, missed = found["recent"]

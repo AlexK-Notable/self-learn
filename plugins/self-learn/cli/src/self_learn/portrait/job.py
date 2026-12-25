@@ -98,8 +98,10 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
             done["problem"] = done["read"]["problem"]
             if done["problem"] is None:
                 try:
-                    done["guessed"] = foresight.guess(home, limit=guesses)
-                    say(f"guessed {done['guessed']} decisions")
+                    done["not_guessed"] = {}
+                    done["guessed"] = foresight.guess(home, limit=guesses, skipped=done["not_guessed"])
+                    say(f"guessed {done['guessed']} decisions" + "".join(
+                        f"; {n} not guessed: {why}" for why, n in done["not_guessed"].items()))
                 except CallFailed as exc:  # a missed test never stops the learning
                     say(f"no guesses this time: {exc}")
                 if worth_distilling(home, now) if distilling is None else distilling:

@@ -174,6 +174,7 @@ def data(home: Path | str) -> dict[str, Any]:
         return {**{k: r.get(k) for k in ("moment", "at", "verdict", "why", "guessed_at", "topic")},
                 **{k: voice.guess_part(r, k) for k in voice.PARTS},
                 "quote": said.get("quote"), "picked": said.get("picked"),
+                "blind": r.get("blind") is True,  # the older ones were worded by a reader that had seen the answer
                 "from": [{"id": i, "title": entries[i]["title"]} for i in went_by or [] if i in entries],
                 "from_known": isinstance(went_by, list)}  # older rows do not say
 
