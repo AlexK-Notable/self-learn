@@ -175,7 +175,8 @@ def test_what_is_not_the_person_keeps_its_words(old, new):
     "They in most cases could do it themselves.", "They most days could do it themselves.", "They sometimes could do it themselves.",
     "They in most of the busy printing shops could do it themselves.", "They and the helpers could do it themselves.", "They asked whether they could change the labels themselves.",
     "The agent asked whether they cared more about moving shelves themselves or pointing at jars.",
-    "The agent could label it or let them do it themselves.", "They did what the agent could not themselves.", "Fixed the books themselves."])
+    "The agent could label it or let them do it themselves.", "They did what the agent could not themselves.", "Fixed the books themselves.",
+    "Most days could do it themselves.", "Came back, in most shops could do it themselves.", "The agent said the tests could include fixing it themselves."])
 def test_a_themselves_that_may_be_the_person_is_never_kept(theirs):
     kept = theirs.replace("They", "You").replace("they", "you").replace("let them", "let you")
     assert any('says "they"' in w for w in voice.told({"told": kept}, theirs)[1])
@@ -191,7 +192,8 @@ def test_a_themselves_that_may_be_the_person_is_never_kept(theirs):
     ("They copied the user settings.", "You copied the owner settings [settings]."),
     ("They copied the user settings.", "You copied the user setting [setting]."),
     ("They changed the user model.", "You changed the owner model."), ("They changed the user model.", "You changed the user models."),
-    ("They let the user model it.", "You let the user model it."), ("They changed the user model.", "You changed your model."),
+    ("They let the user model it.", "You let the user model it."), ("They changed the user model.", "You changed your model."), ("They changed the user model.", "You changed you model."),
+    ("They changed the user model.", "You changed the agent model."),
     ("They wanted the clerks to see themselves.", "You wanted the clerks to see themself."),
     ("They read the user guide [A].", "You read the user guide [guide]."), ("They did not think it worked.", "You did not think the agent not worked."),
     ("They read note [A].", "You read note."),
