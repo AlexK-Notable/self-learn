@@ -147,6 +147,15 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 print(f"{type(exc).__name__} at {Path(last.filename).name}:{last.lineno}", file=sys.stderr)
             return done[name]
 
+        stopped: set[str] = set()
+
+        def asking(name: str, step: Callable[[], Any]) -> None:
+            """A part that calls the model, unless whoever pays for it
+            already turned an earlier part away."""
+            payer = billing.route(home, name)
+            if payer not in stopped and (part(name, step) or {}).get("stopped"):
+                stopped.add(payer)
+
         def weekly(store: Store) -> dict[str, Any] | None:
             return search.run(home, store, at, calls, by_hand) if by_hand or _search_is_due(home, store, at) else None
 
@@ -159,11 +168,10 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 part("shown", lambda: _sweep(home))
                 part("ranked", lambda: reader.rank(home, store, at))
                 if only == "read" or not by_hand and _on(home, "occasions.reader_enabled"):
-                    part("reader", lambda: reader.run(home, store, at, calls, by_hand))
+                    asking("reader", lambda: reader.run(home, store, at, calls, by_hand))
                 if only != "read":
-                    part("search", lambda: weekly(store))
-                if not (done.get("reader") or {}).get("stopped"):  # it is paid for the same way
-                    part("checker", lambda: checker.run(home, store, at, calls, by_hand))
+                    asking("search", lambda: weekly(store))
+                asking("checker", lambda: checker.run(home, store, at, calls, by_hand))
                 part("landed", lambda: land.run(home, store, at))
                 part("pruned", lambda: store.prune(at))
                 part("waiting", lambda: len(store.pieces(states=["new", "waiting", "failed"])))

@@ -18,7 +18,7 @@ from self_learn import ask, attention, cli, hosts, job_days, lesson_title_job, m
 from self_learn.invocation.fake import Exits, FakeBackend, Text, TimesOut
 from self_learn.invocation_sdk import backend as sdk
 from self_learn.mining import engine
-from self_learn.occasions import answers, call, checker, job, land, pieces, presence, reader, store
+from self_learn.occasions import answers, billing, call, checker, job, land, pieces, presence, reader, store
 from self_learn.primitives import locks
 from self_learn.records import Record
 from support import make_home
@@ -67,6 +67,7 @@ def desk(tmp_path, monkeypatch):
     for key in ("SELF_LEARN_PROVIDER", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
                 "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "SELF_LEARN_ANTHROPIC_API_KEY"):
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(answers, "PAUSE_SECS", 0)
     shop = tmp_path / "shop"
     shop.mkdir()
     monkeypatch.setattr(hosts, "load_hosts", lambda _home: SimpleNamespace(projects=[shop]))
@@ -337,22 +338,104 @@ def test_a_reply_is_kept_whatever_became_of_another(desk, monkeypatch):
         assert len(db.pieces(states=["read"])) == 4 and len(model.specs) == 4
 
 
-def test_no_retry_starts_once_the_run_is_stopped():
-    started, stopped = [], threading.Event()
+def test_the_pause_before_a_second_try_ends_when_the_run_is_stopped():
+    started, busy = [], threading.Event()
 
     def ask_one(n):
         started.append(n)
         if n == 1:
-            stopped.set()
+            busy.wait(5)
+            time.sleep(0.1)  # by now the other one waits to try again
             raise call.CallFailed("no login", environment=True)
         if n == 2:
-            stopped.wait(5)
-            time.sleep(0.1)
+            busy.set()
             raise call.CallFailed("busy", transient=True)
         return call.Answer("x", "m", None, 1.0)
 
+    begun = time.monotonic()
     tally = answers.ask_all(range(6), ask_one, lambda n, a: True, parallel=2)
     assert sorted(started) == [0, 1, 2] and tally.stopped == "no login"
+    assert time.monotonic() - begun < answers.PAUSE_SECS - 1
+
+
+def test_a_passing_failure_waits_a_moment_before_its_second_try(monkeypatch):
+    monkeypatch.setattr(answers, "PAUSE_SECS", 0.2)
+    at = []
+
+    def ask_one(n):
+        at.append(time.monotonic())
+        if len(at) == 1:
+            raise call.CallFailed("busy", transient=True)
+        return call.Answer("x", "m", None, 1.0)
+
+    tally = answers.ask_all([0], ask_one, lambda n, a: True, parallel=1)
+    assert (tally.calls, tally.usable, tally.failed_calls) == (2, 1, 1) and at[1] - at[0] >= 0.2
+
+
+@pytest.fixture
+def key(desk, monkeypatch):
+    """The reader pays with a key; `outcomes` are what its sessions come to."""
+    settle(desk, reader_enabled="true", route="api", pieces_per_call=1, search_enabled="false")
+    monkeypatch.setenv(billing.KEY_ENV, "placeholder")
+    desk.log("one", "paint the door", "sand the door", "burn the door")
+    seen = SimpleNamespace(specs=[], booked=[], outcomes=[])
+
+    def session(spec):
+        seen.specs.append(spec)
+        month, = json.loads((store.cache_dir(desk.home) / "api-spend.json").read_text()).values()
+        seen.booked.append(sum(month["open"].values()))
+        out = seen.outcomes[min(len(seen.specs), len(seen.outcomes)) - 1]
+        if isinstance(out, Exception):
+            raise out
+        return SimpleNamespace(**{"ok": False, "stdout": "", "detail": "", "failure": "exit", "cost_usd": None,
+                                  "usage": None, "api_status": None, **out})
+
+    monkeypatch.setattr(ask, "summary_session", session)
+    return seen
+
+
+USAGE = {"input_tokens": 1000, "output_tokens": 100}
+
+
+@pytest.mark.parametrize("outcome,stopped,calls,tokens,usd", [
+    ({"detail": "API Error: 400 Your credit balance is too low", "usage": USAGE, "cost_usd": 0.2}, True, 1, 1000, 0.2),
+    ({"detail": "API Error: 403 no", "api_status": 403, "usage": USAGE}, True, 1, 1000, 0),
+    ({"detail": "API Error: 529 overloaded", "usage": USAGE, "cost_usd": 0.1}, False, 6, 6000, 0.6),
+    ({"failure": "timeout", "usage": USAGE, "cost_usd": 0.1}, False, 3, 3000, 0.3),
+    ({"ok": True, "failure": None, "usage": USAGE}, False, 3, 3000, 0.009),
+    ({"failure": "not-found"}, None, 0, 0, 0), (OSError("private words"), True, 1, 0, 0)])
+def test_whatever_became_of_a_paid_call_is_counted(desk, key, outcome, stopped, calls, tokens, usd):
+    key.outcomes = [outcome]
+    with store.Store.open(desk.home) as db:
+        cut(desk, db)
+        done = reader.run(desk.home, db, NOW)
+    assert (done["calls"], done["usable"], done["failed_calls"]) == (calls, 0, calls)
+    assert done["usage"].get("input_tokens", 0) == tokens and done["cost_usd"] == pytest.approx(usd)
+    assert (stopped is None or bool(done["stopped"]) == stopped) and "private" not in json.dumps(done)
+
+
+def test_a_paid_call_is_the_same_call_and_books_the_lessons_it_sends(desk, key, monkeypatch):
+    monkeypatch.setattr(call, "DOCTRINE_ARG_MAX", 10)
+    key.outcomes = [{"ok": True, "failure": None, "stdout": '{"occasions": []}', "usage": USAGE}]
+    done = job.run(desk.home, NOW.timestamp(), only="read", calls=1)
+    spec, = key.specs
+    assert done["reader"]["usable"] == 1 and spec.billing_token.route == "api"
+    listed = spec.append_system_prompt_file.read_text(encoding="utf-8")
+    assert RULE in listed and spec.doctrine is None and spec.exclude_dynamic_sections and spec.max_turns == 1
+    assert key.booked == [pytest.approx(billing._worst("sonnet", len(listed) + len(spec.prompt)))]
+
+
+def test_a_run_by_hand_stops_at_its_first_refusal(desk, key):
+    now = datetime.now(timezone.utc)
+    billing.note_provider_limit(desk.home, billing.Token(f"{now:%Y-%m}", "x", "api", "sonnet"), now)
+    key.outcomes = [{"detail": "API Error: 400 Your credit balance is too low"}]
+    with store.Store.open(desk.home) as db:
+        pieces.refresh(desk.home, db, NOW)
+        piece = db.pieces()[0]
+        db.add_occasions([store.Occasion(RULE, piece.id, 1, None, piece.at, "", "problem", "search", "absent", False, False,
+                                         "needs-check")], now=NOW)
+    assert job.run(desk.home, NOW.timestamp())["status"] == "held" and not key.specs  # the night keeps to the refusal
+    assert job.run(desk.home, NOW.timestamp(), only="read")["status"] == "held" and len(key.specs) == 1
 
 
 def test_what_a_run_cost_includes_estimates_and_failed_calls(desk, monkeypatch):
@@ -760,6 +843,17 @@ def test_a_person_may_try_a_refused_key_once(desk, search, monkeypatch):
     asked.clear()
     job.run(desk.home, NOW.timestamp())
     assert asked == [("reader", False)]
+
+
+@pytest.mark.parametrize("route,asked", [("subscription", 1), ("api", 2)])
+def test_whoever_turned_one_part_away_is_not_asked_again(desk, search, monkeypatch, route, asked):
+    settle(desk, reader_enabled="true", route=route)
+    monkeypatch.setenv(billing.KEY_ENV, "placeholder")
+    search.due = True
+    desk.log("one", "sand the door")
+    model = desk.model(lambda spec: Exits(1, "Not logged in"))
+    assert job.run(desk.home, NOW.timestamp())["status"] == ("held" if asked == 1 else "ok")
+    assert len(model.specs) + len(search.ran) == asked
 
 
 def test_no_login_holds_the_night_and_loses_nothing(desk, search):

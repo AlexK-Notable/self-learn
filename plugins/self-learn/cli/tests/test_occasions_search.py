@@ -9,7 +9,7 @@ from self_learn import ask, hosts, miner, occasions
 from self_learn.index import gemini, registry
 from self_learn.index.fake import FakeEmbeddingProvider
 from self_learn.invocation.fake import Exits, FakeBackend, Text, TimesOut
-from self_learn.occasions import call, job, presence, search, spend, states, store
+from self_learn.occasions import answers, call, job, presence, search, spend, states, store
 from self_learn.primitives import chrono
 from support import make_home
 from test_mining_tools import put
@@ -24,6 +24,7 @@ RID = "lrn-00000001"
 def home(tmp_path, monkeypatch):
     ledger = make_home(tmp_path)
     monkeypatch.setenv("SELF_LEARN_HOME", str(ledger))
+    monkeypatch.setattr(answers, "PAUSE_SECS", 0)
     return ledger
 
 

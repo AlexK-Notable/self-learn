@@ -215,6 +215,9 @@ def _serve_windows(app, env: EnvConfig) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from self_learn.occasions import billing
+
+    billing.hold_key()  # nothing this process starts may inherit an API key
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "serve":

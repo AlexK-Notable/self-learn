@@ -6612,25 +6612,34 @@ cannot be read, counts as zero.
   cache_write_1h, cache_read, output}`; `open`, the calls started and not yet
   settled, each at its worst cost; and `provider_limit`, the day Anthropic
   refused the key for want of money. Only `api` and `open` count towards the
-  limit. It never holds the key or anything made from it.
+  limit. It never holds the key or anything made from it. It belongs to one
+  spelling of the ledger folder's path: the same ledger reached through a link
+  counts apart, and only Anthropic's own limit covers both.
 - **Booking.** Before a call starts, the most it may cost is booked under a
   lock, so parallel calls cannot cross the limit together: every character as
   one token and 20,000 tokens of Claude Code's own instructions, at the dearest
-  input price, and 60,000 tokens of output. When it ends, the larger of the
-  estimate from its usage and Claude Code's own figure replaces the booking. A
-  call that ends without usage, or never ends, keeps its booking.
+  input price, and 60,000 tokens of output. When it is answered, the larger of
+  the estimate from its usage and Claude Code's own figure replaces the booking.
+  The booking is given back when no session started or the API answered with a
+  refusal (a 4xx). Any other failure keeps it: zeros in the usage of a reply
+  that got lost prove nothing. When a limit cannot hold even the smallest
+  call, that is said before one is tried.
 - **Prices** are one table in `occasions/billing.py`, which names its source
   and date. A model that is not in it may not run on the key.
-- **A record that is missing or cannot be read stops the calls.** It never
-  counts as zero. `api-spend.lock` beside it holds one byte once a record has
+- **A record that is missing, empty, damaged or cannot be saved stops the
+  calls.** It never counts as zero. `api-spend.lock` beside it holds one byte once a record has
   been written, which is how a missing record is told from a first run.
 - **Anthropic's own refusal** (17 §1d) stops the calls for the rest of the UTC
-  month, or until `config set occasions.api_monthly_usd` is run again, the same
-  figure included. A run started by hand (`answer(by_hand=True)`) may try once.
+  month in which it was seen, or until `config set occasions.api_monthly_usd` is
+  run again, the same figure included. A run started by hand
+  (`answer(by_hand=True)`) may try once. The stop is saved in the same write that
+  gives the booking back. If that write fails, the booking stays, the message
+  says so, and no call starts while the record cannot be written.
 - **The journal** (`<cache>/occasions/journal.jsonl`) has a row for every call on
-  either route: `at`, `name`, `job`, `model`, `route`, `ok`, `usage` as the API gave
-  it, `estimated_usd` (what was counted, null when the booking stayed), `cost_usd`
-  (Claude Code's figure) and `duration_secs`. It holds no text and no key.
+  either route: `at`, `name`, `job`, `model`, `route`, `ok`, `usage` (its token
+  counts and nothing else), `estimated_usd` (what was counted, null when the
+  booking stayed or Anthropic refused for want of money), `cost_usd` (Claude
+  Code's figure) and `duration_secs`. It holds no text and no key.
 
 A `config` row (§3a.10b) carries `now`: one plain line on what a setting comes to
 today, null for every setting but `occasions.route`, where it says the route in use,

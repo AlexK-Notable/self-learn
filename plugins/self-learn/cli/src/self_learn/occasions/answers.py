@@ -34,6 +34,8 @@ from .store import Occasion, Store
 RESULTS = ("problem", "ignored", "followed", "unclear")
 QUOTE_MAX = 200
 WHAT_MAX = 160
+#: Before the one second try after an overload: nothing below tries again.
+PAUSE_SECS = 5.0
 _FENCE = re.compile(r"```(?:json)?\s*\n(.*)\n\s*```", re.S | re.I)
 #: The words a row starts with to say who is speaking.
 _SPEAKERS = {"user", "brief", "agent", "tool", "result", "failed"}
@@ -192,7 +194,7 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
     its call is about to start. *take* gets each answer as it arrives, on the
     caller's own thread, and returns False for one that was of no use.
 
-    A passing failure is tried once more. One of the environment (no login, a
+    A passing failure is tried once more, after a short pause. One of the environment (no login, a
     limit reached) ends the run, and so does an error of our own, which is
     raised once every reply still under way has been taken: they are paid for."""
     halt = threading.Event()
@@ -206,7 +208,7 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
                 out.append(exc)
                 if exc.environment:
                     halt.set()
-                if not exc.transient or len(out) > 1 or halt.is_set():
+                if not exc.transient or len(out) > 1 or halt.wait(PAUSE_SECS):
                     return out
 
     tally, error, width, last = Tally(), None, 1, object()

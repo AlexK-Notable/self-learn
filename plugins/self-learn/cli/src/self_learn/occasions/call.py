@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -80,26 +80,29 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
         log=lambda _line: None, ledger_home=home, max_turns=1,
         doctrine=None if shared else doctrine, append_system_prompt_file=shared,
         extra_env=invocation.NO_AUTO_MEMORY_ENV, model=chosen, transcript_group="occasions",
-        sidecar_key=sidecar, skip_orphan_sweep=True, billing_job=job, exclude_dynamic_sections=True,
+        sidecar_key=sidecar, skip_orphan_sweep=True, exclude_dynamic_sections=True,
     )
     started, now = time.monotonic(), datetime.now(timezone.utc)
     ok, sent, cost, usage, estimate = False, False, None, None, None
     try:
         token = billing.reserve(home, job, chosen, len(doctrine) + len(prompt), now, by_hand=by_hand)
+        route, spec = token.route, replace(spec, model=token.model, billing_token=token)
         lifecycle.sweep_orphan("ask", sidecar, spec.log)
         sent = True
         outcome: Any = ask.summary_session(spec)
         cost, usage = getattr(outcome, "cost_usd", None), getattr(outcome, "usage", None)
-        if outcome.failure in ("not-found", "unavailable"):  # no session was started
-            sent, usage = False, {"input_tokens": 0, "output_tokens": 0}
-        estimate = billing.settle(home, token, usage, now, reported_usd=cost)
+        sent = outcome.failure not in ("not-found", "unavailable")  # else no session was started
+        detail = str(outcome.detail or "")
+        if route == "api" and not outcome.ok and failure_class.is_spend_refusal(detail):
+            raise CallFailed(billing.note_provider_limit(home, token, datetime.now(timezone.utc)), environment=True)
+        if outcome.ok or route != "api":
+            estimate = billing.settle(home, token, usage, now, reported_usd=cost)
+        elif not sent or failure_class.refused_status(outcome):
+            estimate = billing.release(home, token)  # nothing was asked, or the API turned the call away
         if not outcome.ok:
             if outcome.failure == "timeout":
                 raise CallFailed(f"The model did not answer within {timeout:g} seconds.")
-            detail = str(outcome.detail or "")
-            if token.route == "api" and failure_class.is_spend_refusal(detail):
-                raise CallFailed(billing.note_provider_limit(home, now), environment=True)
-            if token.route == "api" and failure_class.is_refused_call(outcome):
+            if route == "api" and failure_class.is_refused_call(outcome):
                 raise CallFailed(billing.refused_words(detail), environment=True)
             kind = failure_class.outcome_class(outcome)
             raise CallFailed("The model could not answer.", environment=kind == "environment",
@@ -108,12 +111,11 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
         if not text:
             raise CallFailed("The model answered with nothing.")
         ok = True
-    except CallFailed as exc:
-        exc.sent, exc.usage, exc.cost_usd = sent, usage, estimate if cost is None else cost
-        raise
-    except Exception:
+    except Exception as exc:
         # Transport exceptions may contain credentials or request text.
-        raise CallFailed("Could not run the model session.", environment=True) from None
+        failed = exc if isinstance(exc, CallFailed) else CallFailed("Could not run the model session.", environment=True)
+        failed.sent, failed.usage, failed.cost_usd = sent, usage, estimate if cost is None else cost
+        raise failed from None
     finally:
         seconds = round(time.monotonic() - started, 3)
         try:
