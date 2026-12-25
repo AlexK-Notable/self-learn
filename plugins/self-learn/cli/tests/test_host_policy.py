@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import attribution, cli, execution_evidence, hosts, serve, settings, verbs
 from self_learn.hosts import (
     MARKER_FILENAME,
@@ -214,26 +215,70 @@ def test_the_policys_commits_are_not_hand_steps(tmp_path):
     assert not any(step["commit"][:7] in short for step in census["steps"])
 
 
-@pytest.mark.parametrize("path", [r"C:\Users\ann\my app", "D:/work/app", r"\\server\share\app"])
-def test_the_ledgers_history_is_read_for_a_windows_path(tmp_path, path):
+def _history(home, path, forms=("", "project ", "skills-root ")):
+    """One policy switch of *path*, then its removal in each spelling the
+    verb has written. Yields after each removal, with only that one there."""
+
+    def record(subject):
+        (home / "hosts.yaml").open("a", encoding="utf-8").write("# touched\n")
+        git(home, "commit", "-aqm", subject)
+
+    record(f"self-learn: host set-mode project {path} plain → git (policy)\n\nBy: policy")
+    for form in forms:
+        assert hosts.removed_hosts(home) == {}
+        record(f"self-learn: host remove {form}{path}")
+        yield
+        git(home, "reset", "-q", "--soft", "HEAD~1")
+
+
+@pytest.mark.parametrize("path, key", [
+    (r"C:\Users\Ann\my app", r"c:\users\ann\my app"),
+    ("D:/work/app", r"d:\work\app"),
+    (r"\\server\Share\app", r"\\server\share\app"),
+    (r"\\?\C:\work\app", r"c:\work\app"),
+])
+def test_windows_reads_its_own_paths_in_the_ledgers_history(tmp_path, monkeypatch, path, key):
     """The readers knew only paths starting with `/`, so on Windows a project
     a person had removed was registered again, and the policy's own switches
-    were missing from the report."""
+    were missing from the report. The key is the removed path as Windows
+    compares it, found without opening the path: it may be a network one."""
+    monkeypatch.setattr(hosts, "WINDOWS", True, raising=False)
     home = make_env(tmp_path).ledger
-
-    def record(subject, body=""):
-        (home / "hosts.yaml").open("a", encoding="utf-8").write("# touched\n")
-        git(home, "commit", "-aqm", subject + body)
-
-    record(f"self-learn: host set-mode project {path} plain → git (policy)", "\n\nBy: policy")
-    for form in ("", "project ", "skills-root "):
-        assert len(hosts.removed_hosts(home)) == 0
-        record(f"self-learn: host remove {form}{path}")
-        (key,) = hosts.removed_hosts(home)
-        assert key.casefold().replace("/", "\\").endswith(path.casefold().replace("/", "\\"))
-        git(home, "reset", "-q", "--soft", "HEAD~1")
+    for _ in _history(home, path):
+        real = os.path.realpath
+        with monkeypatch.context() as patch:
+            patch.setattr(os.path, "realpath", lambda p, **kw: pytest.fail(f"opened {p}") if str(p) == path else real(p, **kw))
+            assert list(hosts.removed_hosts(home)) == [key]
     (switch,) = hosts.policy_commits(home)
     assert (switch["path"], switch["old"], switch["new"]) == (path, "plain", "git")
+
+
+def test_windows_leaves_a_unix_machines_history_alone(tmp_path, monkeypatch):
+    """`/srv/app` names a folder on another machine. Windows would read it as
+    one on the current drive."""
+    monkeypatch.setattr(hosts, "WINDOWS", True, raising=False)
+    home = make_env(tmp_path).ledger
+    for _ in _history(home, "/srv/app"):
+        assert hosts.removed_hosts(home) == {}
+    assert hosts.policy_commits(home) == []
+
+
+@requires.posix_filename
+@pytest.mark.parametrize("path", ["D:/work/app", r"C:\Users\ann\app"])
+def test_linux_leaves_a_windows_machines_history_alone(tmp_path, monkeypatch, path):
+    """Read as a relative path, it named a folder below the one the overseer
+    ran in, and that project was reported as removed."""
+    home = make_env(tmp_path).ledger
+    here = tmp_path / "here"
+    (here / path).mkdir(parents=True)
+    monkeypatch.chdir(here)
+    beside = os.path.realpath(path)
+    for _ in _history(home, path):
+        assert hosts.removed_hosts(home) == {}
+        assert overseer_run._registered_labels(home, [beside]) == {beside: "no"}
+    assert hosts.policy_commits(home) == []
+    for _ in _history(home, beside):  # control: its own removal is read
+        assert hosts.removed_hosts(home) == {beside: (git(home, "log", "-1", "--format=%h").stdout.strip(), "")}
 
 
 def test_the_overseers_report_lists_the_policys_switches_with_their_undo(tmp_path):
@@ -696,7 +741,7 @@ def test_a_host_a_person_removed_is_never_registered_again(tmp_path, inside_home
 
     # Gate r2 MINOR 1: the verb's default, bare form `host remove <path>`
     # (no registration word in the subject; most live removals) stands too.
-    # Mutation: make the registration word required in `_REMOVE_SUBJECT_RE`
+    # Mutation: make the registration word required in `_REMOVE_SUBJECT`
     # -> the bare removal is not read, `fresh` reads `no` and is registered
     # again.
     fresh_real = os.path.realpath(fresh)

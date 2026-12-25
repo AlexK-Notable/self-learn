@@ -1464,11 +1464,21 @@ def _policy_note(change: PolicyChange) -> str:
     )
 
 
-#: The absolute path in a commit subject, as Unix or as Windows writes one.
-_SUBJECT_PATH = r"((?:/|[A-Za-z]:[\\/]|\\\\).*)"
-_POLICY_SUBJECT_RE = re.compile(
-    rf"^self-learn: host set-mode (project|skills-root) {_SUBJECT_PATH} (git|plain) → (git|plain) \(policy\)$"
-)
+#: Whether this machine's own paths are Windows paths.
+WINDOWS = os.name == "nt"
+#: The absolute path in a commit subject, as this machine's system writes
+#: one. A ledger is shared: a path of the other system names a folder on
+#: another machine, and read here it would name an unrelated one.
+_UNIX_SUBJECT_PATH = r"(/.*)"
+_WINDOWS_SUBJECT_PATH = r"((?:[A-Za-z]:[\\/]|\\\\).*)"
+
+
+def _match_subject(pattern: str, subject: str) -> re.Match[str] | None:
+    """*subject* against *pattern*, whose ``PATH`` is one of this machine's."""
+    return re.match(pattern.replace("PATH", _WINDOWS_SUBJECT_PATH if WINDOWS else _UNIX_SUBJECT_PATH), subject)
+
+
+_POLICY_SUBJECT = r"^self-learn: host set-mode (project|skills-root) PATH (git|plain) → (git|plain) \(policy\)$"
 
 
 def _ledger_log(home: Path, *args: str) -> list[tuple[str, str, str, dict[str, str]]]:
@@ -1512,7 +1522,7 @@ def policy_commits(home: Path | str, since: str | None = None) -> list[dict[str,
             cut = None
     out: list[dict[str, str]] = []
     for short, stamp, subject, trailers in _ledger_log(Path(home)):
-        match = _POLICY_SUBJECT_RE.match(subject)
+        match = _match_subject(_POLICY_SUBJECT, subject)
         if match is None or trailers.get("By") != POLICY_ACTOR:
             continue
         if cut is not None:
@@ -1531,24 +1541,36 @@ def policy_commits(home: Path | str, since: str | None = None) -> list[dict[str,
     return out
 
 
-_REMOVE_SUBJECT_RE = re.compile(rf"^self-learn: host remove (?:(?:skills-root|project) )?{_SUBJECT_PATH}$")
+_REMOVE_SUBJECT = r"^self-learn: host remove (?:(?:skills-root|project) )?PATH$"
+
+
+def _removed_key(path: str) -> str:
+    """The registration key of a removed *path*. ``host remove`` records the
+    resolved path, so on Windows its spelling is enough and nothing is
+    opened: it may be a network path (docs/windows.md, Premises)."""
+    if not WINDOWS:
+        return names.registration_key(os.path.realpath(path))
+    import ntpath
+
+    from .premises import _windows_strip_long
+
+    return ntpath.normcase(ntpath.normpath(_windows_strip_long(path)))
 
 
 def removed_hosts(home: Path | str) -> dict[str, tuple[str, str]]:
     """Every path a ``host remove`` commit took out of the registry (either
     registration), with the most recent such commit's short sha and its
-    ``By:`` actor (``""`` when the commit records none): real path ->
+    ``By:`` actor (``""`` when the commit records none): registration key ->
     ``(sha, actor)``. Raises :class:`HostsError` when the history cannot be
     read. A removal is the user's undo of a registration (S-112, gate
     r1 MAJOR 1); :func:`registration_problem` reads it so self-learn never
     registers that path again on its own."""
     out: dict[str, tuple[str, str]] = {}
     for short, _stamp, subject, trailers in _ledger_log(Path(home)):
-        match = _REMOVE_SUBJECT_RE.match(subject)
+        match = _match_subject(_REMOVE_SUBJECT, subject)
         if match is None:
             continue
-        real = os.path.realpath(match.group(1))
-        out.setdefault(names.registration_key(real), (short, trailers.get("By", "")))  # newest first: the first wins
+        out.setdefault(_removed_key(match.group(1)), (short, trailers.get("By", "")))  # newest first: the first wins
     return out
 
 
