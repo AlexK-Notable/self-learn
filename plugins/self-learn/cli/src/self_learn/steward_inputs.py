@@ -66,7 +66,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence, cast
+from typing import Any, Iterable, Iterator, Mapping, Sequence, cast
 
 from . import refs, telemetry
 from .index import hybrid
@@ -3133,6 +3133,24 @@ def packet_stats(briefs: Iterable[LessonBrief], plan: dict | None = None) -> dic
 TRANSCRIPT_MARKS = (".claude/projects", "archive/sessions", ".jsonl")
 
 
+def _strings(value: object) -> Iterator[str]:
+    """Every string in a tool call's input."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _strings(item)
+
+
+def _windows_spelling(text: str) -> str:
+    """*text* with its Windows paths spelled one way: a model writes either
+    separator, doubles a backslash it quotes, and uses any case."""
+    return re.sub(r"[\\/]+", "/", text).casefold()
+
+
 def tool_reads(outcome: object, home: Path) -> dict | None:
     """How many tool calls the steward's session made, and how many of them
     reached a transcript or a ledger record file -- the check that the pack
@@ -3141,16 +3159,20 @@ def tool_reads(outcome: object, home: Path) -> dict | None:
     events = getattr(outcome, "tool_events", None)
     if events is None:
         return None
-    # Both sides as JSON spells them, with a Windows path's backslashes as
-    # slashes: a model writes either.
-    home_text = json.dumps(str(Path(home)))[1:-1].replace("\\\\", "/")
+    home_text = str(Path(home))
+    windows = re.match(r"[A-Za-z]:[\\/]|\\\\", home_text) is not None
+    if windows:
+        home_text = _windows_spelling(home_text)
     uses = [e for e in events if isinstance(e, dict) and e.get("kind") == "tool_use"]
     transcript = ledger = 0
     by_name: dict[str, int] = {}
     for use in uses:
         name = str(use.get("name"))
         by_name[name] = by_name.get(name, 0) + 1
-        text = json.dumps(use.get("input"), default=str).replace("\\\\", "/")
+        if windows:
+            text = _windows_spelling("\n".join(_strings(use.get("input"))))
+        else:
+            text = json.dumps(use.get("input"), default=str)
         if any(mark in text for mark in TRANSCRIPT_MARKS) and "telemetry" not in text:
             transcript += 1
         elif home_text in text and "lrn-" in text:

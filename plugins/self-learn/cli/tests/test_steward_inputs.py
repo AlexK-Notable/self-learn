@@ -613,16 +613,32 @@ def test_a_fake_without_tool_events_reports_no_reads():
     assert refs.VERDICTS  # the verdict vocabulary the pack extends is U1's
 
 
-def test_reads_of_a_windows_ledger_are_counted():
-    home = r"C:\Users\ann\.self-learn"
-    paths = [home + r"\user\pending\lrn-a1000001.md", home.replace("\\", "/") + "/user/pending/lrn-a1000002.md",
-             r"C:\Users\ann\.claude\projects", r"C:\Users\ann\notes\lrn-a1000003.md"]
+def _read_counts(home: str, *paths: str) -> tuple[int, int]:
+    """(ledger record reads, transcript reads) of a session that read *paths*."""
     reads = steward_inputs.tool_reads(SdkOutcome(
         ok=True, rc=0, stdout="", detail="", failure=None,
         tool_events=tuple({"kind": "tool_use", "name": "Read", "input": {"file_path": p}} for p in paths),
     ), Path(home))
     assert reads is not None
-    assert (reads["ledger_record_reads"], reads["transcript_reads"]) == (2, 1)
+    return reads["ledger_record_reads"], reads["transcript_reads"]
+
+
+@pytest.mark.parametrize("home", [r"C:\Users\ann\.self-learn", r"C:\Users\Zoë\.self-learn"])
+def test_reads_of_a_windows_ledger_are_counted(home):
+    """A model writes a Windows path in either separator and any case."""
+    record = home + r"\user\pending\lrn-a1000001.md"
+    for spelling in (record, record.replace("\\", "/"), record.lower(), record.replace("\\", "\\\\")):
+        assert _read_counts(home, spelling) == (1, 0), spelling
+    assert _read_counts(home, r"C:\Users\ann\.CLAUDE\Projects\x", r"D:\archive\sessions\lrn-a1000001.md") == (0, 2)
+    assert _read_counts(home, r"C:\Users\ann\notes\lrn-a1000003.md", home + r"\hosts.yaml") == (0, 0)
+
+
+def test_a_backslash_in_a_linux_file_name_is_no_separator():
+    """`l\\archive\\sessions\\…` is one name there, not a transcript folder."""
+    home = "/home/a"
+    assert _read_counts(home, home + r"/l\archive\sessions\lrn-a.md") == (1, 0)
+    assert _read_counts(home, home + "/archive/sessions/lrn-a.md") == (0, 1)  # control
+    assert _read_counts(home, "/Home/a/user/pending/lrn-a1000001.md") == (0, 0)
 
 
 def test_an_excerpt_skips_relayed_rows_that_say_nothing(tmp_path, roots):
