@@ -22,8 +22,8 @@ here. This module is the one place that decides it and the one list of it:
   "inactive on this machine"): Windows runs a guard only through its rule;
 - a **premise probe** this system cannot run (``premises.platform_label``,
   S-178/S-186/S-200: cause ``platform``);
-- an active **skill script** where helpers cannot run at all: Windows, macOS,
-  an unsupported processor (S-261, ``script_box.platform_problem``).
+- an active **skill script** where helpers cannot run at all: Windows, macOS
+  (S-261, ``script_box.platform_problem``).
 
 A guard a person switched off on this machine, or one routed and never
 activated anywhere, is not listed: that is not the operating system's doing,

@@ -81,7 +81,7 @@ def test_integrity_contains_damage_and_keeps_other_work(env, monkeypatch, change
                 return real_read(path)
             monkeypatch.setattr(Path, 'read_bytes', unreadable_index)
     else:
-        env.skill_md().write_text(clean.replace(row['usage'], 'hand edit'))
+        (env.home / row['review']['transcript']).write_text('{}\n')
         real = gitops.commit
         def fail(root, *a, **kw):
             if root == env.root: raise gitops.GitOpsError('simulated host failure')
@@ -165,8 +165,25 @@ def test_doctor_read_only_and_nightly_enforcement(env, monkeypatch, capsys):
     monkeypatch.setattr(verbs, 'stale_warn_hooks', lambda _: ([], {}))
     monkeypatch.setattr(verbs, 'pending_warn_hook_placements', lambda _: ([], {}))
     maintenance.run(env.home, env.tmp / 'maintenance-cache')
-    assert scripts.get(env.home, row['id'])['state'] == 'drafted'
-    assert scripts.BEGIN not in target.read_text()
+    assert scripts.get(env.home, row['id'])['state'] == 'active'
+    assert row['usage'] in target.read_text() and 'hand edit' not in target.read_text()
+
+
+def test_the_daily_maintenance_removes_old_script_folders(env, monkeypatch):
+    from self_learn import script_box, selfcheck
+    monkeypatch.setattr(selfcheck, 'unrecorded_targets', lambda _: {})
+    monkeypatch.setattr(verbs, 'stale_warn_hooks', lambda _: ([], {}))
+    monkeypatch.setattr(verbs, 'pending_warn_hook_placements', lambda _: ([], {}))
+    cache = env.tmp / 'maintenance-cache'
+    old = [cache / parent / 'run' for parent in (script_box.OUTPUT_DIR, script_box.PRIVATE_DIR)]
+    for folder in old:
+        folder.mkdir(parents=True)
+        (folder / 'file').write_text('made by a script\n')
+    maintenance.run(env.home, cache)
+    assert all(folder.exists() for folder in old)  # control: today's folders stay
+    monkeypatch.setattr(script_box, 'KEEP_DAYS', -1)
+    maintenance.run(env.home, cache)
+    assert not any(folder.exists() for folder in old)
 
 
 @pytest.mark.parametrize('key', ['scripts.reviews_per_day', 'overseer.script_reviews_per_run'])
@@ -193,7 +210,7 @@ def test_caps_person_or_grant_only_and_no_env_raise(env, monkeypatch, key):
     assert settings.resolve_setting(env.home, entry)[0] == 3
 
 
-def test_deactivation_preserves_uncommitted_prose_and_damaged_staging(env, monkeypatch):
+def test_a_repair_and_a_deactivation_preserve_uncommitted_prose_and_damaged_staging(env, monkeypatch):
     row = active(env, monkeypatch)
     md = env.skill_md()
     marker_like = original.line() + 'Example outside the managed block.'
@@ -201,13 +218,17 @@ def test_deactivation_preserves_uncommitted_prose_and_damaged_staging(env, monke
     md.write_text(md.read_text().replace(scripts.END, '').replace(row['usage'], 'Changed managed usage.'))
     assert skill_writer.draft_view(skill_writer.deployed_files(env.home, sk1.NAME))
     assert skill_writer.deployed_authored_sha256(env.home, sk1.NAME)
-    scripts.audit(env.home)
-    assert marker_like in md.read_text() and 'User uncommitted prose.' in md.read_text()
-    assert 'Changed managed usage.' not in md.read_text()
-    committed = git(env.root, 'show', 'HEAD:' + str(md.relative_to(env.root))).stdout
-    assert marker_like not in committed and 'User uncommitted prose.' not in committed
-    assert scripts.BEGIN not in committed
-    assert scripts.get(env.home, row['id'])['state'] == 'drafted'
+    for state in ('active', 'drafted'):
+        if state == 'active':
+            scripts.audit(env.home)
+        else:
+            scripts.deactivate(env.home, row['id'], note='test')
+        assert marker_like in md.read_text() and 'User uncommitted prose.' in md.read_text()
+        assert 'Changed managed usage.' not in md.read_text()
+        committed = git(env.root, 'show', 'HEAD:' + str(md.relative_to(env.root))).stdout
+        assert marker_like not in committed and 'User uncommitted prose.' not in committed
+        assert (scripts.BEGIN in committed) == (scripts.BEGIN in md.read_text()) == (state == 'active')
+        assert scripts.get(env.home, row['id'])['state'] == state
 
 
 @pytest.mark.parametrize('usage', ['Counts arguments\nwrapped over two lines.\n', '<!-- forbidden -->', None, 'unreadable', 'holding-fails'])

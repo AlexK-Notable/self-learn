@@ -5806,7 +5806,10 @@ def _main(argv: list[str] | None = None) -> int:
     # Humane UI lane 5: `summarise` (the page's "Summarise this") neither.
     # `read` (02 §3a.10b) is a pure read, answered exactly as the host
     # service's listener answers it, and the listener starts no mining run.
-    if args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance", "title", "user-model"):
+    # `skill script run` (S-261): a helper script is run in the middle of an
+    # agent's work, and must not start a mining run beside it.
+    if (args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance", "title", "user-model")
+            and getattr(args, "script_command", None) != "run"):
         try:
             # no_push is passed EXPLICITLY (BLOCKER D): this tick runs
             # before dispatch for every command, so `reject --no-push` used

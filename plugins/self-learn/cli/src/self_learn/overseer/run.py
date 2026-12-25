@@ -889,7 +889,7 @@ The runner extracts it into a non-executable holding area. Never put script usag
 self-learn:scripts markers in the prose draft; only activation adds that block.
 An approved helper runs only through the command
 self-learn skill script run [--read PATH]... <skill>/<name> -- ARGS
-which starts it in a container. In there it has no network and no sockets. It sees the programs in
+which starts it in a container. In there it has no network and no piped input. It sees the programs in
 /usr and the files and folders its caller names with --read, all read-only, and nothing else: no
 home folder, no /etc, no ~/.local/bin, no running service. It prints its result, or writes files
 under "$OUT", an empty folder made for each run whose path the caller is told; it cannot change a
@@ -897,7 +897,7 @@ file in place. After 60 seconds (--timeout asks for up to 600) it is stopped, an
 started outlives it. So take every path as an argument, and ask to read as little as the work needs.
 The usage paragraph must say what to name with --read and hold one complete example command.
 Loops, functions, awk and temporary files in /tmp are fine; keep data small enough for the time limit.
-A quick screen refuses network programs and modules (asyncio too), sudo, systemctl, credential
+A quick screen refuses network programs and modules, sudo, systemctl, credential
 names and encoded payloads. Only a fresh, proven approval by a Fable model activates; mechanical
 checks never approve. Existing active scripts and their usage block belong to the runner and are
 preserved across rewrites.

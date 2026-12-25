@@ -150,8 +150,8 @@ NOT_REPO_TRUTH = {
     "supervisor_launcher._Log._rotate": "XDG cache: moves <cache>/home-<digest>/supervisor/<name>.log to <name>.log.1 before it passes its size cap",
     "supervisor_launcher._note_refused": "XDG cache: writes <cache>/home-<digest>/supervisor/<name>.refused, a second launcher's one line",
     # S-261: one helper-script run's own folders in the per-ledger cache.
-    "script_box._sweep": "XDG cache: <cache>/script-output/<run>/ and script-runs/<run>/, what one helper script left in its own output folder, opened without following links",
-    "script_box._sweep.visit": "XDG cache: <cache>/script-output/<run>/ and script-runs/<run>/, what one helper script left in its own output folder, opened without following links",
+    "script_box._tidy": "XDG cache: <cache>/script-output/<run>/, what one helper script left in its own output folder",
+    "script_box._remove": "XDG cache: <cache>/script-output/<run>/ and script-runs/<run>/, removed when the run ends or two weeks later",
     # 2026-11-23 S-163, 02-schema §3a.6: what the sweep of the harness stores
     # read, kept between processes. Under $XDG_CACHE_HOME/self-learn/provenance/,
     # outside every ledger and host; rebuilt from the transcripts when absent.

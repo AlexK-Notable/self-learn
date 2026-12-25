@@ -51,6 +51,10 @@ class BoundedCancelled(InterruptedError):
 class OutputLimitExceeded(RuntimeError):
     """Combined stdout/stderr exceeded the caller's byte budget."""
 
+    #: What was printed until then (POSIX).
+    output: bytes = b""
+    stderr: bytes = b""
+
 
 #: Seconds between two calls of a ``watch`` (:func:`run_bounded`).
 WATCH_INTERVAL = 0.5
@@ -58,6 +62,10 @@ WATCH_INTERVAL = 0.5
 
 class BoundedStopped(RuntimeError):
     """The caller's ``watch`` gave a reason to stop the child; ``str`` is that reason."""
+
+    #: What was printed until then.
+    output: bytes = b""
+    stderr: bytes = b""
 
 
 def _backend():
@@ -122,6 +130,10 @@ def run_bounded(
     reason, the group is killed as on a timeout and :class:`BoundedStopped`
     carries that reason. With ``watch`` the group is also killed when anything
     else interrupts the wait (a ``KeyboardInterrupt``, or ``watch`` raising).
+
+    On POSIX with ``max_output_bytes``, a child that was stopped (time, budget
+    or ``watch``) leaves what it printed until then on the exception, as
+    ``output`` and ``stderr``.
     """
     if watch is not None and (os.name == "nt" or max_output_bytes is None):
         raise ValueError("a watch requires POSIX and an output limit")

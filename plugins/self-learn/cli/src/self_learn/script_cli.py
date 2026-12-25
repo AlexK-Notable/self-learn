@@ -33,8 +33,8 @@ def add_parser(commands):
         usage="self-learn skill script run [--read PATH]... [--timeout SECONDS] SKILL/NAME [-- ARGS ...]",
         description="Options go before SKILL/NAME; everything after it (and after an optional --) is the script's. "
                     "The script sees the programs in /usr and the paths named with --read, read-only, and nothing "
-                    "else; it has no network; it can write files only in a new folder, $OUT, whose path is printed "
-                    f"on stderr when it holds any. Exit status: the script's own, 124 when it was stopped at a limit, "
+                    "else; it has no network; piped input does not reach it; it can write files only in a new folder, $OUT, whose path is printed "
+                    f"on stderr when it holds any. With --read it starts in the current folder, so relative paths work. Exit status: the script's own, 124 when it was stopped at a limit, "
                     f"{EXIT_NOT_RUN} when it was not run.")
     run.add_argument("--read", action="append", default=[], metavar="PATH",
                      help="a file or folder the script may read; repeat it for more")

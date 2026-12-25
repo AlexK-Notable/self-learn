@@ -33,23 +33,6 @@ def line(name="count"):
     return LINE.format(sk1.NAME, name)
 
 
-def installed(env, row):
-    """The state an activation before S-261 left: an executable in the skill
-    folder, named by the block, and a row that owns it."""
-    target = env.skill_dir() / "scripts" / row["name"]
-    target.parent.mkdir(exist_ok=True)
-    target.write_text(scripts._held(env.home, row).read_text())
-    target.chmod(0o755)
-    env.skill_md().write_text(env.skill_md().read_text().replace(line(row["name"]), f"- `scripts/{row['name']}`: "))
-    git(env.root, "add", "--", str(target), str(env.skill_md()))
-    git(env.root, "commit", "-qm", "self-learn: activate script (before S-261)")
-    records = scripts.rows(env.home)
-    next(r for r in records if r["id"] == row["id"]).update(owns_target=True, target_created=True, active_mode=0o755)
-    with scripts.intents.ledger_write(env.home):
-        scripts._save(env.home, records, "script active before S-261")
-    return target
-
-
 def held(env, name="count", text=GOOD, usage="Run with a local input path to count arguments."):
     return scripts.draft(env.home, sk1.NAME, name=name, text=text, usage=usage, note="repeatable count")
 
@@ -155,20 +138,27 @@ def test_activation_and_writer(env, monkeypatch):
     assert not skill_writer.check(env.home, sk1.NAME, rewrite).ok
 
 
-@pytest.mark.parametrize("change", ["usage", "markers"])
-def test_an_edited_usage_block_takes_the_script_out_of_use(env, monkeypatch, change):
-    """The usage text is part of what was approved."""
+@pytest.mark.parametrize("change", ["usage", "markers", "removed"])
+def test_an_edited_usage_block_is_copied_and_rewritten(env, monkeypatch, change):
+    """The ledger holds the approved wording, so rewording SKILL.md costs
+    neither the script nor the others of that skill their approval."""
     fake(monkeypatch)
     row = scripts.review(env.home, held(env)["id"], note="test")
-    old, new = (row["usage"], "user changed usage") if change == "usage" else (scripts.END, "user removed marker")
-    env.skill_md().write_text(env.skill_md().read_text().replace(old, new))
-    original_md, before = env.skill_md().read_bytes(), env.head(env.root)
+    other = scripts.review(env.home, held(env, name="other")["id"], note="test")
+    ours = env.skill_md().read_text()
+    old, new = {"usage": (line() + row["usage"], line() + "user changed usage"), "markers": (scripts.END, "user removed marker"),
+                "removed": (ours[ours.index(scripts.BEGIN):], "")}[change]
+    env.skill_md().write_text(ours.replace(old, new))
+    edited = env.skill_md().read_text()
+    assert edited != ours
+    git(env.root, "commit", "-qam", "reword the block")
     notice, = scripts.audit(env.home)
-    result = scripts.get(env.home, row["id"])
-    assert "count deactivated" in notice and result["state"] == "drafted"
-    assert scripts.BEGIN not in env.skill_md().read_text() and env.head(env.root) != before
-    assert Path(result["usage_quarantine"]).read_bytes() == original_md and result["usage_quarantine"] in notice
-    assert scripts.audit(env.home) == []
+    assert "rewritten from the ledger" in notice
+    assert Path(notice.rpartition("changed file: ")[2]).read_text() == edited
+    assert [scripts.get(env.home, r["id"])["state"] for r in (row, other)] == ["active", "active"]
+    for text in (env.skill_md().read_text(), git(env.root, "show", "HEAD:" + str(env.skill_md().relative_to(env.root))).stdout):
+        assert scripts.split_block(text)[1] == scripts._block(scripts.rows(env.home), sk1.NAME)
+    assert scripts.audit(env.home) == [] and scripts.inspect(env.home) == []
 
 
 def test_an_interrupted_activation_is_finished_by_the_next_check(env, monkeypatch):
@@ -191,43 +181,6 @@ def test_an_interrupted_activation_is_finished_by_the_next_check(env, monkeypatc
     assert any("activation applied" in notice for notice in scripts.audit(env.home))
     after = scripts.get(env.home, row["id"])
     assert (after["state"], after["activation_pending"]) == ("active", False)
-    assert scripts.audit(env.home) == [] and scripts.inspect(env.home) == []
-
-
-@pytest.mark.parametrize("change", ["none", "edited", "link", "restored", "foreign"])
-def test_a_file_installed_before_s261_is_withdrawn(env, monkeypatch, change):
-    fake(monkeypatch)
-    row = scripts.review(env.home, held(env)["id"], note="test")
-    target = installed(env, row)
-    assert any("installed copy is still at" in note for note in scripts.inspect(env.home))
-    if change == "edited": target.write_text("user's changed bytes")
-    if change == "link":
-        target.unlink(); target.symlink_to(env.skill_md())
-    env.skill_md().write_text(env.skill_md().read_text().replace("# ", "# Edited ", 1))  # a person's uncommitted prose
-    notice, = scripts.audit(env.home)
-    after = scripts.get(env.home, row["id"])
-    moved = Path(after["quarantine"])
-    assert str(moved) in notice and after["state"] == "active"  # the approval never depended on the file
-    assert moved.is_symlink() if change == "link" else moved.read_text() == ("user's changed bytes" if change == "edited" else GOOD)
-    if change != "link": assert moved.stat().st_mode & 0o111 == 0
-    assert line() + row["usage"] in env.skill_md().read_text() and "`scripts/count`" not in env.skill_md().read_text()
-    assert not target.exists() and git(env.root, "ls-files", "--", str(target)).stdout == ""
-    committed = git(env.root, "show", "HEAD:" + str(env.skill_md().relative_to(env.root))).stdout
-    assert line() in committed and "# Edited " not in committed and "# Edited " in env.skill_md().read_text()
-    assert scripts.audit(env.home) == [] and scripts.inspect(env.home) == []
-    if change in {"restored", "foreign"}:
-        target.parent.mkdir(exist_ok=True)
-        target.write_text(GOOD if change == "restored" else "a person's own script")
-        assert len(scripts.audit(env.home)) == (change == "restored")
-        assert target.exists() == (change == "foreign")
-        assert scripts.audit(env.home) == []
-
-
-def test_an_upgrade_withdraws_the_old_versions_installed_file(env, monkeypatch):
-    fake(monkeypatch)
-    target = installed(env, scripts.review(env.home, held(env)["id"], note="test"))
-    newer = scripts.review(env.home, held(env, text=GOOD + "echo next\n")["id"], note="upgrade")
-    assert newer["state"] == "active" and not target.exists()
     assert scripts.audit(env.home) == [] and scripts.inspect(env.home) == []
 
 
@@ -266,7 +219,7 @@ def test_caps_screen_and_new_versions(env, monkeypatch):
     b = held(env, name="second")
     with pytest.raises(ValueError, match="cap"):
         scripts.review(env.home, b["id"], note="second")
-    bad = held(env, name="bad", text=PY + "import socket\n")
+    bad = held(env, name="bad", text=PY + "import requests\n")
     with pytest.raises(ValueError, match="screen refused"):
         scripts.review(env.home, bad["id"], note="bad")
     assert len(calls) == 1 and scripts.get(env.home, b["id"])["review"] is None
@@ -288,7 +241,7 @@ def test_a_draft_the_screen_refused_is_said_once_in_plain_words_not_every_run(en
     draft is now said once (the first run whose window holds its drafting),
     as a sentence, among the held lines, and left alone after that."""
     calls = fake(monkeypatch)
-    bad = held(env, name="fetcher", text=PY + "import socket\n")
+    bad = held(env, name="fetcher", text=PY + "import requests\n")
     assert bad["screen"]["ok"] is False  # positive control: the screen refused it
     drafted_at = bad["at"]
 
@@ -297,7 +250,7 @@ def test_a_draft_the_screen_refused_is_said_once_in_plain_words_not_every_run(en
     assert outcomes == [] and len(held_now) == 1, (outcomes, held_now)
     line = held_now[0]
     assert line.startswith(f"script {sk1.NAME}/fetcher: not sent for review: the safety screen refused")
-    assert "ValueError" not in line and "the Python module socket cannot work" in line
+    assert "ValueError" not in line and "the Python module requests cannot work" in line
 
     # The next run's window starts after the draft: nothing is said again.
     held_later: list[str] = []
@@ -448,8 +401,9 @@ def test_integrity_entrypoints(env, monkeypatch, entry, capsys):
     else:
         monkeypatch.setattr(overrun, "_run", lambda *a, **k: overrun.RunResult("test", 0, "test", 0, (), ()))
         overrun.run(env.home, no_push=True)
-    assert scripts.get(env.home, row["id"])["state"] == ("active" if entry == "doctor" else "drafted")
-    assert ("FAIL script-integrity" if entry == "doctor" else "deactivated") in capsys.readouterr().out
+    assert scripts.get(env.home, row["id"])["state"] == "active"
+    assert (row["usage"] in env.skill_md().read_text()) == (entry != "doctor")
+    assert ("FAIL script-integrity" if entry == "doctor" else "rewritten from the ledger") in capsys.readouterr().out
 
 
 def test_sdk_outcome_carries_observed_models(env, monkeypatch):

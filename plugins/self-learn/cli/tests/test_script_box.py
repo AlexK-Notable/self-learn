@@ -74,11 +74,6 @@ def bare(text, *words, **more):
     return subprocess.run([*program, *map(str, words)], input=text, text=True, capture_output=True, timeout=20, **more)
 
 
-def allow_all(monkeypatch):
-    import struct
-    monkeypatch.setattr(box, "_filter", lambda _machine: struct.pack("=HBBI", 0x06, 0, 0, 0x7FFF0000))
-
-
 def change_arguments(monkeypatch, change):
     real = box._arguments
     monkeypatch.setattr(box, "_arguments", lambda *a: change(real(*a)))
@@ -110,61 +105,19 @@ TCP = {"bash": SH + 'exec 3<>"/dev/tcp/127.0.0.1/$1" && echo connected\n',
        "python": PY + "import socket, sys\nsocket.create_connection(('127.0.0.1', int(sys.argv[1])), 5)\nprint('connected')\n"}
 
 
-@pytest.mark.parametrize("layer", ["both", "namespace", "filter"])
 @pytest.mark.parametrize("language", ["bash", "python"])
-def test_no_network(home, listener, monkeypatch, language, layer):
-    assert bare(TCP[language], listener.port).stdout == "connected\n"
-    deadline = time.monotonic() + 5
-    while not listener.hits and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert listener.hits == [1]  # control
-    if layer == "namespace":
-        allow_all(monkeypatch)
-    if layer == "filter":
-        change_arguments(monkeypatch, lambda argv: [argv[0], argv[1], "--share-net", *argv[2:]])
+def test_no_network(home, listener, monkeypatch, language):
     done = go(home, TCP[language], listener.port)
     assert done.returncode != 0 and done.stdout == b"" and done.stderr
-    if layer != "namespace":
-        assert b"Operation not permitted" in done.stderr
     time.sleep(0.1)
-    assert listener.hits == [1]
+    assert listener.hits == []
+    change_arguments(monkeypatch, lambda argv: [argv[0], argv[1], "--share-net", *argv[2:]])
+    assert go(home, TCP[language], listener.port).stdout == b"connected\n"  # control
 
 
-@pytest.mark.parametrize("kind", ["stream", "datagram-pair"])
-def test_no_unix_socket_in_a_readable_folder(home, folder, monkeypatch, kind):
-    """The network namespace does not cut a socket FILE off, and a datagram
-    `socketpair` can address one without ever calling `socket`."""
-    path = folder / "s.sock"
-    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM if kind == "stream" else socket.SOCK_DGRAM)
-    server.bind(str(path))
-    server.settimeout(0.3)
-    if kind == "stream":
-        server.listen()
-        text = PY + "import socket, sys\ns = socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\nprint('sent')\n"
-        arrived = lambda: bool(server.accept())  # noqa: E731
-    else:
-        text = PY + ("import socket, sys\na, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)\n"
-                     "a.sendto(b'x', sys.argv[1])\nprint('sent')\n")
-        arrived = lambda: server.recv(9) == b"x"  # noqa: E731
-    try:
-        with monkeypatch.context() as open_filter:
-            allow_all(open_filter)
-            assert go(home, text, path, reads=[folder]).stdout == b"sent\n" and arrived()  # control
-        done = go(home, text, path, reads=[folder])
-        assert done.stdout == b"" and b"Operation not permitted" in done.stderr
-        with pytest.raises(TimeoutError):
-            arrived()
-    finally:
-        server.close()
-
-
-def test_the_filter_refuses_every_listed_call(home, monkeypatch):
-    numbers = box._CALLS[box.platform.machine()][1]
-    text = PY + ("import ctypes, sys\nlibc = ctypes.CDLL(None, use_errno=True)\nfor n in sys.argv[1:]:\n"
-                 "    ctypes.set_errno(0)\n    libc.syscall(int(n), 0, 0, 0, 0, 0, 0)\n    print(ctypes.get_errno())\n")
-    assert go(home, text, *numbers).stdout.split() == [b"1"] * len(numbers)
-    allow_all(monkeypatch)
-    assert b"1" not in go(home, text, numbers[0], numbers[1], *numbers[6:]).stdout.split()  # control
+def test_asyncio_works(home):
+    text = PY + "import asyncio\nasync def main():\n    await asyncio.sleep(0)\n    print('ran')\nasyncio.run(main())\n"
+    assert go(home, text).stdout == b"ran\n"
 
 
 def test_no_further_user_namespace(home, monkeypatch):
@@ -209,29 +162,39 @@ def test_only_named_paths_exist(home, folder, tmp_path, monkeypatch):
                    for line in done.stdout.decode().splitlines())
     assert str(folder / "a.txt") in notes[0] and "--read" in notes[0]
     assert str(folder / "a.txt").encode() in go(home, text, *words, reads=[folder / "a.txt"]).stdout  # control
-    # The caller's folder is the working folder only when it may be read.
-    monkeypatch.chdir(folder)
-    assert go(home, SH + "cat a.txt\n", reads=["."]).stdout == b"keep\n"
-    assert go(home, SH + "pwd\n").stdout == b"/tmp\n"
+
+
+def test_relative_paths_mean_what_they_mean_to_the_caller(home, folder, tmp_path, monkeypatch):
+    (tmp_path / "other").mkdir()
+    (tmp_path / "sibling").write_text("private\n")
+    for here, read, word in ((tmp_path, "notes", "notes/a.txt"), (tmp_path, "notes/a.txt", "notes/a.txt"), (folder, ".", "a.txt"),
+                             (tmp_path / "other", "../notes", "../notes/a.txt"), (tmp_path, folder, "notes/a.txt")):
+        monkeypatch.chdir(here)
+        notes = []
+        done = go(home, SH + 'cat "$1"\n', word, reads=[read], say=notes.append)
+        assert (done.stdout, notes) == (b"keep\n", []), (here, read, done)
+    # The working folder itself is an empty stand-in, not the caller's.
+    monkeypatch.chdir(tmp_path)
+    done = go(home, SH + 'ls\n', "sibling", reads=["notes"], say=notes.append)
+    assert b"notes\n" in done.stdout and b"sibling" not in done.stdout and "cannot see sibling: name it with --read" in notes[0]
 
 
 def test_read_refuses_closed_places_and_what_holds_or_links_to_them(home, folder, tmp_path):
     # (This test's own name is part of every path here: none of the words the
     # path check refuses may be in it.)
-    person, cache = Path(os.environ["HOME"]), Path(os.environ["XDG_CACHE_HOME"]) / "self-learn"
-    for path in (person / ".ssh", person / ".config/app", person / ".local/share/app", person / "copy/x/.gnupg", home / "sub", cache):
+    person = Path(os.environ["HOME"])
+    for path in (person / ".ssh", person / ".config/app", home / "sub"):
         path.mkdir(parents=True)
     (person / "link").symlink_to(person / ".ssh")
-    broad, own, named = "it holds private files", "self-learn's own", "names a credential"
-    refused = {"/": broad, "/etc": broad, "/proc/self": "never shown", "/run": "never shown", "/dev/null": "only an ordinary file",
+    broad, own, named = "whole home folder or self-learn's ledger", "self-learn's own", "names a credential"
+    refused = {"/": broad, "/proc/self": "never shown", "/run": "never shown", "/dev/null": "only an ordinary file",
                "": "not a path", tmp_path: broad, person: broad, person / ".ssh": named, person / "link": named,
-               person / ".config": broad, person / ".local/share": broad, person / ".local": broad,
-               person / "copy": "login store", home: own, home / "sub": own, cache: own,
+               home: own, home / "sub": own,
                folder / "missing": "No such file", f"{person}/link/..": broad}
     for path, why in refused.items():
         with pytest.raises(box.NotRun, match=f"--read .*is refused: .*{why}"):
             go(home, SH + "echo RAN\n", reads=[path])
-    for path in (folder, person / ".config/app", person / ".local/share/app", folder / "a.txt", "/sys/class"):  # control
+    for path in (folder, person / ".config", folder / "a.txt", "/sys/class"):  # control
         assert go(home, SH + '[ -e "$1" ] && echo RAN\n', path, reads=[path]).stdout == b"RAN\n", path
 
 
@@ -264,15 +227,14 @@ def test_the_output_folder_holds_only_ordinary_files_afterwards(home):
     ('for i in $(seq 60); do : > "$OUT/$i"; done; sleep 9', ("OUTPUT_ENTRIES", 50), "more than 50 files"),
     ('head -c 3M /dev/zero > "$OUT/big"', ("OUTPUT_BYTES", 2 ** 20), "more than 1 MB of files"),
     ("head -c 3M /dev/zero", ("PRINTED_LIMIT", 2 ** 20), "printed more than 1 MB"),
-    ('cd "$OUT"; for i in $(seq 200); do mkdir d; cd d; done; sleep 9', None, "folders more than 32 deep"),
     ('mkdir "$OUT/d"; chmod 0 "$OUT/d"; sleep 9', None, "could not be checked"),
 ])
 def test_output_limits_stop_the_script_and_leave_nothing(home, monkeypatch, text, limit, said):
     if limit:
         monkeypatch.setattr(box, *limit)
     began = time.monotonic()
-    done = go(home, SH + text + "\n")
-    assert done.returncode == 124 and said in str(done.stopped) and time.monotonic() - began < 5
+    done = go(home, SH + "echo so far\n" + text + "\n")
+    assert done.stdout.startswith(b"so far\n") and done.returncode == 124 and said in str(done.stopped) and time.monotonic() - began < 5
     assert done.output is None
     assert not list((Path(os.environ["XDG_CACHE_HOME"])).glob("self-learn/home-*/script-*/*"))
 
@@ -340,11 +302,14 @@ def test_a_killed_runner_leaves_nothing_running(home):
 
 def test_the_time_limit(home):
     began = time.monotonic()
-    done = go(home, SH + 'echo part > "$OUT/part"\nwhile :; do :; done\n', timeout=1)
+    done = go(home, SH + 'echo part > "$OUT/part"\necho so far\necho a note >&2\nwhile :; do :; done\n', timeout=1)
+    assert (done.stdout, done.stderr) == (b"so far\n", b"a note\n")
     assert done.returncode == 124 and "longer than 1 s" in str(done.stopped) and 0.9 < time.monotonic() - began < 4
     assert done.output is not None and (done.output / "part").read_text() == "part\n"
     done = go(home, SH + "exit 7\n", timeout=1)  # control
     assert (done.returncode, done.stopped) == (7, None)
+    done = go(home, PY + "import time\nprint('so far')\ntime.sleep(60)\n", timeout=1)
+    assert (done.returncode, done.stdout) == (124, b"so far\n")
     for bad in (0, -1, 601, float("nan"), float("inf")):
         with pytest.raises(box.NotRun, match="--timeout"):
             go(home, SH, timeout=bad)
@@ -447,6 +412,32 @@ def test_the_checked_bytes_are_the_ones_that_run(env, monkeypatch, capsys):
     assert command(capsys, REF)[0] == 125
 
 
+def test_a_run_shows_what_was_printed_before_the_limit_and_starts_no_mining(env, monkeypatch, capsys):
+    from self_learn import miner
+    activated(env, monkeypatch, SH + "echo so far\nsleep 60\n")
+    ticks = []
+    monkeypatch.setattr(miner, "maybe_kick", lambda *_a, **_k: ticks.append(1))
+    code, out, err = command(capsys, "--timeout", "1", REF)
+    assert (code, out) == (124, "so far\n") and "ran longer than 1 s" in err and ticks == []
+    assert cli.main(["skill", "script", "list"]) == 0 and ticks == [1]  # control
+
+
+def test_a_stop_signal_leaves_no_process_and_no_folder(env, monkeypatch):
+    mark = f"95.{os.getpid()}"
+    activated(env, monkeypatch, SH + f"sleep {mark}\n")
+    runner = subprocess.Popen([sys.executable, "-c", "import sys; from self_learn import cli; sys.exit(cli.main(sys.argv[1:]))",
+                               "skill", "script", "run", REF])
+    try:
+        assert wait_for(mark, lambda n: n == 1)  # control
+        runner.terminate()
+        assert runner.wait(20) == 128 + signal.SIGTERM
+    finally:
+        runner.kill()
+        runner.wait()
+    assert alive(mark) == 0
+    assert not list(Path(os.environ["XDG_CACHE_HOME"]).glob("self-learn/home-*/script-*/*"))
+
+
 # ----------------------------------------------------------------- refusing
 
 
@@ -480,7 +471,7 @@ def test_a_part_of_the_container_that_cannot_be_set_up_stops_the_run(home, monke
 def test_the_self_check_sees_a_missing_layer(home, monkeypatch):
     assert box.check(home) is None
     with monkeypatch.context() as patch:
-        allow_all(patch)
+        change_arguments(patch, lambda argv: [argv[0], argv[1], "--share-net", *argv[2:]])
         assert "did not hold" in str(box.check(home))
     change_arguments(monkeypatch, lambda argv: argv[:-2])  # the last --remount-ro
     assert "did not hold" in str(box.check(home))

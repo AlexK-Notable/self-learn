@@ -6595,7 +6595,7 @@ guards approvals and usage lines, not installed copies.)*
 
 Activation reruns the current screen against the exact reviewed bytes and refuses
 with named rules even if the approval is otherwise corroborated. It refuses where
-helpers cannot run at all (Windows, macOS, an unsupported processor). It takes ledger
+helpers cannot run at all (Windows, macOS). It takes ledger
 then host lock, refuses symlink paths and a SKILL.md with uncommitted edits, commits an
 `activation_pending` stamp, writes the separate `self-learn:scripts:begin/end` block and
 commits it in the host. It then records `active_version` and clears pending in the
@@ -6620,20 +6620,19 @@ Anything else is "not run", exit status 125.
 Every non-dry overseer run, every recompile, and the host process's daily maintenance
 pass enforce approval evidence and the exact usage block. Doctor checks these read-only:
 no locks, recovery, activation or commits. Its failure row names recompile as the repair.
-A row whose approval no longer holds, whose usage block a person changed, or whose skill
-folder is a link or has no SKILL.md, returns to `drafted`, keeping its history. The
-ledger commit comes first, since `run` reads it; the usage line follows, and a line left
-behind by a failed host commit is removed by the next check. A changed SKILL.md is copied
-to the ledger-scoped cache `script-quarantine/usage-<date>-<nonce>/` before its block is
-rewritten, and unrelated uncommitted prose stays uncommitted. Orphan-cache cleanup keeps
+A row whose approval no longer holds, or whose skill folder is a link or has no SKILL.md,
+returns to `drafted`, keeping its history. The ledger commit comes first, since `run`
+reads it; the usage line follows, and a line left behind by a failed host commit is
+removed by the next check. A usage block that someone changed or removed costs no script
+its approval, because the ledger holds the approved wording: SKILL.md is copied to the
+ledger-scoped cache `script-quarantine/usage-<date>-<nonce>/`, the block is written again
+from the ledger, and the scripts stay active (`skill script deactivate` is the way to take
+one out of use). Unrelated uncommitted prose stays uncommitted. Orphan-cache cleanup keeps
 any home cache with a `script-quarantine` entry. Dry runs do not mutate.
 
-Rows with `owns_target` were activated before S-261, when activation installed an
-executable at `scripts/<name>`. The next check moves such a file (or a link in its place)
-to `script-quarantine/<date>-<nonce>/<name>`, mode 0600, whatever its bytes are, rewrites
-the block, commits both, and stamps `withdrawn_at`. The script stays active: the approval
-never rested on that file. Later, only a file with exactly the bytes self-learn installed
-is moved again (a git revert); any other file there belongs to the person.
+Before S-261 activation installed an executable at `scripts/<name>` in the skill folder.
+The live ledger had no active script when S-261 was designed, so nothing looks for such
+files.
 
 Per-skill index, read and git failures become notices; they do not crash the calling
 operation or stop checking other skills. Damaged indexes are preserved before
@@ -6645,7 +6644,7 @@ fresh review is allowed.
 
 The writer owns prose/references, not executable deployment. Drafts may not contain
 scripts or the scripts block. Draft views strip that block; writes reattach it
-byte for byte. The scripts block (and a file an older block names) is excluded
+byte for byte. The scripts block is excluded
 from the prose author's hash; other files participate. The writer separately compares the block to the ledger
 and checks every active approval before writing. Installer/user scripts are
 never adopted as self-learn scripts. Manual prose must describe the complete

@@ -123,7 +123,7 @@ def test_a_stale_usage_block_is_removed_and_kept_as_a_copy(env, monkeypatch):
     scripts.deactivate(env.home,row['id'],note='test')
     env.skill_md().write_text(md_before)
     notice, = scripts.audit(env.home)
-    assert 'stale usage block' in notice and scripts.BEGIN not in env.skill_md().read_text()
+    assert 'rewritten from the ledger' in notice and scripts.BEGIN not in env.skill_md().read_text()
     assert Path(scripts.get(env.home,row['id'])['usage_quarantine']).read_text() == md_before
     assert not scripts.audit(env.home)
 

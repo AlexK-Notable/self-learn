@@ -17,9 +17,9 @@ from .procs import (
 )
 
 
-def _limited_output(proc, argv, timeout: float, limit: int,
-                    watch: Callable[[], str | None] | None = None) -> tuple[bytes, bytes]:
-    """Drain both pipes without letting a fast producer outrun the byte cap."""
+def _limited_output(proc, argv, timeout: float, limit: int, buffers: tuple[bytearray, bytearray],
+                    watch: Callable[[], str | None] | None = None) -> None:
+    """Drain both pipes into *buffers* without letting a fast producer outrun the byte cap."""
     deadline = time.monotonic() + timeout
     due = time.monotonic() + WATCH_INTERVAL
 
@@ -35,7 +35,6 @@ def _limited_output(proc, argv, timeout: float, limit: int,
             due = time.monotonic() + WATCH_INTERVAL
         return min(remaining, max(0.01, due - time.monotonic()))
 
-    buffers = [bytearray(), bytearray()]
     size = 0
     with selectors.DefaultSelector() as selector:
         for index, stream in enumerate((proc.stdout, proc.stderr)):
@@ -62,7 +61,6 @@ def _limited_output(proc, argv, timeout: float, limit: int,
                 raise
     proc.stdout.close()
     proc.stderr.close()
-    return bytes(buffers[0]), bytes(buffers[1])
 
 
 def run_bounded(
@@ -96,6 +94,7 @@ def run_bounded(
         text=text_mode,
         start_new_session=True,
     )
+    printed = (bytearray(), bytearray())
     try:
         if max_output_bytes is None:
             deadline = time.monotonic() + timeout
@@ -112,7 +111,8 @@ def run_bounded(
                     if cancel is None or time.monotonic() >= deadline:
                         raise
         else:
-            stdout, stderr = _limited_output(proc, argv, timeout, max_output_bytes, watch)
+            _limited_output(proc, argv, timeout, max_output_bytes, printed, watch)
+            stdout, stderr = map(bytes, printed)
     except (subprocess.TimeoutExpired, OutputLimitExceeded, BoundedCancelled, BoundedStopped) as exc:
         # start_new_session makes pid the group id. The leader may have
         # already exited while a descendant still owns a pipe: getpgid(pid)
@@ -140,9 +140,10 @@ def run_bounded(
                 proc.communicate(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
-        if isinstance(exc, subprocess.TimeoutExpired):
-            raise BoundedTimeout(argv, timeout) from None
-        raise
+        stopped = BoundedTimeout(argv, timeout) if isinstance(exc, subprocess.TimeoutExpired) else exc
+        if max_output_bytes is not None:
+            stopped.output, stopped.stderr = map(bytes, printed)
+        raise stopped from None
     except BaseException:
         if watch is not None:
             try:

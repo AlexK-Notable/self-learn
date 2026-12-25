@@ -30,10 +30,10 @@ BEGIN = "<!-- self-learn:scripts:begin -->"
 END = "<!-- self-learn:scripts:end -->"
 LIMITS = 'let the self-learn skills write scripts with a couple of exeptions: no curl, nothing that connects to outside networks, nothing that can delete data from my computer or my backups, and nothing that starts long running processes. that basically means scripts that takes programmatic, repeatable work out of the hands of agents is okay, not scripts that update things automatically, download things, delete things, etc. also, scripts can only be \'activated\' once reviewed and approved explicitly by a fable agent.'
 POLICY = (
-    "The script only ever runs through `self-learn skill script run`, in a container: no network and no sockets; it reads /usr "
+    "The script only ever runs through `self-learn skill script run`, in a container: no network; it reads /usr "
     "and only the paths its caller names with --read, read-only; it writes files only under \"$OUT\", a new folder for each run, "
     "and prints the rest; it is stopped with everything it started after 60 seconds, or up to 600 when the caller asks. "
-    "Python runs as the system `python3 -I -B`. So the question is not whether it could do harm, but: is it correct, also on "
+    "Python runs as the system `python3 -I -B -u`. So the question is not whether it could do harm, but: is it correct, also on "
     "empty, large and oddly named input; does the usage text tell the truth and hold one complete example command with its "
     "--read; does it ask to read more than it needs? Reject a script that needs what the container does not have, looks for "
     "credentials, works on the container itself, or hides what it does. Manual skill instructions must remain complete. "
@@ -177,23 +177,11 @@ def _line(row: dict) -> str:
     return f'- `self-learn skill script run [--read PATH]... {row["skill"]}/{row["name"]} -- ARGS`:'
 
 
-def _installed_line(row: dict) -> str:
-    """The entry before S-261, which named an executable in the skill folder."""
-    return f'- `scripts/{row["name"]}`:'
-
-
-def _block(records: list[dict], skill: str, line: Callable[[dict], str] = _line) -> str:
+def _block(records: list[dict], skill: str) -> str:
     active = sorted((r for r in records if r["skill"] == skill and r["state"] == "active"), key=lambda r: r["name"])
     if not active:
         return ""
-    return BEGIN + "\n" + "\n".join(f'{line(r)} {r["usage"]}' for r in active) + "\n" + END
-
-
-def _ours(text: str, records: list[dict], skill: str) -> bool:
-    """Whether SKILL.md holds exactly the block the ledger asks for, in
-    today's wording or in the one before S-261."""
-    block = view_block(text)[1]
-    return BEGIN not in view_block(text)[0] and block in (_block(records, skill), _block(records, skill, _installed_line))
+    return BEGIN + "\n" + "\n".join(f'{_line(r)} {r["usage"]}' for r in active) + "\n" + END
 
 
 def _write_block(path: Path, records: list[dict], skill: str, *, recovering: bool = False) -> None:
@@ -344,8 +332,6 @@ def _activate_locked(home: Path, records: list[dict], row: dict) -> None:
         md = skill_writer.skill_dir(root, row["skill"]) / "SKILL.md"
         if skill_writer._dirty_under(root, [md]):
             raise ValueError("activation refuses a SKILL.md with uncommitted edits; commit your edits then retry activate")
-        for owner, path in _installed_copies(root, records, row["skill"]):
-            _withdraw_copy(home, root, records, owner, path)
         old_md = md.read_bytes()
         previous = next((r for r in records if r["skill"] == row["skill"] and r["name"] == row["name"] and r["state"] == "active"), None)
         row["activation_pending"] = True
@@ -393,16 +379,13 @@ def _quarantine_folder(home: Path, prefix: str = "") -> Path:
     return folder
 
 
-def _commit_block(root: Path, records: list[dict], skill: str, subject: str, removed: tuple[Path, ...] = ()) -> None:
-    """Rewrite the managed block, and commit it with *removed*, under the host
-    lock. A person's uncommitted prose stays in the file, uncommitted."""
+def _commit_block(root: Path, records: list[dict], skill: str, subject: str) -> None:
+    """Rewrite the managed block and commit it, under the host lock. A
+    person's uncommitted prose stays in the file, uncommitted."""
     md = skill_writer.skill_dir(root, skill) / "SKILL.md"
     if md.exists():
         _write_block(md, records, skill, recovering=True)
-    touched = [p for p in (*removed, md) if p.exists() or skill_writer._head_text(root, p) is not None]
-    dirty = skill_writer._dirty_under(root, touched) if touched else []
-    touched = [p for p in touched if names.relative_key(root, p, method="relpath") in dirty]
-    if not touched:
+    if not skill_writer._dirty_under(root, [md]):
         return
     working = md.read_bytes() if md.is_file() else None
     base_md = skill_writer._head_text(root, md)
@@ -410,8 +393,8 @@ def _commit_block(root: Path, records: list[dict], skill: str, subject: str, rem
         if working is not None and base_md is not None:
             fsops.atomic_write(md, base_md, fsync=True)
             _write_block(md, records, skill, recovering=True)
-        gitops.stage(root, touched)
-        gitops.commit(root, subject, paths=touched)
+        gitops.stage(root, [md])
+        gitops.commit(root, subject, paths=[md])
     finally:
         if working is not None:
             fsops.atomic_write(md, working.decode(), fsync=True)
@@ -446,7 +429,7 @@ def _deactivate_locked(home: Path, records: list[dict], row: dict, note: str) ->
     with gitops.host_lock(root, "git"):
         blocked = _unreachable(root, skill)
         md = skill_writer.skill_dir(root, skill) / "SKILL.md"
-        edited = blocked is None and not _ours(md.read_text(encoding="utf-8"), records, skill)
+        edited = blocked is None and _usage_changed(md, records, skill)
         saved = _keep_edited_usage(home, md, row) if edited else None
         row.update(state="drafted", active_version=None, activation_pending=False, deactivated_at=chrono.now_iso(), deactivation_note=note)
         if "screen refused: " in note:
@@ -473,49 +456,6 @@ def deactivate(home: Path | str, ident: str, *, note: str) -> str:
         if row["state"] != "active" and not row.get("activation_pending"):
             return "script already inactive"
         return _deactivate_locked(home, records, row, note)
-
-
-def _installed_copies(root: Path, records: list[dict], skill: str) -> list[tuple[dict, Path]]:
-    """Executables an activation before S-261 placed in the skill folder.
-
-    Such a row carries ``owns_target``. While it is active its file is
-    self-learn's whatever the bytes are; once withdrawn (or never active)
-    only the exact bytes self-learn wrote are, for instance when a git revert
-    brings them back. Any other file there is a person's."""
-    found = []
-    folder = skill_writer.skill_dir(root, skill) / "scripts"
-    for name in sorted({r["name"] for r in records if r["skill"] == skill and r.get("owns_target")}):
-        path = folder / name
-        rows_here = [r for r in records if r["skill"] == skill and r["name"] == name and r.get("owns_target")]
-        in_use = next((r for r in rows_here if not r.get("withdrawn_at") and (r["state"] == "active" or r.get("activation_pending"))), None)
-        if in_use is not None and (path.exists() or links.is_any_link(path)):
-            found.append((in_use, path))
-        elif path.is_file() and not links.is_any_link(path):
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            if (owner := next((r for r in rows_here if r["script_sha256"] == digest), None)) is not None:
-                found.append((owner, path))
-    return found
-
-
-def _withdraw_copy(home: Path, root: Path, records: list[dict], row: dict, path: Path) -> str:
-    """Move one installed copy (or the link in its place) to the quarantine
-    and commit its removal together with the new usage line."""
-    _safe(root, path.parent)
-    destination = _quarantine_folder(home) / row["name"]
-    if links.is_any_link(path) and os.name == "nt":
-        os.rename(path, destination)  # never follows a junction, and fails across volumes
-    else:
-        shutil.move(str(path), str(destination))
-    if destination.is_file() and not links.is_any_link(destination):
-        fsops.finish_mode(destination, 0o600)
-    for r in records:
-        if r["skill"] == row["skill"] and r["name"] == row["name"] and r.get("owns_target"):
-            r["withdrawn_at"] = chrono.now_iso()
-    row["quarantine"] = str(destination)
-    _save(home, records, f"script file withdrawn {row['id']}")
-    _commit_block(root, records, row["skill"], f"self-learn: withdraw the installed copy of {row['skill']}/{row['name']}", (path,))
-    return (f"script {row['skill']}/{row['name']}: the installed copy moved to {destination}; "
-            "helpers run through `self-learn skill script run`")
 
 
 def _integrity(home: Path) -> list[str]:
@@ -554,36 +494,25 @@ def _evidence(home: Path, records: list[dict], row: dict, notices: list[str]) ->
 
 def _settle(home: Path, root: Path, records: list[dict], skill: str, notices: list[str]) -> None:
     """Bring one skill's rows and SKILL.md back together: approvals that no
-    longer hold, files of the old scheme, the managed block, and approved
-    versions whose activation was held."""
+    longer hold, the managed block, and approved versions whose activation was
+    held. The ledger holds the approved wording: a block someone changed is
+    copied aside and written again, and the scripts stay in use."""
     group = [r for r in records if r["skill"] == skill]
     md = skill_writer.skill_dir(root, skill) / "SKILL.md"
     blocked = _unreachable(root, skill)
     interrupted = [r for r in group if r.get("activation_pending")]
     if blocked is None:
-        copies = _installed_copies(root, records, skill)
-        ours = _ours(md.read_text(encoding="utf-8"), records, skill)
-        if not ours and interrupted:  # the half-written block, or an edit of it: rewritten below
-            _keep_edited_usage(home, md, interrupted[-1])
-        elif not ours:
-            changed = [r for r in group if r["state"] == "active"]
-            for row in changed:
-                notices.append(_deactivate_locked(home, records, row, "usage block changed or missing"))
-            if not changed:
-                saved = _keep_edited_usage(home, md, group[-1])
-                _save(home, records, f"script usage preserved {group[-1]['id']}")
-                _commit_block(root, records, skill, f"self-learn: repair the script block of {skill}")
-                notices.append(f"script {skill}: a stale usage block was removed; copy of SKILL.md: {saved}")
+        head = skill_writer._head_text(root, md)  # an earlier host commit may have failed
+        changed = ""
+        if _usage_changed(md, records, skill):
+            changed = f"; copy of the changed file: {_keep_edited_usage(home, md, (interrupted or group)[-1])}"
         for row in interrupted:
             row["activation_pending"] = False
-        if interrupted:
-            _save(home, records, f"script activation interrupted {skill}")
-        for row, path in copies:
-            notices.append(_withdraw_copy(home, root, records, row, path))
-        head = skill_writer._head_text(root, md)  # an earlier host commit may have failed
-        if _usage_changed(md, records, skill) or head is not None and view_block(head)[1] != _block(records, skill):
-            _commit_block(root, records, skill, f"self-learn: name the script runner in {skill}")
-            notices.append(f"script {skill}: SKILL.md's helper lines rewritten from the ledger")
+        if changed or interrupted:
+            _save(home, records, f"script {'activation interrupted' if interrupted else 'usage preserved'} {skill}")
+        if changed or head is not None and view_block(head)[1] != _block(records, skill):
+            _commit_block(root, records, skill, f"self-learn: rewrite the script block of {skill}")
+            notices.append(f"script {skill}: SKILL.md's helper lines rewritten from the ledger{changed}")
     for row in group:
         if row["state"] == "active":
             if (reason := _evidence(home, records, row, notices) or blocked) is not None:
@@ -783,7 +712,6 @@ def _recovery_identities(home: Path) -> list[dict]:
                 row = _parse_rows(json.dumps({"version": 1, "scripts": [json.loads(path.read_text(encoding="utf-8"))]}))[0]
                 if _held(home, row).parent != path.parent:
                     continue
-                row.pop("owns_target", None)
                 if (path.parent / "review.jsonl").exists():
                     row["review"] = {"verdict": "superseded", "at": chrono.now_iso(),
                         "reasons": ["unverified observations recovered without index history; prior accounting unknown"]}
@@ -855,8 +783,6 @@ def inspect(home: Path | str) -> list[str]:
                 blocked = _unreachable(root, skill)
                 active = any(r["state"] == "active" for r in group)
                 if blocked is None:
-                    notes += [f"script {skill}/{row['name']}: an installed copy is still at {path}; run self-learn recompile"
-                              for row, path in _installed_copies(root, records, skill)]
                     md = skill_writer.skill_dir(root, skill) / "SKILL.md"
                     if _usage_changed(md, records, skill):
                         notes.append(f"script {skill}: usage block changed or missing; run self-learn recompile")
@@ -970,7 +896,7 @@ def view_block(text: str) -> tuple[str, str]:
 def repair_block(text: str, records: list[dict], skill: str) -> str:
     """Remove identifiable managed entries near a marker, never lookalikes elsewhere."""
     lines = text.splitlines()
-    entries = tuple(line(r) for r in records if r["skill"] == skill for line in (_line, _installed_line))
+    entries = tuple(_line(r) for r in records if r["skill"] == skill)
     markers = [i for i, line in enumerate(lines) if BEGIN in line or END in line]
     remove = set(markers)
     for i in markers:

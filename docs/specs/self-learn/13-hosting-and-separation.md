@@ -2669,7 +2669,10 @@ filter until scripts could be contained. That text is in git history at `a2f1c64
 Three reviews in a row found ways past a screen that reads the script. The owner's
 rule ("nothing that can delete data from my computer or my backups, and nothing that
 starts long running processes", no network) is therefore enforced where it can be: when
-the script runs. `self-learn skill script run [--read PATH]... [--timeout SECONDS]
+the script runs. The bar is common sense, not a prison: helpers are written by the
+owner's own agents, and in his words (2026-12-24), "It's okay if you can't create a
+completely airtight sandbox for the checker agent. Common sense guards should be enough."
+`self-learn skill script run [--read PATH]... [--timeout SECONDS]
 SKILL/NAME [-- ARGS]` is the only way to run one. It first decides which bytes may run
 (02 §S-160), then `script_box` runs them.
 
@@ -2677,19 +2680,13 @@ SKILL/NAME [-- ARGS]` is the only way to run one. It first decides which bytes m
 caller's PATH. There is no weaker mode: when it is missing, older than 0.8.0 or cannot
 start, the script does not run and the message says why.
 
-- *Network.* A network namespace of its own, and a system-call filter that refuses
-  `socket`, `socketpair`, `io_uring_setup` and the kernel key calls. The filter is needed
-  because a Unix socket FILE in a readable folder is not cut off by the namespace; and
-  `socketpair` because a datagram pair can address such a file without calling `socket`.
-  The filter is written per processor: x86-64 and 64-bit ARM; others refuse.
+- *Network.* A network namespace of its own, so there is none.
 - *Reading.* The programs in `/usr` and the paths named with `--read`, all read-only.
   Everything else does not exist inside. `--read` judges the path as typed and the real
   path behind it. It refuses what the premise probes' credential check refuses, the
-  ledger and self-learn's cache, and any folder that contains one of those, so `/`, the
-  home folder, `~/.config` and the like refuse; so does a folder with a login store
-  (`.ssh`, `.gnupg`, a browser's `Login Data`, ...) at most two levels inside it. A path
-  under `/sys` makes `/sys` readable, because its entries are links to each other. An
-  argument that names an existing path the script cannot see is said on stderr.
+  ledger, and any folder that contains the ledger or the whole home folder. A path under
+  `/sys` makes `/sys` readable, because its entries are links to each other. An argument
+  that names an existing path the script cannot see is said on stderr.
 - *Writing.* `$OUT`, an empty folder made for the run at
   `<cache>/script-output/<skill>-<name>-<time>-<nonce>/`, mounted at that same path, and
   64 MB of private `/tmp` and `/dev/shm`. Afterwards only ordinary files (0600) and
@@ -2698,23 +2695,25 @@ start, the script does not run and the message says why.
   removes it after 14 days.
 - *Time and size.* 60 seconds, or up to 600 when asked. 64 processes, and per process
   4 GB of memory and 32 MB per file. Twice a second the runner checks the output folder:
-  more than 256 MB, 10,000 entries or 32 levels, or a disk that lost more than 1 GB of
-  free space meanwhile, stops the script, and its output is removed. Printed output stops
-  at 64 MB.
+  more than 256 MB or 10,000 entries stops the script, and its output is removed. Printed
+  output stops at 64 MB. What a stopped script had printed until then is passed on.
 - *Nothing left.* Every process is in one process namespace. bubblewrap ends it when it
   exits, when it is killed, and when the runner is killed; the runner also kills the
-  namespace's first process itself and returns only when that is gone. The filter
-  refuses `ptrace` and its relatives, so a script cannot work on that process.
+  namespace's first process itself and returns only when that is gone.
 - *Environment.* bubblewrap itself starts with a clean one: a script can read it in
   `/proc/1/environ`.
 
-Bash runs as `bash --noprofile --norc`, Python as the system `python3 -I -B`. Standard
-input is empty (`--stdin` went with the Windows runner). The working folder is the
-caller's when the script may read it, else `/tmp`. Exit status: the script's own, 124
+Bash runs as `bash --noprofile --norc`, Python as the system `python3 -I -B -u`.
+Standard input is empty (`--stdin` went with the Windows runner). With `--read` the script starts
+in the caller's folder, so relative paths mean the same to both; that folder is an empty
+stand-in unless it was named. Without `--read` it starts in `/tmp`. `skill script run`
+never starts an overdue mining run, as other commands do. Exit status: the script's own, 124
 when it was stopped at a limit, 125 when it was not run.
 
-**What it does not stop.** A script can write into a named pipe inside a folder the
-caller named, when a program is listening on it. Memory is limited per process, not for
+**What it does not stop.** A script can talk to a program that listens on a socket file
+or a named pipe inside a folder the caller named. `--read` accepts a folder that holds
+private files deeper down, such as `~/.config`: the calling agent can read those itself,
+and the script has no network. Memory is limited per process, not for
 the run as a whole. The limits on the output folder are checked, not enforced by the
 kernel, so a script can pass them by what it writes in half a second. An agent with a
 shell can copy a script's text out of the ledger and run it by itself, as it could type
@@ -2732,10 +2731,12 @@ cannot run helpers is a warning only when a helper is in use.
 
 **The screen** (`script_screen.py`) is now a quick check that saves a wasted review: a
 Bash or Python first line, at most 64,000 bytes, valid text without control characters
-or Windows line endings, Python that parses; a clear refusal for what cannot work in the
-container (network programs and modules, `asyncio`, `sudo`, `systemctl` and the like);
-credential names and encoded payloads. Loops, functions, redirects, `awk` and Python are
-accepted. It is no barrier, and passing it says nothing about safety.
+or Windows line endings, Python that parses; a clear refusal for what plainly cannot work
+in the container (network programs and modules, `sudo`, `systemctl` and the like);
+well-known credential names and encoded payloads. In Bash it looks at commands only: quoted
+text, here-documents, comments, `case` labels, variable names and patterns are passed over,
+so that an ordinary log or summary helper is not refused, and a command inside a quoted
+`"$( )"` is missed. It is no barrier, and passing it says nothing about safety.
 
 **The review** by a Fable model stays, as the owner asked. Its question is whether the
 script is correct, whether the usage text tells the truth and holds one complete example

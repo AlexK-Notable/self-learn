@@ -100,14 +100,15 @@ Run an approved helper only with the command its SKILL.md entry shows:
 self-learn skill script run [--read PATH]... [--timeout SECONDS] <skill>/<name> -- ARGS
 ```
 
-It runs in a container (Linux, bubblewrap 0.8.0 or later). It has no network and no
-sockets. It sees the programs in `/usr` and the files and folders you name with
-`--read`, read-only, and nothing else: name every path you pass it. It prints its
+It runs in a container (Linux, bubblewrap 0.8.0 or later). It has no network, and
+piped input does not reach it. It sees the programs in `/usr` and the files and
+folders you name with `--read`, read-only, and nothing else: name every path you
+pass it. Relative paths work: `--read logs <skill>/<name> -- logs`. It prints its
 result, or writes files in a new folder whose path the command prints on stderr and
 which is removed after 14 days. After 60 seconds, or the `--timeout` you give (at
-most 600), it is stopped with everything it started. `--read` refuses the home
-folder, credential places, self-learn's ledger and cache, and any folder holding
-one of them. The exit status is the script's own; 124 means stopped at a limit, 125
+most 600), it is stopped with everything it started, and what it printed until then
+is shown. `--read` refuses credential places, self-learn's ledger, and the whole home
+folder. The exit status is the script's own; 124 means stopped at a limit, 125
 means not run, with the reason on stderr. Then follow the skill's written steps:
 never copy a helper's text out of the ledger to run it another way. On Windows and
 macOS helpers do not run at all.
@@ -148,9 +149,9 @@ all machine-local records.
 Every run checks the committed approval and the exact text first. Every overseer
 run, recompile and daily host maintenance checks approvals and the usage entries
 too. Doctor reports problems without writing; run `self-learn recompile` to repair
-them. A helper whose approval no longer holds, or whose usage entry was edited, is
-taken out of use; an edited SKILL.md is copied to a dated quarantine in the ledger's
-cache first. Executables an earlier self-learn installed under `scripts/` move there
-as well. Deactivation needs no grant. Prose rewrites preserve the managed block;
+them. A helper whose approval no longer holds is taken out of use. Usage entries
+someone edited are written again from the ledger and the helpers stay in use; the
+edited SKILL.md is copied to a dated quarantine in the ledger's cache first. To
+change the wording, draft a new version. Deactivation needs no grant. Prose rewrites preserve the managed block;
 never include it in a manual skill rewrite. Other files under `scripts/` remain
 their owners' files.

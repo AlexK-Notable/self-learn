@@ -132,7 +132,7 @@ The user's own typed limits (15 November 2026):
 Here a helper may parse, count, compare, check, format, convert or report local
 facts, in Bash or in Python (system `python3`, standard library). The user's limits
 are enforced where the helper runs (S-261): `self-learn skill script run` starts it
-in a container with no network and no sockets, a read-only view of `/usr` and of the
+in a container with no network, a read-only view of `/usr` and of the
 paths its caller names with `--read`, one new folder (`"$OUT"`) to write in, and a
 time limit after which nothing it started is left. What needs more than that (a web
 page, a running service, changing a file in place) is not a helper. It works on

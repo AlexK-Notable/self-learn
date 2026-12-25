@@ -536,10 +536,8 @@ def deployed_files(home: Path | str, name: str) -> dict[str, str] | None:
 
 def _authored_sha(files: Mapping[str, str]) -> str:
     from .skill_scripts import view_block
-    text, block = view_block(files[SKILL_ENTRY_FILE])
-    # Before S-261 an active script was also a file, named in the block.
-    active_paths = set(re.findall(r"^- `(scripts/[a-z0-9-]+)`:", block, re.MULTILINE))
-    others = {key: value for key, value in files.items() if key != SKILL_ENTRY_FILE and key not in active_paths}
+    text, _block = view_block(files[SKILL_ENTRY_FILE])
+    others = {key: value for key, value in files.items() if key != SKILL_ENTRY_FILE}
     return skill_registry.authored_sha256(text.rstrip() + "\n", others)
 
 
@@ -1388,9 +1386,8 @@ def _preflight(
         problems.append("scripts-block: drafts cannot contain the activation-owned block")
     if updating:
         try:
-            skill_scripts.split_block(deployed_md_for_check or "")  # a damaged block refuses below
             script_rows = skill_scripts.rows(home)
-            if not skill_scripts._ours(deployed_md_for_check or "", script_rows, name):
+            if skill_scripts.split_block(deployed_md_for_check or "")[1] != skill_scripts._block(script_rows, name):
                 problems.append("scripts-block: deployed block differs from ledger; run self-learn recompile")
             for active in script_rows:
                 if active["skill"] == name and active["state"] == "active" and script_proof.verify(home, active):
