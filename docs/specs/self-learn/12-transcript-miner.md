@@ -1631,40 +1631,57 @@ with token usage and estimated cost and no session text.
 With `occasions.search_enabled` on (the default), try once every seven days,
 even while the nightly reader is off. Look for every lesson in use with no
 occasion in the past 30 days since its current placement. Start with lessons
-never searched in their current wording, then the oldest finished searches.
-Record the attempt before calling the model. A stop leaves the remaining
-lessons in place for next week.
+never tried in their current wording, then the ones waiting longest since
+the last try. An unsuccessful judgement leaves the search unfinished. It
+comes after untried lessons and ahead of successes from the same run.
+
+The first model answer, including a description or an unusable response,
+uses the week. Allow the seventh night to open up to twelve hours earlier.
+If there was no work or no call got an answer, the next night can try again.
+A manual search applies any saved answers and continues with the current
+queue. It has the same effect on the schedule.
 
 Search the month's work after placement, including skipped, failed and
 expired pieces. Exclude duplicates. For a project lesson, use only work in
-that project. Without eligible work there is no finished search. Rank the
-pieces by keywords, by similarity to the trigger (the fact for a knowledge
-lesson) as a query, and by similarity to a one-line example of the situation
-in a log. Each ranking contributes 1 divided by 20 plus the number of pieces
-ahead of this one, with no contribution for a missing match. Take the best
+that registered project, as the reader does. Without eligible work there is
+no finished search. Rank the pieces by keywords, by similarity to the
+trigger (the fact for a knowledge lesson) as a query, and by similarity
+to a one-line example of the situation in a log. Each ranking contributes
+1 divided by the sum of 20 and the number of pieces ahead of this one,
+with no contribution for a missing match. Take the best
 five. If fewer score, fill the remaining places with the most recent eligible
 work. A piece shared by several lessons need only appear once per call.
 
 The agent writes examples for the lessons being searched, up to 100 per call.
 Keep each with the lesson's wording hash and ask again when the wording
-changes. These calls are in addition to `occasions.search_calls` (default 6),
+changes. Keep the examples that arrive. For any missing one, search with the
+trigger and keywords, and ask for the example again on the next search.
+These calls are in addition to `occasions.search_calls` (default 6),
 each judging up to 100 lesson and piece pairs. Both use the plan login
-regardless of `occasions.route`. For every pair ask whether the situation
+regardless of `occasions.route`. Descriptions and judgements each use the
+reader's parallel calls, one retry on a transient failure and stop on an
+environment failure. One bad answer affects only its group.
+
+Each piece lists its own candidate lessons. For every pair ask whether the situation
 really arose. A shared topic or an edit to the lesson is insufficient.
 Require the reader's evidence for a yes, including a quote of at most 15
-words on the cited line. Code determines presence. Save the checked answer
-before recording findings or completion. A missing or invalid judgement
-leaves that lesson unfinished. An ignored lesson or visible problem awaits
-the second check. A finding the reader missed in work it already read counts
+words on the cited line. Save the checked answer before code determines
+presence or records findings and completion. A line outside the time window
+counts as judged without a finding. A missing or invalid judgement leaves
+that lesson unfinished, as does a set of answers all saying they cannot tell.
+An ignored lesson or visible problem awaits the second check. A finding
+the reader missed in work it already read counts
 toward the estimate of missed occasions. Searching never changes read coverage.
 
 Gemini embeddings cost $0.20 per million tokens, about $1.60 for the measured
 month. The separate `occasions.embed_monthly_usd` limit defaults to $10 per
-UTC month. Zero stops new embeddings. Reuse saved vectors and embed missing
-work newest first, with redacted text only. Check the remaining allowance
-before each batch using a token per UTF-8 byte including instructions. Record
-the provider's token count even for a failed batch, using the estimate if
-no count arrives. If the next batch will not fit, the record cannot be read,
+UTC month. Zero stops new embeddings. Reuse saved 1,536-dimensional vectors
+and embed missing work newest first, with redacted text only. Use the bulk
+profile for queries and documents. Before each request, including a retry,
+check the remaining allowance and record one token per UTF-8 byte including
+instructions. Replace that attempt's estimate with the reported count even
+for a partial response. A timeout or interruption without a count leaves
+the estimate in place. If the next batch will not fit, the record cannot be read,
 the key is absent or the provider fails, say why and continue with keywords
 and whatever comparable vectors remain. This can miss situations described
 in different words.
