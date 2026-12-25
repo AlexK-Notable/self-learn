@@ -5,7 +5,10 @@ the cache folder held, and the file must still be there when it reads it."""
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -42,6 +45,41 @@ def test_a_file_nobody_asked_for_in_a_day_goes(tmp_path):
     _age(left, 2 * DAY)
     brief_file.write(tmp_path, TEXT + "More.\n")
     assert not left.exists()
+
+
+def test_a_file_refreshed_while_another_call_cleans_up_is_still_there(tmp_path, monkeypatch):
+    """Cleanup has found the expired file and is about to remove it when
+    another process is given the same file. Whichever goes first, that
+    process must be left with a file to launch with."""
+    expired = brief_file.write(tmp_path, TEXT)
+    _age(expired, 2 * DAY)
+    script = ("import sys; from pathlib import Path; from self_learn import brief_file\n"
+              "text = sys.stdin.buffer.read().decode(); print('asking', flush=True)\n"
+              "print(brief_file.write(Path(sys.argv[1]), text), flush=True)\n")
+    others = []
+    unlink = Path.unlink
+
+    def removing(self, *args, **kwargs):
+        if self == expired and not others:
+            other = subprocess.Popen([sys.executable, "-c", script, str(tmp_path)],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            others.append(other)
+            other.stdin.write(TEXT.encode())
+            other.stdin.close()
+            assert other.stdout.readline().strip() == b"asking"
+            try:
+                other.wait(timeout=1)  # refreshed already, or kept waiting for this cleanup
+            except subprocess.TimeoutExpired:
+                pass
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", removing)
+    brief_file.write(tmp_path, TEXT + "More.\n")
+    (other,) = others  # control: the cleanup did reach the expired file
+    with other:
+        handed = Path(os.fsdecode(other.stdout.read().strip()))
+        assert other.wait(timeout=30) == 0
+    assert handed == expired and handed.read_bytes() == TEXT.encode()
 
 
 def test_a_link_in_its_place_is_not_followed(tmp_path):
