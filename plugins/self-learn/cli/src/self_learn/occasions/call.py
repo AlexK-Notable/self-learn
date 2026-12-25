@@ -93,8 +93,9 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str = "rea
         if not outcome.ok:
             if outcome.failure == "timeout":
                 raise CallFailed(f"The model did not answer within {timeout:g} seconds.")
-            raise CallFailed("The model could not answer.",
-                             environment=failure_class.outcome_class(outcome) == "environment")
+            kind = failure_class.outcome_class(outcome)
+            raise CallFailed("The model could not answer.", environment=kind == "environment",
+                             transient=kind == "transient")
         text = str(outcome.stdout or "").strip()
         if not text:
             raise CallFailed("The model answered with nothing.")
