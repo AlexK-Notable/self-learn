@@ -317,6 +317,28 @@ def instructed(skill: Binding) -> bool:
     return False
 
 
+def _has_private_marker(repo: Path, rel: str, *, has_head: bool) -> bool:
+    """An unrelated file may share the name. Check each publishable copy."""
+    from .compilers import BEGIN_MARKER
+
+    target = repo / rel
+    if not target.is_file() or target.resolve() != target:
+        raise HostsError("Cannot safely read the private file candidate")
+    marker = BEGIN_MARKER.encode()
+    with target.open("rb") as stream:
+        if any(marker in line for line in stream):
+            return True
+    # Editing the worktree does not remove a lesson staged or committed earlier.
+    for source in (["--cached", "HEAD"] if has_head else ["--cached"]):
+        match = gitops._git(repo, "--literal-pathspecs", "grep", "-q", "-F", "-e",
+                            BEGIN_MARKER, source, "--", rel)
+        if match.returncode == 0:
+            return True
+        if match.returncode != 1:
+            raise HostsError(f"Cannot check the lesson marker in Git ({source})")
+    return False
+
+
 def check_private_files(hosts: Hosts) -> list[str]:
     """Ask Git about private files even after a move broke their binding."""
     problems = []
@@ -330,15 +352,20 @@ def check_private_files(hosts: Hosts) -> list[str]:
         if repo in seen:
             continue
         seen.add(repo)
-        # No --exclude-standard: include ignored files too. Check the
-        # entire worktree since a project can itself be a renamed subfolder.
-        paths = gitops._git_ok(repo, "ls-files", "--cached", "--others", "-z",
-                               "--", f":(glob)**/{LOCAL}").stdout
+        # Skip ignored trees but keep exposed copies after a folder move.
+        # Include HEAD even if the file has since left the index.
+        head = gitops._git(repo, "rev-parse", "-q", "--verify", "HEAD")
+        if head.returncode not in (0, 1):
+            raise gitops.GitOpsError(f"Cannot check HEAD in {repo}")
+        tree = ["--with-tree=HEAD"] if head.returncode == 0 else []
+        paths = gitops._git_ok(repo, "ls-files", "--cached", "--others", "--exclude-standard",
+                               *tree, "-z", "--", f":(glob)**/{LOCAL}").stdout
         for rel in sorted(set(paths.split("\0")) - {""}):
             target = repo / rel
             try:
-                _check_private_git(repo, target, writing=True)
-            except (HostsError, gitops.GitOpsError) as exc:
+                if _has_private_marker(repo, rel, has_head=bool(tree)):
+                    _check_private_git(repo, target, writing=True)
+            except (HostsError, OSError, ValueError, gitops.GitOpsError) as exc:
                 problems.append(f"{target}: {exc}")
     return problems
 

@@ -528,3 +528,70 @@ def test_selfcheck_private_file_even_after_move(tmp_path, monkeypatch, damage):
             git(project, "rm", "--cached", str(local))
     verdict, message = selfcheck._check_hosts(env.ledger)
     assert verdict == selfcheck.Verdict.FAIL and str(local) in message, message
+
+
+def test_selfcheck_distinguishes_committed_project_file_from_private_lesson(tmp_path, monkeypatch):
+    from self_learn import selfcheck
+
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    own = project / "docs/SKILL.local.md"
+    own.parent.mkdir()
+    own.write_text("# Local project instructions\n")
+    commit_all(project)
+    assert git(project, "show", "HEAD:docs/SKILL.local.md").stdout == own.read_text()
+    verdict, detail = selfcheck._check_hosts(env.ledger)
+    assert verdict == selfcheck.Verdict.PASS, detail
+
+    assert teach("--route", "--dest", "skill-md") == 0
+    private = entry.with_name("SKILL.local.md")
+    assert BEGIN_MARKER in private.read_text() and FACT in private.read_text()
+    git(project, "add", "-f", str(private))
+    git(project, "commit", "-qm", "track private lesson")
+    verdict, detail = selfcheck._check_hosts(env.ledger)
+    assert verdict == selfcheck.Verdict.FAIL and str(private) in detail, detail
+    assert str(own) not in detail
+
+
+@pytest.mark.parametrize("version", ["index", "head"])
+def test_selfcheck_marker_in_git_even_if_working_copy_changed(tmp_path, monkeypatch, version):
+    from self_learn import selfcheck
+
+    env, project, entry = setup_project(tmp_path, monkeypatch, "git")
+    local = project / "docs/SKILL.local.md"
+    local.parent.mkdir()
+    local.write_text(f"{BEGIN_MARKER}\n{FACT}\n{END_MARKER}\n")
+    git(project, "add", str(local))
+    if version == "head":
+        git(project, "commit", "-qm", "commit a moved private file")
+        git(project, "rm", "--cached", str(local))
+        (project / ".gitignore").write_text("SKILL.local.md\n")
+    local.write_text("# Public instructions\n")
+    verdict, detail = selfcheck._check_hosts(env.ledger)
+    assert verdict == selfcheck.Verdict.FAIL and str(local) in detail, detail
+
+
+def test_private_inventory_skips_ignored_build_trees(tmp_path, monkeypatch):
+    from self_learn import gitops, selfcheck
+
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    (project / ".gitignore").write_text("build/\n")
+    ignored = project / "build/copied/SKILL.local.md"
+    ignored.parent.mkdir(parents=True)
+    ignored.write_text(BEGIN_MARKER)
+    exposed = project / "moved/SKILL.local.md"
+    exposed.parent.mkdir()
+    exposed.write_text(BEGIN_MARKER)
+    listed = []
+    original = gitops._git_ok
+
+    def observe(repo, *args):
+        result = original(repo, *args)
+        if repo == project and args[0] == "ls-files":
+            listed.extend(result.stdout.split("\0"))
+        return result
+
+    monkeypatch.setattr(gitops, "_git_ok", observe)
+    verdict, detail = selfcheck._check_hosts(env.ledger)
+    assert verdict == selfcheck.Verdict.FAIL and str(exposed) in detail, detail
+    assert exposed.relative_to(project).as_posix() in listed
+    assert ignored.relative_to(project).as_posix() not in listed
