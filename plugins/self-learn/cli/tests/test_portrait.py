@@ -49,6 +49,15 @@ def write(home, session, *rows):
     path.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
 
 
+def linked(*rows):
+    """*rows* as one conversation: each names the one before it."""
+    out = []
+    for n, row in enumerate(rows):
+        uuid = row["uuid"] if row.get("uuid", "a") != "a" else f"a{n}"
+        out.append({"parentUuid": out[-1]["uuid"] if out else None, **row, "uuid": uuid})
+    return out
+
+
 class Sent(list):
     """The prompts a fake was sent; ``judged`` holds those it answered by
     itself (:func:`model`), so that no call goes unseen."""
@@ -76,6 +85,29 @@ def model(monkeypatch, *replies, fits=True):
 
     monkeypatch.setattr(ask, "summary_session", session)
     return prompts
+
+
+def predicting(monkeypatch, *, frames=("Glue or sew?",), guesses=(), verdicts=()):
+    """The three kinds of session behind a prediction, each told apart by its
+    prompt; the framing and guessing ones by their number too, since they run
+    side by side. Returns the prompts by kind, in that order."""
+    sent = {"frame": {}, "guess": {}, "compare": {}, "doctrine": []}
+
+    def session(spec):
+        kind, _stamp, n = (spec.sidecar_key.removeprefix("portrait-") + "-1").split("-")[:3]
+        sent[kind][int(n)] = spec.prompt
+        sent["doctrine"].append(spec.doctrine)
+        if kind == "compare":
+            reply = {"verdicts": [{"n": i, "why": "w", **v} for i, v in enumerate(verdicts, 1)]}
+        else:
+            reply = (frames if kind == "frame" else guesses)[(int(n) - 1) % len(frames if kind == "frame" else guesses)]
+            if isinstance(reply, SimpleNamespace):
+                return reply
+            reply = {"decision": reply} if kind == "frame" else {"guesses": [{"n": 1, **reply}]}
+        return SimpleNamespace(ok=True, stdout=json.dumps(reply), cost_usd=0)
+
+    monkeypatch.setattr(ask, "summary_session", session)
+    return sent
 
 
 def all_fit(spec):
@@ -125,13 +157,15 @@ def test_only_the_persons_own_typing_is_their_words(home):
 
 def test_a_clicked_option_is_never_quotable(home):
     question = {"question": "Which glue?", "options": [{"label": "Wheat paste (Recommended)"}, {"label": "PVA"}]}
+    form = {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t", "name": "AskUserQuestion", "input": {"questions": [question]}}]}}
 
     def row(answer, uuid, at):
         return {"type": "user", "uuid": uuid, "timestamp": at, "cwd": "/w/folio",
                 "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]},
                 "toolUseResult": {"questions": [question], "answers": {"Which glue?": answer}}}
 
-    write(home, S1, row("Wheat paste (Recommended)", "u1", "2026-01-01T10:00:00.000Z"),
+    write(home, S1, form, row("Wheat paste (Recommended)", "u1", "2026-01-01T10:00:00.000Z"),
           row("neither, sew it", "u2", "2026-01-01T11:00:00.000Z"))
     click, other = words.turns(home, after="", until="2026-02-01T00:00:00.000Z")
     assert click.text == "" and "not chosen: PVA" in click.picked
@@ -363,13 +397,25 @@ def test_guesses_are_made_only_on_what_was_not_learned(home, monkeypatch):
     assert foresight.guess(home, limit=5) == 0
     model(monkeypatch, proposal(ids))
     distil.distil(home)
-    seed(home, 1, start=10, call={"before": "Glue or sew?", "did": "Chose to sew."})
-    seed(home, 1, start=12, call={"before": "Glue or sew?", "did": "Chose to sew."})
-    prompts = model(monkeypatch, {"guesses": [{"n": 1, "guess": "Sew", "because": "It holds longer."},
-                                              {"n": 2, "guess": "Glue"}]},
-                    {"verdicts": [{"n": 1, "verdict": "same", "why": "w"}, {"n": 2, "verdict": "different", "why": "w"}]})
+    for n in (10, 12):
+        seed(home, 1, start=n, call={"before": f"BEFORE{n}", "did": f"DID{n}"}, situation=f"SITUATION{n}",
+             shows=f"SHOWS{n}", told=f"TOLD{n}")
+    write(home, S1, *linked(said("The spine cracked. Glue it?"), typed("bind it properly 10", "2026-01-10T10:00:00.000Z", "u10"),
+                            said("And this one?"), typed("bind it properly 12", "2026-01-12T10:00:00.000Z", "u12"), said("LATER")))
+    sent = predicting(monkeypatch, frames=["Glue or sew the first?", "Glue or sew the second?"], guesses=[{"guess": "Sew", "because": "It holds longer."}, {"guess": "Glue"}],
+                      verdicts=[{"verdict": "same"}, {"verdict": "different"}])
     assert foresight.guess(home, limit=5) == 2
-    assert "Glue or sew?" in prompts[0] and "Chose to sew." not in prompts[0] and "bind it properly 10" not in prompts[0]
+    assert "the first?" in sent["guess"][1] and "the second?" not in sent["guess"][1]
+    assert "the second?" in sent["guess"][2] and "the first?" not in sent["guess"][2]
+    # Neither the session that words the decision nor the one that guesses is told how it went,
+    # nor is given the words of the reader, which had seen it.
+    blind = "".join([*sent["frame"].values(), *sent["guess"].values(), *map(str, sent["doctrine"])])
+    for told in ("BEFORE", "DID", "SITUATION", "SHOWS", "TOLD", "LATER"):
+        assert told not in blind.replace("BEFORE it", "")
+    assert "Glue it?" in sent["frame"][1] and "bind it properly 1" not in sent["frame"][1] + sent["guess"][1] + sent["guess"][2]
+    assert "bind it properly 10" in sent["frame"][2] and "bind it properly 12" not in sent["frame"][2]
+    assert [(r["situation"], r["blind"]) for r in foresight.rows(home)] == [
+        ("Glue or sew the first?", True), ("Glue or sew the second?", True)]
     shown = page.data(home)["foresight"]
     assert (shown["total"], shown["same"], shown["different"]) == (2, 1, 1)
     assert shown["by_week"] == [

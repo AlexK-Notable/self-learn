@@ -15,7 +15,7 @@ import pytest
 
 from self_learn import user_model
 from self_learn.portrait import call, challenge, discuss, distil, fit, foresight, job, misses, moments, page, view, voice
-from test_portrait import ACTS, home, model, proposal, seed  # noqa: F401  (home is a fixture)
+from test_portrait import ACTS, S1, home, linked, model, predicting, proposal, said, seed, typed, write  # noqa: F401  (home is a fixture)
 from test_portrait_challenge import case, later
 from test_portrait_fit import add, held
 from test_portrait_misses import NEW, WHY, left, line, lines, missed, rethink, ruled, ruling, shown  # noqa: F401
@@ -422,7 +422,8 @@ def test_a_guess_that_does_not_say_what_it_went_by_is_not_known(home, monkeypatc
     model(monkeypatch, proposal(ids))
     distil.distil(home)
     seed(home, 1, start=10, call={"before": "Glue or sew?", "did": "Sewed."})
-    model(monkeypatch, {"guesses": [{"n": 1, "guess": "Sew", **given}]}, {"verdicts": [{"n": 1, "verdict": "same", "why": "w"}]})
+    write(home, S1, *linked(said("Glue or sew?"), typed("bind it properly 10", "2026-01-10T10:00:00.000Z", "u10")))
+    predicting(monkeypatch, guesses=[{"guess": "Sew", **given}], verdicts=[{"verdict": "same"}])
     foresight.guess(home, limit=5)
     (row,) = foresight.rows(home)
     assert foresight.went_by(row) == kept

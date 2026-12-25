@@ -180,6 +180,7 @@ def data(home: Path | str) -> dict[str, Any]:
         return {**{k: r.get(k) for k in ("moment", "at", "verdict", "guessed_at")}, "topic": came_of.say(r.get("topic")),
                 **{k: came_of.say(voice.guess_part(r, k)) for k in voice.PARTS},
                 "quote": said.get("quote"), "picked": said.get("picked"),
+                "blind": r.get("blind") is True,  # the older ones were worded by a reader that had seen the answer
                 "from": [{"id": i, "title": entries[i]["title"]} for i in went_by or [] if i in entries],
                 # Older rows do not say; some name it in their reason.
                 "from_known": isinstance(r.get("from"), list), "from_inferred": bool(r.get("inferred_from")),

@@ -5792,7 +5792,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     its `told` text, or the stored one until there is one, and so are a
     prediction's `situation`, `guessed`, `did`, `because` and `why`. A foresight row in `recent` adds the person's `quote`, what they
     `picked`, `from` (a list; `from_known` is false when the row does not say, and `from_inferred` true when the list is worked out from its
-    reason, §3a.14), `topic` and
+    reason, §3a.14), `topic`, `blind` (false for a row that does not say) and
     `outcome`: `{kind, at, text, conclusions, question, case}`. `kind` is as stored (§3a.14), or `waiting` with a text that says self-learn has not looked at it
     yet, or `right`. Each of `conclusions` has `id`, `title`, `did` (as in `touched`, or `right`), its `standing` today (`yours`, `confirmed`,
     `unreviewed`, `replaced`, `dropped`, or `gone`), `dropped_because`, and `now`, the entry that stands in its place at the end of the chain. `question`
@@ -6473,7 +6473,8 @@ from and the times it did not hold.
   picked, situation, told, shows, mood, call}`. A later row with the same id takes
   the place of an earlier one; nothing in the file is rewritten. A quote that is not in the turn, or a
   row that trips the secret scan, is dropped. `call: {before, did}` is a
-  decision as it stood before they made it, and what they did. A
+  decision as it stood before they made it, and what they did, both told by the
+  reader, which had seen the answer; `before` is never what a guess is made from. A
   `{op: read, through, turns, sessions, refused, passed_over?, from?, turn_ids?}` row committed
   with each stretch is the bookmark. A stretch that fails three times for its
   own sake is passed over and records its start in `from`; a missing login or
@@ -6481,8 +6482,42 @@ from and the times it did not hold.
   the cache until its waiting turns are handled or the transcript disappears.
   While a retry is pending, committed reading rows record `turn_ids` to avoid
   replaying resumed or forked copies.
+- **What the reader sees** *(S-264, `portrait/words.py`)*. Beside each turn, the
+  agent's last message before it, whole up to 8,000 characters (a longer one loses
+  its middle and says so), and, where they were answering a question form, by picking
+  or by typing instead, every question with each option's label, description and
+  preview, as the agent put them. A form over 12,000 characters has its longest texts cut, each with a mark, and keeps
+  every question and option. What came before a turn is found by the row each row
+  names (`parentUuid`, or `logicalParentUuid` past a compaction), so a stretch they rewound is not taken for it.
+  Only the first answer to a form is its answer. An answer counts only when it names an earlier form of
+  the same questions by its call id, as for their statements. `quote` must lie inside one unbroken stretch of their
+  typing: not across, or in, anything pasted or added by a program, however the turn was cut
+  to be shown. `picked` holds only labels that were in the form.
+- **Worded without the answer** *(S-264, `portrait/framing.py`)*. What is put to the
+  guesser comes from a session of its own for each decision, shown the
+  conversation up to the agent's last words before the reply, at most 24,000
+  characters, by the same links, so that nothing of the reply, of a stretch they
+  rewound, or of what came later is in it. Where the rows do not say what the reply follows, it is
+  not tested. The guess, too, is made one decision a call. The row keeps those words as its `situation` and
+  has `blind: true`; a row without `blind` is from before this, was worded by the reader,
+  and counts as not blind.
+- **Not tested** *(S-264, `portrait/framing.py`)*. A decision that gets no verdict gets a row
+  `{moment, at, skipped: <why>, tries?}`, which no count of predictions reads. Without
+  `tries` it is closed for good: the transcript is gone, or does not say what the
+  reply follows; the conversation does not say what was open; or the model has
+  already used it, because something cites it or another moment of the same reply, an entry rests on their
+  words from that conversation at the reply or later, or a conversation about the model was
+  applied while it waited. With `tries` it waits for the next night: its transcript could
+  not be read, or wording, guessing or comparing it failed (three times closes it); no
+  model could be asked, or the night had its fill (neither counts as a try). **The learning does not wait for a test.** When the model
+  is rethought over a decision that still waits, that decision is closed as learned from before
+  it could be tested, with the last reason, and is never guessed. The run's result has
+  `not_guessed`, how many that night by reason. Where no model could be asked, or none of the calls came to
+  anything, the run goes on and then ends as failed, with that as its problem.
 - **Foresight.** Decisions newer than what the model learned are guessed from
-  the model first; a second session compares (`same | partly | different`).
+  the model first; a second session compares (`same | partly | different`). It is given the
+  reader's `did` with the person's `quote` and what they `picked` beside it, and goes by those
+  two where they differ; the guesser is given none of the three.
   *(S-264.)* A row also keeps `from` (the entries the guess went by, at most three; `[]` when it said there were
   none; absent when it did not say, or named only what does not exist), `topic` (a short heading) and, for a miss,
   `outcome`, below. Older rows get the heading later. Where `from` is absent, the entries that `because` plainly says the

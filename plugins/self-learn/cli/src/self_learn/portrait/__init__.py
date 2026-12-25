@@ -3,6 +3,7 @@
 ``words``     what the person typed, with what they were answering
 ``moments``   the ones that show something about them (the evidence)
 ``reader``    the session that finds those moments
+``framing``   a decision put in words without having seen the answer
 ``foresight`` guessing their decisions before learning from them
 ``distil``    the session that turns the evidence into beliefs and principles
 ``view``      the model as agents read it
