@@ -1,7 +1,9 @@
 """The rule-use read. Delivery and hook messages are local observations.
 Judgements are a sample of the nightly reader's opinions. A reported
-recurrence concerns the problem coming back after placement. None of
-these establishes that the rule caused the agent to act as it did.
+recurrence concerns the problem coming back after placement. An occasion
+is a moment the lesson's situation came up, with what it says about the
+lesson (`occasions.states`). None of these establishes that the rule
+caused the agent to act as it did.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from .always_loaded import placement_class
 from .compilers import _iso, _reference_block, entry_line
 from .ledger import discover_buckets
 from .ledger_ops import UNREADABLE_RECORD_ERRORS, record_title
+from .occasions import states
 from .places import bucket_places
 from .primitives import chrono
 from .records import Record, is_replacement
@@ -133,7 +136,9 @@ def read(home: Path, args: dict) -> dict:
     # Avoid waiting on a busy or unavailable database once per legacy session.
     inventories: dict[str, set[str] | None] | None = {} if evidence.files_left is not None else None
     reports: dict[str, dict[str, str | None]] = {rid: {} for rid in live}
-    for event in telemetry.read_events(home):
+    events = telemetry.read_events(home)
+    occasions = states.summary(home, days=days, now=now, events=events)
+    for event in events:
         rid = event.get("record")
         if not isinstance(rid, str) or event["kind"] not in ("recurrence-suspect", "fire"):
             continue
@@ -144,7 +149,7 @@ def read(home: Path, args: dict) -> dict:
             nonce = event.get("nonce")
             if rid in reports and isinstance(nonce, str):
                 reports[rid][nonce] = at
-        elif at is not None:
+        elif at is not None and not states.is_occasion(event):
             seen: set[str] = set()
             while rid in successors and rid not in seen:
                 seen.add(rid)
@@ -160,7 +165,9 @@ def read(home: Path, args: dict) -> dict:
         row["judged_absent"] = judged[rid]["absent"].summary()
         row["judged_unknown"] = judged[rid]["unknown"].summary()
         row["came_back"] = _reports(live[rid], reports[rid], since, now)
+        row["occasions"] = occasions.lesson(live[rid])
     return {"as_of": chrono.now_iso(now), "window_days": days,
             "look_back": evidence.look_back, "observed_since": evidence.observed_since,
             "observed_sessions": evidence.observed_sessions,
-            "unobserved_sessions": evidence.unobserved_sessions, "rows": list(rows.values())}
+            "unobserved_sessions": evidence.unobserved_sessions,
+            "occasion_coverage": occasions.coverage, "rows": list(rows.values())}

@@ -396,6 +396,33 @@ excerpt. Decide each event, one sheet item per event, in a case whose
   the case (`authority-unclear`) with your tentative answer. (A lesson
   that comes to you because a premise moved is different: §17.)
 
+**When the lesson's occasions brought it.** The same kind of brief can
+open with `[why it is here]` and one of three words. Its events are then
+moments when the lesson's situation came up, found by reading the sessions
+whether or not anything went wrong, and together they say the lesson has to
+change. Check them against the excerpts first, then give the remedy that
+fits, as a line of a `kind: reconsider` case:
+
+- `misplaced` — the trouble happened while the lesson was not in front of
+  the agent. The words were not tested, so leave them: MOVE it (`route`) to
+  a place that is loaded at such a moment.
+- `too-weak` — the agent had the lesson and did not follow it, in more than
+  one session. REWORD it (`replace`) so the moment is unmistakable, or make
+  it a hook (`route` with `dest: hook`) when the mistake is one tool call a
+  guard can see. Moving the same words somewhere else does not cure this.
+- `hook-gap` — the hook's moment came up and the hook said nothing. WIDEN
+  its pattern: a `route` line with `dest: hook` and the corrected `hook`
+  block, with the missed form among its examples. It does not matter that
+  the agent did the right thing by itself.
+
+That case settles every event it was given, with no item per event. When an
+excerpt shows a moment was not what it is said to be, dismiss that event as
+above; a dismissed moment stops counting. When the change is not yours to
+make, or no case covers the lesson, park it (`authority-unclear`) with the
+remedy as your tentative answer. A lesson that did NOT come up is never
+sent here: silence says nothing against a lesson, and is never a reason to
+move, reword or retire one.
+
 `cannot-tell` is an answer too: when neither the excerpt nor the
 transcript shows whether the rule was loaded and applied, write a
 `no-action` case whose sheet holds one `note` item on the lesson saying

@@ -85,7 +85,7 @@ __all__ = [
 
 EVENT_KIND = "skill-load"
 #: The lookback for "sessions that loaded it", the same 30 days as the
-#: always-loaded no-fire row (`overseer/health.py`).
+#: lesson-occasion rows (`overseer/health.py`).
 WINDOW_DAYS = 30
 LOOK_BACK_SECONDS = 300
 _BATCH_FILES = 32
@@ -613,6 +613,19 @@ def swept_sessions(cache_dir: Path) -> set[str]:
     return sessions
 
 
+def skill_of(record: Any, bucket_scope: str, bucket_name: str) -> str | None:
+    """The skill whose files hold this placed lesson, or None."""
+    routing = record.routing or {}
+    destination = routing.get("destination")
+    if destination == "new-skill":
+        name = routing.get("new_skill")
+    elif bucket_scope == "skill" and destination in ("skill-md", "reference"):
+        name = bucket_name
+    else:
+        return None
+    return name if isinstance(name, str) and name else None
+
+
 def _placed_by_skill(home: Path) -> dict[str, int]:
     """Count live routes by the skill whose files receive the lesson."""
     from . import domain  # deferred: same-family reuse
@@ -628,15 +641,8 @@ def _placed_by_skill(home: Path) -> dict[str, int]:
                 continue
             if not domain.is_canon_live(record):
                 continue
-            routing = record.routing or {}
-            destination = routing.get("destination")
-            if destination == "new-skill":
-                name = routing.get("new_skill")
-            elif bucket.scope == "skill" and destination in ("skill-md", "reference"):
-                name = bucket.name
-            else:
-                continue
-            if isinstance(name, str) and name:
+            name = skill_of(record, bucket.scope, bucket.name)
+            if name is not None:
                 placed[name] = placed.get(name, 0) + 1
     return placed
 
@@ -855,8 +861,8 @@ def fire_skill_join(
     for each skill loaded in at least one of them, in how many.
 
     A fire on a replaced lesson counts for each lesson after it in the
-    replacement chain (*successors*: old id -> new id), as the no-fire row
-    credits it. ``unjoinable_fires`` counts fires in the window whose
+    replacement chain (*successors*: old id -> new id), as the zero-fire
+    nudge credits it. ``unjoinable_fires`` counts fires in the window whose
     origin names no transcript session. *observed_sessions* is every
     session whose transcript a sweep read, plus every session with a load
     on file: a fired session outside it is counted in ``not_observed``,

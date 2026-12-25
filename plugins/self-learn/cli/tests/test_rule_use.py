@@ -6,14 +6,22 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 
+import pytest
+
 from self_learn import miner, reads, reads_wire, rule_evidence, skill_loads
 from self_learn.records import Record
 from support import days_ago, make_env, make_home
+from test_occasions_states import stand_in
 from test_reachability import make_claude_dir, route_hook, route_rules_user, write_rules_file
 from test_skill_loads import (
     SESSION_A, SESSION_B, SESSION_SELF, _first_turn, _row, _spooled, _tracked,
     _write, _write_always_loaded, _write_skill_lesson,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_occasions(monkeypatch):
+    stand_in(monkeypatch)
 
 
 def test_sweep_backfills_once_and_keeps_unknown_sessions_apart(tmp_path, monkeypatch):

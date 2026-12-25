@@ -108,7 +108,7 @@ A new capture that matches an **already-routed** lesson is a
   `teach --supersedes` starts at zero fires under its new id, so without
   this a rewritten line would draw a false "never fired" nudge and invite a
   wrong retirement. Each surface first applies its own window (the nudge:
-  since the overseer's last run; the catalogue-health row: 30 days), then a
+  since the overseer's last run; the overseer's catalogue: 30 days), then a
   qualifying fire (§4.3) on any lesson credits every lesson after it, following the old
   record's `superseded_by` forward when it names a record id. A retirement
   (`covered_by:<kind>:<name>`, or the legacy `canon`) names a surface, not
@@ -418,10 +418,21 @@ can occur after the action. The reader's outcome remains a separate opinion.
 The `rule-use` read credits only present checks (02, `rule-use`).
 
 **Credit in unattended decisions.** The always-loaded word budget, catalogue,
-no-fire health row, zero-fire nudges and skill-load join exclude only fires
+zero-fire nudges and skill-load join exclude only fires
 with a stored `presence` of `absent`, before any replacement credit.
 Unknown presence and older events without the field still count. The
 steward can review suspected violations regardless of presence.
+
+**What reads an occasion** *(S-NEXT-states)*. An occasion is a `fire` with a
+`result`. The four readers above count it like any other fire, so a lesson
+the miner never judged can now count as met, with `ts` the time the event was
+filed. `judged` in `rule-use` leaves occasions out, and the `occasions` block
+counts nothing else. The miner never writes a second fire for a moment that
+has one. The steward gets occasions only through the state they add up to (02
+§3a.8), never one by one. A lesson that did not come up is never moved,
+reworded or retired for that. The word budget is the one reader that still
+ranks by how often a line was met, and only to choose among lines once the
+file is over its budget (S-147).
 
 **Transcript event positions (2026-10-24).** The `fire` payload also carries
 optional `moment` (entry UUID) and `line_format: newline-v1`. Session landing

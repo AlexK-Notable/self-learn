@@ -346,7 +346,7 @@ def _always_loaded_zero_fire_nudges(home: Path, week: str) -> list[dict]:
         fired_ids = credit_replacement_chains(home, fired_ids)
 
         # ONE definition of "an always-loaded lesson": the helper the
-        # catalogue-health row uses (a routed user-scope record whose
+        # catalogue-health rows use (a routed user-scope record whose
         # destination `always_loaded.is_always_loaded` accepts). A lesson on
         # a reference shelf, a path rule, a skill or a hook is not one.
         always_loaded = _always_loaded_ids(home)
