@@ -2403,9 +2403,17 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
                 and mine_record.result.status not in ("disabled", "busy")
                 and _due_or_hold("worker", home, cache_dir, now, lambda: worker.retry_due(home))
             ):
-                worker_record = run_one_job(
-                    cache_dir, Job("worker", "worker", lambda: _run_worker_job(home)), pid=pid, tick_secs=tick_secs, home=home
-                )
+                try:
+                    worker_record = run_one_job(
+                        cache_dir, Job("worker", "worker", lambda: _run_worker_job(home)),
+                        pid=pid, tick_secs=tick_secs, home=home,
+                    )
+                except _StopRequested:
+                    # The miner's kick was disabled for this tick. Leave
+                    # work for retry_due even if the next mine lands nothing.
+                    if landed:
+                        (cache_dir / "worker.dirty").touch()
+                    raise
                 ran.append(worker_record)
                 _log_stopped_refusal("worker", getattr(worker_record.result, "stopped", None) or [])
         elif requested:
