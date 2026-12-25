@@ -5798,9 +5798,13 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     `unreviewed`, `replaced`, `dropped`, or `gone`), `dropped_because`, and `now`, the entry that stands in its place at the end of the chain. `question`
     has `text`, `state` (`open`, `answered`, `closed`) and `answer`; `case` has `id`, `was`, `now`, `upheld`, `why` and
     `answered`. An id in any stored text is given as that entry's title. `foresight.waiting` counts the misses without an outcome. Each belief has
-    `changed_by`, the predictions that changed it (`{moment, topic, situation, decided_at, at, did, text}`), and `predictions`, `{right, missed}`, those that
-    went by it (`{moment, topic, situation, at, verdict}`), newest first. `dropped` lists the last 30; `past` has, by id, every entry that
-    no longer stands and that a prediction went by or changed, with the fields of one of `conclusions` but `did`, and its `changed_by` and `predictions`.
+    `changed_by`, the predictions and the reversed decisions that changed it (`{moment, decision, topic, situation, decided, decided_at, at, did, text}`; a
+    decision has `decision`, its case, and `decided`, the same words as in `used`, and no `moment` or `situation`), and `predictions`, `{right, missed}`, those that
+    went by it (the same first five keys, `at`, `verdict`), newest first. `used` also counts `stood`, `reversed` and `unknown`, and each of its
+    decisions has `result` (`stood`, `reversed`, `not known`), `events` (`{at, by, result, text}` and what is known of `lesson`, `quote`, `choice`, `note`),
+    `answer` (the event that decided it) and, when reversed, `came_of`, shaped like a prediction's `outcome`. A decision whose record is damaged is
+    listed as not known. `decisions` has the same counts over all of them, each once, and `waiting`, the reversed ones without an outcome. `dropped` lists the last 30; `past` has, by id, every entry that
+    no longer stands and that a prediction went by or changed, or that a decision leaned on, with the fields of one of `conclusions` but `did`, and its `changed_by`, `predictions` and `used`.
     Each of `unsure` has its `id`. `portrait.parts` gives each paragraph with
     its first sentence (`lead`) and the moment that shows it best, where the
     distiller named one (`portrait_from` in `user-portrait.json`).
@@ -6699,15 +6703,28 @@ from and the times it did not hold.
     a reply recorded as an inbox “overturn” can mean agreement.
   - **Not known** covers everything without a verdict or an undo, however
     long ago self-learn acted. No model call or new ledger file is needed.
-    For the shared rethink, one case per reversed decision carries the
-    question, action, reason, conclusions, response and any later verdicts.
-    Flag cited conclusions that have changed, lapsed or disappeared, so
-    today's words are not mistaken for the original ones. Only the rethink's
-    answer needs saving, as `{decision, basis, outcome}` in
+  - **A reversed decision is a case** in the same line as a missed prediction
+    ("What comes of a prediction", above), once however many conclusions it
+    leaned on, and under every rule there: written whole or not at all, the
+    person's own lines, the wording and secret check, the tries, the night's
+    calls and hearings, the length of the prompt. The session gets the question,
+    action, reason, conclusions, response and any later verdicts, under the
+    names "self-learn decided" and "what followed", and is told that an
+    agent's objection does not show what the person wants. It also hears which cited
+    conclusions have changed, lapsed or disappeared since. A decision that stood
+    or is not known is no case. The distiller sees the latest reversed decisions among the wrong guesses.
+  - The answer is saved as `{decision, basis, outcome}` in
     `user-foresight.jsonl`. The basis names the reversal by time, actor,
-    reference and lesson where known. A later correction from the owner
-    can therefore get a fresh answer. These rows have no prediction verdict
-    and never count toward prediction accuracy.
+    reference and lesson where known, and the case's id in the line is the decision's
+    with a mark of the basis, so a later correction from the owner is a case of
+    its own, and an answer to the older one cannot settle it. When the owner puts the decision
+    back, it leaves the line; what was changed because of it stays in the history of
+    the conclusions. These rows have no prediction verdict and never count
+    toward prediction accuracy.
+  - *Who reads it.* The agents' view adds to an entry's evidence: "Self-learn used this
+    conclusion in 3 decisions about lessons. 1 decision stood. 1 decision was reversed. The result is not known for
+    1 decision." The page's read has it under each belief's `used` (§3a.10b). A rethink of the past
+    gets none of it.
 - **The person's acts** (`user-model answer | tell | restore`) write at once,
   with no model call, and refuse an agent's shell. Their words become a
   statement (ref `page:you#<8 hex>`) and an entry in container A that replaces
