@@ -133,14 +133,14 @@ def _discard_broken(cache: Path) -> None:
     _path(cache).unlink(missing_ok=True)
 
 
-def _broken(path: Path) -> bool:
+def _broken(path: Path, required=frozenset({"rules", "files"})) -> bool:
     """Rebuild only on confirmed damage. Busy, permissions and I/O errors
     must propagate to the sweep's unavailable-cache branch."""
     try:
         with closing(sqlite3.connect(path, timeout=1)) as db:
             db.execute("BEGIN IMMEDIATE")
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            return not {"rules", "files"} <= tables or db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",)
+            return not required <= tables or db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",)
     except sqlite3.DatabaseError as exc:
         if getattr(exc, "sqlite_errorcode", 0) & 255 in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
             return True
@@ -265,6 +265,32 @@ def presence(home: Path | str, session: str) -> set[str] | None:
                 LEFT JOIN rules USING(session) WHERE session=? AND {_KNOWN}""", (session,)).fetchall()
             return {lesson for (lesson,) in rows if lesson} if rows else None
     except (sqlite3.Error, OSError):
+        return None
+
+
+def delivered(home: Path | str, source: str, session: str, lesson: str, before) -> bool | None:
+    """A positive trace speaks for itself. Absence needs this file's complete
+    inventory, already loaded at the cited moment. The sweep records seconds."""
+    limit = chrono.to_dt(before)
+    if limit is None:
+        return None
+    try:
+        with closing(_reader(names.home_cache(home))) as db:
+            row = db.execute("""SELECT first_load, bad_rows, history_end, traces FROM files
+                LEFT JOIN rules ON rules.session=files.session AND rules.lesson=?
+                WHERE files.session=? AND source=?""", (lesson, session, source)).fetchone()
+        if row is None:
+            return None
+        first, bad, pending, raw = row
+        for _, at in json.loads(raw or "{}").get(source, []):
+            stamp = chrono.to_dt(at)
+            if stamp is None:
+                return None
+            if stamp <= limit:
+                return True
+        start = chrono.to_dt(first)
+        return False if start and start <= limit and bad == 0 and pending is None else None
+    except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
         return None
 
 

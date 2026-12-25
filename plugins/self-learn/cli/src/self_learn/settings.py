@@ -1190,6 +1190,33 @@ REGISTRY: tuple[Setting, ...] = (
         description="automatically title lessons and weekly reports",
         tier="C",
     ),
+    # Occasions (S-NEXT-store). Billing and unattended work belong to the user.
+    Setting(
+        "occasions.reader_enabled", None, "occasions", "reader_enabled", "bool", False,
+        "read new work each night to find when lessons applied", tier="C", override_channel=False,
+    ),
+    Setting(
+        "occasions.search_enabled", None, "occasions", "search_enabled", "bool", True,
+        "search each week for lessons that have not come up", tier="C", override_channel=False,
+    ),
+    Setting(
+        "occasions.route", None, "occasions", "route", "str", "subscription",
+        "pay for these model calls with the Claude subscription or Anthropic API credits",
+        validate=lambda v: v if v in ("subscription", "api") else "subscription",
+        accepts=lambda v: v in ("subscription", "api"), accepts_hint="subscription or api",
+        tier="C", override_channel=False,
+    ),
+    Setting(
+        "occasions.embed_monthly_usd", None, "occasions", "embed_monthly_usd", "float", 10.0,
+        "monthly limit in US dollars for search embeddings (0 turns them off)",
+        validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
+        validate_hint="must be finite and at least zero", tier="C", override_channel=False,
+    ),
+    sizing_knob("occasions.calls_per_night", default=12, description="reader calls per night"),
+    sizing_knob("occasions.pieces_per_call", default=40, description="pieces of work per reader call"),
+    sizing_knob("occasions.search_calls", default=6, description="calls per weekly lesson search"),
+    sizing_knob("occasions.parallel", default=4, description="simultaneous calls to find occasions (up to 8)"),
+    sizing_knob("occasions.timeout_secs", default=900.0, description="seconds to wait for each answer"),
     Setting(
         name="user_model.enabled",
         env_var=None,
@@ -1938,6 +1965,10 @@ REGISTRY: tuple[Setting, ...] = (
         default=_default_summary_model,
         description="model id for the on-demand report summary (self-learn summarise)",
         direction="env-first",
+    ),
+    Setting(
+        "models.occasions", "SELF_LEARN_OCCASIONS_MODEL", "models", "occasions", "str", "sonnet",
+        "model for finding and checking when lessons applied", direction="env-first",
     ),
     Setting(
         name="models.title",

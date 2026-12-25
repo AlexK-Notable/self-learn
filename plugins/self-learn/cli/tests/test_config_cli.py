@@ -162,6 +162,8 @@ class TestConfigGet:
             "worker.autokick",
             "miner.autokick",
             "titles.enabled",  # Owner-controlled automatic title job.
+            "occasions.reader_enabled", "occasions.search_enabled",
+            "occasions.route", "occasions.embed_monthly_usd",
             "user_model.enabled",  # S-253: reading the person's conversations.
             "steward.enabled",
             "provider.name",

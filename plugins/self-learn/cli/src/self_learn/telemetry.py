@@ -72,7 +72,9 @@ __all__ = [
 #: the bump is honest bookkeeping, not a migration. v4 → v5 (S-248,
 #: 2026-12-07): `skill-load` joins the set — one event per skill a
 #: session loaded, read from the transcripts by code (`skill_loads.py`).
-SCHEMA_VERSION = 5
+#: v5 → v6 (S-NEXT-store): fire can carry a checked occasion, including
+#: result, found_by, checked, hook_silent and occurred_at (11 §4.3).
+SCHEMA_VERSION = 6
 
 #: The closed set (11 §4.3; v4 changed the `fire` payload's outcome values,
 #: not the kind set; v5 added `skill-load`) — `route`, `reference-read` and
@@ -186,6 +188,22 @@ def _now_iso(now: datetime | None = None) -> str:
     return chrono.now_iso(now)
 
 
+_OCCASION_OUTCOMES = {"followed": "suspected-compliance", "ignored": "suspected-violation",
+                      "problem": "suspected-violation", "unclear": "cannot-tell"}
+
+
+def _occasion(payload: dict) -> None:
+    """The v6 fields share one vocabulary with the miner's older readers."""
+    if (payload.get("result") not in _OCCASION_OUTCOMES or payload.get("found_by") not in ("reader", "search")
+            or not isinstance(payload.get("checked"), bool)
+            or payload.get("presence") not in ("present", "absent", "unknown")
+            or chrono.to_dt(payload.get("occurred_at")) is None):
+        raise TelemetryError("Invalid occasion.")
+    payload["outcome"] = _OCCASION_OUTCOMES[payload["result"]]
+    if payload.get("hook_silent") is not True:
+        payload.pop("hook_silent", None)
+
+
 def spool_event(kind: str, *, now: datetime | None = None, **payload) -> Path:
     """Append one event line to this actor's current spool file.
 
@@ -196,6 +214,8 @@ def spool_event(kind: str, *, now: datetime | None = None, **payload) -> Path:
         raise TelemetryError(
             f"unknown event kind {kind!r} — v2 kinds: {sorted(EVENT_KINDS)}"
         )
+    if kind == "fire" and "result" in payload:
+        _occasion(payload)
     reason = payload.get("reason")
     if reason is not None:
         if kind != "offer-declined":
@@ -243,12 +263,15 @@ def spool_event(kind: str, *, now: datetime | None = None, **payload) -> Path:
     else:
         path = names.component_path(spool_dir(), f"{_month(now)}.{actor()}.jsonl")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
-        if os.name == "nt":
-            fh.reconfigure(newline="\n")
+    with open(path, "a+b") as fh:
         lease = locks.acquire(fh.fileno(), path=path, wait=None)
         try:
-            fh.write(line + "\n")
+            # An interrupted write must not eat the next complete event.
+            if fh.seek(0, os.SEEK_END):
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b"\n":
+                    fh.write(b"\n")
+            fh.write((line + "\n").encode())
             fh.flush()
         finally:
             lease.release()
@@ -266,20 +289,32 @@ def spool_quiet(kind: str, **payload) -> Path | None:
         return None
 
 
-def read_spooled(kinds: Iterable[str] | None = None) -> list[dict]:
+def _event_files(directory: Path, strict: bool):
+    """Landing must not mistake an I/O failure for an empty history."""
+    if not strict:
+        return sorted(directory.glob("*.jsonl"))
+    try:
+        return sorted(p for p in directory.iterdir() if p.suffix == ".jsonl")
+    except FileNotFoundError:
+        return []
+
+
+def read_spooled(kinds: Iterable[str] | None = None, *, strict: bool = False) -> list[dict]:
     """The events still in this machine's spool (every actor's file), not
     yet flushed to the tracked plane; ``kinds`` narrows them. Reads only,
     without the spool lock (an append is one whole line). A line that does
     not decode or parse is skipped, as :func:`flush` drops it."""
     sdir = spool_dir()
-    if not sdir.is_dir():
+    if not strict and not sdir.is_dir():
         return []
     wanted = set(kinds) if kinds is not None else None
     out: list[dict] = []
-    for path in sorted(sdir.glob("*.jsonl")):
+    for path in _event_files(sdir, strict):
         try:
             data = path.read_bytes()
         except OSError:
+            if strict:
+                raise
             continue
         for raw in data.split(b"\n"):
             try:
@@ -610,8 +645,16 @@ def flush(home: Path | str, *, push: bool = True) -> FlushReport:
                             existing = out.read()
                             if existing and not existing.endswith("\n"):
                                 out.write("\n")
-                            out.write("\n".join(lines) + "\n")
+                            # A crash after the append can leave the same
+                            # nonce in both places. Replay only missing fires.
+                            if any('"kind":"fire"' in line for line in lines):
+                                prior = set(existing.split("\n"))
+                                lines = [ln for ln in lines if '"kind":"fire"' not in ln or ln not in prior]
+                            if lines:
+                                out.write("\n".join(lines) + "\n")
                             out.flush()
+                            fsops.flush_file(out.fileno())
+                            fsops.sync_parent(target)
                         finally:
                             target_lease.release()
                     # Truncate in place: the inode stays stable, so a
@@ -778,7 +821,7 @@ def _mapped_fire_event(event: dict) -> dict:
     return {**event, "outcome": mapped}
 
 
-def read_events(home: Path | str, *, map_legacy_outcome: bool = True) -> list[dict]:
+def read_events(home: Path | str, *, map_legacy_outcome: bool = True, strict: bool = False) -> list[dict]:
     """Every event in the tracked plane, ts-ordered (11 §5: ts is the
     order; cross-machine order is partial and callers must say so).
 
@@ -808,12 +851,14 @@ def read_events(home: Path | str, *, map_legacy_outcome: bool = True) -> list[di
     tdir = telemetry_dir(home)
     events: list[dict] = []
     seen: set[str] = set()
-    if not tdir.is_dir():
+    if not strict and not tdir.is_dir():
         return events
-    for path in sorted(tdir.glob("*.jsonl")):
+    for path in _event_files(tdir, strict):
         try:
             raw = path.read_bytes()
         except OSError:
+            if strict:
+                raise
             continue
         for raw_line in raw.split(b"\n"):
             try:

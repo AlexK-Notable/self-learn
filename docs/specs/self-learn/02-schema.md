@@ -6464,6 +6464,35 @@ this. An open draft's lines are also protected while its 14-day hold lasts
   `outcomes` refuse an agent's shell. **Read:** `user-discussion`; the
   `user-model` read lists recent ones.
 
+### 3a.17 Finding occasions when a lesson applied *(S-NEXT-store)*
+
+The nightly reader and the weekly search have separate switches. The following
+four settings are tier C, with no environment or process override. Change them
+in the ledger configuration. The reader ships off, so the miner keeps its
+existing rule checks until the reader is enabled.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `occasions.reader_enabled` | `false` | Read new pieces of work each night. |
+| `occasions.search_enabled` | `true` | Search weekly for lessons without recent occasions. |
+| `occasions.route` | `subscription` | Use the Claude subscription or explicitly choose `api` for Anthropic credits. Both refuse Bedrock. |
+| `occasions.embed_monthly_usd` | `10.00` | Limit embedding charges per UTC month. Zero disables embeddings. Negative and nonfinite limits are refused. |
+
+The subscription route refuses a session that would use a key, token or cloud
+account. The API route needs `SELF_LEARN_ANTHROPIC_API_KEY`. It applies only to
+the nightly reader and its second check. The weekly search uses the
+subscription. Only the selected sessions receive the key as
+`ANTHROPIC_API_KEY`. Keep credentials out of the ledger and journal. Embeddings
+have their own limit at $0.20 per million tokens. The monthly tally survives
+rebuilding the pieces database. If it cannot be read, embedding stops.
+
+The positive tier A settings are `occasions.calls_per_night` (12),
+`occasions.pieces_per_call` (40), `occasions.search_calls` (6 per week),
+`occasions.parallel` (4, used within 1–8) and `occasions.timeout_secs` (900
+seconds per call). They follow the usual sizing precedence. `models.occasions`
+defaults to `sonnet`, with `SELF_LEARN_OCCASIONS_MODEL` ahead of config like
+the other model choices.
+
 ## 4. Managed sections (the compile targets' contract)
 
 Compilers own exactly the region between their markers, and nothing else:

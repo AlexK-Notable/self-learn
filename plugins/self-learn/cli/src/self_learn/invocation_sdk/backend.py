@@ -365,7 +365,12 @@ class CliSessionPolicy:
         # the steward's and the overseer's auto-memory switch), then the
         # provider's, which win on a clash. `provider_env` is still called
         # exactly once (`OP16`).
-        return {**dict(self._spec.extra_env), **provider_env(self._spec)}
+        env = {**dict(self._spec.extra_env), **provider_env(self._spec)}
+        # The SDK overlays this on the host environment. Never forward the
+        # dedicated key by its original name, even to unrelated sessions.
+        if "SELF_LEARN_ANTHROPIC_API_KEY" in os.environ:
+            env["SELF_LEARN_ANTHROPIC_API_KEY"] = ""
+        return env
 
     def cache_dir(self) -> Path:
         return worker.cache_dir()
@@ -555,6 +560,11 @@ def options_kwargs(spec: SessionSpec, events: EventLog | None = None) -> dict[st
         # miner-sdk-tools report 2026-09-26, b).
         kwargs["tools"] = []
         kwargs["mcp_servers"] = {toolset.server: _build_mcp_server(toolset)}
+
+    if spec.transcript_group == "occasions":
+        if "tools" not in supported or toolset is not None:
+            raise ValueError("Cannot run without tools.")
+        kwargs["tools"] = []
 
     if isinstance(spec, TextOnlySpec):
         if spec.resume_session_id is not None or spec.mcp_toolset is not None:

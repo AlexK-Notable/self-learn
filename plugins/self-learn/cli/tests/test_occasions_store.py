@@ -1,0 +1,306 @@
+"""The boundaries where a crash, fork or partial observation can change a count."""
+
+import json
+import os
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from self_learn import ask, miner, rule_evidence, skill_loads, telemetry
+from self_learn.invocation.fake import Exits, FakeBackend, Text
+from self_learn.invocation_sdk import backend
+from self_learn.occasions import call, land, pieces, presence, spend, store
+from self_learn.primitives import fsops
+from support import make_home
+from test_skill_loads import _write, _write_always_loaded
+
+NOW = datetime(2026, 12, 25, tzinfo=timezone.utc)
+AT = "2026-12-24T18:00:00Z"
+LESSON = "lrn-abc00001"
+
+
+@pytest.fixture
+def logs(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    monkeypatch.setenv("SELF_LEARN_TRANSCRIPTS_DIR", str(tmp_path / "logs"))
+    return home, tmp_path / "logs" / "project"
+
+
+def _row(uid, text="Do the work"):
+    return dict(type="user", origin={"kind": "human"}, uuid=uid, timestamp=AT, message={"content": text})
+
+
+def _quiet(path):
+    stamp = NOW.timestamp() - 3600
+    os.utime(path, (stamp, stamp))
+
+
+def test_settled_rows_survive_resume_shrink_fork_and_loss(logs, monkeypatch):
+    home, project = logs
+    path = project / "main.jsonl"
+    first = _row("one", "Please check\nL55 hidden password=" + "placeholder")
+    _write(path, [dict(_row("old"), timestamp="2026-09-01T01:00:00Z"), first, _row("two")])
+    os.utime(path, (NOW.timestamp(), NOW.timestamp()))
+    with store.Store.open(home) as db:
+        assert pieces.refresh(home, db, NOW) == 1
+        original, = db.pieces()
+        assert (original.kind, original.start, original.end) == ("typed", 2, 2)
+        assert original.text.startswith("L2 USER Please check") and len(original.text.splitlines()) == 1
+        assert "placeholder" not in original.text
+        db.set_state([original.id], "read", now=NOW)
+        _write(path, [dict(_row("three", "Done"), type="assistant")], torn='{"incomplete"')
+        _quiet(path)
+        assert pieces.refresh(home, db, NOW) == 1
+        tail, = db.pieces(states=["new"])
+        assert (tail.start, tail.end) == (3, 4)
+        fork = project / "fork.jsonl"
+        _write(fork, [first, dict(_row("four", "fresh"), type="assistant")])
+        _quiet(fork)
+        path.write_text(json.dumps(first) + "\n")
+        _quiet(path)
+        assert pieces.refresh(home, db, NOW) == 1
+        copy, = db.pieces(states=["duplicate"])
+        assert copy.session == "fork" and copy.end == 1
+        db.set_state([copy.id], "read", now=NOW)
+        path.unlink()
+        monkeypatch.setattr(pieces.refs, "sent_index", lambda *_: pytest.fail("quiet refresh rescanned"))
+        assert pieces.refresh(home, db, NOW) == 0
+        assert db.pieces(states="read") == [original]
+        coverage = db.coverage(now=NOW)
+        assert (coverage.due, coverage.read, coverage.waiting) == (3, 1, 2)
+
+
+def test_sender_and_exclusions_apply_to_the_right_files(logs):
+    home, project = logs
+    (home / "config.yaml").write_text("miner:\n  skip_sessions: skip\n")
+    command = "hc send target 'Do the work'"
+    send = dict(_row("sender"), type="assistant", message={"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": command}}]})
+    for name, row in [("main", _row("received")), ("sender", send), ("skip", _row("skip")),
+                      ("own", _row("own", miner.SELF_PROMPT_HEADERS[0])),
+                      ("own/subagents/agent-x", _row("x")), ("main/subagents/agent-y", _row("y"))]:
+        path = project / f"{name}.jsonl"
+        _write(path, [row])
+        _quiet(path)
+    with store.Store.open(home) as db:
+        assert pieces.refresh(home, db, NOW) == 3
+        assert {(p.session, p.kind, p.agent) for p in db.pieces()} == {
+            ("main", "worker", None), ("sender", "worker", None), ("main", "subagent", "subagents/agent-y.jsonl")}
+
+
+def _hit(piece, lesson=LESSON):
+    return store.Occasion(lesson, piece.id, piece.start, "one", AT, "private detail", "followed",
+                          "reader", "absent", False, False, "ready")
+
+
+def test_checked_answers_and_search_dont_inflate_read_coverage(logs):
+    home, project = logs
+    assert store.coverage(home) is None and store.searches(home) == {}
+    assert not store.cache_dir(home).exists()
+    path = project / "main.jsonl"
+    _write(path, [_row(str(i)) for i in range(6)])
+    _quiet(path)
+    with store.Store.open(home) as db:
+        assert pieces.refresh(home, db, NOW) == 6
+        first, second, *others = db.pieces()
+        db.save_answer("call", [first.id], {"hits": []}, now=NOW)
+        db.save_answer("call", [second.id], {"bad": True}, now=NOW)
+        assert db.coverage(now=NOW).read == 0
+        db.save_vectors("m", {first.id: [1.0, 0.5]})
+        db.save_search(store.Search(LESSON, AT, 6, 2, "abc"))
+    with store.Store.open(home) as db:
+        answer, = db.answers(landed=False)
+        assert answer["piece_ids"] == [first.id] and answer["answer"] == {"hits": []}
+        db.mark_answer_landed("call")
+        assert db.answers(landed=True) == [answer]
+        assert db.vectors("m", [first.id]) == {first.id: [1.0, 0.5]}
+        assert store.searches(home)[LESSON].found == 2
+        db.set_state([first.id], "read", now=NOW)
+        for row, state in zip(others, ["skipped", "waiting", "expired", "failed"]):
+            db.set_state([row.id], state, now=NOW)
+        hit = _hit(first)
+        assert db.add_occasions([hit], now=NOW) == 1
+        search = replace(hit, found_by="search")
+        assert db.add_occasions([search, replace(search, lesson="lrn-abc00002"),
+                                 replace(search, piece_id=second.id)], now=NOW) == 2
+        assert store.coverage(home, now=NOW) == store.Coverage(5, 1, 2, 1, 1, 1, 0.2, AT, 2, 1)
+        db.set_state([second.id], "read", now=NOW)
+        assert db.coverage(now=NOW).reader_checked == 2
+        db.prune(NOW + timedelta(days=31))
+        assert db.pieces() == db.answers() == [] and not db.vectors("m", [first.id])
+        assert len(db.occasions()) == 3
+        db.prune(NOW + timedelta(days=61))
+        assert not db.occasions()
+
+
+def test_delivery_stays_in_its_file_and_time(logs):
+    home, project = logs
+    start = dict(type="attachment", timestamp="2026-12-24T12:00:00Z",
+                 attachment=dict(type="instructions", files=[]))
+    warning = dict(type="attachment", timestamp=AT,
+                   attachment=dict(type="hook_additional_context", content=f"self-learn {LESSON}: check"))
+    main = project / "main.jsonl"
+    sub = project / "main/subagents/agent-x.jsonl"
+    _write(main, [_row("one"), start])
+    _write(sub, [start, warning])
+    skill_loads.sweep(home)
+    rec = SimpleNamespace(id=LESSON, routing={"destination": "hook"})
+    child = SimpleNamespace(source=rule_evidence.source_key(sub), session="main")
+    parent = SimpleNamespace(source=rule_evidence.source_key(main), session="main")
+    assert presence.judge(home, child, rec, AT) == ("present", False)
+    assert presence.judge(home, child, rec, "2026-12-24T15:00:00Z") == ("unknown", True)
+    assert presence.judge(home, parent, rec, AT) == ("unknown", True)
+    rec.routing["destination"] = "reference"
+    assert presence.judge(home, parent, rec, AT) == ("unknown", False)
+    rec.routing["destination"] = "claude-md"
+    assert presence.judge(home, parent, rec, AT) == ("absent", False)
+    assert presence.judge(home, parent, rec, "2026-12-01T12:00:00Z") == ("unknown", False)
+
+
+def test_spend_survives_rebuild_and_bad_data_stops_embedding(logs, monkeypatch):
+    home, _ = logs
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_OCCASIONS_EMBED_MONTHLY_USD", "20")
+    spend.record(home, 1_000_000, NOW)
+    spend.record(home, 1_000_000, NOW)
+    assert spend.remaining(home, NOW) == 9.6
+    (home / "config.yaml").write_text("occasions:\n  embed_monthly_usd: 0\n")
+    assert spend.remaining(home, NOW) == 0
+    (home / "config.yaml").write_text("occasions:\n  embed_monthly_usd: 10\n")
+    assert spend.remaining(home, NOW + timedelta(days=10)) == 10
+    with store.Store.open(home) as db:
+        db.set_meta("old", "value")
+    store._path(home).write_bytes(b"damaged")
+    with store.Store.open(home) as db:
+        assert db.meta("old") is None and spend.status(home, NOW)["usd"] == 0.4
+    path = store.cache_dir(home) / "embedding-spend.json"
+    previous = path.read_bytes()
+    for broken in ("{", "{}", '{"2026-12":-1}', '{"2026-12":false}'):
+        path.write_text(broken)
+        assert spend.remaining(home, NOW) == 0
+        assert spend.status(home, NOW)["stopped"] and spend.status(home, NOW)["usd"] is None
+        with pytest.raises(ValueError):
+            spend.record(home, 1, NOW)
+    path.write_bytes(previous)
+    write = fsops.private_write
+
+    def crash(target, data):
+        if target == path:
+            raise OSError("interrupted charge")
+        write(target, data)
+
+    monkeypatch.setattr(fsops, "private_write", crash)
+    with pytest.raises(OSError, match="interrupted charge"):
+        spend.record(home, 100, NOW)
+    assert path.read_bytes() == previous
+    assert spend.remaining(home, NOW) == 0
+
+
+def test_routes_reject_other_billing_and_keep_the_key_local(logs, monkeypatch):
+    home, _ = logs
+    for key in ("SELF_LEARN_PROVIDER", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+                "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "SELF_LEARN_ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    fake = FakeBackend([Text("ok"), Text("paid"), Exits(1, "placeholder")])
+    monkeypatch.setattr(ask, "_backend", fake)
+    kwargs = dict(name="first", doctrine="shared", prompt="private words")
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_OCCASIONS_ROUTE", "api")
+    assert call.answer(home, **kwargs).text == "ok"
+    spec, = fake.specs
+    assert spec.max_turns == 1 and spec.doctrine == "shared" and backend.options_kwargs(spec)["tools"] == []
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "ambient")
+    with pytest.raises(call.CallFailed) as exc:
+        call.answer(home, **kwargs)
+    assert exc.value.environment
+    (home / "config.yaml").write_text("occasions:\n  route: api\n")
+    with pytest.raises(call.CallFailed, match="SELF_LEARN_ANTHROPIC_API_KEY"):
+        call.answer(home, **kwargs)
+    monkeypatch.setenv("SELF_LEARN_ANTHROPIC_API_KEY", "placeholder")
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+    with pytest.raises(call.CallFailed, match="Bedrock"):
+        call.answer(home, **kwargs)
+    monkeypatch.delenv("CLAUDE_CODE_USE_BEDROCK")
+    with pytest.raises(call.CallFailed):
+        call.answer(home, job="search", **kwargs)
+    assert len(fake.specs) == 1
+    assert call.answer(home, job="checker", **kwargs).text == "paid"
+    paid = fake.specs[-1]
+    env = backend.options_kwargs(paid)["env"]
+    assert env["ANTHROPIC_API_KEY"] == "placeholder" and not env["SELF_LEARN_ANTHROPIC_API_KEY"]
+    assert os.environ["ANTHROPIC_API_KEY"] == "ambient"
+    with pytest.raises(call.CallFailed) as exc:
+        call.answer(home, **kwargs)
+    journal = (store.cache_dir(home) / "journal.jsonl").read_text()
+    assert any(json.loads(line)["route"] == "api" for line in journal.splitlines())
+    assert "private words" not in journal and "placeholder" not in journal + str(exc.value) + repr(paid)
+
+
+def test_landing_replays_torn_spool_and_interrupted_flush_once(logs, monkeypatch):
+    home, project = logs
+    _write_always_loaded(home, LESSON)
+    path = project / "main/subagents/agent-test.jsonl"
+    _write(path, [_row("one")])
+    _quiet(path)
+    with store.Store.open(home) as db:
+        assert pieces.refresh(home, db, NOW) == 1
+        piece, = db.pieces()
+        hit = replace(_hit(piece), result="problem", checked=True, hook_silent=True, presence="unknown")
+        db.add_occasions([hit, replace(hit, lesson="lrn-abc00002")], now=NOW)
+        spool = telemetry.spool_event("offer-made", now=NOW)
+        with spool.open("ab") as fh:
+            fh.write(b'{"unfinished"')
+        target = telemetry.telemetry_dir(home) / spool.name
+        sync = fsops.sync_parent
+
+        def no_flush(*args, **kwargs):
+            raise OSError("before flush")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(telemetry, "flush", no_flush)
+            with pytest.raises(OSError, match="before flush"):
+                land.run(home, db, NOW)
+        queued, = telemetry.read_spooled(["fire"])
+        assert db.occasions(status="ready") and not target.exists()
+
+        def crash(p):
+            if p == target:
+                raise OSError("after tracked append")
+            sync(p)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(fsops, "sync_parent", crash)
+            with pytest.raises(OSError, match="after tracked append"):
+                land.run(home, db, NOW)
+        event, = telemetry.read_spooled(["fire"])
+        assert event == queued and event in telemetry.read_events(home)
+        assert event["origin"] == "transcript:main/subagents/agent-test.jsonl#L1"
+        assert event["result"] == "problem" and event["outcome"] == "suspected-violation"
+        assert event["hook_silent"] and event["checked"] and event["occurred_at"] == AT
+        assert event["schema_version"] == 6 and hit.what not in str(event)
+    with store.Store.open(home) as db:
+        assert land.run(home, db, NOW) == 0
+        assert not telemetry.read_spooled(["fire"])
+        assert target.read_text().count(event["nonce"]) == 1
+        assert db.occasions(status="landed") == [replace(hit, status="landed")]
+        assert land.run(home, db, NOW) == 0
+
+
+def test_miner_fires_block_same_origin_or_same_moment(logs):
+    home, project = logs
+    _write_always_loaded(home, LESSON)
+    path = project / "main.jsonl"
+    _write(path, [_row("one"), _row("two"), _row("three")])
+    _quiet(path)
+    telemetry.spool_event("fire", now=NOW, record=LESSON, origin="transcript:main#L1")
+    telemetry.flush(home, push=False)
+    telemetry.spool_event("fire", now=NOW, record=LESSON, origin="transcript:fork#L9", moment="two")
+    with store.Store.open(home) as db:
+        assert pieces.refresh(home, db, NOW) == 3
+        db.add_occasions([replace(_hit(p), uuid=uid) for p, uid in zip(db.pieces(), ["one", "two", "three"])], now=NOW)
+        db.prune(NOW + timedelta(days=31))
+        assert not db.pieces() and len(db.occasions(status="ready")) == 3
+        assert land.run(home, db, NOW + timedelta(days=31)) == 1
+        fires = [e for e in telemetry.read_events(home) if e["kind"] == "fire"]
+        assert len(fires) == 3 and [e["moment"] for e in fires if "result" in e] == ["three"]
