@@ -11,7 +11,7 @@ from typing import Any
 
 from ..primitives import chrono, fsops
 from ..scan import scan as secret_scan
-from . import moments, words
+from . import moments, voice, words
 from .call import CallFailed, answer, as_json, cache_dir
 
 CHUNK_CHARS = 80_000
@@ -55,20 +55,23 @@ Read them as a person:
 - Where you are guessing at what lies behind something, say so ("perhaps", "it reads as if").
 """
 
-ASK = """\
+ASK = f"""\
 Answer with one JSON object and nothing else:
-{"moments": [{
+{{"moments": [{{
   "turn": "T12",
   "quote": "their exact words, copied character for character from what they typed, as short as it can
             be and still be understood (a sentence or two); null when they only clicked",
   "situation": "what was going on, one or two sentences, so the words make sense in a year",
+  "told": "the same situation, said to them: 'You had asked ...'",
   "shows": "what this says about them, one or two sentences, addressed to nobody: 'Would rather ...'",
   "mood": "plain | warm | joking | tired | frustrated | unsure",
   "call": null, or when they decided between real alternatives:
-     {"before": "the decision as it stood BEFORE they answered: what was being decided, the
+     {{"before": "the decision as it stood BEFORE they answered: what was being decided, the
                  alternatives, anything they knew. Two to four sentences. Never hint at the answer.",
-      "did": "what they decided, and their reason if they gave one, one sentence"}
-}]}
+      "did": "what they decided, and their reason if they gave one, one sentence"}}
+}}]}}
+Write "situation" first, for agents, as you would without "told".
+{voice.TOLD}
 An empty list is a good answer. Double quotes inside a value are escaped."""
 
 
@@ -88,6 +91,7 @@ def _keep(chunk: list[words.Turn], item: Any) -> dict | None:
     situation, shows = (str(item.get(k) or "").strip() for k in ("situation", "shows"))
     if not situation or not shows:
         return None
+    told, wrong = voice.told(item, situation, f"{quote or ''} {turn.picked or ''}")
     call = item.get("call")
     if not (isinstance(call, dict) and all(isinstance(call.get(k), str) and call[k].strip()
                                            for k in ("before", "did"))):
@@ -97,6 +101,7 @@ def _keep(chunk: list[words.Turn], item: Any) -> dict | None:
         "op": "moment", "id": moments.new_id(), "at": turn.at, "ref": turn.ref, "uuid": turn.uuid,
         "project": turn.project, "quote": " ".join(quote.split()) if quote else None,
         "picked": turn.picked, "situation": situation, "shows": shows,
+        "told": None if wrong else told,  # one that will not do is written again later (`fit.py`)
         "mood": mood if mood in moments.MOODS else "plain",
         "call": {"before": call["before"].strip(), "did": call["did"].strip()} if call else None,
     }

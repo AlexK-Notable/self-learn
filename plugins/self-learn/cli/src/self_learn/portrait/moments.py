@@ -1,7 +1,7 @@
 """``<ledger>/user-moments.jsonl``: the evidence, append only.
 
 Two kinds of row. A ``moment`` is one thing the person said or chose that
-shows something about them. A ``read`` row says how far a chunk got
+shows something about them; a later row with the same id takes its place. A ``read`` row says how far a chunk got
 (``through``, the time of its last turn, even when passed over). The
 furthest timestamp is the bookmark for transcripts without a pending retry."""
 
@@ -96,12 +96,17 @@ def new_id() -> str:
     return "mo-" + uuid.uuid4().hex[:8]
 
 
+def as_row(row: dict[str, Any]) -> str:
+    """*row* exactly as its file will hold it."""
+    return json.dumps(row, ensure_ascii=False, sort_keys=True)
+
+
 def with_rows(file: Path, rows: list[dict[str, Any]]) -> str:
     """The text of *file* with *rows* added."""
     old = file.read_text(encoding="utf-8") if file.exists() else ""
     if old and not old.endswith("\n"):
         old += "\n"
-    return old + "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in rows)
+    return old + "".join(as_row(r) + "\n" for r in rows)
 
 
 def append(home: Path, file: Path, rows: list[dict[str, Any]], *, subject: str) -> None:

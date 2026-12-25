@@ -63,21 +63,21 @@ def worth_distilling(home: Path, now: float) -> bool:
 
 
 def _catch_up(home: Path, done: dict[str, Any], say: Callable[[str], Any]) -> None:
-    """Phrases and evidence checks still missing anywhere (S-264), with the
+    """Whatever still lacks its words or its check (S-264), oldest first, with the
     calls the distil left of the night's share."""
     words = done["words"] = fit.refresh(home, calls=fit.A_NIGHT, after=(done["distilled"] or {}).get("fit"), say=say)
-    if any(words["left"].values()):
-        done["problem"] = words["problem"]
+    done["problem"] = words["problem"]
 
 
 @attribution.as_job("distiller")
 def refresh_words(home: Path, *, say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
-    """Bring every stored conclusion up to date at once, by hand. Each batch
-    is saved as it comes, so a run cut short is started again and goes on."""
+    """Bring everything stored up to date at once, by hand, also what the
+    nights gave up on. Each batch is saved as it comes, so a run cut short is
+    started again and goes on."""
     folder = cache_dir(home)
     folder.mkdir(parents=True, exist_ok=True)
     with locks.repo_section(folder / "pass.lock", 0, "another reading", timeout_error=Busy):
-        done = fit.refresh(home, say=say)
+        done = fit.refresh(home, again=True, say=say)
     return {**done, "message": fit.describe(done)}
 
 

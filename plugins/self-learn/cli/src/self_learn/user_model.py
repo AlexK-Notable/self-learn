@@ -302,7 +302,8 @@ def _split_entries(container_text: str) -> list[tuple[str, str, int, str]]:
 #: you ..."; ``judged`` names the moments whose fit was looked at, so one that
 #: is on neither side was taken off (:func:`taken_off`); ``unfit_kept`` is the
 #: last supporting moment, kept though it does not fit, and where it goes once
-#: another supports the entry ("mo-... neither").
+#: another supports the entry ("mo-... neither"); ``addressed`` says that the
+#: line was read and speaks to the person.
 _TEXT_FIELDS = frozenset({"because", "changed_condition", "ref", "about", "limits", "acted_on", "acted_against",
                           "unfit_kept", "confirmed_at"})
 _ID_LIST_FIELDS = ("yields_to", "moments", "against", "judged")
@@ -522,6 +523,8 @@ def _render_entry(e: dict) -> str:
             lines.append(f"- {name}: {_fmt_list(e[name])}")
     if e.get("unfit_kept"):
         lines.append(f"- unfit_kept: {e['unfit_kept']}")
+    if e.get("addressed"):
+        lines.append("- addressed: true")
     if e.get("confirmed_at"):
         lines.append(f"- confirmed_at: {e['confirmed_at']}")
     if "provisional" in e and e["provisional"] is not None:
