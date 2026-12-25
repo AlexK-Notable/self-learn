@@ -9,25 +9,49 @@ characters for the whole command line, past which the program does not start
 from __future__ import annotations
 
 import hashlib
+import os
 import time
 from pathlib import Path
 
 from .primitives import fsops
 
-__all__ = ["ARG_MAX", "write"]
+__all__ = ["ARG_MAX", "BriefFileError", "write"]
 
 #: Longer text than this goes by file. Half of Windows' limit: the other
 #: arguments share the line.
 ARG_MAX = 16_000
+#: Much longer than any session waits before it reads its file.
+_KEPT_SECS = 24 * 3600
+
+
+class BriefFileError(OSError):
+    """The file could not be written, so there is nothing to hand over."""
 
 
 def write(folder: Path, text: str) -> Path:
-    """One file in *folder* for the same words, so calls beside each other
-    share it. Files a day old go when a new one is written."""
-    path = folder / f"doctrine-{hashlib.sha256(text.encode()).hexdigest()[:24]}.md"
-    if not path.exists():
-        for old in folder.glob("doctrine-*.md"):
-            if time.time() - old.stat().st_mtime > 86400:
-                old.unlink(missing_ok=True)
-        fsops.private_write(path, text)
+    """A file in *folder* holding exactly *text*, written anew for every
+    call: Claude Code reads it as instructions, so what an earlier call
+    left there is never trusted. Calls with the same words share the file.
+    One nobody was given for a day goes."""
+    data = text.encode()
+    path = folder / f"doctrine-{hashlib.sha256(data).hexdigest()[:24]}.md"
+    try:
+        fsops.ensure_private_parent(folder)
+        if fsops.is_link(path):
+            path.unlink()
+        try:
+            fsops.private_write(path, data)
+        except OSError:
+            # Windows may refuse to replace a file another session is reading.
+            if fsops.is_link(path) or path.read_bytes() != data:
+                raise
+            os.utime(path)
+    except OSError as exc:
+        raise BriefFileError(f"the session's instructions could not be written to a file: {exc}") from exc
+    for old in folder.glob("doctrine-*.md"):
+        try:
+            if old != path and time.time() - old.lstat().st_mtime > _KEPT_SECS:
+                old.unlink()
+        except OSError:
+            continue  # another call removed it, or it is in use
     return path

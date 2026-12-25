@@ -52,7 +52,6 @@ from ..invocation.contract import (
     ToolReply,
 )
 from ..occasions import billing
-from ..primitives import fsops
 from ..sdksession import policy as sdk_policy
 from ..sdksession import result as sdk_result
 from ..sdksession import session as sdk_session_lib
@@ -431,9 +430,7 @@ def options_kwargs(spec: SessionSpec, events: EventLog | None = None) -> dict[st
             "a session appends either `doctrine` or an append-system-prompt-file, not both"
         )
     if doctrine is not None and DOCTRINE_ARG_MAX is not None and len(doctrine) > DOCTRINE_ARG_MAX:
-        folder = worker.cache_dir(spec.settings_home) / "doctrine"
-        fsops.ensure_private_parent(folder)
-        append_file, doctrine = brief_file.write(folder, doctrine), None
+        append_file, doctrine = brief_file.write(worker.cache_dir(spec.settings_home) / "doctrine", doctrine), None
 
     # `A-3`/`F-D` -- never `None` (an absent flag renders `--system-prompt
     # ""`), never a bare `str` (replaces Claude Code's system prompt
@@ -1069,8 +1066,7 @@ async def _drive(spec: SessionSpec) -> SdkOutcome:
 
     try:
         options = _build_options(spec, events)
-    except (CharterPatternUnsupported, OSError) as exc:
-        # OSError: the file long instructions go in could not be written.
+    except (CharterPatternUnsupported, brief_file.BriefFileError) as exc:
         # `C-7`/`CH7` -- the session never starts: no `ClaudeSDKClient` is
         # ever constructed. FW-108/M-1 (gate r1): this handler renders the
         # same template under the same surface guard as its neighbours
