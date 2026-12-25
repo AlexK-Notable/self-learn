@@ -68,7 +68,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence, cast
 
-from . import gitops, refs, scan, telemetry
+from . import attribution, gitops, refs, scan, telemetry
 from .index import hybrid
 from .index.related import MAX_GROUP, MAX_UNRELATED, Relatedness, group_for_steward
 from .index.store import LessonIndex
@@ -2975,74 +2975,95 @@ def render_links(record_id: str, links: list[dict]) -> str:
     return "\n".join(lines)
 
 
-# ------------------------------------------- the note left with a deferral
-
-
-#: How much of a deferral's note a brief carries.
-_DEFERRAL_NOTE_CHARS = 1500
+# ------------------------------- the notes left on a deferral or a decision
 
 
 @dataclass(frozen=True)
 class DeferralNote:
-    """What was written when a lesson was put off: *by* is the commit's
-    ``By:`` trailer (``human`` for the person themself), *at* when."""
+    """What was written when a lesson was put off. *by* put it off;
+    *writer* wrote the words: ``human`` only where the deferral was signed
+    so (:data:`attribution.WORDS_BY`), ``""`` where nothing shows it. *commit*
+    is the deferral itself, which is how a run says it was handed this note."""
 
     words: str
+    writer: str
     by: str
     until: str
-    at: datetime
+    commit: str
 
 
 def deferral_note(home: Path, record: Record) -> DeferralNote | None:
     """The note left with the deferral *record* stands under, or ``None``:
     it is not deferred, the deferral carried no note, or git cannot say.
     ``verbs.defer`` keeps the note in the ledger commit's body only (02
-    section 2), so it is read there: from the newest `defer` commit of the
-    lesson, and only when that commit set the date the record now carries,
-    so an older deferral's words never stand for a later one."""
+    section 2), so it is read there: from the newest `defer` commit of this
+    lesson, told by its subject (another lesson's note may quote one), and
+    only when that commit set the date the record now carries, so an older
+    deferral's words never stand for a later one."""
     if record.status != "deferred":
         return None
     until = chrono.to_dt(record.deferred_until)
     if until is None:
         return None
     day = until.date().isoformat()
+    subject = f"self-learn: defer {record.id} until "
     try:
         out = gitops._git(
-            home, "log", "-1", "--no-merges", "--extended-regexp",
-            f"--grep=^self-learn: defer {re.escape(record.id)} until ",
-            "--format=%aI%x1f%s%x1f%b",
+            home, "log", "-z", "--no-merges", "--extended-regexp",
+            f"--grep=^{re.escape(subject)}", "--format=%H%x1f%s%x1f%b",
         )
     except (OSError, gitops.GitOpsError):
         return None
-    parts = out.stdout.split("\x1f", 2) if out.returncode == 0 else []
-    if len(parts) != 3 or not parts[1].endswith(f" until {day}"):
+    entries = out.stdout.split("\0") if out.returncode == 0 else []
+    newest = next(
+        (parts for entry in entries
+         if len(parts := entry.split("\x1f", 2)) == 3 and parts[1].startswith(subject)),
+        None,
+    )
+    if newest is None or newest[1] != subject + day:
         return None
     from .report import _split_trailers  # late: report is heavier than a brief needs
 
-    words, trailers = _split_trailers(parts[2])
-    at = chrono.to_dt(parts[0].strip())
-    words = " ".join(words.split())
-    if not words or at is None:
+    words, trailers = _split_trailers(newest[2])
+    if not words.strip():
         return None
     hits = scan.scan(words)
     if hits:
         words = f"(withheld: the secret scan matched {hits[0].rule})"
-    elif len(words) > _DEFERRAL_NOTE_CHARS:
-        words = words[: _DEFERRAL_NOTE_CHARS - 1] + "…"
-    return DeferralNote(words, trailers.get("By", ""), day, at)
+    by = trailers.get("By", "")
+    writer = by
+    if by == "human":
+        said = trailers.get(attribution.WORDS_BY)
+        writer = said if said in attribution.SHELL_ACTORS else ""
+    return DeferralNote(words, writer, by, day, newest[0])
+
+
+def _quoted(words: str) -> str:
+    """Someone's words on one line of a brief, whole: a JSON string, so its
+    line breaks and spacing survive and nothing is cut."""
+    return json.dumps(words, ensure_ascii=False)
 
 
 def render_deferral_note(note: DeferralNote, *, now: datetime | None = None) -> str:
     """The brief's lines for *note*: whose words, and what is asked of the
     run that reads them."""
     now = now or datetime.now(timezone.utc)
-    ahead = note.until > now.date().isoformat()
-    if note.by == "human":
-        head = f"[note on the deferral] The user put this lesson off until {note.until} and wrote (their own words): "
+    if note.writer == "human":
+        head = f"The user put this lesson off until {note.until} and wrote (their own words): "
+    elif note.by != "human":
+        head = f"Put off until {note.until} by {note.by or 'an unnamed writer'}, with this note: "
+    elif note.writer == "agent":
+        head = (
+            f"The user put this lesson off until {note.until}. An agent wrote the note they "
+            "confirmed it with; these are not the user's words: "
+        )
     else:
-        head = f"[note on the deferral] Put off until {note.until} by {note.by or 'an unnamed writer'}, with this note: "
-    text = head + json.dumps(note.words, ensure_ascii=False)
-    if note.by == "human" and ahead:
+        head = (
+            f"The user put this lesson off until {note.until}. It is not recorded who wrote the "
+            "note, so do not take it for the user's words: "
+        )
+    text = f"[note on the deferral] {head}{_quoted(note.words)}"
+    if note.writer == "human" and note.until > now.date().isoformat():
         text += (
             " Their date is still ahead; the lesson is here now because of what they wrote. "
             "If it asks for something that can be done now, decide the lesson accordingly. If it "
@@ -3050,6 +3071,23 @@ def render_deferral_note(note: DeferralNote, *, now: datetime | None = None) -> 
             "what you made of it, and no `defer` line."
         )
     return text
+
+
+_CORRECTION_WRITERS = {
+    "human": "the user noted", "agent": "an agent noted",
+    "unknown": "someone noted (it is not recorded who wrote this; do not take it for the user's words)",
+}
+
+
+def render_corrections(rows: Sequence[Mapping]) -> str:
+    """The corrections recorded on the case that brought a lesson back, one
+    per line, whole, each with who wrote it."""
+    return "\n".join(
+        f"[correction] {row.get('observation')}: "
+        f"{_CORRECTION_WRITERS.get(str(row.get('by')), 'the ' + str(row.get('by')) + ' noted')}: "
+        f"{_quoted(str(row.get('text') or ''))}"
+        for row in rows
+    )
 
 
 # ------------------------------------------------------------- the briefs
@@ -3137,6 +3175,8 @@ def build_briefs(
             parts.append(f"[why it is here] {_one_line(row['reason'])}")
         elif kind == INPUT_SUSPECTED_VIOLATION and isinstance(row.get("occasions"), dict):
             parts.append(render_occasions(row["occasions"]))
+        if row.get("corrections"):
+            parts.append(render_corrections(row["corrections"]))
         deferral = deferral_note(home, record)
         if deferral is not None:
             parts.append(render_deferral_note(deferral))

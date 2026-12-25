@@ -156,7 +156,7 @@ def test_what_the_self_check_does_not_name(tmp_path, case):
     elif case == "outside":
         target = _linked_rules(home, host, tmp_path)
     _verdict, words = selfcheck._check_drift(home)
-    assert "someone-elses-repo" not in words
+    assert "someone-elses-repo" not in words and "topic.md" not in words
     assert ("by hand" in words) is (case == "outside")  # the host's own file is still named
 
 

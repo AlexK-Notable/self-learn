@@ -150,6 +150,7 @@ def build_argv(
     by: str | None = None,
     collapse: str | None = None,
     note: str | None = None,
+    note_by: str | None = None,
     until: str | None = None,
     event: str | None = None,
     tolerate: bool = False,
@@ -267,6 +268,8 @@ def build_argv(
         raise ValueError(f"unknown verb: {verb!r}")
     if note:
         argv += ["--note", note]
+        if verb == "defer" and note_by:
+            argv += ["--note-by", note_by]
     if no_push:
         argv.append("--no-push")
     return argv
@@ -2418,6 +2421,7 @@ async def action_confirm(
         by=by,
         collapse=collapse or None,
         note=note or None,
+        note_by="human",  # what they typed into this form
         until=until or None,
         event=event or None,
         tolerate=tolerate,
@@ -3488,6 +3492,8 @@ async def proposal_confirm(
         dest=prop.dest,
         by=by,
         note=prop.note,
+        # A click confirms the deferral; the words stay the agent's.
+        note_by="agent",
         until=prop.until,
         to=prop.to,
         covered_by=prop.covered_by,

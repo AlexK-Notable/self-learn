@@ -630,10 +630,16 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   excluded from cards and pending counts until then) and `deferred_count`
   (at 2, the review card suggests reject). A `defer` note is kept in the
   ledger commit's body only, and the steward's brief for the lesson carries
-  it, saying whose words it is *(S-NEXT-op-hosts)*. When the user wrote it,
-  the steward reads it on the next nightly run instead of on the date: the
-  lesson is selected once although its date is ahead, and the run either acts
-  on what they asked or leaves a `note` line and their date. All such writes are
+  it whole, saying who wrote it *(S-NEXT-op-hosts)*. The commit's `By:` says
+  who put the lesson off; `Words-by:` in the same final block says who wrote
+  the note: `human` for what was typed into the page's form or at a terminal,
+  `agent` for an agent's draft the user confirmed and for everything from an
+  agent's shell. Without `Words-by: human` the note is never called the
+  user's: an older commit's note is shown as of unrecorded authorship. The
+  user's own note is read on the next nightly run instead of on the date: the
+  lesson is selected although its date is ahead, until a run has decided with
+  the note in front of it, and that run either acts on what they asked or
+  leaves a `note` line and their date. All such writes are
   **human-triggered** — the worker writes only proposal files, merges
   included (blind re-review 2026-07-12) — and never per-session; nothing in
   this schema is touched by merely *using* Claude Code (the gen-1
@@ -2851,9 +2857,16 @@ nightly run (a `kind: reconsider, trigger: reconsider` case, run through
 `reconsider`); the queue itself is cache, rebuildable from the observations.
 A `corrected` observation says the decision was wrong or never took effect,
 and brings its case back the same way, whatever its reference, with its words
-on the steward's card *(S-NEXT-op-hosts)*: once, while the case is not
-superseded and the lesson can still be decided again. The user's own decision
-is reopened only by a correction recorded as the user's.
+whole in the steward's brief *(S-NEXT-op-hosts)*: until a run has decided with
+it, while the case is not superseded and the lesson can still be decided
+again. A run that was stopped, dropped the lesson as held, sent it back or
+gave up on it has not read it. The user's own decision is reopened only by
+the user's own correction, and a line that says `human` counts as theirs only
+where the commit that recorded it says so (its final block: `By: human`,
+`Observation: <obs-id>`, `Words-by: human`, written from a person's terminal);
+otherwise its author is unknown and it brings nothing back. An agent's shell
+may not record a `corrected` observation `--by human`, and no observation's
+text or reference may hold a line shaped like another observation.
 *(Amended 2026-11-01, S-132, the orchestrator's decision.)* A user's reply to a reading (`overseer respond` on an indexed reading) tells no case. It is recorded as the person's words (a statement answering `um-…@rN` as a proposition), exactly as the inbox and `statement add --answers-kind proposition` record a correction. Reopening is the overseer's phase-B judgement: the run that sees the correction in `answers.yaml` is also handed every current decision whose dependencies list that reading, at any revision and older than its selection included (`citing/<case>.md`), judges which rested on it, writes a `kind: reconsider` successor for each that did (a case selected this run may instead be sent back by a `dependency-moved` finding), and names in its report the decisions it reconsidered and why. Before, `respond` observed every case that listed the reading, or one of the statements it rests on, among its section-4 dependencies, and the steward reopened each; the overseer's 2026-11-01 run (notice `ntc-bf6e631b`) found decisions reopened that the reply could not change, and a check of the decision's `because` cannot tell a decision that mentions the reading from one that rests on it.
 
 **Two views.** `case show --evidence-only` is **blind by default** (no
@@ -3721,8 +3734,8 @@ S-114: `premise-review`, §3a.10.4 and §3a.10.7)*:
 
 | `kind` | What | Identity (`version`) |
 |---|---|---|
-| `lesson` | a queued record (pending, not deferred) whose version no committed run has decided — **with or without an analyst proposal** | the record file's committed blob; `legacy_version` carries the proposal file's blob when there is one |
-| `reconsider` | a record a later observation brought back (unchanged) | `observation:<obs-id>` |
+| `lesson` | a queued record (pending, not deferred) whose version no committed run has decided — **with or without an analyst proposal**; and, before its date, a record the user deferred with a note of their own that no run has used *(S-NEXT-op-hosts)*. A row whose deferral carries a note names that commit in `deferral`; the note is used once a run ends the row `applied`, `parked`, `refused` or `overtaken`, and stays that run's while it is open | the record file's committed blob; `legacy_version` carries the proposal file's blob when there is one |
+| `reconsider` | a record a later observation brought back; `corrections` holds the `corrected` observations it was handed, whole, used on the same rule as `deferral` *(S-NEXT-op-hosts)* | `observation:<obs-id>` |
 | `suspected-violation` | a ROUTED record that unhandled `fire` events with outcome `suspected-violation` name (a legacy `violated` reads as it, §4.3 of `11-telemetry-and-lifecycle.md`); the row carries the events (`nonce`, `ts`, `outcome`, `origin`, optional `presence`, optional `moment`, optional `line_format`). Also a ROUTED record whose occasions say it has to change (S-263, below) | `fires:<nonce>,<nonce>…`, sorted |
 
 For `fire` and `recurrence-suspect` event payloads, `moment` is the cited
@@ -3794,7 +3807,8 @@ run has started since the slot's mine target and the last start is at least
 record was committed, or the overseer released it, after the newest run's start
 (S-81), or when its `deferred_until` passed after that start: a due deferral's
 record is older than the last selection, so before this it waited for an
-unrelated input. A `reconsider`, `suspected-violation`, `premise-moved` or
+unrelated input. One selected for the user's unread deferral note is new work
+by being there, however old the deferral *(S-NEXT-op-hosts)*. A `reconsider`, `suspected-violation`, `premise-moved` or
 `premise-extract` input is new work by being there.
 
 **The positive invariant, and its census** *(2026-10-31, S-115)*.
