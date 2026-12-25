@@ -635,10 +635,10 @@ def test_reads_of_a_windows_ledger_are_counted(home):
 
 def test_a_backslash_in_a_linux_file_name_is_no_separator():
     """`l\\archive\\sessions\\…` is one name there, not a transcript folder."""
-    home = "/home/a"
+    home = "/srv/a"
     assert _read_counts(home, home + r"/l\archive\sessions\lrn-a.md") == (1, 0)
     assert _read_counts(home, home + "/archive/sessions/lrn-a.md") == (0, 1)  # control
-    assert _read_counts(home, "/Home/a/user/pending/lrn-a1000001.md") == (0, 0)
+    assert _read_counts(home, "/Srv/a/user/pending/lrn-a1000001.md") == (0, 0)
 
 
 def test_an_excerpt_skips_relayed_rows_that_say_nothing(tmp_path, roots):
