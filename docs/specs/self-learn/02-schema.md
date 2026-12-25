@@ -6566,6 +6566,44 @@ from and the times it did not hold.
   page says so and the night's result is `failed`, the third time too. What failed on three runs is left
   as it is (`given_up` counts it, and evidence that waits for it is not called
   work to do) until somebody runs the verb.
+- **What became of decisions** *(S-264, `portrait/outcomes.py`)*. Read the
+  steward's and overseer's cases (§3a.2) whose frozen text still checks out.
+  Each case counts once for each conclusion in `Dependencies.user_model`.
+  Keep the cited revisions alongside the ids. The read gives the decision,
+  its date, the lesson, what was carried out and the events that followed.
+  The totals for one conclusion are `count`, `stood`, `reversed` and `unknown`.
+  - **Stood** needs an agreement about the decision or the overseer's
+    `examined` finding with `holds: true`. Match the case and observation id
+    to the finding in the run. An examination without a verdict says nothing
+    either way. The outcome of a conversation about a reading answers that
+    reading alone, even when the case was shown alongside.
+  - **Reversed** means someone corrected or overturned the decision, the
+    overseer found the decision wrong, or a later action undid the decision,
+    even in part. Keep who, when, what changed and the source where known.
+    A verdict alone says nothing about whether a replacement was carried out.
+    A later redo stays visible alongside the reversal. The owner's reversal
+    takes precedence when choosing what to put before the rethink.
+  - A later case must have carried out an opposite action on the same lesson.
+    Follow the case on the ledger commit to the next change, or use the
+    linked successor's receipt or an unambiguous next receipt. For example,
+    a reopen undoes a rejection, and an undefer ends a deferral early.
+    Only the final actor stamp identifies who ran a standalone verb. For a
+    move, the next move must take the lesson back to the place it came from.
+  - Match an inbox overturn to the individual decision and the statement
+    or choice the observation names. Only a statement supplies a quote.
+    A sealed undo of a hook or skill change names the actor through the
+    workspace row. A reply about a whole run can reach many cases. Keep
+    that reply, a statement answering a case, a confirmed repeat after a
+    placement or a later retirement as context. None alone decides the result.
+  - **Not known** covers everything without a verdict or an undo, however
+    long ago self-learn acted. No model call or new ledger file is needed.
+    For the shared rethink, one case per reversed decision carries the
+    question, action, reason, conclusions and response. Only the rethink's
+    answer needs saving, as `{decision, basis, outcome}` in
+    `user-foresight.jsonl`. The basis names the reversal by time, actor,
+    reference and lesson where known. A later correction from the owner
+    can therefore get a fresh answer. These rows have no prediction verdict
+    and never count toward prediction accuracy.
 - **The person's acts** (`user-model answer | tell | restore`) write at once,
   with no model call, and refuse an agent's shell. Their words become a
   statement (ref `page:you#<8 hex>`) and an entry in container A that replaces
