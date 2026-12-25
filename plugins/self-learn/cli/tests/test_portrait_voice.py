@@ -252,6 +252,15 @@ def test_the_eight_that_were_stuck_pass(old, new):
     assert verdicts(old, new) == {True}
 
 
+@pytest.mark.parametrize("old, new, fine", [  # the review's last two, each with the retelling that is right
+    ("The user model recommended a delay. The user approved the release.", "The user model recommended a delay. The user model approved the release.", False),
+    ("The user model recommended a delay. The user approved the release.", "The user model recommended a delay. You approved the release.", True),
+    ("The user said the agents themselves signed the form.", "You, said the agents themselves, signed the form.", False),
+    ("The user said the agents themselves signed the form.", "You said the agents themselves signed the form.", True)])
+def test_the_user_is_only_you_and_commas_stay_beside_a_themselves(old, new, fine):
+    assert verdicts(old, new) == {fine}
+
+
 def test_an_id_that_stands_in_a_line_stays(home, monkeypatch):  # noqa: F811
     entry = add(home, *(ids := seed(home)), judged=ids, **ACTS)
     old = {"title": "Wants the note gone", "because": "The user dropped the user-scope note (case-0000000a).", "limits": None}

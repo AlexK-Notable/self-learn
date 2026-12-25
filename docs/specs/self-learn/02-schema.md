@@ -6645,7 +6645,9 @@ from and the times it did not hold.
     user" is the person. What stands in square brackets, and every id, stays as it was. A noun never
     loses or gains an "s", so no word that is also one is on the list of verbs. "Themselves" may stay
     where it stood or become "yourself", and nothing else may change on its account: only the model can tell
-    whom it means, and one that is wrong is a clumsy word, never another meaning. A rewrite may not call self-learn "it", whenever it
+    whom it means. Beside one that stays, every comma stays where it was too: "The user said the agents
+    themselves signed" is not "You, said the agents themselves, signed". Other marks are not compared.
+    An explicit "the user" becomes "you" and never a name, not even one of the product's own. A rewrite may not call self-learn "it", whenever it
     is made; what is stored already is not checked for that again.
   - *An older line* that may speak about the person is read once by a session
     that either leaves it as it is or rewrites its title, reason and limits,

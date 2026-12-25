@@ -158,6 +158,7 @@ def named(text: str | None, entries: dict[str, dict]) -> str | None:
 #: What is compared letter by letter.
 _LITERAL = re.compile(_QUOTED.pattern + r"|\[[^\[\]]*\]")
 _TOKEN = re.compile(_LITERAL.pattern + rf"|\b(?i:{_NAMES})" + r"|(?:(?<!\w)[-+](?=\d))?\w+(?:['’.,:/@#-]\w+)*|[%$€£<>=&~\[\]]")
+_TOKEN_OR_COMMA = re.compile(_TOKEN.pattern + "|,")
 _WHO = {"they": "<they>", "them": "<they>", "their": "<their>", "theirs": "<their>", "themself": "<themselves>",
         "themselves": "<themselves>", "you": "<you>", "your": "<your>", "yours": "<your>", "yourself": "<yourself>",
         "yourselves": "<yourself>"}
@@ -184,10 +185,11 @@ class _Word(NamedTuple):
     raw: str
 
 
-def _words(text: str) -> list[_Word]:
+def _words(text: str, commas: bool = False) -> list[_Word]:
     """*text* as the words that have to stay: without the articles, with
-    contractions written out, and one form for each way to name the person."""
-    raw = _TOKEN.findall(text)
+    contractions written out, and one form for each way to name the person;
+    with *commas*, each comma between them too."""
+    raw = (_TOKEN_OR_COMMA if commas else _TOKEN).findall(text)
     out: list[_Word] = []
     n = 0
     while n < len(raw):
@@ -241,15 +243,19 @@ def drift(old: str, new: str, context: str = "") -> str | None:
     the same order, but for the person becoming "you", also before the verb
     *old* begins with; a "they" or "it" that becomes one word, a
     name found in *old* or in *context*; and one of :data:`_VERBS` right after
-    either. Whether that is the right name, and whether a "themselves" is the
-    person, only a reader can tell."""
+    either. "The user" becomes "you" and nothing else. Beside a "themselves"
+    that stays, the commas stay as well: "The user said the agents themselves
+    signed" is not "You, said the agents themselves, signed". Whether that is
+    the right name, and whether a "themselves" is the person, only a reader can
+    tell."""
     if lost := [q for q in _QUOTED.findall(old) if q not in new]:
         return f"changes quoted words: {lost[0]}"
-    was, now = _words(old), _words(new)
+    commas = bool(_REFLEXIVE.search(_QUOTED.sub(" ", new)))
+    was, now = _words(old, commas), _words(new, commas)
     names = {"agent", "agents", "self-learn"} | {w.text for w in [*was, *_words(context)]}
     names |= {s for w in names for s in _with_s(w)}
     names |= {w[:-1] for w in names if len(w) > 3 and w[-1] == "s"}
-    names = {w for w in names if w not in _NOT_A_NAME and w[0] not in "<[]"}
+    names = {w for w in names if w not in _NOT_A_NAME and w[0] not in "<[],"}
     # How much of *now* the first words of *was* can account for, and whether a verb there may lose or gain its "s".
     here: set[tuple[int, str]] = {(0, "")}
     if was and now and now[0].text == "<you>" and was[0].text in _VERBS | {"do", "have", "is", "was"}:
@@ -264,7 +270,7 @@ def drift(old: str, new: str, context: str = "") -> str | None:
                 after.add((n + 1, "loses" if said in ("the user", "the person", "the owner") else ""))
             elif _same(word, now[n]) or verb and _agree(word.text, now[n].text) or verb == "either" and _agree(now[n].text, word.text):
                 after.add((n + 1, ""))
-            if word.text in ("<they>", "<their>", "it", "its") and now[n].text in names:
+            if word.text in ("<they>", "<their>", "it", "its") and not said.startswith(("the ", "this ")) and now[n].text in names:
                 after.add((n + 1, "either" if said in ("they", "it") else ""))
         if not after:
             where = f'from "{" ".join(w.raw for w in was[at:at + 4])}" on'
@@ -274,8 +280,8 @@ def drift(old: str, new: str, context: str = "") -> str | None:
         if any(n == len(now) for n, _ in here):
             return None
         where = "by adding to the end"
-    return (f"changes the words {where}. Keep every word, in the same order; only who it speaks to, the verb right "
-            'after it, and a "they" or "it" that needs a name, of one word, may change')
+    return (f"changes the words {where}. Keep every word{' and every comma' if commas else ''}, in the same order; only who "
+            'it speaks to, the verb right after it, and a "they" or "it" that needs a name, of one word, may change')
 
 
 def _faults(what: str, old: str, new: str, context: str = "") -> list[str]:
