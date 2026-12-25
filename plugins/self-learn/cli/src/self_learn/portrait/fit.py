@@ -363,8 +363,10 @@ def _since(item: dict) -> str:
 
 
 def _mark(step: _Step, text: str) -> str:
-    """The name of one piece of work. It changes with what there is to do."""
-    return hashlib.sha256(f"{step.name}\n{text}".encode()).hexdigest()[:16]
+    """The name of one piece of work. It changes with what there is to do and
+    with what is asked, so what was given up on under other instructions gets
+    its tries again."""
+    return hashlib.sha256(f"{step.name}\n{step.doctrine}\n{text}".encode()).hexdigest()[:16]
 
 
 def _tries(home: Path) -> dict[str, int]:

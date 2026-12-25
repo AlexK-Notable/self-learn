@@ -136,6 +136,71 @@ def test_a_rewrite_may_change_who_it_speaks_to_and_the_verb_with_it(old, new):
     assert voice.told({"told": new}, old) == (new, [])
 
 
+OTHERS = [  # somebody or something else is "themselves", or "the user" is part of a thing's name
+    ("The agent offered two ways of letting scripts rename themselves, way A and the bolder way B.",
+     "The agent offered two ways of letting scripts rename themselves [the scripts], way A and the bolder way B."),
+    ("The agent asked whether the two helpers, the binder and the gluer, could write labels themselves. Only they could until then.",
+     "The agent asked whether the two helpers, the binder and the gluer, could write labels themselves [the helpers]. Only you could until then."),
+    ("They wanted the clerks to see themselves as hosts.", "You wanted the clerks to see themselves [clerks] as hosts."),
+    ("The agent asked whether sorting their shelf could change the labels themselves. It had just begun.",
+     "The agent asked whether sorting your shelf could change the labels themselves [the labels]. It had just begun."),
+    ("They think helpers should do whatever work they can do themselves.",
+     "You think helpers should do whatever work the helpers can do themselves [the helpers]."),
+    ("They took the advice: write the user guide for every helper they work with.",
+     "You took the advice: write the user guide [the guide] for every helper you work with."),
+    ("They wanted the user-scope note gone (case-0000000a).", "You wanted the user-scope note gone (case-0000000a)."),
+]
+
+
+@pytest.mark.parametrize("old, new", OTHERS)
+def test_what_is_not_the_person_keeps_its_words(old, new):
+    assert voice.told({"told": new}, old) == (new, [])
+    m = {"situation": old, "told": new}
+    assert not voice.untold(m) and voice.situation(m) == re.sub(r" \[.*?\]", "", new)
+    guess = {"because": old, "told": {"because": new}}
+    assert voice.unretold(guess) == [] and voice.guess_part(guess, "because") == voice.situation(m)
+
+
+@pytest.mark.parametrize("old, new, fault", [
+    *[(THEIRS, YOURS.replace("yourself", f"themselves{who}"), 'says "they"') for who in (
+        "", " [the user]", " [you]", " [them]", " []", " [the plumber]", " [the agent]")],  # the agent comes only after it
+    (OTHERS[0][0], OTHERS[0][0], 'says "they"'), (OTHERS[0][0], OTHERS[0][1].replace("themselves", "directly"), "changes the words"),
+    (OTHERS[0][0], OTHERS[0][1].replace("bolder", "bolder [way]"), "changes the words"),
+    (OTHERS[4][0], OTHERS[4][1].replace("the helpers can", "they [the helpers] can"), 'says "they"'),
+    (OTHERS[5][0], OTHERS[5][1].replace(" [the guide]", ""), 'says "they"'),
+    (OTHERS[5][0], OTHERS[5][1].replace("[the guide]", "[the user]"), 'says "they"'),
+    ("The user wants the books rebound.", "The user wants [the books] the books rebound.", 'says "they"')])
+def test_only_what_is_named_as_somebody_else_is_kept(old, new, fault):
+    assert any(fault in w for w in voice.told({"told": new}, old)[1])
+
+
+def test_what_is_named_for_the_check_is_never_shown_or_put_in_a_line(home, monkeypatch):  # noqa: F811
+    old, new = OTHERS[2]
+    shown = "You wanted the clerks to see themselves as hosts."
+    ids = seed(home, 1, start=5, situation=old)
+    entry = add(home, *ids, judged=ids, **ACTS)
+    user_model.revise(home, lambda c: c["D"][-1].update(title="Wants clerks who see themselves as hosts", because=old, limits=None),
+                      by="distiller", message="seed")
+    guess = predictions(home, {"verdict": "same", "topic": "a", "because": old})
+    monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
+    line = {"id": entry, "title": "You want clerks who see themselves [the clerks] as hosts", "because": new, "limits": None}
+    replies = {"told": told((ids[0], new)), "reword": answers(line), "retell": {"predictions": [{"id": guess[0], "because": new}]}}
+    monkeypatch.setattr(fit, "answer", lambda _home, *, name, **_kw: json.dumps(replies[name.partition("-")[0]]))
+    done = job.refresh_words(home)
+    assert (done["told"], done["reworded"], done["retold"], done["refused"], todo(done)) == (1, 1, 1, [], {})
+    assert held(home, entry)["title"] == "You want clerks who see themselves as hosts" and held(home, entry)["because"] == shown
+    assert situations(home)[ids[0]] == shown and page.data(home)["foresight"]["all"][0]["because"] == shown
+    assert "[" not in json.dumps([situations(home), held(home, entry)["because"]]).strip("[]")
+    assert job.refresh_words(home)["calls"] == 0
+
+
+def test_a_new_prediction_keeps_the_words_of_others_at_once():
+    old, new = OTHERS[4]
+    row = {"because": old}
+    assert voice.told_at_once(row, {"because": new}) == {"because": new}
+    assert voice.told_at_once(row, {"because": new.replace(" [the helpers]", "")}) == {}
+
+
 def test_quoted_words_stay_as_they_were():
     old = 'They read "ask them first" on the page.'
     assert voice.told({"told": 'You read "ask them first" on the page.'}, old)[1] == []
@@ -426,6 +491,19 @@ def test_a_stubborn_text_is_given_up_on_after_three_nights_but_not_by_hand(home,
     model(monkeypatch, told((bad, YOURS)))
     assert job.refresh_words(home)["told"] == 1 and moments.load(home).moments[bad]["told"] == YOURS
     assert json.loads((page.cache_dir(home) / "word-tries.json").read_text()) == {}
+
+
+def test_a_text_given_up_on_gets_another_chance_when_the_instructions_change(home, monkeypatch):  # noqa: F811
+    (bad,) = seed(home, 1, situation=THEIRS)
+    monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
+    model(monkeypatch, *[told((bad, "They did."))] * 6)
+    for n in range(1, 4):
+        job.run(home, now=n * 1e9)
+    assert job.run(home, now=4e9)["words"]["given_up"] == 1  # the same instructions: no call
+    monkeypatch.setattr(fit, "_STEPS", tuple(s._replace(doctrine=s.doctrine + " Better said.") for s in fit._STEPS))
+    model(monkeypatch, told((bad, YOURS)))
+    words = job.run(home, now=5e9)["words"]
+    assert (words["told"], words["given_up"]) == (1, 0)
 
 
 def test_the_third_failure_of_a_night_is_still_said(home, monkeypatch):  # noqa: F811

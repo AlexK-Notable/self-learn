@@ -6639,6 +6639,14 @@ from and the times it did not hold.
     numbers, or "before" for "after" is refused, as is one that uses one of the
     words above, names an id or trips the secret scan. Code cannot tell
     whether a "they" was the person or somebody else.
+  - *Words that stay* (S-NEXT-op-words). "Themselves" for somebody or something
+    else has no name that could take its place, and "the user guide" is a guide.
+    A rewrite keeps such words and says who or what it is right after them:
+    "tools that update themselves [the tools]", "the user guide [the guide]". The
+    one named must stand before that "themselves", or be the thing. A `told` is
+    stored with the brackets, and a reworded line without; the page never shows
+    them. Without a name the words are refused as before. "The user-scope note"
+    needs none. An id that stands in a line stays in it.
   - *An older line* that may speak about the person is read once by a session
     that either leaves it as it is or rewrites its title, reason and limits,
     under the same checks, with "you" in the title. It keeps its id, `r`,
@@ -6674,7 +6682,8 @@ from and the times it did not hold.
   twice. Two answers that cannot be used are a problem like a failed call: the
   page says so and the night's result is `failed`, the third time too. What failed on three runs is left
   as it is (`given_up` counts it, and evidence that waits for it is not called
-  work to do) until somebody runs the verb.
+  work to do) until somebody runs the verb, or the instructions for that kind of work
+  change: then the nights try it again, three times at most (S-NEXT-op-words).
 - **What became of decisions** *(S-264, `portrait/outcomes.py`)*. Read the
   steward's and overseer's cases (§3a.2) whose frozen text still checks out.
   Each case counts once for each conclusion in `Dependencies.user_model`.
