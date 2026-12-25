@@ -145,24 +145,24 @@ def verdicts(old, new):
 
 
 @pytest.mark.parametrize("old, new, fine", [  # the twelve probes of the review
-    # 1 and 2: only the model can tell whom "themselves" means, so it may keep the word or write "yourself"; code trusts either.
-    ("They could either let the agents drive or drive themselves.", "You could either let the agents drive or drive themselves.", True),
+    # Whoever "themselves" is, a rewrite that keeps it goes back, 8 and 12 too: only a reader could tell it from the person, and
+    # letting it stay let texts through whose other words had changed. Such a text is set aside after three runs.
+    ("They could either let the agents drive or drive themselves.", "You could either let the agents drive or drive themselves.", False),
     ("They could either let the agents drive or drive themselves.", "You could either let the agents drive or drive yourself.", True),
-    ("They wanted the agents to know they'd do it themselves.", "You wanted the agents to know you'd do it themselves.", True),
+    ("They wanted the agents to know they'd do it themselves.", "You wanted the agents to know you'd do it themselves.", False),
     ("They wanted the agents to know they'd do it themselves.", "You wanted the agents to know you'd do it yourself.", True),
-    # 3 and 4 are the same case: nothing in the word itself tells them from 1 and 2, so the same rule accepts them too.
-    ("They said the agents could rest while they drove themselves.", "You said the agents could rest while you drove themselves.", True),
-    ("They asked the agents to wait and signed in themselves.", "You asked the agents to wait and signed in themselves.", True),
+    ("They said the agents could rest while they drove themselves.", "You said the agents could rest while you drove themselves.", False),
+    ("They asked the agents to wait and signed in themselves.", "You asked the agents to wait and signed in themselves.", False),
     ("They said the agents could rest while they drove themselves.", "You said the agents could rest while you drove yourself.", True),
     ("They asked the agents to wait and signed in themselves.", "You asked the agents to wait and signed in yourself.", True),
     ("They asked whether agents could see their files.", "You asked whether agents could see their files.", False),
     ("They asked whether the agents could help them.", "You asked whether the agents could help them.", False),
     ("They asked whether agents could see what they wrote.", "You asked whether agents could see what they wrote.", False),
-    ("They let agents change passwords themselves.", "You let agents change passwords themselves.", True),
+    ("They let agents change passwords themselves.", "You let agents change passwords themselves.", False),
     ("They wanted the agents to keep backups themselves.", "You wanted the agents to keep backup themselves.", False),
     ("They won't delete the file. They let agents read it.", "You won't delete the file. You let agents read the file and delete it.", False),
     ("They labeled the user model [logs].", "You labeled the user model [log].", False),
-    ("They asked whether agents could update the user model themselves.", "You asked whether agents could update the user model themselves.", True)])
+    ("They asked whether agents could update the user model themselves.", "You asked whether agents could update the user model themselves.", False)])
 def test_what_the_review_tried(old, new, fine):
     assert verdicts(old, new) == {fine}
     if fine:
@@ -182,7 +182,8 @@ def test_what_the_review_tried(old, new, fine):
     ("They changed the user model.", "You changed user model."), ("They read the user scope.", "You read the user-scope."),
     ("They read the user guide.", "You read the user guide."), ("They saw the user-requested part.", "You saw the user-requested part."),
     ("They copied the user settings.", "You copied the owner settings."), ("They kept notes and logs.", "You kept notes and log."),
-    ("They keep the jars.", "You keep the jar."), ("They bind books.", "You bind book."), ("They want jars.", "You wants jars."),
+    ("They keep the jars.", "You keep the jar."), ("They bind books.", "You bind book."), ("They want jars.", "You wants jars."), ("The user put jars away.", "You puts jars away."),
+    ("They wanted it gone, see case-0000000a.", "You wanted case-0000000a gone, see case-0000000a."),
     ("They read note [A].", "You read note."), ("They read note [A].", "You read note []."), ("They read note [A].", "You read note [an]."),
     ("They read note [Old].", "You read note [old]."), ("They read note [it].", "You read note [the note]."),
     ("They read 'note [A]'.", "You read 'note'."), ("They read note [A] twice.", "You read [A] note twice."),
@@ -190,6 +191,7 @@ def test_what_the_review_tried(old, new, fine):
     ("The old books and new jars fell, so someone had to sort them.", "The old books and new jars fell, so someone had to sort the books and jars."),
     ("They did not think it worked.", "You did not think the agent not worked."),
     ("They told a user to wait, and they left.", "You told a user to wait, and user left."),
+    ("The agent sorted the jars and moved the labels themselves. They left.", "The agent sorted the jars and you moved the labels themselves. You left."),
     ("They wanted the note gone (case-0000000a).", "You wanted the note gone (case-0000000as)."),
     ("They wanted the note gone (case-0000000a).", "You wanted the note gone."),
     ("They wanted case-0000000a, not case-0000000b.", "You wanted case-0000000b, not case-0000000a.")])
@@ -603,6 +605,10 @@ def test_what_was_given_up_on_or_paid_for_before_an_update_is_still_known(home, 
     unphrased = add(home, guess)
     (given_up, paid, stale) = seed(home, 3, start=5, situation=THEIRS)
     known = moments.load(home).moments
+    # Their instructions are the first ones, so what failed under them is known. When one of these is reworded, take its line
+    # out of `fit._FIRST` and out of here.
+    assert {n for n, x in steps.items() if fit._counted(x, "x") == before(n, "x")} == {"phrases", "fit", "told", "sort", "retell"}
+    monkeypatch.setattr(fit, "_STEPS", tuple(x._replace(doctrine=x.doctrine + " New.") if x.name == "told" else x for x in fit._STEPS))
     texts = {"sort": fit._to_sort(by_moment(home)[guess], known), "phrases": fit._to_phrase(held(home, unphrased), known),
              **{i: fit._to_tell(known[i], known) for i in (given_up, paid, stale)}}
     (folder / "answers").mkdir(parents=True)
@@ -612,9 +618,6 @@ def test_what_was_given_up_on_or_paid_for_before_an_update_is_still_known(home, 
     (folder / "answers" / before("told", texts[stale])).write_text(json.dumps([{"id": stale, "told": "They did."}]))
     prompts = model(monkeypatch, told((given_up, YOURS)), told((stale, YOURS)))
     done = fit.refresh(home, calls=4)
-    # Those instructions are the same as before, so what failed under them is not asked again; "told" has new ones.
-    # When one of these three is reworded, take its line out of `fit._FIRST` and out of here.
-    assert {s for s in steps if fit._counted(steps[s], "x") == before(s, "x")} == {"phrases", "fit", "sort"}
     assert (done["calls"], done["told"], done["given_up"], todo(done)) == (2, 3, 2, {})
     assert [[i in p for i in (given_up, paid, stale)] for p in prompts] == [[True, False, False], [False, False, True]]
 
