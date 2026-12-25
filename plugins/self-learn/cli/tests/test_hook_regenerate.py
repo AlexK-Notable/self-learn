@@ -1309,3 +1309,69 @@ def test_a_completed_but_unconfirmed_placement_does_not_allow_a_late_edit(env, m
     result = verbs.recompile(env.home, no_push=True)
     assert script.read_bytes() == b"late edit" and not result.hooks_reapplied
     assert any(e.skipped == verbs.HOOK_FILE_CHANGED_LATE for e in result.entries)
+
+
+@pytest.mark.parametrize("change", ["dirty", "new_attempt"])
+def test_late_ledger_change_skips_only_this_attempt(env, monkeypatch, cache_dir, change):
+    from self_learn import hook_pending
+
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    old = script.read_bytes()
+    real = verbs._snapshot_host_files
+    record = env.resolved()
+
+    def between(paths):
+        if script in paths:
+            if change == "dirty":
+                record.write_bytes(record.read_bytes() + b"\n")
+            else:
+                journal = hook_pending.path_for(env.home)
+                rows = json.loads(journal.read_bytes())
+                rows[0][3]["attempt"] = "another run"
+                journal.write_text(json.dumps(rows))
+        return real(paths)
+
+    with monkeypatch.context() as m:
+        m.setattr(verbs, "_snapshot_host_files", between)
+        first = maintenance.run(env.home, cache_dir)
+    assert script.read_bytes() == old != _current(env).encode()
+    if change == "dirty":
+        _git(env.home, "commit", "-qam", "finish concurrent update")
+    else:
+        assert _pending(env)[RID]["attempt"] == "another run"
+    assert maintenance.run(env.home, cache_dir).hooks_placed == [RID]
+    assert script.read_bytes() == _current(env).encode() and not _pending(env)
+    assert first.hooks_pending[RID] != verbs.HOOK_FILE_CHANGED_LATE
+
+
+def test_pending_dirty_record_is_not_selected(env, monkeypatch, cache_dir):
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    old = script.read_bytes()
+    assert verbs.refresh_warn_hooks(env.home).regenerated == [RID]
+    record = env.resolved()
+    record.write_bytes(record.read_bytes() + b"\n")
+    job = maintenance.run(env.home, cache_dir)
+    assert "uncommitted" in job.hooks_refused[RID] and script.read_bytes() == old
+    _git(env.home, "commit", "-qam", "finish concurrent update")
+    assert maintenance.run(env.home, cache_dir).hooks_placed == [RID]
+
+
+def test_interrupted_before_first_record_write_resumes(env, monkeypatch, cache_dir):
+    from self_learn import hook_pending
+
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    old = script.read_bytes()
+    prepare = hook_pending.prepare
+
+    def interrupt(*args):
+        prepare(*args)
+        raise SystemExit("interrupted")
+
+    with monkeypatch.context() as m:
+        m.setattr(hook_pending, "prepare", interrupt)
+        with pytest.raises(SystemExit, match="interrupted"):
+            verbs.refresh_warn_hooks(env.home)
+    assert RID in _pending(env) and old == _meta(env)["script"].encode()
+    assert old != _current(env).encode()
+    assert maintenance.run(env.home, cache_dir).hooks_regenerated == [RID]
+    assert script.read_bytes() == _current(env).encode() and not _pending(env)

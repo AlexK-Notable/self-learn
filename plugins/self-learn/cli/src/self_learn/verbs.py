@@ -15050,15 +15050,14 @@ def recompile(
                         or _placed_hook_state(script_abs, host_repo) != plan.observed[record.id]
                     )
                 )
-                if changed_after_confirmation or (protected and not _placement_matches(
-                    home, plan, record, host_repo, script_abs, rel, script_text
-                )):
-                    # The plan's check is old by now (other hooks replayed,
-                    # a commit ran): a person got here first.
+                problem = HOOK_FILE_CHANGED_LATE if changed_after_confirmation else None
+                if protected:
+                    problem = _placement_problem(
+                        home, plan, record, host_repo, script_abs, rel, script_text
+                    )
+                if problem:
                     result.entries.append(
-                        RecompileEntry(
-                            target=script_abs, changed=False, skipped=HOOK_FILE_CHANGED_LATE
-                        )
+                        RecompileEntry(target=script_abs, changed=False, skipped=problem)
                     )
                     continue
                 try:
@@ -15245,8 +15244,8 @@ def recompile(
     return result
 
 
-def _placement_matches(home: Path, plan: HookPlan, record: Record, host: Path,
-                       target: Path, rel: str, script: str) -> bool:
+def _placement_problem(home: Path, plan: HookPlan, record: Record, host: Path,
+                       target: Path, rel: str, script: str) -> str | None:
     """Last check under the host lock. Never acquire the ledger lock here."""
     key = plan.keys[record.id]
     entry = plan.entries[key]
@@ -15254,18 +15253,22 @@ def _placement_matches(home: Path, plan: HookPlan, record: Record, host: Path,
         path = ledger_ops.find_record_path(home, record.id)
         current = Record.from_path(path)
         where = _hook_script_location(home, current, [])
-        return (
+        if not (
             key == (record.id, str(host), rel)
             and where is not None and where[1] == target
             and domain.is_canon_live(current) and current.routing == record.routing
-            and not gitops.paths_dirty(home, path)
             and hook_pending.read(home).get(key) == entry
             and compiled.sha256_hex(script.encode()) == entry["target"]
-            and _placed_hook_state(target, host) in (plan.observed[record.id], entry["target"])
-        )
+        ):
+            return "the hook record or placement changed during the run"
+        if gitops.paths_dirty(home, path):
+            return "the hook record has uncommitted changes"
     except (HostsError, VerbError, LedgerOpsError, gitops.GitOpsError,
             OSError, *ledger_ops.UNREADABLE_RECORD_ERRORS):
-        return False
+        return "cannot verify the hook record or pending placement"
+    if _placed_hook_state(target, host) not in (plan.observed[record.id], entry["target"]):
+        return HOOK_FILE_CHANGED_LATE
+    return None
 
 
 def _confirm_regenerated(
