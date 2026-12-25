@@ -1614,9 +1614,10 @@ def _last_repeated_refusal(entry, attempts: dict[str, dict]) -> float | None:
     return None
 
 
-def _record_refusals(home: Path, batch: list, result: RunResult, unreadable: set[Path]) -> None:
+def _record_refusals(home: Path, batch: list, result: RunResult, unreadable: set[Path]) -> set[str]:
     """Only a per-record refusal counts. A failed transport gets its own retry."""
     rows = _recent_refusals(home)
+    counted: set[str] = set()
     refused = set(result.invalid_deleted + result.not_installed)
     for entry in batch:
         rid = entry.record.id
@@ -1631,6 +1632,7 @@ def _record_refusals(home: Path, batch: list, result: RunResult, unreadable: set
             count = previous["count"] + 1 if _same_attempt(entry, previous, state[0]) else 1
             rows[rid] = {"body": sha_anchor(entry.record.body), "draft": state[0],
                          "count": count, "last": time.time()}
+            counted.add(rid)
             if count == _REFUSAL_LIMIT:
                 log(f"run: {rid} refused {count} times — retry in 24 hours or when the input changes")
         else:
@@ -1643,6 +1645,8 @@ def _record_refusals(home: Path, batch: list, result: RunResult, unreadable: set
             path.unlink(missing_ok=True)
     except OSError as exc:
         log(f"run: could not save proposal retry counts ({exc})")
+        return set()
+    return counted
 
 
 def _enumerate(
@@ -1700,22 +1704,43 @@ def _resume_key(entry) -> str:
     return f"{entry.record.id}:{sha_anchor(entry.record.body)}"
 
 
-def _resume_attempts(home: Path) -> dict[str, int]:
+def _resume_attempts(home: Path, *, interrupted: set[str] | None = None) -> dict[str, int]:
     try:
         rows = json.loads((cache_dir(home) / _RESUME_FILE).read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        log(f"run: could not read {_RESUME_FILE} ({exc})")
         return {}
     if not isinstance(rows, dict):
         return {}
+    pending = rows.pop("_final_attempts", None)
+    if interrupted is not None and isinstance(pending, list):
+        interrupted.update(key for key in pending if isinstance(key, str))
     return {key: n for key, n in rows.items() if isinstance(n, int) and n >= 0}
 
 
-def _save_resume(home: Path, attempts: dict[str, int]) -> None:
-    path = cache_dir(home) / _RESUME_FILE
-    if attempts:
-        fsops.atomic_write(path, json.dumps(attempts), fsync=False)
-    else:
-        path.unlink(missing_ok=True)
+def _save_resume(home: Path, attempts: dict[str, int], *, final_attempts: set[str] | None = None) -> None:
+    try:
+        path = cache_dir(home) / _RESUME_FILE
+        if attempts:
+            # A provisional last charge can be refunded. If the process
+            # dies, the next lock holder reports the hold after enumeration.
+            rows: dict[str, Any] = dict(attempts)
+            if final_attempts:
+                rows["_final_attempts"] = sorted(final_attempts)
+            fsops.atomic_write(path, json.dumps(rows), fsync=False)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        log(f"run: could not save {_RESUME_FILE} ({exc})")
+
+
+def _report_resume_limit(attempts: dict[str, int], final_attempts: set[str]) -> None:
+    for key in sorted(final_attempts):
+        if attempts.get(key, 0) >= _RESUME_LIMIT:
+            rid = key.partition(":")[0]
+            log(f"run: {rid} reached the scheduled retry limit — edit the lesson or run 'self-learn worker kick'")
 
 
 def retry_due(home: Path) -> bool:
@@ -1732,9 +1757,11 @@ def retry_due(home: Path) -> bool:
         except BlockingIOError:
             return False
         with lease:
-            attempts = _resume_attempts(home)
+            interrupted: set[str] = set()
+            attempts = _resume_attempts(home, interrupted=interrupted)
             batch, _, _, _ = _enumerate(home, resume=attempts, scheduled=True)
-            if not attempts and (root / _RESUME_FILE).is_file():
+            if interrupted or (not attempts and (root / _RESUME_FILE).is_file()):
+                _report_resume_limit(attempts, interrupted)
                 _save_resume(home, attempts)
             return bool(batch)
 
@@ -2944,10 +2971,12 @@ def _harvest(
     snap0: dict[Path, str] | None = None,
     stage_on: bool = True,
     metadata: dict[str, str] | None = None,
-) -> RunResult:
+) -> tuple[RunResult, set[str] | None]:
     """Validate + sweep + commit, as ONE locked section (audit 2026-07-16
     round 7 — the invariant: no ledger mutation may precede its lock).
     Still the only locked section, still the only mutation site (§3.3 S8).
+    Return this run's counted refusals alongside the result. None means
+    validation never ran, so even a successful call needs another chance.
 
     A lock failure is LOGGED, never raised: this runs in a Popen-detached
     process where an escaping exception is a stack dump into worker.log and
@@ -3004,10 +3033,10 @@ def _harvest(
                 result = _validate_written_legacy(
                     home, staged_or_written, roster, batch=batch, refuse=refuse, metadata=metadata
                 )
-            _record_refusals(home, batch, result, unreadable)
+            counted = _record_refusals(home, batch, result, unreadable)
             _still_pending(home, result, unreadable)
             result.committed = _commit_locked(home, result)
-            return result
+            return result, counted
     except intents.LedgerStoppedError as exc:
         # Gate r2 MINOR-B: same reasoning as `_commit_locked`'s own arm
         # above -- a live STOP found at THIS acquisition is not "could
@@ -3016,10 +3045,10 @@ def _harvest(
         # as `status="stopped"`. Ahead of the generic `GitOpsError` arm
         # for the same subclass reason.
         log(f"run: refused — a live intent STOP froze this run before it swept anything ({exc})")
-        return RunResult(status="stopped", stopped=exc.result.stopped)
+        return RunResult(status="stopped", stopped=exc.result.stopped), None
     except gitops.GitOpsError as exc:
         log(f"run: could not take the ledger lock ({exc}) — nothing swept")
-        return RunResult(status="failed")
+        return RunResult(status="failed"), None
 
 
 def _bucket_name(home: Path, path: Path) -> str | None:
@@ -3740,7 +3769,13 @@ def _still_pending(home: Path, result: RunResult, unreadable: set[Path]) -> None
                 continue
             try:
                 members = read_proposal(path).get("records", [])
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                # read_proposal wraps file and decoding errors in ProposalError.
+                if isinstance(exc, (OSError, UnicodeDecodeError)) or isinstance(
+                    exc.__cause__, (OSError, UnicodeDecodeError)
+                ):
+                    log(f"run: unreadable merge proposal {path.name} — left untouched")
+                    continue
                 members = []
             if not members or not all(
                 (bucket.path / "pending" / f"{rid}.md").is_file()
@@ -4170,14 +4205,21 @@ def _run_job(
             # Charge before consuming dirty, even if the process dies inside
             # the call. Only host runs respect the cap. An explicit kick or
             # a detached follow-on still uses the ordinary eligible queue.
-            resume = _resume_attempts(home)
+            interrupted: set[str] = set()
+            resume = _resume_attempts(home, interrupted=interrupted)
             batch, leftovers, total_pending, per_bucket = _enumerate(
                 home, resume=resume, scheduled=not manage_window
             )
+            _report_resume_limit(resume, interrupted)
+            previous: dict[str, int] = {}
+            final_attempts: set[str] = set()
             for entry in batch:
                 key = _resume_key(entry)
+                previous[key] = resume[key]
                 resume[key] = resume[key] + 1 if not manage_window else 1
-            _save_resume(home, resume)
+                if resume[key] == _RESUME_LIMIT:
+                    final_attempts.add(key)
+            _save_resume(home, resume, final_attempts=final_attempts)
             if leftovers == 0:
                 _cache_clear("worker.dirty")  # AFTER enumeration
             else:
@@ -4487,7 +4529,7 @@ def _run_job(
                 # so the section is CONTINUOUS; `_commit_run` takes it
                 # again re-entrantly, which is why it can still be called
                 # on its own (the miner's and the tests' path).
-                result = _harvest(  # S8
+                result, refused = _harvest(  # S8
                     home,
                     staged,
                     batch,
@@ -4498,18 +4540,18 @@ def _run_job(
                     stage_on=stage_on,
                     metadata={"model": model, "analyzed_at": _now_iso()},
                 )
-                # Refusals and transport failures have their own retry
-                # policy. An omitted lesson has neither. Keep its charge
-                # even on partial success or a successful but empty reply.
+                # Only a completed call and harvest can establish an
+                # omission. A cut-off call may still have landed proposals.
                 _enumerate(home, resume=resume)  # keep only the work still eligible after harvest
-                refused = _recent_refusals(home)
-                transport_failed = outcomes and not outcomes[-1].ok and not result.valid_landed
                 for entry in batch:
                     key = _resume_key(entry)
-                    if entry.record.id in refused:
-                        resume.pop(key, None)
-                    elif transport_failed and resume.get(key) == 1:
-                        resume[key] = 0
+                    if key not in resume:
+                        continue
+                    if refused is not None and entry.record.id in refused:
+                        del resume[key]  # this output has its own refusal backoff
+                    elif refused is None or not outcomes or not outcomes[-1].ok:
+                        resume[key] = previous[key]
+                _report_resume_limit(resume, final_attempts)
                 _save_resume(home, resume)
                 if outcomes and not outcomes[-1].ok and result.valid_landed:
                     _p("worker.dirty").touch()  # partial output landed; recheck remaining supply

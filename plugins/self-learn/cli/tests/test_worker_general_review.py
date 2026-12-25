@@ -69,7 +69,9 @@ def test_scheduled_retry_after_interruption_or_omission_is_bounded(env, monkeypa
         monkeypatch.setattr(worker.invocation, "write_session",
                             lambda spec: worker.invocation.Outcome(True, 0, "", "", None))
         assert worker.run(env.home, manage_window=False).status == "failed"
-    assert not worker.retry_due(env.home)
+    for _ in range(2):  # polling again must not repeat the hold message
+        assert not worker.retry_due(env.home)
+    assert worker._p("worker.log").read_text().count(f"{omitted} reached the scheduled retry limit") == 1
     assert worker._resume_attempts(env.home)
     remaining = worker._enumerate(env.home)[0]
     assert omitted in {entry.record.id for entry in remaining}
@@ -77,6 +79,85 @@ def test_scheduled_retry_after_interruption_or_omission_is_bounded(env, monkeypa
         entry.path.unlink()
     assert not worker.retry_due(env.home)
     assert not worker._resume_attempts(env.home)
+
+
+@pytest.mark.parametrize("failure", ["call", "partial", "lock"])
+def test_scheduled_retry_refunds_unfinished_work(env, monkeypatch, failure):
+    from self_learn import gitops
+    from test_repair import _dump, _valid_trace
+
+    first = seed_pending(env)
+    seed_pending(env, "lrn-0000bbbb")
+    ok = worker.invocation.Outcome(True, 0, "", "", None)
+    monkeypatch.setattr(worker.invocation, "write_session", lambda spec: ok)
+    worker.run(env.home)
+    before = worker._resume_attempts(env.home)
+    assert list(before.values()) == [1, 1]
+    ledger_write = worker.intents.ledger_write
+
+    def busy(home):
+        monkeypatch.setattr(worker.intents, "ledger_write", ledger_write)
+        raise gitops.GitOpsError("ledger busy")
+
+    def session(spec):
+        if failure != "call":
+            (worker.stage_dir() / f"{first}.yaml").write_text(_dump(_valid_trace(env)))
+        if failure == "lock":
+            monkeypatch.setattr(worker.intents, "ledger_write", busy)
+            return ok
+        return worker.invocation.Outcome(False, 1, "", "login required", "exit")
+
+    monkeypatch.setattr(worker.invocation, "write_session", session)
+    result = worker.run(env.home, manage_window=False)
+    if failure == "partial":
+        assert result.status == "ok" and result.proposed == [first]
+        assert worker._p("worker.dirty").is_file()
+        before = {key: n for key, n in before.items() if not key.startswith(first)}
+    else:
+        assert result.status == "failed"
+    assert worker.retry_due(env.home)
+    assert worker._resume_attempts(env.home) == before
+    assert "reached the scheduled retry limit" not in worker._p("worker.log").read_text()
+
+
+def test_old_refusal_cannot_reset_unreadable_draft_retries(env, sdk_fake_worker, monkeypatch):
+    rid = seed_pending(env)
+    dest = env.proposals / f"{rid}.yaml"
+    dest.parent.mkdir(exist_ok=True)
+    dest.write_text("draft: unfinished\n")
+    monkeypatch.setenv("CLAUDE_SHIM_SCRIPT", shim_writes(env, rid))
+    worker.run(env.home)
+    previous = worker._recent_refusals(env.home)
+    assert previous[rid]["count"] == 1
+    dest.write_bytes(b"\xff")
+    for _ in range(2):
+        assert worker.run(env.home, manage_window=False).not_installed == [dest.name]
+    assert worker._recent_refusals(env.home) == previous
+    assert not worker.retry_due(env.home)
+
+
+def test_unrelated_merge_sweep_preserves_unreadable_draft(env, sdk_fake_worker, monkeypatch):
+    rid = seed_pending(env)
+    env.proposals.mkdir(exist_ok=True)
+    draft = env.proposals / "merge-0000cccc.yaml"
+    draft.write_bytes(b"\xff")
+    invalid = env.proposals / "merge-0000dddd.yaml"
+    invalid.write_text("records: [")
+    monkeypatch.setenv("CLAUDE_SHIM_SCRIPT", shim_writes(env, rid))
+    result = worker.run(env.home)
+    assert result.proposed == [rid] and not invalid.exists()
+    assert draft.read_bytes() == b"\xff"
+    assert draft.name in worker._p("worker.log").read_text()
+
+
+def test_resume_cache_errors_do_not_stop_worker(env, sdk_fake_worker, monkeypatch):
+    rid = seed_pending(env)
+    worker._p("worker.resume.json").mkdir()
+    monkeypatch.setenv("CLAUDE_SHIM_SCRIPT", shim_writes(env, rid))
+    assert worker.run(env.home).proposed == [rid]
+    log = worker._p("worker.log").read_text()
+    assert "could not read worker.resume.json" in log
+    assert "could not save worker.resume.json" in log
 
 
 def test_first_heartbeat_error_releases_pause(env, monkeypatch):
