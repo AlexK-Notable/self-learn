@@ -8,7 +8,7 @@ you need, how to install, what each installer option changes and how to undo
 it, how each feature differs from Linux, and what has not yet been proved on
 a real desktop.
 
-Every statement here is traced to the design record, the revision log in
+The revision log records the design decisions in
 [`docs/specs/self-learn/README.md`](specs/self-learn/README.md). Its entries
 are numbered `S-<n>`, and the notes below cite them. A tester's walk-through
 for one evening at a real desktop is in
@@ -190,27 +190,43 @@ the differences you will meet.
 | The installer | `install.sh` (symbolic links, never enables a unit) | `self-learn-install` | See [Install](#install) above (S-194, S-197). On Linux the `self-learn-install` command exists and refuses with one line naming `install.sh`. |
 | The doctor and the selftest (`self-learn doctor`, `--selftest`) | Yes | Yes | The `serve` row reads the host task's registration: SKIP when none is registered, FAIL when one is registered but no heartbeat was seen (S-196). The `ui` row reads both desktop tasks, and `--selftest` has a Windows-only `desktop` row (S-197). The hooks row names guards that watch only Bash (S-193). `doctor invocation` shows which `claude.exe` was chosen, and a Windows-only `jobs` row (S-180, S-192). |
 
+## What the Windows 11 VM run showed
+
+On 29 November 2026, a tester ran parts of the
+[checklist](windows-tester-checklist.md) on a Windows 11 Enterprise virtual
+machine using a local administrator account and Claude Code 2.1.332.
+
+- **Desktop.** Clicking the tray icon opened the inbox in an Edge app
+  window. The **Open** button on a test toast launched Edge. With Do Not
+  Disturb on, the toast went to the notification list without popping up.
+  After the host had been stopped for 18 minutes, the tray icon was red
+  with a slash. Choosing “Restart the background service” brought it back
+  online.
+- **Reboots.** After one reboot, one host was running, its heartbeat was
+  fresh, the tray was back and no records showed an interruption. With a
+  fix for a false shutdown warning in place, the tester rebooted again
+  with the web UI running. The doctor's UI check and the desktop self-test
+  both passed.
+- **Signed-in Claude Code.** The SessionStart hook ran. A guard blocked
+  matching Bash and PowerShell commands and allowed a nonmatching command.
+  It still blocked the command when its executable was missing. Switching
+  the guard off let the command run. The analyst wrote proposals for two
+  captures, and mining an interactive session saved one lesson.
+- **Host recovery.** The ask agent reported the stopped host task's state
+  and last result and quoted the launcher log. After 16 minutes the inbox
+  reported the stopped host. Running the inbox item's restart action from
+  the command line brought the host back and cleared the item.
+
 ## Known limits
 
-These come from what the people who built each piece could not prove on
-GitHub's Windows runners. The runners have no real desktop, no person
-watching the screen, no real sign-in, and no real Claude Code session.
-Nothing below is known to be broken; it is simply unseen.
-
-- **A real Claude Code session on Windows.** No test runs the real
-  `claude.exe` with a real login. So these are unproved: that Claude Code
-  loads the skill and commands through junctions, that it runs the
-  exec-form hook entries and honours their `timeout` and `onFailure`
-  settings, whether a newly activated guard takes effect without restarting
-  the session, and that a real `claude.exe` and its own children (MCP
-  servers, tool commands) are contained and cleaned up as the stand-ins are.
-- **What a person sees.** The tray icon, its menu and tooltip, the toast,
-  a real Edge or Chrome app window, which window comes to the front, and the
-  absence of flashing console windows have not been looked at on a desktop.
-- **Sign-in, sign-out, sleep and reboot.** The logon trigger, a host
-  surviving sleep and resume, and a clean restart after a reboot are
-  untested. Logoff and shutdown events do not reach the host at all; it is
-  ended with the task.
+- **Desktop checks still open.** The tester did not open an inbox session
+  in Windows Terminal or test the automatic reminder that appears when
+  Claude Code needs a sign-in. Sleep and resume on real hardware and a run
+  on another person's machine remain untested.
+- **Claude Code integration.** The run did not establish whether Claude Code
+  loads skills and commands through junctions, enforces hook timeouts,
+  picks up a newly activated guard in an existing session, or cleans up
+  every process started by a tool or MCP server.
 - **uv's program launchers as task commands.** The tasks start
   `self-learn.exe`, `self-learn-ui.exe` and `self-learn-trayicon.exe`, which
   are small launchers uv writes. Whether they pass the exit status through
@@ -232,8 +248,6 @@ Nothing below is known to be broken; it is simply unseen.
   terminal and it finishes. Using a normal terminal for both avoids it.
 - **A standard (non-administrator) account** running the tasks, and
   **non-English Windows**, were not exercised.
-- **Windows Terminal from the Store**, and Windows 11's "default terminal"
-  setting, were not exercised for attention sessions.
 - **Python 3.13** was run only for some parts; most Windows tests ran on
   3.12.
 - **A ledger shared between a Linux and a Windows machine** works for
@@ -250,17 +264,19 @@ Nothing below is known to be broken; it is simply unseen.
   the other system from one switched off here only for activations made
   since S-203, which record the system; an older guard with
   nothing registered here keeps its earlier verdict (S-203).
-- **`git-file` probes and the ask agent's `probe`** were run on GitHub's
-  Windows runner against scratch repositories, a scratch Task Scheduler task
-  and a stand-in log; a real ledger's host, web UI and tray tasks, and their
-  logs over days of use, were not looked at (S-200).
+- **Task history.** GitHub's Windows runner tested `git-file` probes and
+  the ask agent's `probe` with scratch repositories, a temporary task and
+  a stand-in log (S-200). The VM run covered the actual host task and its
+  launcher log. It did not cover the task logs over several days of use.
 - **Network paths.** A symbolic link that leads to a network share may
   contact the server before the premise check refuses it. A third-party
   network file system that reports itself as a fixed drive is not detected.
 - **The web UI's token.** One narrow window is left in which another account
   able to change an enclosing folder could swap it before the token file is
   created; the server's check then removes the file and refuses to start.
-- **The real-model acceptance run.** `scripts/liveness-acceptance-windows`,
-  the script that checks the steward, the overseer and a stopped model call
-  against a real model, has run only its refusal and its dry plan. A person
-  runs the real path; see the tester checklist.
+- **The real-model acceptance run.** After a fix to Windows write
+  permissions, the steward decided all three cases and the overseer
+  produced a report. The cleanup check found no `claude.exe` left running.
+  The check in step 3 of `scripts/liveness-acceptance-windows` was later
+  corrected. The corrected check passed in CI without a model and remains
+  unverified with a real model on Windows.

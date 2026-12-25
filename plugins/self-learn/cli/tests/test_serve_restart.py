@@ -397,3 +397,31 @@ def test_a_failed_outcome_write_is_retried_at_the_next_request(host, monkeypatch
     old = json.loads(Path(first["result_path"]).read_text())
     assert old["status"] == "refused" and "could not record" in old["error"]
     assert taken == [second["id"]]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX signal delivery")
+@pytest.mark.parametrize("when", ["mine", "imports", "settle"])
+def test_stop_during_job_or_restart_checks_wins(host, monkeypatch, when):
+    import signal
+    from self_learn import reads
+
+    home, cache = host
+    seen = []
+
+    def step(name):
+        seen.append(name)
+        if name == when:
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+    receipt = serve.request_restart(cache)
+    monkeypatch.setattr(serve, "_due_or_hold", lambda job, *a: job == "mine" and when == "mine")
+    monkeypatch.setattr(serve, "_run_mine_job", lambda h: step("mine") or SimpleNamespace(landed=["x"]))
+    monkeypatch.setattr(serve, "_run_worker_job", lambda h: step("worker"))
+    monkeypatch.setattr(serve, "_new_code_imports", lambda: step("imports") or (True, ""))
+    monkeypatch.setattr(reads, "settle_filing", lambda *a: step("settle"))
+    monkeypatch.setattr(serve, "_reexec", lambda *a: step("exec"))
+    assert serve.run_forever(home, cache_dir=cache, tick_secs=.01, max_ticks=2) == 0
+    assert when in seen
+    assert "worker" not in seen and "exec" not in seen
+    if when != "mine":
+        assert json.loads(Path(receipt["result_path"]).read_text())["status"] == "refused"

@@ -54,7 +54,7 @@ no event loop of its own and calls neither ``run_sync`` nor
 them, one level below anything this module calls), so it runs the same
 way under systemd, launchd, or a bare terminal, and exits cleanly on
 SIGINT/SIGTERM with no job left mid-flight (``HP1``): a job, once
-started, always runs to completion before the next tick's stop check.
+started, runs to completion. A stop blocks the next job in that tick.
 """
 
 from __future__ import annotations
@@ -72,6 +72,7 @@ import threading
 import time
 import traceback
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass, replace as _dataclass_replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1916,6 +1917,26 @@ _JOB_ACTORS = {
 }
 
 
+# Only a running scheduler has a stop request. A standalone job or
+# restart check must never inherit a previous run's signal.
+_scheduler_stop: ContextVar[threading.Event | None] = ContextVar("scheduler_stop", default=None)
+
+
+class _StopRequested(Exception):
+    """Leave the tick at a job boundary."""
+
+
+def _stopping(cache_dir: Path) -> bool:
+    stop = _scheduler_stop.get()
+    if stop is None:
+        return False
+    if os.name == "nt":
+        from . import _serve_windows
+
+        return _serve_windows.stop_wanted(cache_dir, stop)
+    return stop.is_set()
+
+
 def run_one_job(
     cache_dir: Path, job: Job, *, pid: int | None = None, tick_secs: float | None = None,
     home: Path | None = None,
@@ -1927,6 +1948,8 @@ def run_one_job(
     through this exact function, so "a real serve scheduler loop" means
     the same code path in both places."""
     global _jobs_in_flight
+    if _stopping(cache_dir):
+        raise _StopRequested
     started = time.time()
     beat_pid = pid if pid is not None else os.getpid()
     actor = _JOB_ACTORS.get(job.name)
@@ -2380,9 +2403,17 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
                 and mine_record.result.status not in ("disabled", "busy")
                 and _due_or_hold("worker", home, cache_dir, now, lambda: worker.retry_due(home))
             ):
-                worker_record = run_one_job(
-                    cache_dir, Job("worker", "worker", lambda: _run_worker_job(home)), pid=pid, tick_secs=tick_secs, home=home
-                )
+                try:
+                    worker_record = run_one_job(
+                        cache_dir, Job("worker", "worker", lambda: _run_worker_job(home)),
+                        pid=pid, tick_secs=tick_secs, home=home,
+                    )
+                except _StopRequested:
+                    # The miner's kick was disabled for this tick. Leave
+                    # work for retry_due even if the next mine lands nothing.
+                    if landed:
+                        (cache_dir / "worker.dirty").touch()
+                    raise
                 ran.append(worker_record)
                 _log_stopped_refusal("worker", getattr(worker_record.result, "stopped", None) or [])
         elif requested:
@@ -2935,6 +2966,17 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
             assert current is not None  # automatic code-change path requires a fingerprint
             _refuse_reexec(home, cache_dir, watch, current, why, moment)
 
+    def cancelled() -> bool:
+        if os.name == "nt":
+            return _serve_windows.stop_overrides(cache_dir, request_id)
+        if not _stopping(cache_dir):
+            return False
+        if request_id is not None:
+            refuse("the host is stopping")
+        return True
+
+    if cancelled():
+        return
     if os.name == "nt":
         # Before any sync: a host nobody would start again must not change
         # the environment it keeps running from.
@@ -2950,11 +2992,12 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
             refuse(f"uv sync failed: {why}")
             return
         synced = True
-    if os.name == "nt":
-        if _serve_windows.stop_overrides(cache_dir, request_id):
-            return
+    if cancelled():
+        return
     ok, why = _new_code_imports()
     if not ok and not synced and project is not None and _is_import_failure(why):
+        if cancelled():
+            return
         synced_ok, sync_why = _sync_venv(project)
         if synced_ok:
             ok, why = _new_code_imports()
@@ -2963,9 +3006,8 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     if not ok:
         refuse(why)
         return
-    if os.name == "nt":
-        if _serve_windows.stop_overrides(cache_dir, request_id):
-            return
+    if cancelled():
+        return
     # Fix r2 (gate NIT 5): the hold notice is not marked done here; the new
     # image marks it done as it starts (`run_forever`), so a failed exec
     # below leaves it live.
@@ -2999,6 +3041,8 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
             env[_RESTART_ID_ENV] = request_id
             _restart_result(cache_dir, request_id, "restarting", None)
         with reads.settling_rebuild(reads.REBUILD_REEXEC_WAIT_SECS):
+            if cancelled():
+                return
             _reexec(_exec_argv(), env)
     except OSError as exc:
         watch.refused, watch.refused_at = current, moment
@@ -3123,6 +3167,7 @@ def run_forever(
     # `human` its command line would otherwise stamp.
     actor = attribution.process("serve")
     actor.__enter__()
+    token = _scheduler_stop.set(stop)
     try:
         ticks = 0
         next_sweep = 0.0
@@ -3140,6 +3185,8 @@ def run_forever(
             # are untouched: the counter below advances either way.
             try:
                 _run_tick(home, cd, now=time.time(), pid=pid, tick_secs=secs)
+            except _StopRequested:
+                break
             except Exception as exc:  # noqa: BLE001 — a tick must never end the daemon
                 print(
                     f"serve: tick failed — {_short_cause(exc)}; continuing "
@@ -3163,6 +3210,7 @@ def run_forever(
                           file=sys.stderr)
             _wait_between_ticks(stop, secs, home, cd, watch, pid=pid)
     finally:
+        _scheduler_stop.reset(token)
         if listener is not None:
             listener.close()
         actor.__exit__(None, None, None)

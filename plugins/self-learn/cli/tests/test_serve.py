@@ -612,6 +612,10 @@ def test_hp6_fresh_heartbeat_pokes_and_spawns_nothing(monkeypatch, tmp_path):
     # (previously bare/ambient) -- the heartbeat this test writes must
     # therefore live under THIS `home`'s own cache_dir, matching what
     # `maybe_kick(home)` now actually checks.
+    stamp = worker.cache_dir(home) / "miner" / "miner.last-run"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    os.utime(stamp, (1, 1))
     cache_dir = worker.cache_dir(home)
     serve.write_heartbeat(cache_dir, pid=os.getpid(), next_job="idle", tick_secs=60.0)
 
@@ -2046,3 +2050,34 @@ def test_malformed_journal_and_manifest_attempts_age_out(tmp_path, monkeypatch):
         {"run_id": "run-unfinished", "status": "unfinished", "last_attempt_at": "banana"}])
     assert not serve._steward_is_due(home, cache, now)
     assert serve._steward_is_due(home, cache, now + steward.RETRY_SECS + 1)
+
+
+def test_stop_after_mine_leaves_worker_due_on_next_empty_mine(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    cache = worker.cache_dir(home)
+    stop = threading.Event()
+    ran = []
+
+    def mine(home, **kwargs):
+        if not ran:
+            stop.set()
+            ran.append("mine")
+            return miner.MineResult(status="ok", landed=["c1"])
+        ran.append("empty")
+        return miner.MineResult(status="ok", landed=[])
+
+    monkeypatch.setattr(serve, "_mine_is_due", lambda *a, **kw: True)
+    monkeypatch.setattr(miner, "run", mine)
+    monkeypatch.setattr(worker, "_enumerate", lambda *a, **kw: (["c1"], [], [], []))
+    monkeypatch.setattr(worker, "run", lambda *a, **kw:
+                        ran.append("worker") or worker.RunResult(status="ok"))
+    token = serve._scheduler_stop.set(stop)
+    try:
+        with pytest.raises(serve._StopRequested):
+            serve._run_tick(home, cache, now=time.time(), pid=os.getpid(), tick_secs=60)
+        assert ran == ["mine"]
+    finally:
+        serve._scheduler_stop.reset(token)
+    serve._run_tick(home, cache, now=time.time(), pid=os.getpid(), tick_secs=60)
+    assert ran == ["mine", "empty", "worker"]

@@ -298,6 +298,10 @@ def test_maybe_kick_fold_r1_f1_hostile_ambient_sees_homes_own_heartbeat(tmp_path
     monkeypatch.setenv("SELF_LEARN_HOME", str(home_b))
     monkeypatch.delenv("SELF_LEARN_MINER", raising=False)
     monkeypatch.setenv("SELF_LEARN_MINER_AUTOKICK", "1")  # conftest default is "0"
+    stamp = worker.cache_dir(home_a) / "miner" / "miner.last-run"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    os.utime(stamp, (1, 1))
     serve.write_heartbeat(worker.cache_dir(home_a), pid=os.getpid(), next_job="idle")
     spawned: list[Path] = []
     monkeypatch.setattr(miner, "_spawn_run", lambda h, **kw: spawned.append(h) or 4242)

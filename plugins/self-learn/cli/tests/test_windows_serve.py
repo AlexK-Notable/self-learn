@@ -811,6 +811,9 @@ def kicks(tmp_path, monkeypatch):
     monkeypatch.setenv("SELF_LEARN_WORKER_AUTOKICK", "1")
     monkeypatch.setenv("SELF_LEARN_MINER_AUTOKICK", "1")
     monkeypatch.delenv(worker.FOLLOWON_DEPTH_ENV, raising=False)
+    stamp = miner.miner_dir() / "miner.last-run"
+    stamp.touch()
+    os.utime(stamp, (1, 1))
     monkeypatch.setattr(worker, "os", _NtOs())
     monkeypatch.setattr(miner, "os", _NtOs())
     monkeypatch.setitem(capabilities.AVAILABLE, "background", True)
@@ -1126,6 +1129,9 @@ def _leaf():
 
 @windows
 def test_windows_host_is_poked_then_stops_cleanly_on_the_launchers_event(win, monkeypatch):
+    stamp = miner.miner_dir() / "miner.last-run"
+    stamp.touch()
+    os.utime(stamp, (1, 1))
     name, out = _leaf(), win.out("poke")
     launcher = win.launcher(name, out, "--stop-grace", "60")
     pid = win.host_up(out)
@@ -1282,6 +1288,9 @@ def test_windows_kick_without_a_host_starts_detached_work_that_outlives_the_kick
     shadow.mkdir(parents=True)
     (shadow / "__init__.py").write_text("")
     (shadow / "cli.py").write_text(_STAND_IN_CLI)
+    stamp = miner.miner_dir() / "miner.last-run"
+    stamp.touch()
+    os.utime(stamp, (1, 1))
     out = win.out("kicked")
     kicker = tmp_path / "kicker.py"
     kicker.write_text(_KICKER)

@@ -154,6 +154,11 @@ uv sync --locked --project plugins\self-learn\cli --extra desktop
 uv run --no-sync --project plugins\self-learn\cli self-learn-install
 ```
 
+The [Windows 11 VM run](docs/windows.md#what-the-windows-11-vm-run-showed)
+covered the tray, a toast that opened Edge, two reboots and a signed-in
+Claude Code session. Opening an inbox session in Windows Terminal remains
+untested.
+
 [`docs/windows.md`](docs/windows.md) has the requirements, every installer
 option and how to undo it, a feature-by-feature comparison with Linux, and
 the known limits. [`docs/windows-tester-checklist.md`](docs/windows-tester-checklist.md)
