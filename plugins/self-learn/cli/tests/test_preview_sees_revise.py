@@ -193,10 +193,10 @@ def test_the_stewards_sequence_check_passes_case_one_and_holds_case_two(env, tmp
     p_one = batch.dry_run(env.ledger, one, actor="steward")
     p_two = batch.dry_run(env.ledger, two, actor="steward")
 
-    assert steward._preview_is_clean_for_sequence(p_one, one) is True
-    assert steward._held_refusals(p_one, one) == []
-    assert steward._preview_is_clean_for_sequence(p_two, two) is False
-    held = steward._held_refusals(p_two, two)
+    assert p_one.ok is True
+    assert steward._held_refusals(p_one) == []
+    assert p_two.ok is False
+    held = steward._held_refusals(p_two)
     assert [(h["n"], h["id"], h["verb"], h["kind"]) for h in held] == [(2, Y, "route", "bad-line")]
 
 

@@ -6312,14 +6312,15 @@ def route_dry_run(
 
     *record_override* (S-79 as amended, E0b): the lesson as the earlier
     lines of the same sheet would leave it -- ``batch.dry_run``'s
-    in-memory copy after a ``revise`` that would apply. When given, it
+    in-memory copy after a ``reopen`` or ``revise`` that would apply. When given, it
     stands in for the record read from disk in every check below that
     reads the record (the loaded-text check, a hook's ``record_sha`` and
     script, the supersede and rules-glob preflights, the target's scope)
     and in the byte prediction, exactly as the real `route` reads the
-    revised file once the revise has run. The secret scan of the record
-    file and the status gate still read the disk: a revise changes no
-    status, and its own preview scanned its text. Never written; a copy
+    revised file once the revise has run. The status gate reads it too,
+    through ``ledger_ops.previewing``; the secret scan of the record file
+    still reads the disk, because the earlier line's own preview scanned
+    its text. Never written; a copy
     is taken, so the caller's record is never mutated."""
     home = Path(home)
     if record_override is not None and record_override.id != record_id:
@@ -10531,14 +10532,14 @@ def _preflight_reopen(
     note: str | None,
     by: str | None,
     actor: str = "human",
-) -> None:
+) -> Record:
     """S-71 §6: `reopen`'s checks before any lock (status, then the replacement
     gate) — moved here verbatim so the verb and `batch.dry_run` run the SAME
     checks, in the same order. *actor* is the runner's own (`batch.run`'s,
     never a sheet line's `by`): an actor in
     :data:`REOPEN_PERSON_REJECT_REFUSED_ACTORS` may not reopen a lesson a
     person rejected (S-108), checked after the status gate so its
-    words name a rejected lesson."""
+    words name a rejected lesson. Returns the lesson as it is, still closed."""
     path = find_record_path(home, record_id)  # pending OR resolved
     _scan_or_refuse([path], note)
     _by_trailer(by)  # validates `by` before any lock/mutation
@@ -10571,6 +10572,7 @@ def _preflight_reopen(
                 "ask the user a question in questions.yaml that names "
                 f"{record_id} and its reject"
             )
+    return record
 
 
 def reopen(
@@ -15916,11 +15918,12 @@ def _preflight_revise(
     copy carrying the revised body, which ``batch.dry_run`` keeps so the
     later lines of the same sheet are previewed against it (S-79 as
     amended, E0b). *record_override* is that copy from an EARLIER revise of
-    the same lesson in the same preview; the splice and the "nothing to
-    revise" check then start from it instead of the file on disk. The
-    status gate and the secret scan of the record file still read the disk:
-    a revise changes no status, and the earlier revise's own preview
-    scanned its text. The verb passes none."""
+    the same lesson in the same preview (or the lesson an earlier reopen
+    leaves); the splice and the "nothing to revise" check then start from it
+    instead of the file on disk. The status gate reads it too, through
+    ``ledger_ops.previewing``; the secret scan of the record file still reads
+    the disk, because the earlier line's own preview scanned its text. The
+    verb passes none."""
     if not isinstance(section, str) or not section.strip():
         raise SheetLineUsageError("revise needs --section")
     if not isinstance(text, str) or not text.strip():

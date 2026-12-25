@@ -55,7 +55,9 @@ from .ledger_ops import (
     acting_as,
     defer_until,
     find_record_path,
+    previewing,
     read_record_or_refuse,
+    reopen_in_memory,
 )
 from .records import (
     RECORD_ID_RE,
@@ -2623,13 +2625,17 @@ def _preview_undefer(
 def _preview_reopen(
     home: Path, item: SheetItem, by: str | None, rc: str | None,
     actor: str = "human",
-) -> None:
+) -> Record:
     """`reopen`'s own pre-lock checks. *actor* as `_dispatch` passes it
     (:func:`_preview_checks` gives it): the overseer is refused a lesson a
-    person rejected, in the preview as in the run (S-108)."""
-    verbs._preflight_reopen(
+    person rejected, in the preview as in the run (S-108). Returns the
+    lesson as the reopen would leave it, for the sheet's later lines
+    (W-316)."""
+    record = verbs._preflight_reopen(
         home, item.id, note=item.fields.get("note"), by=by, actor=actor
     )
+    reopen_in_memory(record)
+    return record
 
 
 def _preview_retire(
@@ -2796,8 +2802,8 @@ def _preview_restate(
     )
 
 
-#: Each check raises the verb's refusal or returns; only `revise` returns
-#: something, the lesson as it would leave it (E0b).
+#: Each check raises the verb's refusal or returns; only `reopen` and `revise`
+#: return something, the lesson as they would leave it (E0b, W-316).
 _PreviewCheck = Callable[[Path, SheetItem, str | None, str | None], Record | None]
 
 _PREVIEW_CHECKS: dict[str, _PreviewCheck] = {
@@ -2845,9 +2851,9 @@ def _preview_checks(
 
     *record_override* (E0b): the item's lesson as the earlier lines of the
     sheet would leave it. Only `revise` reads a lesson's text, so only
-    `revise` is given it; the other verbs' checks read status and
-    frontmatter, which a revise never changes. Returns what the check
-    returns: for a `revise`, the lesson as it would leave it."""
+    `revise` is given it; the other verbs' checks read the lesson through
+    `ledger_ops.previewing`. Returns what the check returns: for a `reopen`
+    or a `revise`, the lesson as it would leave it."""
     _refuse_agent_shelf_cover(item, actor)
     _refuse_agent_replace(item, actor)
     _refuse_agent_restate(item, actor)
@@ -2979,9 +2985,10 @@ def dry_run(
     (:func:`ledger_ops.acting_as`, S-81): the preview runs the verbs' own
     checks, so it refuses what the run would -- a lesson the overseer
     holds, when the steward previews."""
-    with acting_as(actor, home):
+    overlay: dict[str, Record] = {}
+    with acting_as(actor, home), previewing(overlay):
         return _dry_run_items(
-            home, items, actor=actor, hook_activation=hook_activation,
+            home, items, overlay, actor=actor, hook_activation=hook_activation,
             reconsidered=reconsidered, rerouted=rerouted,
         )
 
@@ -2989,6 +2996,7 @@ def dry_run(
 def _dry_run_items(
     home: Path | str,
     items: list[SheetItem],
+    overlay: dict[str, Record],
     *,
     actor: str = "human",
     hook_activation: bool = False,
@@ -3032,12 +3040,17 @@ def _dry_run_items(
     E0b (S-79 as amended): each line is previewed against its lesson as
     the EARLIER lines of the same sheet would leave it, when those lines
     would apply. A ``revise`` that previews ``would-apply`` puts the
-    revised lesson in an in-memory overlay, keyed by record id; a later
-    line for the same lesson reads the overlay instead of the file -- its
-    already-applied check (:func:`classify`), a second revise's checks,
-    and every record read inside :func:`verbs.route_dry_run` (S-79's
-    loaded-text check among them). A revise the preview refuses, or one
-    that is already applied, changes nothing. The overlay lives for this
+    revised lesson in an in-memory overlay, keyed by record id, and so does
+    a ``reopen`` with the lesson back in the queue (W-316: before, a
+    ``[reopen X, route X]`` sheet previewed the route as refused, although
+    the run applies both); a later line for the same lesson reads the
+    overlay instead of the file -- its status gate, its already-applied
+    check (:func:`classify`), a second revise's checks, and every record
+    read inside :func:`verbs.route_dry_run` (S-79's loaded-text check among
+    them). A line the preview refuses, or one that is already applied,
+    changes nothing. No other verb's effect is carried forward: a line
+    after a ``route`` or a ``rehome`` of its lesson is previewed as if that
+    line had not run. The overlay lives for this
     one call; :func:`run` reads the disk, where the earlier lines have
     already landed, so both see the same lesson."""
     if actor not in verbs.ROUTING_BY_VALUES:
@@ -3054,8 +3067,8 @@ def _dry_run_items(
         sheet_sha=getattr(items, "sheet_sha", None),
         actor=actor,
     )
-    # E0b: record id -> the lesson as the earlier lines would leave it.
-    overlay: dict[str, Record] = {}
+    # E0b: *overlay* is record id -> the lesson as the earlier lines would
+    # leave it; `dry_run` has it open for the ledger's own reads.
     for item in items:
         applied, unreadable = _classify_or_refuse(
             home, item, actor=actor, hook_activation=hook_activation,
@@ -3161,7 +3174,7 @@ def _dry_run_items(
             )
             continue
         try:
-            revised = _preview_checks(
+            left = _preview_checks(
                 home, item, actor=actor, sheet_case=sheet_case,
                 reconsidered=reconsidered, record_override=overlay.get(item.id),
                 hook_activation=hook_activation,
@@ -3177,8 +3190,8 @@ def _dry_run_items(
         # gets no overlay: its later lines are previewed against the disk,
         # as before E0b, never handed to `route_dry_run` as an override it
         # refuses with a ValueError (E0b gate F1).
-        if revised is not None and revised.id == item.id:
-            overlay[item.id] = revised
+        if left is not None and left.id == item.id:
+            overlay[item.id] = left
         result.items.append(
             DryRunItem(n=item.n, id=item.id, verb=item.verb, state="would-apply")
         )

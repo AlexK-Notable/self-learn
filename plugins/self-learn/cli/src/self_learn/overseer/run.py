@@ -3724,14 +3724,14 @@ def _preview_refusals(preview: batch.DryRunResult) -> list[batch.DryRunItem]:
     or lock trouble that often clears, so it is left to the S-68 retry path
     exactly as `_refuse_doomed_reconsider` leaves it.
 
-    The preview carries an earlier line's effect forward only for ``revise``
-    (`batch._dry_run_items`), so a line on a lesson an earlier non-revise
-    line of the same sheet already acts on (a ``rehome`` after a ``route``)
+    The preview carries an earlier line's effect forward only for ``reopen``
+    and ``revise`` (`batch._dry_run_items`), so a line on a lesson another
+    earlier line of the same sheet already acts on (a ``rehome`` after a ``route``)
     can preview a refusal it would not meet at apply: such a line is not
     trusted to the preview and goes ahead to apply."""
     touched_before: dict[str, int] = {}
     for item in preview.items:
-        if item.verb != "revise" and item.id not in touched_before:
+        if item.verb not in ("reopen", "revise") and item.id not in touched_before:
             touched_before[item.id] = item.n
     return [
         item for item in preview.items

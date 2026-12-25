@@ -4260,8 +4260,7 @@ def _ledger_repair_message(
     A case the model parked, or one the runner will park
     (`_forced_parking_reason`, `_refiling_reason`), is skipped: none of
     its lines is applied.
-    Each other sheet is previewed exactly as apply time will (the same
-    `[reopen, verb]` sequence rule). A `status` refusal is collected only
+    Each other sheet is previewed exactly as apply time will. A `status` refusal is collected only
     when the lesson's status is unchanged since selection. The preview
     runs without a staged `kind: reconsider` case (it is not in the
     ledger yet), but since S-73 item 6 it passes the ids that case covers
@@ -4356,7 +4355,7 @@ def _ledger_repair_message(
             hook_activation=config.hook_activation_enabled(home),
             reconsidered=reconsidered, rerouted=rerouted,
         )
-        if _preview_is_clean_for_sequence(preview, sheet):
+        if preview.ok:
             items = _sheet_items(sheet_path)
             for record_id in dict.fromkeys(str(rid) for rid in case_data.get("records") or []):
                 if record_id in held:
@@ -4364,7 +4363,7 @@ def _ledger_repair_message(
                 problem = _left_queued_problem(home, record_id, items)
                 if problem is not None:
                     queued_found.append(f"- cases/{case_path.name}: {problem}")
-        for line in _held_refusals(preview, sheet):
+        for line in _held_refusals(preview):
             if line.get("n") in {held_line["n"] for held_line in held_lines}:
                 continue  # named above, by the hold
             kind = line.get("kind")
@@ -5390,33 +5389,6 @@ def _maintain_manifest(home: Path, run_id: str, packet_index: int) -> tuple[int,
                 if op["id"] == op_id
             ).update(state=result["state"], result=result),
         )
-
-
-def _excused_after_reopen(shown: batch.DryRunItem, reopened: set[str]) -> bool:
-    """The one refusal a sanctioned ``[reopen X, <verb> X]`` pair excuses
-    on its later line: kind ``status``. The preview cannot see the reopen
-    land, so it checks that line against the lesson's status before the
-    reopen -- a refusal the reopen itself removes. Any other kind (a
-    ``bad-line``, a destination that cannot take it) is the line's own and
-    is a refusal like any other (2026-10-07; gate-l10 probe P3: before,
-    every kind was excused, so a bad line after a reopen never reached the
-    repair turn, and at apply the reopen landed alone)."""
-    return shown.id in reopened and shown.kind == "status"
-
-
-def _preview_is_clean_for_sequence(preview: batch.DryRunResult, items: batch.Sheet) -> bool:
-    """Account for a sanctioned [reopen, verb] sheet's sequential state change
-    (:func:`_excused_after_reopen`)."""
-    if preview.ok:
-        return True
-    reopened: set[str] = set()
-    for shown, item in zip(preview.items, items, strict=True):
-        if item.verb == "reopen" and shown.state != "would-refuse":
-            reopened.add(item.id)
-            continue
-        if shown.state == "would-refuse" and not _excused_after_reopen(shown, reopened):
-            return False
-    return True
 
 
 def _reconcile_runs(home: Path) -> list[dict]:
@@ -6495,25 +6467,17 @@ def _case_dispositions(
     return _CaseDispositions(rows, park_now, retry_outside)
 
 
-def _held_refusals(preview: batch.DryRunResult, sheet: batch.Sheet) -> list[dict]:
+def _held_refusals(preview: batch.DryRunResult) -> list[dict]:
     """The lines a held-back case's preview says the ledger would refuse,
-    shaped like case-result items, with the same sequence rule as
-    `_preview_is_clean_for_sequence` (a sanctioned `[reopen, verb]`
-    pair's second line is not a refusal when the refusal is the `status`
-    one the reopen removes, :func:`_excused_after_reopen`)."""
-    reopened: set[str] = set()
-    out: list[dict] = []
-    for shown, item in zip(preview.items, sheet, strict=True):
-        if item.verb == "reopen" and shown.state != "would-refuse":
-            reopened.add(item.id)
-            continue
-        if shown.state == "would-refuse" and not _excused_after_reopen(shown, reopened):
-            out.append({
-                "n": shown.n, "id": shown.id, "verb": shown.verb, "rc": 1,
-                "state": "refused", "detail": shown.detail,
-                **({"kind": shown.kind} if shown.kind is not None else {}),
-            })
-    return out
+    shaped like case-result items."""
+    return [
+        {
+            "n": shown.n, "id": shown.id, "verb": shown.verb, "rc": 1,
+            "state": "refused", "detail": shown.detail,
+            **({"kind": shown.kind} if shown.kind is not None else {}),
+        }
+        for shown in preview.items if shown.state == "would-refuse"
+    ]
 
 
 def _park_now(
@@ -6917,7 +6881,7 @@ def _apply_packet(
                                      detail=detail, kind="unclassified")
                     for item in previewed
                 ])
-            if not _preview_is_clean_for_sequence(preview, previewed):
+            if not preview.ok:
                 result = batch.BatchResult(
                     items=[
                         batch.ItemResult(
@@ -6945,7 +6909,7 @@ def _apply_packet(
                 # -- every lesson of the case takes the case's most severe
                 # action. (Before S-71 every such case was re-driven until
                 # the cap, whatever the ledger said.)
-                held = _held_refusals(preview, previewed)
+                held = _held_refusals(preview)
                 receipt_ok = bool(receipt and receipt.get("state") == "ok")
                 phase = "complete" if receipt_ok else "unfinished"
             else:

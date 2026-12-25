@@ -32,12 +32,13 @@ import json
 import os
 import re
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import cast
 
 from ruamel.yaml import YAML
@@ -310,12 +311,39 @@ class UnreadableRecord(LedgerOpsError):
 UNREADABLE_RECORD_ERRORS = (RecordError, OSError, UnicodeDecodeError, YAMLError)
 
 
+#: The lessons as the earlier lines of a previewed sheet would leave them
+#: (``batch.dry_run``), by record id; empty outside a preview. A ContextVar
+#: for the reasons :data:`_ACTING` is one.
+_PREVIEWED: ContextVar[Mapping[str, Record]] = ContextVar(
+    "self_learn_previewed", default=MappingProxyType({})
+)
+
+
+@contextlib.contextmanager
+def previewing(records: Mapping[str, Record]) -> Iterator[None]:
+    """While open, :func:`require_status` and :func:`read_record_or_refuse`
+    read a lesson named in *records* from there, not from its file (W-316).
+    For a preview only: a write must start from the file."""
+    token = _PREVIEWED.set(records)
+    try:
+        yield
+    finally:
+        _PREVIEWED.reset(token)
+
+
+def _previewed(record_id: str) -> Record | None:
+    """A copy of the lesson as the open preview has it, else ``None``."""
+    record = _PREVIEWED.get().get(record_id)
+    return None if record is None else Record.from_text(record.to_text())
+
+
 def read_record_or_refuse(path: Path) -> Record:
     """:meth:`Record.from_path`, or :class:`UnreadableRecord` naming the file
     when it does not read back (S-71 §8.2 and its fold: the item's own file
-    in ``batch.classify``, and every SECOND record a sheet verb reads)."""
+    in ``batch.classify``, and every SECOND record a sheet verb reads).
+    In a preview, the lesson as :func:`previewing` has it."""
     try:
-        return Record.from_path(path)
+        return _previewed(path.stem) or Record.from_path(path)
     except UNREADABLE_RECORD_ERRORS as exc:
         raise UnreadableRecord(
             f"record file {path} cannot be read as a record — a person must "
@@ -865,10 +893,12 @@ def require_status(
 
     S-81 (2026-10-08): while the steward acts, a lesson the overseer holds
     is refused here first (:func:`refuse_held`), whatever its status --
-    this is one of the two gates the ledger-level hold sits on."""
+    this is one of the two gates the ledger-level hold sits on.
+
+    In a preview the status is the one :func:`previewing` has (W-316)."""
     path = find_record_path(home, record_id)
     refuse_held(home, [record_id])
-    record = Record.from_path(path)
+    record = _previewed(record_id) or Record.from_path(path)
     if record.status not in allowed:
         detail = (
             reason
@@ -3357,6 +3387,15 @@ def _displace_resolution_note(record: Record) -> None:
     record.set_resolution_by(None)
 
 
+def reopen_in_memory(record: Record) -> None:
+    """What ``reopen`` changes in the lesson itself; writes nothing. The
+    one copy :func:`reopen_record` and the preview of a sheet share."""
+    _displace_resolution_note(record)  # fold r1 (F2): shared writer, see its docstring
+    if record.superseded_by is not None:
+        record.set_superseded_by(None)
+    record.set_status("pending")
+
+
 def reopen_record(home: Path, record_id: str) -> tuple[list[Path], list[Path]]:
     """File-op half of ``reopen`` (U-verbs §4.2): a REJECTED record's old
     resolution is DISPLACED into ``history`` (never destroyed —
@@ -3386,10 +3425,7 @@ def reopen_record(home: Path, record_id: str) -> tuple[list[Path], list[Path]]:
     path = find_record_path(home, record_id, statuses=("resolved",))
     record = Record.from_path(path)
     bucket_dir = path.parent.parent
-    _displace_resolution_note(record)  # fold r1 (F2): shared writer, see its docstring
-    if record.superseded_by is not None:
-        record.set_superseded_by(None)
-    record.set_status("pending")
+    reopen_in_memory(record)
     pending_dir = bucket_dir / "pending"
     pending_dir.mkdir(parents=True, exist_ok=True)
     dest_path = pending_dir / path.name

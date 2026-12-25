@@ -174,7 +174,7 @@ def test_a_lesson_record_the_secret_scan_matches_is_staged_as_a_stub(tmp_path, m
 
 
 def test_a_line_after_an_earlier_non_revise_line_on_its_lesson_is_not_dropped():
-    """The preview overlays only `revise`, so a later line on a lesson an
+    """The preview overlays only `reopen` and `revise`, so a later line on a lesson an
     earlier `route` already acts on can preview a refusal it would not meet
     at apply; it goes ahead. A line on an untouched lesson is still dropped
     (the positive control)."""

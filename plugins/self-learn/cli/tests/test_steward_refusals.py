@@ -931,27 +931,21 @@ def test_a_reconsider_input_is_parked_rather_than_sent_back(tmp_path):
     assert settled.rows[rid]["state"] == "unfinished"
 
 
-def test_held_refusals_leave_out_a_sanctioned_reopen_pair():
-    """The preview does not replay the sheet, so a `[reopen, verb]` pair's
-    second line always previews as refused; the runner treats that pair as
-    clean, and so must the refusals a held case is judged on."""
-    sheet = batch.Sheet([
-        batch.SheetItem(1, "lrn-b0000017", "reopen", {}),
-        batch.SheetItem(2, "lrn-b0000017", "reject", {}),
-        batch.SheetItem(3, "lrn-b0000018", "undefer", {}),
-    ])
+def test_held_refusals_are_every_line_the_preview_refuses():
+    """W-316: the preview sees a reopen earlier in the sheet, so a line it
+    still refuses after one is refused at apply too and is not excused."""
     preview = batch.DryRunResult(items=[
         batch.DryRunItem(1, "lrn-b0000017", "reopen", "would-apply"),
-        batch.DryRunItem(2, "lrn-b0000017", "reject", "would-refuse",
-                         detail="is 'routed'", kind="status"),
+        batch.DryRunItem(2, "lrn-b0000017", "undefer", "would-refuse",
+                         detail="is 'pending'", kind="status"),
         batch.DryRunItem(3, "lrn-b0000018", "undefer", "would-refuse",
                          detail="is 'pending'", kind="status"),
     ])
 
-    held = steward._held_refusals(preview, sheet)
+    held = steward._held_refusals(preview)
 
     assert [(row["n"], row["id"], row["kind"]) for row in held] == [
-        (3, "lrn-b0000018", "status")
+        (2, "lrn-b0000017", "status"), (3, "lrn-b0000018", "status")
     ]
 
 
