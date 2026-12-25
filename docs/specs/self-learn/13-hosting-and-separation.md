@@ -229,12 +229,15 @@ A missing registration blocks writes. Normal host removal counts these
 routed lessons against the project. Gate-only removal leaves files in
 place. Rebind carries their metadata and compile receipts to the moved
 checkout. For a plugin folder rename, run `host rebind <path> <path>`
-on the same registered project. The old plugin must be gone and the
-same skill name unique there. Move its receipt keys with the binding.
-A skill name change still needs explicit migration. Retirement can
-finish after deletion if neither file remains and the lesson hasn't
-moved with another folder. With no live lessons and no target, there
-is nothing to rebuild or check. Mode changes must keep private lessons
+on the same registered project. The old entry must be gone and the
+same skill name unique there. Its ignored sibling may remain after a pull. Move the receipt keys with the
+binding. Remove the old private copy only after rebind, once it is
+empty or the replacement matches. A skill name change still needs
+explicit migration. When Git deletes the entry, retirement can still
+remove lessons from the private block. Keep the remaining lessons
+ignored. A deleted skill with no live lessons and an empty or absent
+private file owes no rebuild. Refuse to abandon a line moved with
+the skill to the skills root. Mode changes must keep private lessons
 out of Git.
 
 The project registration supplies the lock and compile receipt. In Git

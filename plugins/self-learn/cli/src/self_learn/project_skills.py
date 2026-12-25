@@ -124,26 +124,50 @@ def _validate(home: Path, hosts: Hosts, skill: Binding, *, missing_ok: bool = Fa
     _check_files(skill, missing_ok=missing_ok)
 
 
-def deleted(home: Path, meta: Path, record_id: str) -> bool:
-    """No cleanup if the registered checkout remains but both files are gone.
-    A folder rename can carry the managed line along. Never abandon that line."""
+def dormant(meta: Path, skill: Binding) -> bool:
+    """A retired skill owes neither a missing file nor an empty private block."""
+    from .compilers import BEGIN_MARKER, END_MARKER
+
+    if has_live(meta):
+        return False
+    if not skill.target.exists():
+        return True
+    if skill.mode != "plain" or skill.entry.exists():
+        return False
+    check_write(skill, removal=True, writing=True)
+    return skill.target.read_text(encoding="utf-8") == f"{BEGIN_MARKER}\n{END_MARKER}\n"
+
+
+def nothing_to_remove(home: Path, meta: Path, record_id: str) -> bool:
+    """A missing entry can still have a private block needing normal cleanup.
+    When both files disappeared, first rule out a moved lesson."""
     skill = read(meta)
     if skill.entry.exists() or skill.target.exists():
         return False
-    _validate(home, load_hosts(home), skill, missing_ok=True)
-    for path in skill.host.glob(f"plugins/*/skills/*/{skill.target.name}"):
-        candidate = Binding(skill.host, path.parents[2].name, path.parent.name, skill.mode)
-        _check_files(candidate, missing_ok=True)
-        if record_id in path.read_text(encoding="utf-8"):
-            raise HostsError(f"{record_id} remains at {path}. Rebind the renamed plugin or restore the skill first.")
+    hosts = load_hosts(home)
+    _validate(home, hosts, skill, missing_ok=True)
+    for host in dict.fromkeys([skill.host, hosts.skills_root]):
+        if host is None:
+            continue
+        for path in host.glob(f"plugins/*/skills/*/{skill.target.name}"):
+            # An unrelated linked skill is neither a move nor ours to read.
+            if any(p.is_symlink() or getattr(p, "is_junction", lambda: False)()
+                   for p in (path, *path.parents[:4])):
+                continue
+            candidate = Binding(host, path.parents[2].name, path.parent.name, skill.mode)
+            _check_files(candidate, missing_ok=True)
+            if record_id in path.read_text(encoding="utf-8"):
+                raise HostsError(f"{record_id} remains at {path}. Rebind the renamed plugin or restore the skill first.")
     return True
 
 
 def renamed_plugin(skill: Binding) -> Binding | None:
     """Only an explicit same-project rebind can change the recorded plugin."""
-    old = skill.host / "plugins" / skill.plugin
-    if old.exists() or old.is_symlink():
+    if skill.entry.exists():
         return None
+    _check_files(skill, missing_ok=True)
+    if skill.mode == "plain" and skill.target.exists():
+        check_write(skill, removal=True, writing=True)
     matches = list(skill.host.glob(f"plugins/*/skills/{skill.name}/SKILL.md"))
     if not matches:
         return None
@@ -154,9 +178,26 @@ def renamed_plugin(skill: Binding) -> Binding | None:
     return moved
 
 
-def resolve(home: Path, name: str, *, capture: bool = False) -> Binding | None:
+def finish_plugin_move(old: Binding, new: Binding) -> None:
+    """After the binding commit, remove only an empty or fully rebuilt copy."""
+    from .compilers import BEGIN_MARKER, END_MARKER
+
+    if old.mode != "plain" or not old.target.exists():
+        return
+    check_write(old, removal=True, writing=True)
+    if old.entry.exists():
+        raise HostsError(f"Original entry reappeared at {old.entry}")
+    text = old.target.read_text(encoding="utf-8")
+    if text != f"{BEGIN_MARKER}\n{END_MARKER}\n":
+        check_write(new, removal=False, writing=True)
+        if text != new.target.read_text(encoding="utf-8"):
+            raise HostsError(f"Rebuilt {new.target} differs from the original")
+    old.target.unlink()
+
+
+def resolve(home: Path, name: str, *, capture: bool = False, removal: bool = False) -> Binding | None:
     try:
-        return _resolve(home, name, capture=capture)
+        return _resolve(home, name, capture=capture, removal=removal)
     except (OSError, ValueError, gitops.GitOpsError) as exc:
         raise HostsError(f"Cannot resolve skill {name!r}: {exc}") from exc
 
@@ -177,7 +218,7 @@ def _missing_meta(home: Path, meta: Path) -> bool:
     return _tracked_meta(home, relative, (index.st_ino, index.st_ctime_ns))
 
 
-def _resolve(home: Path, name: str, *, capture: bool = False) -> Binding | None:
+def _resolve(home: Path, name: str, *, capture: bool, removal: bool) -> Binding | None:
     """None leaves the original root resolver in charge. Only unclaimed names and
     empty buckets search other hosts. Never migrate an existing bucket."""
     if not _literal(name):
@@ -194,7 +235,7 @@ def _resolve(home: Path, name: str, *, capture: bool = False) -> Binding | None:
         return None
     hosts = load_hosts(home)
     if bound:
-        _validate(home, hosts, bound)
+        _validate(home, hosts, bound, missing_ok=removal and bound.mode == "plain" and bound.target.is_file())
         if populated or not capture:
             return bound
 
@@ -307,7 +348,7 @@ def check_write(skill: Binding, *, removal: bool, writing: bool = False) -> None
     """Run at preflight and again inside the host lock, after exclusion."""
     from .compilers import BEGIN_MARKER, END_MARKER
 
-    _check_files(skill)
+    _check_files(skill, missing_ok=removal and skill.mode == "plain" and skill.target.is_file())
     if skill.mode != "plain":
         return
     target = skill.target

@@ -1799,7 +1799,9 @@ def _check_hosts(home: Path) -> tuple[Verdict, str]:
                 inactive.append(f"{meta.parent.name} ({other})")
                 continue
             bound = project_skills.read(meta)
-            if (not is_project_host(hosts, bound.host) or not bound.target.exists()) and not project_skills.has_live(meta):
+            if not is_project_host(hosts, bound.host) and not project_skills.has_live(meta):
+                continue
+            if project_skills.dormant(meta, bound):
                 continue
             skill = project_skills.resolve(home, meta.parent.name)
             if skill and skill.target.exists():

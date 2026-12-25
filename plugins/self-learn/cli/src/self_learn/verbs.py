@@ -2099,7 +2099,9 @@ def managed_target_for(
     destination = (record.routing or {}).get("destination")
     if destination == "skill-md" and bucket.scope == "skill":
         try:
-            skill = project_skills.resolve(home, bucket.name)
+            # A tracked entry can vanish while the private file still
+            # carries several live records. Include them all during cleanup.
+            skill = project_skills.resolve(home, bucket.name, removal=True)
             if skill is not None:
                 return skill.target
             return (skill_dir_for(load_hosts(home), bucket.name) / "SKILL.md").resolve()
@@ -2541,11 +2543,11 @@ def _resolve_target(
     return spec
 
 
-def _project_skill(home: Path, scope: str, destination: str) -> project_skills.Binding | None:
+def _project_skill(home: Path, scope: str, destination: str, *, removal: bool = False) -> project_skills.Binding | None:
     if not scope.startswith("skill:"):
         return None
     try:
-        skill = project_skills.resolve(home, scope.partition(":")[2])
+        skill = project_skills.resolve(home, scope.partition(":")[2], removal=removal)
     except HostsError as exc:
         raise DestinationUnavailable(str(exc)) from exc
     if skill and destination != "skill-md":
@@ -2560,7 +2562,7 @@ def _check_project_skill(spec: TargetSpec, *, removal: bool, writing: bool = Fal
         try:
             if writing:
                 home = spec.bucket_dir.parent.parent
-                if project_skills.resolve(home, spec.bucket_dir.name) != spec.project_skill:
+                if project_skills.resolve(home, spec.bucket_dir.name, removal=removal) != spec.project_skill:
                     raise HostsError(f"Project skill binding changed: {spec.bucket_dir}")
             project_skills.check_write(spec.project_skill, removal=removal, writing=writing)
         except (HostsError, OSError, ValueError, gitops.GitOpsError) as exc:
@@ -2597,7 +2599,7 @@ def _resolve_target_unguarded(
     fresh-route entrypoints reach. ``variant=None`` and a plain
     ``ref_name`` (or none) reproduces today's three-scope claude-md
     resolution byte-identically (P-A6)."""
-    skill = _project_skill(home, scope, destination)
+    skill = _project_skill(home, scope, destination, removal=removal)
     if skill:
         spec = TargetSpec("skill-md", "skill", bucket_dir, skill.target, skill.host,
                           mode=skill.mode, project_skill=skill)
@@ -4325,7 +4327,7 @@ def _retirement_preflight(
     destination = routing.get("destination")
     if destination == "skill-md" and record.scope.startswith("skill:") and (bucket_dir / "meta.yaml").is_file():
         try:
-            if project_skills.deleted(home, bucket_dir / "meta.yaml", record.id):
+            if project_skills.nothing_to_remove(home, bucket_dir / "meta.yaml", record.id):
                 return _Retirement()
         except (HostsError, OSError, ValueError) as exc:
             raise DestinationUnavailable(str(exc)) from exc
@@ -13216,7 +13218,7 @@ def _retired_target_gone(
             return not is_project_host(load_hosts(home), path)
         if destination == "skill-md" and (bucket_dir / "meta.yaml").exists():
             skill = project_skills.read(bucket_dir / "meta.yaml")
-            return not skill.target.exists() and not project_skills.has_live(bucket_dir / "meta.yaml")
+            return project_skills.dormant(bucket_dir / "meta.yaml", skill)
         if destination not in ("skill-md", "new-skill"):
             return False
         root = load_hosts(home).skills_root
@@ -13231,7 +13233,7 @@ def _retired_target_gone(
         if not isinstance(name, str) or not name or "/" in name:
             return False
         return not (Path(root) / "plugins" / name).exists()
-    except (HostsError, OSError, ValueError, RecordError):
+    except (HostsError, OSError, ValueError, RecordError, gitops.GitOpsError):
         return False
 
 

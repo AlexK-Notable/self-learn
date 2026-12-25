@@ -2103,7 +2103,7 @@ def _rebind_locked(
                 raise HostsError(f"Project skill {skill.name} must stay in {skill.mode} mode")
             moved = project_skills.Binding(target, skill.plugin, skill.name, old_mode)
             try:
-                if moved.target.exists() or project_skills.has_live(meta):
+                if not project_skills.dormant(meta, moved):
                     project_skills.check_write(moved, removal=False)
             except UNREADABLE_RECORD_ERRORS as exc:
                 raise HostsError(f"Cannot verify lessons for {skill.name}: {exc}") from exc
@@ -2210,6 +2210,11 @@ def _rebind_locked(
                 f"{spec.target or spec.host_path}: {line}" for line in phase_notes
                 if line.startswith("HOST PHASE FAILED")
             )
+        for meta, previous in renamed.items():
+            try:
+                project_skills.finish_plugin_move(previous, rebound[meta])
+            except (HostsError, gitops.GitOpsError, OSError, ValueError) as exc:
+                warnings.append(f"Kept the old private file {previous.target}: {exc}")
     return new_bucket if new_bucket is not None else target
 
 
