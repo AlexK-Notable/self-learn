@@ -45,16 +45,19 @@ _TRANSCRIPT_LINES = [
 ]
 
 
-def _plant_transcript(claude_dir: Path, *, sid: str = SID, subagent: bool = True) -> Path:
+def _plant_transcript(claude_dir: Path, cwd: Path, *, sid: str = SID, subagent: bool = True) -> Path:
     project = claude_dir / "projects" / "-some-other-project"
     project.mkdir(parents=True, exist_ok=True)
     path = project / f"{sid}.jsonl"
-    text = "".join(json.dumps(line) + "\n" for line in _TRANSCRIPT_LINES) + "not json\n"
-    path.write_text(text, encoding="utf-8")
+    # Claude Code names the session and its folder in every row; Windows
+    # finds a transcript by them.
+    rows = [{**line, "sessionId": sid, "cwd": str(cwd)} for line in _TRANSCRIPT_LINES]
+    text = "".join(json.dumps(line) + "\n" for line in rows) + "not json\n"
+    path.write_text(text, encoding="utf-8", newline="\n")
     if subagent:
         sub = project / sid / "subagents"
         sub.mkdir(parents=True)
-        (sub / "agent-a1.jsonl").write_text('{"type": "user"}\n', encoding="utf-8")
+        (sub / "agent-a1.jsonl").write_text('{"type": "user"}\n', encoding="utf-8", newline="\n")
     return path
 
 
@@ -102,7 +105,7 @@ def _event_meta(home: Path) -> dict:
 
 def test_a_finished_sessions_transcript_is_copied_into_the_cache_and_counted(seam, monkeypatch):
     home, claude_dir, spec = seam
-    source = _plant_transcript(claude_dir)
+    source = _plant_transcript(claude_dir, spec.cwd)
 
     outcome = _drive(monkeypatch, spec, _messages())
 
@@ -135,7 +138,7 @@ def test_a_session_that_ended_without_a_result_is_copied_by_the_id_its_messages_
     seam, monkeypatch,
 ):
     home, claude_dir, spec = seam
-    _plant_transcript(claude_dir)
+    _plant_transcript(claude_dir, spec.cwd)
 
     outcome = _drive(monkeypatch, spec, _messages(result=False))
 
@@ -160,7 +163,7 @@ def test_a_missing_transcript_is_journaled_and_never_fails_the_session(seam, mon
 
 def test_a_copy_that_raises_is_journaled_and_never_fails_the_session(seam, monkeypatch):
     home, claude_dir, spec = seam
-    _plant_transcript(claude_dir)
+    _plant_transcript(claude_dir, spec.cwd)
 
     def refuse(_src, _dst):
         raise OSError("disk full")
@@ -178,7 +181,7 @@ def test_a_copy_that_raises_is_journaled_and_never_fails_the_session(seam, monke
 
 def test_the_setting_off_makes_no_copy_and_asks_for_no_thinking(seam, monkeypatch):
     home, claude_dir, spec = seam
-    _plant_transcript(claude_dir)
+    _plant_transcript(claude_dir, spec.cwd)
     # Positive control: on (the default), the option is there.
     assert backend.options_kwargs(spec)["thinking"] == {"type": "adaptive", "display": "summarized"}
 

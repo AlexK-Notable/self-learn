@@ -67,7 +67,7 @@ def test_routes_refuse_damaged_owned_or_missing_registered_skills(
 ):
     if state == "owned-no-section":
         _owned(env)
-        env.skill_md().write_text(PROSE)
+        env.skill_md().write_text(PROSE, encoding="utf-8", newline="\n")
     else:
         seed(env, text=PROSE)
         register(env)

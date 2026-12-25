@@ -8,6 +8,7 @@ spool file, follow-ups surviving graduation, uncounted fallback capture.
 """
 
 import json
+import os
 import subprocess
 from datetime import datetime, timezone
 
@@ -114,7 +115,9 @@ def test_multi_file_flush_holds_back_only_the_flagged_line(env):
     assert tracked.count("offer-made") == 2  # positive control: both clean lines moved
     assert AWS_KEY not in tracked
     assert AWS_KEY not in "".join(report.rejected)
-    rejected, = telemetry.rejected_dir().glob("*.jsonl")  # Windows names it per batch
+    rejected, = telemetry.rejected_dir().glob("*.jsonl")
+    if os.name != "nt":  # Windows gives each batch a file of its own name
+        assert rejected.name == "2026-07.testhost.jsonl"
     assert AWS_KEY in rejected.read_text()
     assert not bad.read_text().strip()
 

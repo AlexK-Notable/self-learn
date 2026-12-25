@@ -14,6 +14,7 @@ runtime.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -48,7 +49,9 @@ def test_a_spool_holding_only_a_flagged_line_is_emptied_once(tmp_path):
     assert len(first.rejected) == 1  # positive control: it was held back
     assert spool.read_text() == ""
     assert second.rejected == []
-    rejected, = telemetry.rejected_dir().glob("*.jsonl")  # Windows names it per batch
+    rejected, = telemetry.rejected_dir().glob("*.jsonl")
+    if os.name != "nt":  # Windows gives each batch a file of its own name
+        assert rejected.name == spool.name
     assert rejected.read_text().count(flagged) == 1
 
 

@@ -21,11 +21,11 @@ from pathlib import Path
 
 import pytest
 
-import _test_platform as requires
 from _test_platform import PRIVATE_MODE
 from self_learn import cli, gitops, intents, miner, telemetry
 from self_learn.mining import check, contract, engine, flags as flags_mod
 from self_learn.mining import waiting as mining_waiting
+from self_learn.primitives import fsops
 from self_learn.records import Record
 from support import commit_all, git
 from test_mining_engine import (  # noqa: F401 -- fixtures
@@ -1518,8 +1518,37 @@ def test_a_resurface_replayed_after_a_stop_before_its_mark_lands_once(home, root
     assert [o["outcome"] for o in third.outcomes] == ["dropped-rejected"] and len(pending(home)) == 1
 
 
+def _record_syncs(monkeypatch) -> list[str]:
+    """Every path flushed to the disk from here on, as it happens. Linux:
+    each file and folder that reaches `fsync`. Windows, which has no /proc
+    to name a descriptor: each file `fsops.sync_file_and_parent` flushed."""
+    synced: list[str] = []
+    if os.name == "nt":
+        real_file = fsops.sync_file_and_parent
+
+        def file_sync(path):
+            real_file(path)
+            synced.append(str(path))
+
+        monkeypatch.setattr(fsops, "sync_file_and_parent", file_sync)
+    else:
+        real_sync = os.fsync
+
+        def sync(fd):
+            synced.append(os.readlink(f"/proc/self/fd/{fd}"))
+            return real_sync(fd)
+
+        monkeypatch.setattr(os, "fsync", sync)
+    return synced
+
+
+def _made_durable(path) -> list[str]:
+    """What `_record_syncs` holds once the event file *path* is durable. Its
+    folder is flushed apart on Linux only; Windows has no such call."""
+    return [str(path)] if os.name == "nt" else [str(path), str(Path(path).parent)]
+
+
 @pytest.mark.parametrize("kind", ["fire", "recurrence-suspect"])
-@requires.directory_fsync
 def test_an_event_spool_is_durable_before_its_item_is_marked(home, root, backend, tmp_path, monkeypatch, kind):
     rid, sid = "lrn-55558805", "s1durable-0000"
     put_record(home, rid, status="routed")
@@ -1529,14 +1558,9 @@ def test_an_event_spool_is_durable_before_its_item_is_marked(home, root, backend
         backend.answers[sid] = output(rule_checks=[_rc(rid)])
     else:
         backend.answers[sid] = output(sightings=[_sighting(sid, rid)])
-    synced: list[str] = []
     spooled: list[str] = []
     seen: list[tuple[str, list[str]]] = []
-    real_sync, real_spool, real_mark = os.fsync, telemetry.spool_event, mining_waiting.Answer.mark
-
-    def fsync(fd):
-        synced.append(os.readlink(f"/proc/self/fd/{fd}"))
-        return real_sync(fd)
+    real_spool, real_mark = telemetry.spool_event, mining_waiting.Answer.mark
 
     def spool(k, **kw):
         p = real_spool(k, **kw)
@@ -1549,13 +1573,13 @@ def test_an_event_spool_is_durable_before_its_item_is_marked(home, root, backend
             seen.append((spooled[0], list(synced)))
         return real_mark(a)
 
-    monkeypatch.setattr(os, "fsync", fsync)
+    synced = _record_syncs(monkeypatch)
     monkeypatch.setattr(telemetry, "spool_event", spool)
     monkeypatch.setattr(mining_waiting.Answer, "mark", mark)
     run(home)
     assert len(seen) == 1 and len(_events(home, kind)) == 1  # control: one landed mark, one event
     path, before = seen[0]
-    assert path in before and str(Path(path).parent) in before
+    assert set(_made_durable(path)) <= set(before)
 
 
 def test_damaged_waiting_answer_recovers_before_landing(home, root, backend, tmp_path, monkeypatch):
@@ -1833,7 +1857,6 @@ def test_a_fold_is_already_written_only_when_all_its_evidence_is(home, root, bac
 
 
 @pytest.mark.parametrize("kind", ["fire", "recurrence-suspect"])
-@requires.directory_fsync
 def test_a_replayed_event_is_synced_before_its_item_is_marked(home, root, backend, tmp_path, monkeypatch, kind):
     sid, rid = "s1retryfsync-0000", "lrn-66660004"
     put_record(home, rid, status="routed")
@@ -1855,24 +1878,19 @@ def test_a_replayed_event_is_synced_before_its_item_is_marked(home, root, backen
         run(home)
     assert paths and len(telemetry.read_spooled((kind,))) == 1  # control: appended, never synced
     assert _waiting()[0].items[0]["state"] == "writing"
-    synced: list[str] = []
     marked: list[list[str]] = []
-    real_sync, real_mark = os.fsync, mining_waiting.Answer.mark
-
-    def sync(fd):
-        synced.append(os.readlink(f"/proc/self/fd/{fd}"))
-        return real_sync(fd)
+    real_mark = mining_waiting.Answer.mark
 
     def mark(a):
         if any(e["state"] == "landed" for e in a.items):
             marked.append(list(synced))
         return real_mark(a)
 
-    monkeypatch.setattr(os, "fsync", sync)
+    synced = _record_syncs(monkeypatch)
     monkeypatch.setattr(mining_waiting.Answer, "mark", mark)
     again = run(home)
     assert [o["outcome"] for o in again.outcomes] == ["already-written"] and len(marked) == 1
-    assert str(paths[0]) in marked[0] and str(Path(paths[0]).parent) in marked[0]
+    assert set(_made_durable(paths[0])) <= set(marked[0])
     assert len(_events(home, kind)) == 1 and len(backend.specs) == 1
 
 
@@ -2530,7 +2548,6 @@ def test_a_tracked_event_left_uncommitted_by_a_silent_commit_keeps_its_item(home
 
 
 @pytest.mark.parametrize("where", ["spool", "tracked"])
-@requires.directory_fsync
 def test_an_event_a_replay_finds_by_its_moment_is_durable_before_the_mark(home, root, backend, tmp_path,
                                                                          monkeypatch, where):
     """The fork case: the parent's append failed, the fork wrote the shared
@@ -2568,20 +2585,15 @@ def test_an_event_a_replay_finds_by_its_moment_is_durable_before_the_mark(home, 
         assert len(telemetry.read_spooled(("fire",))) == 1 and spool_files  # control: still spooled
     else:
         assert not telemetry.read_spooled(("fire",)) and any(gitops.paths_dirty(home, p) for p in tracked)  # control
-    synced: list[str] = []
     at_mark: list[tuple[list[str], list[str]]] = []
-    real_sync, real_mark = os.fsync, mining_waiting.Answer.mark
-
-    def sync(fd):
-        synced.append(os.readlink(f"/proc/self/fd/{fd}"))
-        return real_sync(fd)
+    real_mark = mining_waiting.Answer.mark
 
     def mark(self):
         if any(e["state"] == "landed" for e in self.items):
             at_mark.append((list(synced), [str(p) for p in tracked if gitops.paths_dirty(home, p)]))
         return real_mark(self)
 
-    monkeypatch.setattr(os, "fsync", sync)
+    synced = _record_syncs(monkeypatch)
     monkeypatch.setattr(mining_waiting.Answer, "mark", mark)
     again = run(home)
     assert [o["outcome"] for o in again.outcomes] == ["already-written"] and len(at_mark) == 1

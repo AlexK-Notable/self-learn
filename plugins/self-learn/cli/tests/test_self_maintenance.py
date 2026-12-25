@@ -959,6 +959,10 @@ def _held(tmp_path, monkeypatch, why="ImportError: cannot import name 'x'"):
     monkeypatch.setattr(serve, "_new_code_imports", lambda timeout=120.0: (False, why))
     calls: list = []
     _stub_exec(monkeypatch, calls)
+    if os.name == "nt":  # a host its launcher would start again
+        from self_learn import _serve_windows
+
+        monkeypatch.setattr(_serve_windows, "relaunch_refusal", lambda: None)
     home, cache = tmp_path / "home", tmp_path / "cache"
     watch = _watch_now()
     (pkg / "serve.py").write_text("from os import x\n", encoding="utf-8")
@@ -1034,7 +1038,6 @@ def test_a_fresh_start_marks_the_hold_notice_done(tmp_path, monkeypatch):
     assert _notice(home, held.id).done_at is not None
 
 
-@requires.supervisor
 def test_code_reverted_to_the_running_code_marks_the_hold_notice_done(tmp_path, monkeypatch):
     pkg, home, cache, watch, calls, held = _held(tmp_path, monkeypatch)
     # control: another check with the code still changed keeps it live
@@ -1049,7 +1052,6 @@ def test_code_reverted_to_the_running_code_marks_the_hold_notice_done(tmp_path, 
 # Gate r2 NIT 5: the notice's reason and its done-ness follow the real state.
 
 
-@requires.supervisor
 def test_a_later_refusal_for_another_reason_replaces_the_notice_words(tmp_path, monkeypatch):
     pkg, home, cache, watch, _calls, held = _held(tmp_path, monkeypatch)
     monkeypatch.setattr(serve, "_new_code_imports",
