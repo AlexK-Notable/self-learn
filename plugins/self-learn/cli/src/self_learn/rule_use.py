@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import always_budget, domain, reachability, rule_evidence, telemetry
+from . import always_budget, domain, reachability, rule_evidence, skill_loads, telemetry
 from .always_loaded import placement_class
 from .compilers import _iso, _reference_block, entry_line
 from .ledger import discover_buckets
@@ -56,6 +56,22 @@ def _delivery(counts: rule_evidence.Counts | None, placement: str, reason: str |
     return {"reached": reached, "set_off": triggered}
 
 
+def _presence(home: Path, event: dict, inventories: dict[str, set[str] | None] | None,
+              destination: str | None) -> str:
+    """Only legacy checks lack a stored verdict. Look up the id judged at the time."""
+    if "presence" in event:
+        value = event["presence"]
+        return value if value in ("present", "absent") else "unknown"
+    if inventories is None:
+        return "unknown"
+    session = skill_loads.fire_session(event) or skill_loads.fire_session({"origin": event.get("action")})
+    if session is None:
+        return "unknown"
+    if session not in inventories:
+        inventories[session] = rule_evidence.presence(home, session)
+    return rule_evidence.lesson_presence(inventories[session], event["record"], destination)
+
+
 def read(home: Path, args: dict) -> dict:
     """One row per live rule. Only judgements follow replacement chains.
     They are a sample of the nightly reader's opinions, including checks
@@ -64,7 +80,7 @@ def read(home: Path, args: dict) -> dict:
     from .selfcheck import claude_runtime_dir
 
     reads._only(args, "days")
-    days = reads._number(args, "days", 30, 1, 36500)
+    days = reads._number(args, "days", reachability.REACH_WINDOW_DAYS, 1, 36500)
     reads._gate(home)
     reads._own_ledger(home)
     now = datetime.now(timezone.utc).replace(microsecond=0)
@@ -74,18 +90,20 @@ def read(home: Path, args: dict) -> dict:
     live: dict[str, Record] = {}
     rows: dict[str, dict] = {}
     successors: dict[str, str] = {}
+    destinations: dict[str, str | None] = {}
     for bucket in buckets:
         for path in sorted((bucket.path / "resolved").glob("lrn-*.md")):
             try:
                 record = Record.from_path(path)
             except UNREADABLE_RECORD_ERRORS:
                 continue
+            route = record.routing or {}
+            destinations[record.id] = route.get("destination")
             if is_replacement(record.superseded_by):
                 successors[record.id] = str(record.superseded_by)
             if not domain.is_canon_live(record):
                 continue
             live[record.id] = record
-            route = record.routing or {}
             dest, variant = route.get("destination"), route.get("variant")
             text = _reference_block(record) if dest == "reference" else entry_line(record)
             rows[record.id] = {
@@ -103,13 +121,17 @@ def read(home: Path, args: dict) -> dict:
 
     # Configuration has a single public predicate. Include its separate
     # inactive-on-this-machine rows and leave out-of-domain shelves null.
-    verdicts = reachability.reachability_rows(home, claude_runtime_dir())
+    verdicts = reachability.reachability_rows(home, claude_runtime_dir(), configuration_only=True)
     for verdict in (*verdicts, *getattr(verdicts, "inactive", ())):
         if verdict.record_id in rows:
             rows[verdict.record_id]["reach_by_configuration"] = {
                 "state": verdict.state, "reason": verdict.reason}
 
-    judged = {rid: always_budget.Judgements() for rid in live}
+    judged = {rid: {status: always_budget.Judgements() for status in ("present", "absent", "unknown")}
+              for rid in live}
+    evidence = rule_evidence.window(home, days=days, now=now)
+    # Avoid waiting on a busy or unavailable database once per legacy session.
+    inventories: dict[str, set[str] | None] | None = {} if evidence.files_left is not None else None
     reports: dict[str, dict[str, str | None]] = {rid: {} for rid in live}
     for event in telemetry.read_events(home):
         rid = event.get("record")
@@ -128,13 +150,15 @@ def read(home: Path, args: dict) -> dict:
                 seen.add(rid)
                 rid = successors[rid]
             if rid in judged:
-                judged[rid].add(event, at)
+                presence = _presence(home, event, inventories, destinations[event["record"]])
+                judged[rid][presence].add(event, at)
 
-    evidence = rule_evidence.window(home, days=days, now=now)
     for rid, row in rows.items():
         reason = (row["reach_by_configuration"] or {}).get("reason")
         row.update(_delivery(evidence.for_lesson(rid), row["placement"], reason))
-        row["judged"] = judged[rid].summary()
+        row["judged"] = judged[rid]["present"].summary()
+        row["judged_absent"] = judged[rid]["absent"].summary()
+        row["judged_unknown"] = judged[rid]["unknown"].summary()
         row["came_back"] = _reports(live[rid], reports[rid], since, now)
     return {"as_of": chrono.now_iso(now), "window_days": days,
             "look_back": evidence.look_back, "observed_since": evidence.observed_since,

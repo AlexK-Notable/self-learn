@@ -439,7 +439,10 @@ def test_fires_join_the_skills_loaded_in_the_same_sessions(tmp_path):
         {"ts": now, "kind": "skill-load", "skill": "sweeps", "session": SESSION_B, "loaded_at": now},
         {"ts": now, "kind": "skill-load", "skill": "other", "session": SESSION_B, "loaded_at": now},
         {"ts": now, "kind": "skill-load", "skill": "other", "session": s3, "loaded_at": now},
-        {"ts": now, "kind": "fire", "record": "lrn-aaaaaaf1", "origin": f"transcript:{SESSION_A}#L10"},
+        {"ts": now, "kind": "fire", "record": "lrn-aaaaaaf1", "origin": f"transcript:{SESSION_A}#L10",
+         "presence": "unknown"},
+        {"ts": now, "kind": "fire", "record": "lrn-aaaaaaf2", "origin": f"transcript:{s3}#L2",
+         "presence": "absent"},
         {"ts": now, "kind": "fire", "record": "lrn-aaaaaaf1",
          "origin": f"transcript:{SESSION_B}/subagents/agent-x.jsonl#L4"},  # a subagent's line
         {"ts": now, "kind": "fire", "record": "lrn-aaaaaaf1", "origin": f"transcript:{s4}#L2"},

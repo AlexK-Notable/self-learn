@@ -92,7 +92,9 @@ def test_entry_words_and_fire_stats():
         {"kind": "fire", "record": "lrn-b0000001", "ts": "2026-11-10T00:00:00Z",
          "action": "transcript:aaaa#L1", "origin": "transcript:aaaa#L9"},
         {"kind": "fire", "record": "lrn-b0000001", "ts": "2026-11-11T00:00:00Z",
-         "action": "transcript:bbbb#L1"},
+         "action": "transcript:bbbb#L1", "presence": "unknown"},
+        {"kind": "fire", "record": "lrn-b0000002", "ts": "2026-11-11T00:00:00Z",
+         "action": "transcript:bbbb#L2", "presence": "absent"},
         {"kind": "fire", "record": "lrn-b0000001", "ts": "2026-01-01T00:00:00Z",
          "action": "transcript:cccc#L1"},  # outside the window
         {"kind": "capture", "record": "lrn-b0000001", "ts": "2026-11-11T00:00:00Z"},

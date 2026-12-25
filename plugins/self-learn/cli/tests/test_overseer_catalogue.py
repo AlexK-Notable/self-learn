@@ -533,6 +533,18 @@ def test_a_routed_lesson_with_superseded_by_set_is_not_listed(world: World) -> N
     assert keep in rows
 
 
+def test_catalogue_credits_unknown_presence_but_excludes_absent_rules(world: World) -> None:
+    from test_skill_loads import _tracked
+
+    absent, unknown = world.lesson(1), world.lesson(2)
+    _tracked(world.home, [
+        {"kind": "fire", "ts": _ago(1), "record": absent, "presence": "absent"},
+        {"kind": "fire", "ts": _ago(1), "record": unknown, "presence": "unknown"},
+    ])
+    rows = _rows(world.placed())
+    assert (rows[unknown].fires, rows[absent].fires) == (1, 0)
+
+
 def test_a_fire_dated_after_now_does_not_count(world: World) -> None:
     u1 = world.lesson(1)
     world.fire(u1, 5)  # inside the window: counts (the CONTROL)

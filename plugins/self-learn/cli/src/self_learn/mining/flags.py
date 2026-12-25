@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from .. import hosts, refs
+from .. import hosts, refs, rule_evidence
 from ..index import fts5
 from ..index.protocol import EmbedProvider
 from ..index.registry import load_provider
@@ -49,6 +49,31 @@ class FlagResult:
     note: str
 
 
+class _SessionRules(dict[str, tuple[Bucket, Record]]):
+    """Only observed ids bypass the main log's scope test."""
+
+    def __init__(self, present: set[str]) -> None:
+        super().__init__()
+        self.present = present
+
+
+def for_session(
+    home: Path, session: str, records: Mapping[str, tuple[Bucket, Record]]
+) -> Mapping[str, tuple[Bucket, Record]]:
+    """Limit candidates before ranking. Only unknown coverage needs the old scope test."""
+    present = rule_evidence.presence(home, session)
+    if present is None:
+        return records
+    candidates = _SessionRules(present)
+    for rid, (bucket, record) in records.items():
+        if record.status != "routed" or record.superseded_by:
+            continue
+        destination = (record.routing or {}).get("destination")
+        if rule_evidence.lesson_presence(present, rid, destination) != "absent":
+            candidates[rid] = (bucket, record)
+    return candidates
+
+
 def _in_scope(bucket: Bucket, cwd: Path, projects: list[Path], entries: Sequence[dict | None]) -> bool:
     if bucket.scope == "project":
         if os.name == "nt":
@@ -78,13 +103,14 @@ def _in_scope(bucket: Bucket, cwd: Path, projects: list[Path], entries: Sequence
 def flag_rules(index: LessonIndex, stretches: Sequence[Stretch], *, cwd: Path,
                entries: Sequence[dict | None] = (), records: Mapping[str, tuple[Bucket, Record]] | None = None,
                provider: EmbedProvider | None = FROM_ENV) -> FlagResult:
-    """Rank work stretches against routed rules; no masking in production."""
+    """Rank work stretches against this session's candidate rules."""
     if records is None:
         records = load_records(index.home)
-    projects = hosts.load_hosts(index.home).projects
+    delivered = records.present if isinstance(records, _SessionRules) else set()
+    projects = [] if records.keys() <= delivered else hosts.load_hosts(index.home).projects
     candidates = [(rid, record) for rid, (bucket, record) in records.items()
                   if record.status == "routed" and not record.superseded_by
-                  and _in_scope(bucket, cwd, projects, entries)]
+                  and (rid in delivered or _in_scope(bucket, cwd, projects, entries))]
     mode, note = index.mode()
     vectors = index.current_vectors()
     # Empty stretches are structural boundaries, not semantic documents.

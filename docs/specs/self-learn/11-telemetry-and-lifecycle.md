@@ -109,7 +109,7 @@ A new capture that matches an **already-routed** lesson is a
   this a rewritten line would draw a false "never fired" nudge and invite a
   wrong retirement. Each surface first applies its own window (the nudge:
   since the overseer's last run; the catalogue-health row: 30 days), then a
-  fire on any lesson credits every lesson after it, following the old
+  qualifying fire (§4.3) on any lesson credits every lesson after it, following the old
   record's `superseded_by` forward when it names a record id. A retirement
   (`covered_by:<kind>:<name>`, or the legacy `canon`) names a surface, not
   a lesson, and earns no credit. The walk stops at the chain's end, at an id
@@ -388,6 +388,20 @@ finished look-back and at least one session with complete coverage in the
 window. Otherwise the count is null. A session with unread history cannot
 establish absence.
 
+**Presence at a rule check.** A new `fire` carries `presence` from the
+situation's parent session when the event is spooled. In a known inventory
+a recorded id gives `present`. A missing id gives `unknown` for a hook or
+reference and `absent` otherwise. Missing or incomplete coverage also
+gives `unknown`. This field records session-wide delivery, which
+can occur after the action. The reader's outcome remains a separate opinion.
+The `rule-use` read credits only present checks (02, `rule-use`).
+
+**Credit in unattended decisions.** The always-loaded word budget, catalogue,
+no-fire health row, zero-fire nudges and skill-load join exclude only fires
+with a stored `presence` of `absent`, before any replacement credit.
+Unknown presence and older events without the field still count. The
+steward can review suspected violations regardless of presence.
+
 **Transcript event positions (2026-10-24).** The `fire` payload also carries
 optional `moment` (entry UUID) and `line_format: newline-v1`. Session landing
 writes `moment` when the cited entry has a UUID. All four miner event paths
@@ -501,6 +515,24 @@ prints the split in place of the "by destination" line, and a "last 30
 days" line; `routed_live` rows carry `variant` and `rules_topic`. The web
 UI's Health page shows both lines from these keys and names a rule in a
 rules file as that file, never as "Your instructions".
+
+**Configuration and delivery (2026-12-24).** The `surface_reach` block
+keeps its configuration counts and row states. Each row also gives
+`observed_sessions`, the number of distinct local parent sessions with
+delivery of that id in the last 30 days (`REACH_WINDOW_DAYS`, rolling UTC).
+Use §4.3's coverage rule for zero. Unknown coverage and silent hooks
+give null. A configured, reachable rule has a `delivery_gap` only when
+its current `routing.routed_at` predates the window and the count is zero.
+This can happen simply because no one worked in the relevant project.
+
+`observation` gives `window_days` and counts of rules with positive
+delivery (`seen`), zero delivery (`none`) and unknown delivery (`unknown`).
+`gaps` counts the subset of `none` with a delivery gap. Alongside the zero
+count, `observed_sessions` and `unobserved_sessions` show how many dated
+sessions had readable inventories and how many lacked coverage. The text report
+and health check distinguish those observations from reach by configuration.
+The health check names the affected ids. Only configuration determines its
+exit status and the placement premise.
 
 **Event ordering (audit v2 — replaces v1's ancestry rule):** "before/
 after routing" is decided by **event `ts` vs `routing.routed_at`**

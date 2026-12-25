@@ -61,7 +61,7 @@ from ..primitives import fsops
 from ..primitives.yamlio import rt_yaml
 from ..records import Record, RecordError
 from ..report import recurrence_suspects
-from .. import telemetry
+from .. import rule_evidence, telemetry
 from .. import user_model as user_model_mod
 from .health import _always_loaded_ids, credit_replacement_chains
 
@@ -330,7 +330,7 @@ def _always_loaded_zero_fire_nudges(home: Path, week: str) -> list[dict]:
     try:
         fired_ids: set[str] = set()
         for event in telemetry.read_events(home):
-            if event.get("kind") != "fire":
+            if not rule_evidence.credits_fire(event):
                 continue
             ts = event.get("ts")
             if isinstance(ts, str) and ts < week:

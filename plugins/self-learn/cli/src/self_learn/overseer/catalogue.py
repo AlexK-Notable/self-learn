@@ -54,7 +54,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .. import domain, hosts as hosts_mod, reachability, telemetry
+from .. import domain, hosts as hosts_mod, reachability, rule_evidence, telemetry
 from ..compilers import _iso, _reference_block, entry_line
 from ..ledger import Bucket, discover_buckets
 from ..ledger_ops import UNREADABLE_RECORD_ERRORS, bucket_project_path
@@ -628,7 +628,7 @@ def _fires_by_record(home: Path, now: datetime, window_days: int) -> Counter[str
     own: Counter[str] = Counter()
     for event in telemetry.read_events(home):
         record_id = event.get("record")
-        if event.get("kind") != "fire" or not isinstance(record_id, str):
+        if not rule_evidence.credits_fire(event) or not isinstance(record_id, str):
             continue
         when = chrono.to_dt(event.get("ts"))
         if when is not None and since <= when <= now:

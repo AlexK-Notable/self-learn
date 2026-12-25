@@ -42,7 +42,7 @@ from .compilers import _iso, compile_managed_text
 from .hosts import HostsError, load_hosts
 from .ledger import discover_buckets
 from .ledger_ops import open_followups
-from .reachability import reachability_rows
+from .reachability import observation_summary, observation_text, reachability_rows
 from .records import Record, RecordError, is_retirement
 from .refread import resolve_ref_target
 from .telemetry import filing_state, read_events
@@ -2162,6 +2162,8 @@ def _surface_reach(home: Path, claude_dir: Path, rows=None) -> dict:
             "state": r.state,
             "reason": r.reason,
             "detail": r.detail,
+            "observed_sessions": r.observed_sessions,
+            "delivery_gap": r.delivery_gap,
         }
         for r in ordered
     ]
@@ -2176,6 +2178,7 @@ def _surface_reach(home: Path, claude_dir: Path, rows=None) -> dict:
         "unmeasurable": unmeasurable_n,
         "unparseable_records": unparseable_records,
         "by_destination": by_destination,
+        "observation": observation_summary(rows),
         "rows": rows_out,
     }
 
@@ -2817,6 +2820,9 @@ def render_text(facts: dict) -> str:
             "NOT MEASURED" if sr["unmeasurable"] is None else str(sr["unmeasurable"])
         )
         lines.append(f"Surface reach ({checked_txt}, instrument: {sr['instrument_state']}):")
+        if "observation" in sr:
+            lines.append("  " + observation_text(sr["observation"]))
+        lines.append("  Reach by configuration")
         if sr["reachable"] is None or sr["unreachable"] is None:
             lines.append(
                 "  NOT MEASURED (top-level reachable/unreachable) — a depended-on "
@@ -2843,10 +2849,14 @@ def render_text(facts: dict) -> str:
                     f"{counts['unmeasurable']} unmeasurable"
                 )
         for row in sr["rows"]:
+            sessions = row.get("observed_sessions")
+            delivery = "delivery unknown" if sessions is None else f"seen in {sessions} session{'s' if sessions != 1 else ''}"
+            if row.get("delivery_gap"):
+                delivery += " despite placement before the window"
             lines.append(
                 f"  {row['record_id']} [{row['destination']}"
                 f"{':' + row['variant'] if row['variant'] else ''}]: "
-                f"{row['state']} ({row['reason']}) — {row['detail']}"
+                f"{delivery}, {row['state']} by configuration ({row['reason']}) — {row['detail']}"
             )
 
     return "\n".join(lines)
