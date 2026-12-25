@@ -98,7 +98,7 @@ Source: https://code.claude.com/docs/en/skills.md (read 2026-11-15). Short quote
 
 ### G07 — script guidance
 
-Bundled scripts suit repeated deterministic work; distinguish running a script from reading its source and verify dependencies. Self-learn keeps drafts separate from deployable prose; only the S-160 review and activation path can install an executable.
+Bundled scripts suit repeated deterministic work; distinguish running a script from reading its source and verify dependencies. Self-learn keeps drafts separate from deployable prose; only the S-160 review can put one in use, and it runs only in self-learn's container (S-261).
 
 Source: https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices.md (read 2026-11-15). Short quote: “Prefer scripts for deterministic operations:”.
 
@@ -130,15 +130,18 @@ The user's own typed limits (15 November 2026):
 > let the self-learn skills write scripts with a couple of exeptions: no curl, nothing that connects to outside networks, nothing that can delete data from my computer or my backups, and nothing that starts long running processes. that basically means scripts that takes programmatic, repeatable work out of the hands of agents is okay, not scripts that update things automatically, download things, delete things, etc. also, scripts can only be 'activated' once reviewed and approved explicitly by a fable agent.
 
 Here a helper may parse, count, compare, check, format, convert or report local
-facts. It prints its result; the caller saves it.
-No network at all, including local machines; no credential reads, deleting,
-moving, truncating or overwriting existing files; no background/detached/long
-running processes, updates, downloads or installers. Bash only: Python
-helpers are refused until self-learn can run them in a way that enforces these limits.
+facts, in Bash or in Python (system `python3`, standard library). The user's limits
+are enforced where the helper runs (S-261): `self-learn skill script run` starts it
+in a container with no network and no sockets, a read-only view of `/usr` and of the
+paths its caller names with `--read`, one new folder (`"$OUT"`) to write in, and a
+time limit after which nothing it started is left. What needs more than that (a web
+page, a running service, changing a file in place) is not a helper. It works on
+Linux only; elsewhere the command refuses and the skill's written steps apply.
 
 Keep the complete manual procedure in SKILL.md. Draft source and a paragraph of
-usage are held outside the skill root and are never executable. Every new version
-must pass a refusal-only screen and a fresh tool-free Fable review. Approval is
+usage are held outside the skill root and are never executable. The usage says what
+to name with `--read` and holds one complete example command. Every new version
+must pass a quick screen and a fresh tool-free Fable review. Approval is
 accepted only when init and every assistant message record a concrete Fable model ID.
-Only activation installs the script and its managed usage entry. An edit or missing
-file revokes activation; changed bytes are quarantined, never deleted.
+Activation adds the managed usage entry; the script itself stays in the ledger, and
+its approval and exact bytes are checked before every run.

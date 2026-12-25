@@ -128,6 +128,15 @@ the CLI project (`uv sync` installs it; the `[sdk]` extra is now empty and
 kept only so older install lines keep working). See
 `docs/specs/self-learn/17-invocation-runbook.md`.
 
+Skill helper scripts (small Bash or Python scripts a skill may carry, each
+reviewed first) run only on Linux and only inside a container, so they need
+[bubblewrap](https://github.com/containers/bubblewrap) 0.8.0 or later: the
+package `bubblewrap` on every large distribution. It is optional. Without it
+those scripts refuse to run and say why, and everything else works. On Ubuntu
+24.04 it also needs an
+[AppArmor profile](https://code.claude.com/docs/en/sandbox-troubleshooting).
+`self-learn doctor invocation` says whether helpers can run on a machine.
+
 The ledger needs a git repo at `$SELF_LEARN_HOME` (default
 `~/.self-learn`) before anything else works — bootstrap one with
 `self-learn init`; then register canon targets with `self-learn host add

@@ -94,12 +94,30 @@ other carried settings, stay unchanged; conflicts with the reference are notes.
 
 ## Local helper scripts
 
+Run an approved helper only with the command its SKILL.md entry shows:
+
+```
+self-learn skill script run [--read PATH]... [--timeout SECONDS] <skill>/<name> -- ARGS
+```
+
+It runs in a container (Linux, bubblewrap 0.8.0 or later). It has no network and no
+sockets. It sees the programs in `/usr` and the files and folders you name with
+`--read`, read-only, and nothing else: name every path you pass it. It prints its
+result, or writes files in a new folder whose path the command prints on stderr and
+which is removed after 14 days. After 60 seconds, or the `--timeout` you give (at
+most 600), it is stopped with everything it started. `--read` refuses the home
+folder, credential places, self-learn's ledger and cache, and any folder holding
+one of them. The exit status is the script's own; 124 means stopped at a limit, 125
+means not run, with the reason on stderr. Then follow the skill's written steps:
+never copy a helper's text out of the ledger to run it another way. On Windows and
+macOS helpers do not run at all.
+
 Draft helpers for programmatic, repeatable local work: parse, count, compare,
 check, format, convert, collect facts or report. Keep the skill's manual procedure
-complete. Bash only (Python helpers are refused for now), with an extensionless name.
-No network (even local machines), credential reads, deletion, moving, truncation,
-overwriting existing files, updates/downloads/installers, background processes or
-unbounded loops. Print results; the caller saves them.
+complete. Write Bash or Python (system `python3`, standard library), with an
+extensionless name. Take every path as an argument and write files only under
+`"$OUT"`. The usage paragraph says what to name with `--read` and holds one complete
+example command.
 
 ```
 self-learn skill script draft <skill> --file <path> --name <name> --usage "How to use it" --note "Why it helps"
@@ -114,23 +132,25 @@ Drafts stay non-executable outside the skills root. The mechanical screen only
 refuses. Review starts a fresh tool-free session with a Fable model. The
 configuration accepts `fable` (the default) or a full `claude-fable-…` ID.
 Init and every assistant message must record the same concrete Fable model ID.
-Only its explicit approval activates
-the exact source+usage version, installs an executable and adds a managed usage
-entry. Nobody can approve by command or from an already running session. Each
+Only its explicit approval activates the exact source+usage version, which adds a
+managed usage entry to SKILL.md; the script stays in the ledger. Nobody can approve
+by command or from an already running session. Each
 version gets one review attempt ever (default manual cap 5/day, overseer 3/run).
 Inspect rejected/no-review reasons and submit a changed version to try again.
 A new draft leaves the active helper in place until approved replacement. An
-approved version held by dirty files retries automatically; `activate` applies
+approved version held by an edited SKILL.md retries automatically; `activate` applies
 that existing approval without another review. List shows activation refusals
 and labels missing or inconsistent transcript evidence unverified. Review caps
 are tier C, configuration-only; agents need the standing grant and a reason to
 change them. Local transcript corroboration cannot defeat someone able to forge
 all machine-local records.
 
-Every overseer run, recompile and daily host maintenance enforces active bytes,
-modes and transcript evidence. Doctor reports problems without writing; run
-`self-learn recompile` to enforce them. Changed or missing
-scripts lose their usage entry; changed files move to a dated quarantine in the
-ledger's cache, and the notice gives its location. Deactivation needs no grant.
-Prose rewrites preserve active scripts and their block; never include either in a
-manual skill rewrite. External/user scripts remain their owners' files.
+Every run checks the committed approval and the exact text first. Every overseer
+run, recompile and daily host maintenance checks approvals and the usage entries
+too. Doctor reports problems without writing; run `self-learn recompile` to repair
+them. A helper whose approval no longer holds, or whose usage entry was edited, is
+taken out of use; an edited SKILL.md is copied to a dated quarantine in the ledger's
+cache first. Executables an earlier self-learn installed under `scripts/` move there
+as well. Deactivation needs no grant. Prose rewrites preserve the managed block;
+never include it in a manual skill rewrite. Other files under `scripts/` remain
+their owners' files.

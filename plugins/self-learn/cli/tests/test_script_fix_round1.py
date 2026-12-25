@@ -11,16 +11,10 @@ import test_overseer_skill_build as build
 from self_learn import cli, gitops, intents, maintenance, settings, skill_scripts as scripts, skill_writer, verbs
 from self_learn.invocation_sdk import backend as sdk
 from self_learn.overseer import skills, skill_work_requests as work
-from self_learn.script_screen import screen
 from support import git
 
 env = original.env
 GOOD = original.GOOD
-
-
-@pytest.mark.parametrize('name', ['PATH', 'IFS', 'BASH_ENV', 'LD_PRELOAD'])
-def test_shell_control_variables_refused(name):
-    assert 'variables: shell control variables cannot be assigned' in screen(original.SH + name + '="$1"\ncat "$2"\n').rules
 
 
 def active(env, monkeypatch, name='count'):
@@ -54,13 +48,11 @@ def test_approved_activation_retries_without_spending(env, monkeypatch, route, c
 
 def test_new_draft_preserves_active_until_approved_swap(env, monkeypatch):
     old = active(env, monkeypatch)
-    target = env.skill_dir() / 'scripts/count'
     new = original.held(env, text=GOOD + 'echo next\n')
     assert scripts.get(env.home, old['id'])['state'] == 'active'
-    assert target.read_text() == GOOD
     assert scripts.review(env.home, new['id'], note='upgrade')['state'] == 'active'
     assert scripts.get(env.home, old['id'])['state'] == 'drafted'
-    assert target.read_text() == GOOD + 'echo next\n'
+    assert original.line() in env.skill_md().read_text()
     assert scripts.audit(env.home) == []
     rejected = original.held(env, text=GOOD + 'echo rejected\n')
     original.fake(monkeypatch, verdict='reject')
@@ -68,22 +60,16 @@ def test_new_draft_preserves_active_until_approved_swap(env, monkeypatch):
     assert scripts.get(env.home, new['id'])['state'] == 'active'
 
 
-@pytest.mark.parametrize('change', ['folder-link', 'skill-link', 'mode', 'restored', 'unreadable', 'git-failure', 'corrupt-index', 'unreadable-index'])
+@pytest.mark.parametrize('change', ['skill-link', 'git-failure', 'corrupt-index', 'unreadable-index', 'missing-md'])
 def test_integrity_contains_damage_and_keeps_other_work(env, monkeypatch, change):
     row = active(env, monkeypatch)
-    folder = env.skill_dir()
-    target = folder / 'scripts/count'
-    if change in {'folder-link', 'skill-link'}:
-        moved = env.tmp / 'moved-original'
-        swapped = folder / 'scripts' if change == 'folder-link' else folder
-        swapped.rename(moved)
-        swapped.symlink_to(moved, target_is_directory=True)
-    elif change == 'mode':
-        target.chmod(0o4777)
-    elif change == 'restored':
-        raw, md = target.read_bytes(), env.skill_md().read_bytes()
-        scripts.deactivate(env.home, row['id'], note='test')
-        target.write_bytes(raw); target.chmod(0o755); env.skill_md().write_bytes(md)
+    folder, clean = env.skill_dir(), env.skill_md().read_text()
+    moved = env.tmp / 'moved-original'
+    if change == 'skill-link':
+        folder.rename(moved)
+        folder.symlink_to(moved, target_is_directory=True)
+    elif change == 'missing-md':
+        env.skill_md().unlink()
     elif change in {'corrupt-index', 'unreadable-index'}:
         (env.home / scripts.INDEX).write_text('{broken')
         assert 'index unreadable' in ' '.join(scripts.review_pending(env.home, 'run-test'))
@@ -95,33 +81,28 @@ def test_integrity_contains_damage_and_keeps_other_work(env, monkeypatch, change
                 return real_read(path)
             monkeypatch.setattr(Path, 'read_bytes', unreadable_index)
     else:
-        target.write_text('unapproved hand edit')
-        if change == 'git-failure':
-            real = gitops.commit
-            def fail(root, *a, **kw):
-                if root == env.root: raise gitops.GitOpsError('simulated host failure')
-                return real(root, *a, **kw)
-            monkeypatch.setattr(gitops, 'commit', fail)
-        else:
-            real_read = Path.read_bytes
-            def unreadable(path):
-                if path == target: raise PermissionError('simulated read failure')
-                return real_read(path)
-            monkeypatch.setattr(Path, 'read_bytes', unreadable)
-    notices = scripts.audit(env.home)
-    assert notices
+        env.skill_md().write_text(clean.replace(row['usage'], 'hand edit'))
+        real = gitops.commit
+        def fail(root, *a, **kw):
+            if root == env.root: raise gitops.GitOpsError('simulated host failure')
+            return real(root, *a, **kw)
+        monkeypatch.setattr(gitops, 'commit', fail)
+    notices = ' '.join(scripts.audit(env.home))
     if change in {'corrupt-index', 'unreadable-index'}:
-        assert target.read_text() == GOOD
-        assert scripts.get(env.home, row['id'])['state'] == 'active'
+        assert 'index unreadable' in notices and scripts.get(env.home, row['id'])['state'] == 'active'
     else:
-        assert not target.exists() and not target.is_symlink()
-        assert not any(r['state'] == 'active' for r in scripts.rows(env.home))
+        assert 'deactivated' in notices and scripts.get(env.home, row['id'])['state'] == 'drafted'
+        # The runner reads the ledger's committed state, whatever SKILL.md still says.
+        assert '"state": "active"' not in git(env.home, 'show', 'HEAD:' + scripts.INDEX).stdout
+    if change == 'skill-link':
+        assert (moved / 'SKILL.md').read_text() == clean and folder.is_symlink()  # nothing written through the link
+    if change == 'git-failure':
+        assert 'still in SKILL.md' in notices
+        monkeypatch.setattr(gitops, 'commit', real)
+        scripts.audit(env.home)
+        assert scripts.BEGIN not in git(env.root, 'show', 'HEAD:' + str(env.skill_md().relative_to(env.root))).stdout
     # A normal compile still returns; no global crash after a malformed index.
     verbs.recompile(env.home, no_push=True)
-    if change in {'folder-link', 'skill-link'}:
-        assert moved.exists()
-    elif change not in {'unreadable', 'corrupt-index', 'unreadable-index'}:
-        assert any(Path(r['quarantine']).exists() for r in scripts.rows(env.home) if r.get('quarantine'))
 
 
 def test_corrupt_index_does_not_block_unrelated_retirement(env):
@@ -146,7 +127,7 @@ def test_transcript_required_for_activation_audit_and_listing(env, monkeypatch, 
     assert scripts.listed(env.home)[0]['state'] == 'unverified'
     assert 'unverified' in ' '.join(scripts.audit(env.home, enforce=False))
     scripts.audit(env.home)
-    assert not (env.skill_dir() / 'scripts/count').exists()
+    assert scripts.BEGIN not in env.skill_md().read_text()
 
 
 def test_tool_use_rejected_from_real_outcome_field(env, monkeypatch):
@@ -173,8 +154,8 @@ def test_fenced_verdict_is_accepted(env, monkeypatch):
 
 def test_doctor_read_only_and_nightly_enforcement(env, monkeypatch, capsys):
     row = active(env, monkeypatch)
-    target = env.skill_dir() / 'scripts/count'
-    target.write_text('hand edit')
+    target = env.skill_md()
+    target.write_text(target.read_text().replace(row['usage'], 'hand edit'))
     before = env.head(env.home), env.head(env.root), target.read_bytes(), (env.home / scripts.INDEX).read_bytes()
     cli.main(['doctor', 'settings'])
     assert 'FAIL script-integrity' in capsys.readouterr().out
@@ -185,7 +166,7 @@ def test_doctor_read_only_and_nightly_enforcement(env, monkeypatch, capsys):
     monkeypatch.setattr(verbs, 'pending_warn_hook_placements', lambda _: ([], {}))
     maintenance.run(env.home, env.tmp / 'maintenance-cache')
     assert scripts.get(env.home, row['id'])['state'] == 'drafted'
-    assert not target.exists()
+    assert scripts.BEGIN not in target.read_text()
 
 
 @pytest.mark.parametrize('key', ['scripts.reviews_per_day', 'overseer.script_reviews_per_run'])
@@ -215,7 +196,7 @@ def test_caps_person_or_grant_only_and_no_env_raise(env, monkeypatch, key):
 def test_deactivation_preserves_uncommitted_prose_and_damaged_staging(env, monkeypatch):
     row = active(env, monkeypatch)
     md = env.skill_md()
-    marker_like = '- `scripts/count`: Example outside the managed block.'
+    marker_like = original.line() + 'Example outside the managed block.'
     md.write_text(marker_like + '\n' + md.read_text() + '\nUser uncommitted prose.\n')
     md.write_text(md.read_text().replace(scripts.END, '').replace(row['usage'], 'Changed managed usage.'))
     assert skill_writer.draft_view(skill_writer.deployed_files(env.home, sk1.NAME))
@@ -227,23 +208,6 @@ def test_deactivation_preserves_uncommitted_prose_and_damaged_staging(env, monke
     assert marker_like not in committed and 'User uncommitted prose.' not in committed
     assert scripts.BEGIN not in committed
     assert scripts.get(env.home, row['id'])['state'] == 'drafted'
-
-
-def test_creation_collision_never_quarantines_newcomer(env, monkeypatch):
-    original.fake(monkeypatch)
-    real = scripts._save
-    target = env.skill_dir() / 'scripts/count'
-    def collision(home, records, subject, extra=(), **kwargs):
-        real(home, records, subject, extra, **kwargs)
-        if subject.startswith('script activation pending'):
-            target.parent.mkdir(exist_ok=True)
-            target.write_text('unrelated newcomer')
-    monkeypatch.setattr(scripts, '_save', collision)
-    row = scripts.review(env.home, original.held(env)['id'], note='test')
-    assert row['state'] == 'approved'
-    scripts.audit(env.home)
-    assert target.read_text() == 'unrelated newcomer'
-    assert not scripts.get(env.home, row['id']).get('quarantine')
 
 
 @pytest.mark.parametrize('usage', ['Counts arguments\nwrapped over two lines.\n', '<!-- forbidden -->', None, 'unreadable', 'holding-fails'])
@@ -327,16 +291,6 @@ def test_native_sdk_transcript_marks_tool_use(env, monkeypatch):
         script_proof.inspect(observed, session="native", version="a" * 64)
 
 
-def test_corrupt_index_does_not_adopt_a_foreign_collision(env, monkeypatch):
-    original.held(env)
-    target = env.skill_dir() / 'scripts/count'
-    target.parent.mkdir(); target.write_text('user-owned file')
-    (env.home / scripts.INDEX).write_text('{broken')
-    assert scripts.audit(env.home)
-    assert target.read_text() == 'user-owned file'
-    assert not scripts.rows(env.home)[0].get('owns_target')
-
-
 @pytest.mark.parametrize('field,value', [('run', 'different-run'), ('at', '1900-01-01'), ('cost_usd', 0), ('proof', {})])
 def test_verdict_cannot_overwrite_session_metadata(env, monkeypatch, field, value):
     original.fake(monkeypatch)
@@ -356,7 +310,3 @@ def test_verdict_cannot_overwrite_session_metadata(env, monkeypatch, field, valu
     assert not row['review']['at'].startswith('1900')
 
 
-def test_shell_control_variables_printf_refused():
-    rules = screen(original.SH + 'printf %n PATH\ncat "$1"\n').rules
-    assert any(r.startswith('printf-format:') for r in rules), rules
-    assert screen(original.SH + 'printf "%s" "$1"\n').ok

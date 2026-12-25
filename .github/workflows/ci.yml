@@ -351,7 +351,8 @@ jobs:
           fi
 
       # jq, gawk and an en_US.UTF-8 locale for the hook-rule differential;
-      # libnotify for the notification script. An empty ~/.claude lets the
+      # libnotify for the notification script; bubblewrap for the container
+      # helper scripts run in. An empty ~/.claude lets the
       # hook tests that prove they never touch the real one run (they skip
       # when it is missing), and lifting AppArmor's user-namespace limit lets
       # the namespace-hermetic wrapper tests run.
@@ -361,7 +362,7 @@ jobs:
           # them answering 403 must not stop the job. The install below still
           # fails if a package it needs could not be found.
           sudo apt-get update || echo "::warning::apt-get update reported an error; installing from the lists that did refresh"
-          sudo apt-get install -y --no-install-recommends git jq libnotify-bin gawk locales
+          sudo apt-get install -y --no-install-recommends git jq libnotify-bin gawk locales bubblewrap
           if ! grep -qix 'en_US.utf8' <<<"$(locale -a)"; then sudo locale-gen en_US.UTF-8; fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           mkdir -p ~/.claude
@@ -405,6 +406,17 @@ jobs:
             exit 1
           fi
           echo "test_hook_rules.py: no test skipped"
+
+      # The container is the only thing that keeps a helper script harmless,
+      # so its tests may not skip either (they do without bubblewrap).
+      - name: The helper-script container tests ran in full
+        if: ${{ !cancelled() }}
+        run: |
+          if grep -E '^SKIPPED \[[0-9]+\] [^ ]*/test_script_box\.py:' "$SUITE_OUT/suite.log"; then
+            echo "test_script_box.py skipped tests on Linux (lines above); every one must run here"
+            exit 1
+          fi
+          echo "test_script_box.py: no test skipped"
 
       - name: Upload CLI suite log
         if: always()

@@ -54,10 +54,7 @@ def test_native_loss_keeps_active_and_notices_once(env, monkeypatch, missing):
     assert scripts.listed(env.home)[0]['approval_status'] == 'verified'
     assert NOTICE in ' '.join(scripts.audit(env.home))
     assert scripts.get(env.home, row['id'])['state'] == 'active'
-    target = env.skill_dir() / 'scripts/count'
-    assert target.read_text() == original.GOOD
-    assert target.stat().st_mode & 0o111
-    assert 'scripts/count' in env.skill_md().read_text()
+    assert original.line() in env.skill_md().read_text()
     assert NOTICE not in ' '.join(scripts.audit(env.home))
     assert script_proof.verify(env.home, scripts.get(env.home, row['id'])) is None
 
@@ -75,7 +72,7 @@ def test_native_only_forgery_requires_review_commit(env):
     assert scripts.listed(env.home)[0]['state'] == 'unverified'
     scripts.activate(env.home, row['id'])
     scripts.audit(env.home)
-    assert not (env.skill_dir() / 'scripts/forged').exists()
+    assert scripts.BEGIN not in env.skill_md().read_text()
 
 
 @pytest.mark.parametrize('change', ['model', 'tool', 'verdict', 'version', 'digest', 'malformed'])
@@ -97,7 +94,7 @@ def test_present_contradicting_native_is_unverified(env, monkeypatch, change):
     assert script_proof.verify(env.home, row) is not None
     assert scripts.listed(env.home)[0]['state'] == 'unverified'
     assert 'deactivated' in ' '.join(scripts.audit(env.home))
-    assert not (env.skill_dir() / 'scripts/count').exists()
+    assert scripts.BEGIN not in env.skill_md().read_text()
 
 
 def test_native_lookup_never_reads_other_project(env, monkeypatch):
@@ -136,9 +133,6 @@ def test_changed_projects_directory_keeps_approval_without_reading_either_path(e
     assert scripts.listed(env.home)[0]['approval_status'] == 'verified'
     assert NOTICE in ' '.join(scripts.audit(env.home))
     assert scripts.get(env.home, row['id'])['state'] == 'active'
-    target = env.skill_dir() / 'scripts/count'
-    assert target.read_text() == original.GOOD
-    assert target.stat().st_mode & 0o111
-    assert 'scripts/count' in env.skill_md().read_text()
+    assert original.line() in env.skill_md().read_text()
     assert NOTICE not in ' '.join(scripts.audit(env.home))
     assert script_proof.verify(env.home, scripts.get(env.home, row['id'])) is None

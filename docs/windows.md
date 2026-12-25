@@ -44,8 +44,7 @@ one line per problem (`install_windows.preflight`):
   `uv.exe` outside the checkout and outside the current folder). Install it
   from <https://docs.astral.sh/uv/>.
 - **Git for Windows**, found as `git.exe` on PATH, whose `git --version`
-  says `.windows.`. Install it from <https://git-scm.com/>. Its `bash.exe`
-  is also what runs Bash skill scripts (S-179). A fresh Git has no name or
+  says `.windows.`. Install it from <https://git-scm.com/>. A fresh Git has no name or
   email, and the ledger is a git repository. self-learn never sets one: the
   choice is yours. Without one, `self-learn init` stops and says so in its
   own words, with the two commands to run
@@ -173,7 +172,7 @@ the differences you will meet.
 | Capture (`teach`, `import`, `show`, `list`, `init`, `host add`) | Yes | Yes | The ledger is created with `core.autocrlf=false`, `core.longpaths=true` and `core.eol=lf`, so lessons stay LF (S-169). A lesson written into an instruction file (`CLAUDE.md`, rules files, reference shelves, `MEMORY.md`) keeps that file's own line endings: CRLF files stay CRLF, and only the changed lines are touched (S-175). |
 | Review and routing (`route`, `batch`, `retire`, `replace`, `reroute`, `recompile`, the review sheets, `status`, `report`, `select`, `push`) | Yes | Yes | Released in S-191. A `rules_paths` glob must be relative with forward slashes (S-175). A command that rewrites `hosts.yaml` (`host add`, `host set-mode`, `host rebind`, `host remove`) is refused, before any write, while the registry holds a path spelled for the other system: **a host registry shared between Linux and Windows cannot be rewritten** from either side. Reads still work (S-191). Unattended `push` turns off credential prompts and uses SSH batch mode (S-173). |
 | Skills (`skill write`, `register`, `rename`, `retire`, `veto`) | Yes, installed through symbolic links | Yes, installed through directory junctions | Junctions need a local NTFS drive; network, relative and non-NTFS paths are refused (S-172). `marketplace.json` keeps each line's own ending (S-191). |
-| Skill scripts | Yes, run by their shebang | Yes, through `self-learn skill script run SKILL/NAME -- ARGS` | Windows has no shebang execution, so the new `run` command checks the copy's SHA-256 against the reviewed bytes and the approval, then runs the script with Git for Windows' `bash.exe`. Without that `bash.exe`, scripts show as "unavailable on this machine" (S-179). Python scripts are refused on every platform for now (S-259). |
+| Skill scripts | Yes, through `self-learn skill script run`, in a container (needs bubblewrap 0.8.0 or later) | **No** | A helper script may run only where nothing it does can reach the network or change your files, and Windows offers no such container without an administrator's setup. `run`, `review` and `activate` refuse with that reason; `draft`, `list`, `show` and `deactivate` work. A skill's written steps are always complete without its helper. Under WSL2 self-learn is a Linux install, and helpers run there (S-261). |
 | Guards (hook lessons) | Yes, a generated Bash script run by Claude Code | Yes, a JSON rule file run by `self-learn-hook.exe evaluate` | No Bash, grep or jq is needed: one evaluator gives the Bash script's answer (S-177, S-185, S-193). The rule file lives under `<claude>\hooks\` and the `settings.json` entry is in exec form; a deny guard uses `onFailure: "block"` (Claude Code 2.1.295 or later). A guard on Claude Code's Bash tool also watches its **PowerShell** tool, with one pattern; an earlier Bash-only registration is brought forward by `recompile` and `hook activate` (S-198). A guard activated on another machine of a shared ledger shows in the doctor as "not active on this machine" (S-193); one the ledger records as activated on Linux only reads "inactive on this machine — activated on Linux only", never as unreachable (S-203). A Linux shell-form entry in this machine's `settings.json` fails the doctor and blocks activation (S-193). |
 | Observer hooks (SessionStart pending count, Read telemetry) | Yes, Bash hook files | Yes, `self-learn-hook.exe session-start` and `read-observed` | Same output and exit status as the Bash files (S-170); the installer registers them (S-194). They find `self-learn.exe` through PATH, so use `--add-to-path`. |
 | The worker and the lesson analyst (`worker run`, `teach --route`) | Yes | Yes | Released in S-192. Needs a native `claude.exe` (S-180). Every Claude Code child is held in a Windows job object, so a killed self-learn takes its Claude Code processes with it, and a later run clears any leftover (S-180). The analyst is given a Windows version of its instructions (S-198). |
@@ -244,7 +243,7 @@ Nothing below is known to be broken; it is simply unseen.
   machines was not run. What belongs to the other system is "inactive on
   this machine", never a failure: a guard the ledger records as activated
   only there, a lesson whose host is a path spelled for it, a premise probe
-  only it can run, and on Windows a Bash skill script without `bash.exe`.
+  only it can run, and on Windows every active skill script.
   `self-learn doctor` counts them in one `inactive-here` row,
   `self-learn report --json` lists them (`inactive_here`), and the web UI's
   Health page shows the list. The ledger can tell a guard activated only on
@@ -261,9 +260,6 @@ Nothing below is known to be broken; it is simply unseen.
 - **The web UI's token.** One narrow window is left in which another account
   able to change an enclosing folder could swap it before the token file is
   created; the server's check then removes the file and refuses to start.
-- **Agents and skill scripts.** Nothing in a skill's `SKILL.md` tells an
-  agent on Windows to use `self-learn skill script run`. An agent that runs a
-  script directly through Git Bash skips the digest check.
 - **The real-model acceptance run.** `scripts/liveness-acceptance-windows`,
   the script that checks the steward, the overseer and a stopped model call
   against a real model, has run only its refusal and its dry plan. A person

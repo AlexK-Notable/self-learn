@@ -631,7 +631,8 @@ Evidence: `Select-String -Path "$CACHE\home-*\notify.log" -Pattern 'desktop extr
 
 10.11 **A skill script from inside a session.** If you have an approved skill
 script, ask Claude to run `self-learn skill script run <skill>/<name> -- a b`.
-Expected: the script's own output.
+Expected: no output from the script, one line saying that helper scripts do not
+run on Windows, and exit status 125 (S-261).
 Evidence: `$LASTEXITCODE` in the same shell afterwards.
 
 10.12 **`closeOnExit` in Windows Terminal.** With `"closeOnExit": "never"` in

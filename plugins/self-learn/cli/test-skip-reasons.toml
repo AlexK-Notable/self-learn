@@ -46,7 +46,6 @@ reasons = [
   "Linux process contract",                                           # cli/tests/test_platform_procs*.py
   "Linux refusal",                                                    # cli/tests/test_windows_desktop_e2e.py
   "Linux SDK lifecycle contract",                                     # cli/tests/test_windows_sdk_lifecycle.py
-  "Linux skill script surface",                                       # cli/tests/test_windows_skill_scripts.py
   "Linux supervisor contract",                                        # cli/tests/test_platform_supervisor.py
   "Linux transcript discovery",                                       # cli/tests/test_windows_transcripts.py
   "POSIX canon contract",                                             # cli/tests/test_windows_canon.py

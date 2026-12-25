@@ -149,9 +149,9 @@ NOT_REPO_TRUTH = {
     "supervisor_launcher._Log._open": "XDG cache: opens <cache>/home-<digest>/supervisor/<name>.log for append, the launcher's log",
     "supervisor_launcher._Log._rotate": "XDG cache: moves <cache>/home-<digest>/supervisor/<name>.log to <name>.log.1 before it passes its size cap",
     "supervisor_launcher._note_refused": "XDG cache: writes <cache>/home-<digest>/supervisor/<name>.refused, a second launcher's one line",
-    # S-179: a Windows run executes a private copy of the verified
-    # bytes from <runtime root>/script-runs/<random>/, outside every repository.
-    "skill_scripts._private_snapshot": "runtime root: <runtime>/script-runs/<random>/<name>, the private copy of verified script bytes one Windows run executes, removed afterwards",
+    # S-261: one helper-script run's own folders in the per-ledger cache.
+    "script_box._sweep": "XDG cache: <cache>/script-output/<run>/ and script-runs/<run>/, what one helper script left in its own output folder, opened without following links",
+    "script_box._sweep.visit": "XDG cache: <cache>/script-output/<run>/ and script-runs/<run>/, what one helper script left in its own output folder, opened without following links",
     # 2026-11-23 S-163, 02-schema §3a.6: what the sweep of the harness stores
     # read, kept between processes. Under $XDG_CACHE_HOME/self-learn/provenance/,
     # outside every ledger and host; rebuilt from the transcripts when absent.

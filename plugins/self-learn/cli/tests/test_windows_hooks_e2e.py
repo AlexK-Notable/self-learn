@@ -663,40 +663,23 @@ def test_hook_carrying_skills_rename_retire_and_write(box):
 
 @windows
 def test_windows_skill_script_end_to_end(box, tmp_path, monkeypatch):
-    """draft through the CLI; the review refused there (a model call); the
-    review through the module with a fake SDK session, its activation held
-    by a dirty SKILL.md; activate, run and deactivate through the CLI, and
-    the run refused after it. settings.json keeps the person's entries byte
-    for byte throughout."""
+    """S-261: a draft through the CLI is held; run and review refuse with the
+    one reason, and settings.json keeps the person's entries byte for byte."""
     import test_windows_skill_scripts as sks
     from test_windows_ledger_verbs import write_draft
 
     draft = write_draft(box.root / "draft w10-tools", "w10-tools")
     box.run("skill", "write", "w10-tools", "--from", str(draft), "--no-push", "--json")
     source = tmp_path / "count.src"
-    source.write_bytes(sks.COUNT_PY.encode())
-    out = box.run("skill", "script", "draft", "w10-tools", "--file", str(source), "--name", "count-py",
+    source.write_bytes(sks.COUNT_SH.encode())
+    out = box.run("skill", "script", "draft", "w10-tools", "--file", str(source), "--name", "count-sh",
                   "--usage", sks.USAGE, "--note", "repeatable count")
     sid = json.loads(out)["id"]
-    if not capabilities.AVAILABLE["sdk"]:  # a model call: refused while `sdk` is off
-        rc, out, err = box.code("skill", "script", "review", sid, "--note", "review now")
-        assert (rc, out) == (1, "") and "unavailable in Windows capture mode" in err
-    sks.fake_review(monkeypatch)
-    # The approval lands but its activation is held while SKILL.md is dirty;
-    # the CLI's activate then applies that approval.
-    md = box.skills / "plugins" / "w10-tools" / "skills" / "w10-tools" / "SKILL.md"
-    clean = md.read_bytes()
-    md.write_bytes(clean + b"\nlocal edit\n")
-    row = skill_scripts.review(box.ledger, sid, note="review now")
-    assert row["state"] == "approved" and "dirty" in row["activation_error"], row
-    md.write_bytes(clean)
-    row = json.loads(box.run("skill", "script", "activate", sid))
-    assert row["state"] == "active", row
-    out = box.run("skill", "script", "run", "w10-tools/count-py", "--", "a", "b")
-    assert out.strip().splitlines()[-1] == "3"
-    box.run("skill", "script", "deactivate", sid, "--note", "not needed now")
-    rc, out, err = box.code("skill", "script", "run", "w10-tools/count-py")
-    assert rc == 1 and "no active script" in err, (out, err)
+    sks.no_review(monkeypatch)
+    rc, out, err = box.code("skill", "script", "review", sid, "--note", "review now")
+    assert (rc, out) == (1, "") and sks.REFUSED in err, (out, err)
+    rc, out, err = box.code("skill", "script", "run", "w10-tools/count-sh")
+    assert (rc, out) == (125, "") and sks.REFUSED in err, (out, err)
     assert box.settings.read_bytes() == box.seed
 
 

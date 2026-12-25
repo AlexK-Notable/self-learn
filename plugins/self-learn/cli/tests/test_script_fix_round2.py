@@ -7,7 +7,7 @@ import pytest
 import test_skill_scripts as original
 import test_skill_write as sk1
 from self_learn import gitops, intents, script_proof, skill_scripts as scripts
-from self_learn.script_screen import screen, Screen
+from self_learn.script_screen import Screen
 from self_learn.invocation_sdk import backend as sdk
 from support import git
 
@@ -50,7 +50,7 @@ def test_p6b_forged_row_and_review_file_are_unverified(env, text):
     assert scripts.listed(env.home)[0]['state'] == 'unverified'
     scripts.activate(env.home, row['id'])
     scripts.audit(env.home)
-    assert not (env.skill_dir() / 'scripts/forged').exists()
+    assert scripts.BEGIN not in env.skill_md().read_text()
 
 
 @pytest.mark.parametrize('route', ['activate', 'audit'])
@@ -66,7 +66,7 @@ def test_activation_rescreens_current_bytes(env, monkeypatch, route):
         assert 'test-policy' in result['activation_error']
     else:
         assert 'test-policy' in ' '.join(scripts.audit(env.home))
-    assert not (env.skill_dir() / 'scripts/count').exists()
+    assert scripts.BEGIN not in env.skill_md().read_text()
 
 
 def test_git_approval_requires_original_commit_bytes_and_trailers(env, monkeypatch):
@@ -116,26 +116,15 @@ def test_recovery_without_good_history_allows_fresh_review(env, monkeypatch):
     assert scripts.review(env.home,row['id'],note='recover')['state'] == 'active'
 
 
-@pytest.mark.parametrize('stale_block', [False, True])
-def test_foreign_file_left_once_but_known_restore_quarantined(env, monkeypatch, stale_block):
+def test_a_stale_usage_block_is_removed_and_kept_as_a_copy(env, monkeypatch):
     original.fake(monkeypatch)
     row = scripts.review(env.home,original.held(env)['id'],note='test')
     md_before = env.skill_md().read_text()
     scripts.deactivate(env.home,row['id'],note='test')
-    if stale_block:
-        env.skill_md().write_text(md_before)
-    target = env.skill_dir() / 'scripts/count'
-    target.write_text('user-created script\n')
-    target.chmod(0o755)
-    assert 'not managed by self-learn' in ' '.join(scripts.audit(env.home))
-    assert not scripts.audit(env.home)
-    assert target.read_text() == 'user-created script\n'
-    assert 'scripts/count' not in env.skill_md().read_text()
-    assert git(env.root, 'ls-files', str(target)).stdout == ''
-    # A git revert restores exactly bytes self-learn previously managed.
-    target.write_text(original.GOOD)
-    assert 'deactivated' in ' '.join(scripts.audit(env.home))
-    assert not target.exists()
+    env.skill_md().write_text(md_before)
+    notice, = scripts.audit(env.home)
+    assert 'stale usage block' in notice and scripts.BEGIN not in env.skill_md().read_text()
+    assert Path(scripts.get(env.home,row['id'])['usage_quarantine']).read_text() == md_before
     assert not scripts.audit(env.home)
 
 
@@ -167,4 +156,4 @@ def test_native_contradiction_never_falls_back_to_git(env, monkeypatch, bad):
     monkeypatch.setattr(sdk.SdkBackend, 'text_session', with_bad_native)
     row = scripts.review(env.home, original.held(env)['id'], note='test')
     assert row['state'] == 'drafted' and row['review']['verdict'] == 'no review'
-    assert not (env.skill_dir() / 'scripts/count').exists()
+    assert scripts.BEGIN not in env.skill_md().read_text()

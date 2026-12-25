@@ -10,24 +10,41 @@ import time
 from threading import Event
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 
-from .procs import BoundedCancelled, BoundedTimeout, OutputLimitExceeded, ProcessIdentity
+from .procs import (
+    WATCH_INTERVAL, BoundedCancelled, BoundedStopped, BoundedTimeout, OutputLimitExceeded, ProcessIdentity,
+)
 
 
-def _limited_output(proc, argv, timeout: float, limit: int) -> tuple[bytes, bytes]:
+def _limited_output(proc, argv, timeout: float, limit: int,
+                    watch: Callable[[], str | None] | None = None) -> tuple[bytes, bytes]:
     """Drain both pipes without letting a fast producer outrun the byte cap."""
     deadline = time.monotonic() + timeout
+    due = time.monotonic() + WATCH_INTERVAL
+
+    def pause() -> float:
+        """How long to wait next, after asking *watch* when it is due."""
+        nonlocal due
+        remaining = deadline - time.monotonic()
+        if watch is None:
+            return remaining
+        if time.monotonic() >= due:
+            if (reason := watch()) is not None:
+                raise BoundedStopped(reason)
+            due = time.monotonic() + WATCH_INTERVAL
+        return min(remaining, max(0.01, due - time.monotonic()))
+
     buffers = [bytearray(), bytearray()]
     size = 0
     with selectors.DefaultSelector() as selector:
         for index, stream in enumerate((proc.stdout, proc.stderr)):
             selector.register(stream, selectors.EVENT_READ, index)
         while selector.get_map():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            wait = pause()
+            if deadline - time.monotonic() <= 0:
                 raise subprocess.TimeoutExpired(argv, timeout)
-            for key, _ in selector.select(remaining):
+            for key, _ in selector.select(wait):
                 chunk = os.read(key.fd, min(65536, limit - size + 1))
                 if not chunk:
                     selector.unregister(key.fileobj)
@@ -36,7 +53,13 @@ def _limited_output(proc, argv, timeout: float, limit: int) -> tuple[bytes, byte
                 if size > limit:
                     raise OutputLimitExceeded(f"child output exceeded {limit} bytes")
                 buffers[key.data].extend(chunk)
-    proc.wait(timeout=max(0, deadline - time.monotonic()))
+    while True:
+        try:
+            proc.wait(timeout=max(0, pause()))
+            break
+        except subprocess.TimeoutExpired:
+            if watch is None or time.monotonic() >= deadline:
+                raise
     proc.stdout.close()
     proc.stderr.close()
     return bytes(buffers[0]), bytes(buffers[1])
@@ -53,6 +76,7 @@ def run_bounded(
     binary: bool = False,
     max_output_bytes: int | None = None,
     cancel: Event | None = None,
+    watch: Callable[[], str | None] | None = None,
 ) -> subprocess.CompletedProcess:
     if binary and isinstance(input, str):
         raise ValueError("run_bounded: binary=True requires input to be bytes or None, not str")
@@ -88,8 +112,8 @@ def run_bounded(
                     if cancel is None or time.monotonic() >= deadline:
                         raise
         else:
-            stdout, stderr = _limited_output(proc, argv, timeout, max_output_bytes)
-    except (subprocess.TimeoutExpired, OutputLimitExceeded, BoundedCancelled) as exc:
+            stdout, stderr = _limited_output(proc, argv, timeout, max_output_bytes, watch)
+    except (subprocess.TimeoutExpired, OutputLimitExceeded, BoundedCancelled, BoundedStopped) as exc:
         # start_new_session makes pid the group id. The leader may have
         # already exited while a descendant still owns a pipe: getpgid(pid)
         # would lose that group precisely when we still need to kill it.
@@ -118,6 +142,14 @@ def run_bounded(
                 pass
         if isinstance(exc, subprocess.TimeoutExpired):
             raise BoundedTimeout(argv, timeout) from None
+        raise
+    except BaseException:
+        if watch is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
         raise
 
     result = subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)

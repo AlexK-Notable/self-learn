@@ -784,7 +784,7 @@ def _windows_host_link_problem(target: Path, label: str) -> str | None:
     """Windows: a junction or symbolic link (any name-surrogate reparse
     point, ``fsops.is_link``) AT a host's own entry, before anything
     resolves it. Every level below a skills root is already checked for
-    links on the way to a write (``skill_scripts._redirected``) and ``host
+    links on the way to a write (``skill_scripts._safe``) and ``host
     add`` refuses one at registration (``_capture_windows.checked_path``),
     but the gates read the registered path through ``resolve()``, which
     follows a link swapped in at the entry itself. Only the entry is
