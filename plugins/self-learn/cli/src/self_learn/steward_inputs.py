@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -3131,6 +3132,8 @@ def packet_stats(briefs: Iterable[LessonBrief], plan: dict | None = None) -> dic
 #: A tool call whose input names one of these touches a session transcript
 #: (the 2026-09-26 audit's rule, `steward_transcript_calls.py`).
 TRANSCRIPT_MARKS = (".claude/projects", "archive/sessions", ".jsonl")
+#: Whether this machine's own paths are Windows paths.
+WINDOWS = os.name == "nt"
 
 
 def _strings(value: object) -> Iterator[str]:
@@ -3160,8 +3163,7 @@ def tool_reads(outcome: object, home: Path) -> dict | None:
     if events is None:
         return None
     home_text = str(Path(home))
-    windows = re.match(r"[A-Za-z]:[\\/]|\\\\", home_text) is not None
-    if windows:
+    if WINDOWS:
         home_text = _windows_spelling(home_text)
     uses = [e for e in events if isinstance(e, dict) and e.get("kind") == "tool_use"]
     transcript = ledger = 0
@@ -3169,7 +3171,7 @@ def tool_reads(outcome: object, home: Path) -> dict | None:
     for use in uses:
         name = str(use.get("name"))
         by_name[name] = by_name.get(name, 0) + 1
-        if windows:
+        if WINDOWS:
             text = _windows_spelling("\n".join(_strings(use.get("input"))))
         else:
             text = json.dumps(use.get("input"), default=str)
