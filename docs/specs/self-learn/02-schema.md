@@ -405,7 +405,9 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   to back up); a `hook-deactivated` entry's `note` instead names the
   removed registration (its matcher and command) and the symlink path,
   or the same truthful "already absent"/"left untouched" string when
-  nothing changed. `reconsidered` is the
+  nothing changed. Each entry also records where it was written: `platform`
+  (`linux` or `windows`, S-203) and `machine` (telemetry's machine name,
+  S-NEXT-op-cli); an older entry lacks them. `reconsidered` is the
   successor-case pointer a dependency-moved observation queues
   (`02-schema.md` §3a.2) — a decision, made once, here. *(S-109.)*
    A `reconsidered` entry also carries `by`, who decided the
@@ -4710,6 +4712,8 @@ lesson's own premises do not.
 - **One exception to `@reach`:** a `hook` lesson whose reason is
   `not-registered` or `no-registrations` while `overseer.hook_activation` is
   false holds. It waits for a person's switch; its placement is not broken.
+  A guard that was switched off, or that only another machine switched on, is
+  `inactive` (`os_fit.guard_reason`), so its `@reach` is unavailable.
 - **`@intact` is about a person's hand edit inside the managed block.** The
   brief carries the region as it is on disk, the region the compiler renders
   from the ledger now, and the line diff between them. The input goes on each

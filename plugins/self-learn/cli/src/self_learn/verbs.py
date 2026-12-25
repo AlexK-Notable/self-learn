@@ -3549,14 +3549,15 @@ def _hook_commit_or_undo(
     try:
         path = ledger_ops.find_record_path(home, record_id)
         record = Record.from_path(path)
-        # S-203: which system did it, so a ledger shared between
-        # Linux and Windows can tell the other machine's guard from one
-        # switched off here (`os_fit.guard_other_system`).
+        # S-203, W-453: which system and which machine did it, so a shared
+        # ledger can tell another machine's guard from one this machine lost
+        # (`os_fit.guard_history_reason`).
         from . import os_fit
 
-        record.append_history(
-            event, {"note": result.backup_note, os_fit.PLATFORM_KEY: os_fit.this_platform()}
-        )
+        record.append_history(event, {
+            "note": result.backup_note, os_fit.PLATFORM_KEY: os_fit.this_platform(),
+            os_fit.MACHINE_KEY: telemetry.actor(),
+        })
         record.write(path)
         return _commit_ledger(home, [path], message, commit_body)
     except BaseException as exc:

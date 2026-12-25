@@ -1,5 +1,6 @@
 """What is inactive on this machine because of the operating system
-(S-203).
+(S-203), or because a guard was switched off or belongs to another machine
+(W-453).
 
 A ledger can be shared between a Linux and a Windows machine. Each side
 treats what belongs to the other side as "inactive on this machine", with the
@@ -13,6 +14,9 @@ here. This module is the one place that decides it and the one list of it:
   ``hook-deactivated`` entry. An older entry carries no system, so a guard
   with one keeps the verdict it had before (the ledger cannot tell "belongs
   to the other machine" from "switched off here");
+- a guard activated on another machine of this system and never here (told
+  by the ``machine`` each entry records since W-453, telemetry's own machine
+  name), and a guard that was switched off (:func:`guard_history_reason`);
 - a guard whose skills root in ``hosts.yaml`` is a path spelled for the other
   system (a registry written there): its script cannot be found here;
 - any other placed lesson (SKILL.md, CLAUDE.md, a new skill, a reference)
@@ -25,9 +29,9 @@ here. This module is the one place that decides it and the one list of it:
 - an active **skill script** where helpers cannot run at all: Windows, macOS
   (S-261, :func:`helper_platform_problem`).
 
-A guard a person switched off on this machine, or one routed and never
-activated anywhere, is not listed: that is not the operating system's doing,
-and its verdict elsewhere stays what it was.
+A guard this machine activated whose registration is gone, or one routed and
+never activated anywhere, is not listed: it should act here and does not, so
+it stays unreachable.
 
 Read-only; nothing here raises for a record it cannot read (it is skipped).
 """
@@ -42,6 +46,8 @@ from pathlib import Path
 #: The history payload key recording which system wrote a hook-activated /
 #: hook-deactivated entry; its values are :func:`this_platform`'s.
 PLATFORM_KEY = "platform"
+#: Beside it, the machine that wrote the entry (``telemetry.actor()``).
+MACHINE_KEY = "machine"
 
 KIND_GUARD = "guard"
 KIND_PREMISE = "premise probe"
@@ -99,6 +105,46 @@ def guard_other_system(record) -> str | None:
     if last.get("event") != "hook-activated":
         return None
     return system_name(str(last[PLATFORM_KEY]))
+
+
+def _written_here(entry: dict) -> bool:
+    """Whether a hook-activated/-deactivated *entry* may be this machine's:
+    one that names no system or no machine (an older one) may be."""
+    from . import telemetry  # late: keeps this module light
+
+    platform, machine = entry.get(PLATFORM_KEY), entry.get(MACHINE_KEY)
+    if isinstance(platform, str) and platform and _family(platform) != _family(this_platform()):
+        return False
+    return not (isinstance(machine, str) and machine) or machine == telemetry.actor()
+
+
+def guard_history_reason(record) -> str | None:
+    """Why the guard of *record* has nothing registered here, when its own
+    history says that is as it should be (W-453): the last entry this
+    machine may have written switched it off, or no entry is this machine's
+    and the last one switched it off or activated it elsewhere. ``None``
+    when this machine activated it (its registration was lost), when an
+    older entry cannot be attributed, when nobody ever activated it, and
+    when it was placed again after being switched off."""
+    history = [h for h in (getattr(record, "history", None) or []) if isinstance(h, dict)]
+    entries = [h for h in history if h.get("event") in _HOOK_EVENTS]
+    if not entries:
+        return None
+    ours = [h for h in entries if _written_here(h)]
+    last = (ours or entries)[-1]
+    if last.get("event") == "hook-deactivated":
+        after = history[history.index(last) + 1:]
+        if any(h.get("event") in ("routing", "resolution") for h in after):
+            return None
+        return (f"switched off on {str(last.get('at'))[:10]}; "
+                f"`self-learn hook activate {record.id}` turns it on")
+    if ours:
+        return None
+    other = guard_other_system(record)
+    if other is not None:
+        return other_system_reason(other)
+    return (f"activated on another machine ({last.get(MACHINE_KEY) or system_name(str(last.get(PLATFORM_KEY)))}); "
+            "nothing of it is activated on this one")
 
 
 def skills_root_other_system(home: Path) -> str | None:
@@ -185,12 +231,12 @@ def skills_root_reason(root_system: str) -> str:
 
 def guard_reason(home: Path, record, meta: dict, script_name: str | None) -> str | None:
     """Why the guard of hook-routed *record* is inactive on this machine
-    because of the operating system, or ``None`` when it is not (its
-    verdict is then decided as before). Callers ask only for a guard with
-    nothing of it registered here."""
-    other = guard_other_system(record)
-    if other is not None:
-        return other_system_reason(other)
+    and not broken, or ``None`` when it is not (its verdict is then decided
+    as before). Callers ask only for a guard with nothing of it registered
+    here."""
+    told = guard_history_reason(record)
+    if told is not None:
+        return told
     root_system = skills_root_other_system(home)
     if root_system is not None:
         return skills_root_reason(root_system)
@@ -314,21 +360,20 @@ def doctor_rows(home: Path | str) -> list[tuple[str, str, str]]:
         rows.append(("INFO", "inactive-here", f"could not be listed ({type(exc).__name__})"))
         return rows
     if not items:
-        rows.append(("INFO", "inactive-here", f"nothing is inactive on this machine "
-                     f"({system_name()}) because of the operating system"))
+        rows.append(("INFO", "inactive-here", f"nothing is inactive on this machine ({system_name()})"))
         return rows
     kinds = sorted({item.kind for item in items})
     rows.append(("INFO", "inactive-here", (
-        f"{len(items)} inactive on this machine ({system_name()}) because of the "
-        f"operating system ({', '.join(kinds)}): "
+        f"{len(items)} inactive on this machine ({system_name()}) "
+        f"({', '.join(kinds)}): "
         + "; ".join(f"{item.id}: {item.reason}" for item in items)
         + " -- never counted as broken; `self-learn report --json` lists them")))
     return rows
 
 
 def inactive_here(home: Path | str, *, reach_rows=None) -> list[InactiveItem]:
-    """THE list: lessons and guards inactive on this machine because of the
-    operating system, each with its kind and reason. Each part that cannot
+    """THE list: lessons and guards inactive on this machine and not broken
+    (module docstring), each with its kind and reason. Each part that cannot
     be read is left out rather than raising (a list view never fails).
     *reach_rows*: a :func:`reachability.reachability_rows` result the caller
     already has (``report`` passes its own, so the ledger is walked once)."""
@@ -346,7 +391,7 @@ def inactive_here(home: Path | str, *, reach_rows=None) -> list[InactiveItem]:
 
 
 __all__ = [
-    "InactiveItem", "PLATFORM_KEY", "doctor_rows", "guard_other_system", "guard_reason", "helper_scripts_row",
+    "InactiveItem", "MACHINE_KEY", "PLATFORM_KEY", "doctor_rows", "guard_history_reason", "guard_other_system", "guard_reason", "helper_scripts_row",
     "inactive_here",
     "inactive_text", "lesson_host_reason", "other_system_reason", "rule_unavailable_reason",
     "skills_root_reason",

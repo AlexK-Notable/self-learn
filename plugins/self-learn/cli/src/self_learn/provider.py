@@ -396,7 +396,7 @@ DOCTOR_ROWS = (
     "sessions",
     # S-203 (`os_fit.doctor_rows`): whether Git can commit to the
     # ledger (its name and email), and what is inactive on this machine
-    # because of the operating system.
+    # without being broken.
     "git-identity",
     "inactive-here",
     # S-263: how the nightly reader is paid for.
