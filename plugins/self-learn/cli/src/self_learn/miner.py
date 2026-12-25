@@ -1525,12 +1525,25 @@ def _valid_skill_scope(home: Path, scope: str) -> bool:
     name = scope.partition(":")[2]
     if not _SKILL_NAME_RE.match(name):
         return False
-    from .ledger_ops import bucket_dir_for_scope, LedgerOpsError
+    from . import project_skills
+    from .hosts import SkillNotFound, hosts_path, skill_dir_for
 
+    # False is terminal. Let a registry parse error reach _write_lesson,
+    # and keep ambiguous or temporarily unreachable bindings for retry.
+    if not hosts_path(home).is_file():
+        raise _LandingHeld("hosts.yaml is unavailable")
+    hosts = load_hosts(home)
     try:
-        bucket_dir_for_scope(home, scope)
-    except (LedgerOpsError, ValueError):
+        if project_skills.resolve(home, name, capture=True) is None:
+            skill_dir_for(hosts, name)
+    except SkillNotFound:
+        if (any((home / "skills" / name).glob("*/lrn-*.md"))
+                or any(not p.is_dir() for p in hosts.projects)
+                or (hosts.skills_root is not None and not hosts.skills_root.is_dir())):
+            raise _LandingHeld("a registered host or previously recorded skill is unavailable") from None
         return False
+    except (HostsError, ValueError, OSError) as exc:
+        raise _LandingHeld(f"skill scope cannot be resolved ({type(exc).__name__})") from None
     return True
 
 

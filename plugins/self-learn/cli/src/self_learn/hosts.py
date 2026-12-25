@@ -145,6 +145,10 @@ class HostsError(Exception):
     """hosts.yaml is malformed, or a registration was refused."""
 
 
+class SkillNotFound(HostsError):
+    """No matching root skill. Ambiguity and registry errors stay distinct."""
+
+
 class HostRemoveRefused(HostsError):
     """U-verbs S-54 / HOST1: ``host remove`` refused because >= 1 ROUTED
     record still compiles into the target host. A :class:`HostsError`
@@ -2394,14 +2398,14 @@ def skill_dir_for(hosts: Hosts, name: str) -> Path:
     Raises :class:`HostsError` when no root is registered, the skill is
     missing, or the name is ambiguous across plugins."""
     if hosts.skills_root is None:
-        raise HostsError(
+        raise SkillNotFound(
             "no skills root registered — self-learn host add <path> --skills-root"
         )
     matches = sorted(
         p for p in hosts.skills_root.glob(f"plugins/*/skills/{name}") if p.is_dir()
     )
     if not matches:
-        raise HostsError(
+        raise SkillNotFound(
             f"no skill named {name!r} under skills root {hosts.skills_root}"
         )
     if len(matches) > 1:

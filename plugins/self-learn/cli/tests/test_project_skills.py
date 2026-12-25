@@ -308,3 +308,52 @@ def test_private_lesson_survives_git_renames(tmp_path, monkeypatch, nested):
         assert entry.relative_to(repo).as_posix() in tree
         assert local.relative_to(repo).as_posix() not in tree
         git(repo, "check-ignore", "-q", str(local))
+
+
+@pytest.mark.parametrize("case", ["registry", "ambiguous", "missing", "unregistered", "unknown", "malformed"])
+def test_miner_skill_landing(tmp_path, monkeypatch, case):
+    from self_learn import intents, miner
+
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    home = env.ledger
+    registry = home / "hosts.yaml"
+    original = registry.read_bytes()
+    name = "self-learn"
+    if case == "registry":
+        registry.write_text("projects: [")
+    elif case == "ambiguous":
+        name = "s"
+        entry.parent.rename(entry.parent.with_name(name))
+    elif case in ("missing", "unregistered"):
+        assert teach() == 0
+        if case == "missing":
+            project.rename(tmp_path / "offline")
+        else:
+            hosts.host_remove(home, project)
+    else:
+        name = "unknown" if case == "unknown" else "s*"
+
+    ref = {"session": "session", "line": 7, "uuid": "event", "role": "user",
+           "project_dir": "-proj", "file": "session.jsonl", "entry_ts": "2026-10-01T10:00:03.000Z"}
+    lesson = {"id": "L1", "shape": "correction", "scope": f"skill:{name}", "type": "knowledge",
+              "fact": "Check the spare cable first.", "evidence": [{"ref": ref, "quote": None}],
+              "steps": [], "why_durable": "recurs"}
+    result = miner.MineResult(status="ok")
+    st = miner._Landing(home, result, 10, set(), set())
+    with intents.ledger_write(home):
+        if case in ("unknown", "malformed"):
+            assert miner._land_lesson(st, lesson, None) == miner.DROPPED
+            assert not result.landed
+            return
+        with pytest.raises(miner._LandingHeld):
+            miner._land_lesson(st, lesson, None)
+        assert not result.landed and not st.origins
+        if case == "missing":
+            (tmp_path / "offline").rename(project)
+        elif case == "ambiguous":
+            entry.parent.with_name(name).rename(entry.parent)
+        else:
+            registry.write_bytes(original)
+        assert miner._land_lesson(st, lesson, None) == miner.LANDED
+        rid, = result.landed
+        assert lesson["fact"] in (home / "skills" / name / "pending" / f"{rid}.md").read_text()
