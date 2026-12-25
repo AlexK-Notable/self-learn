@@ -6658,6 +6658,56 @@ from and the times it did not hold.
   page says so and the night's result is `failed`, the third time too. What failed on three runs is left
   as it is (`given_up` counts it, and evidence that waits for it is not called
   work to do) until somebody runs the verb.
+- **What became of decisions** *(S-264, `portrait/outcomes.py`)*. Read the
+  steward's and overseer's cases (§3a.2) whose frozen text still checks out.
+  Each case counts once for each conclusion in `Dependencies.user_model`.
+  Keep the cited revisions alongside the ids. The read gives the decision,
+  its date, the lesson, what was carried out and the events that followed.
+  The totals for one conclusion are `count`, `stood`, `reversed` and `unknown`.
+  - **Stood** needs agreement about the decision, a redo or the overseer's
+    `examined` finding with `holds: true`. Match the case and observation id
+    to the finding in the run. An examination without a verdict says nothing
+    either way. A conversation about a reading answers that reading alone,
+    even when the case was shown alongside.
+  - **Reversed** means someone corrected the decision, the overseer found
+    the decision wrong or a later action undid the decision. If the action
+    undid one of several lessons, say how many lessons the decision covered.
+    Keep who, when, what changed and the source where known. A verdict alone
+    says nothing about whether a replacement was carried out.
+  - The owner's last explicit verdict or action wins. If the owner put the
+    decision back or upheld it, the decision stood and stays out of the
+    reversal queue. Keep earlier events visible. Without an owner verdict,
+    keep a reversal for review even if an agent later upheld the decision.
+  - Follow the case on the ledger commit to the next change on that lesson.
+    A merge breaks the chain. When a commit or its actor stamp is missing,
+    use the linked successor's receipt or an unambiguous next receipt. Only
+    an applied opposite action counts. A reopen undoes a rejection. An
+    undefer counts only before the date in the defer commit. A receipt alone
+    cannot establish that date. A move between projects must take the lesson
+    back to the place it came from.
+  - Skip skill renames. A change of placement by the steward or overseer
+    can strengthen a lesson, so keep the move as context. Track hook switches
+    separately. Initial activation leaves the placement in force. A later
+    switch off undoes the hook, and switching back on restores the hook.
+    Count a switch recorded in both git and the workspace once. A sealed
+    workspace undo of a hook or skill change identifies who acted.
+  - Match an inbox reply by the observation's statement or choice and the
+    original item's id, following linked cases to the current decision.
+    A reply about a whole run can reach many cases. The first case listed
+    has no special claim to that answer. Only a statement supplies a quote.
+    Keep answers, confirmed repeats and later retirements as context. Even
+    a reply recorded as an inbox “overturn” can mean agreement.
+  - **Not known** covers everything without a verdict or an undo, however
+    long ago self-learn acted. No model call or new ledger file is needed.
+    For the shared rethink, one case per reversed decision carries the
+    question, action, reason, conclusions, response and any later verdicts.
+    Flag cited conclusions that have changed, lapsed or disappeared, so
+    today's words are not mistaken for the original ones. Only the rethink's
+    answer needs saving, as `{decision, basis, outcome}` in
+    `user-foresight.jsonl`. The basis names the reversal by time, actor,
+    reference and lesson where known. A later correction from the owner
+    can therefore get a fresh answer. These rows have no prediction verdict
+    and never count toward prediction accuracy.
 - **The person's acts** (`user-model answer | tell | restore`) write at once,
   with no model call, and refuse an agent's shell. Their words become a
   statement (ref `page:you#<8 hex>`) and an entry in container A that replaces
