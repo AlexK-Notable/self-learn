@@ -1589,7 +1589,7 @@ def _owed_lines(
     for bucket in discover_buckets(home):
         # A new-skill record in any bucket can share the skills root's file.
         if not skills and (
-            bucket.scope != "project" or ledger_ops.bucket_project_path(bucket.path) != root
+            bucket.scope not in ("project", "skill") or ledger_ops.bucket_project_path(bucket.path) != root
         ):
             continue
         for path in (bucket.path / "resolved").glob("lrn-*.md"):

@@ -162,6 +162,7 @@ from .compilers import (
     _reference_block,
     _text_names_target,
 )
+from . import project_skills
 from .hosts import (
     HostsError,
     ancestors_of,
@@ -1914,6 +1915,7 @@ class TargetSpec:
     #: import time; MODE9's AST sweep is what actually enforces "every
     #: site threads it".
     mode: str = "git"
+    project_skill: project_skills.Binding | None = None
 
     def __post_init__(self) -> None:
         # U-hostmode USER4: host_path is NEVER None after Phase 1 — the
@@ -2099,6 +2101,11 @@ def managed_target_for(
     destination = (record.routing or {}).get("destination")
     if destination == "skill-md" and bucket.scope == "skill":
         try:
+            # A tracked entry can vanish while the private file still
+            # carries several live records. Include them all during cleanup.
+            skill = project_skills.resolve(home, bucket.name, removal=True)
+            if skill is not None:
+                return skill.target
             return (skill_dir_for(load_hosts(home), bucket.name) / "SKILL.md").resolve()
         except HostsError:
             return None
@@ -2538,6 +2545,32 @@ def _resolve_target(
     return spec
 
 
+def _project_skill(home: Path, scope: str, destination: str, *, removal: bool = False) -> project_skills.Binding | None:
+    if not scope.startswith("skill:"):
+        return None
+    try:
+        skill = project_skills.resolve(home, scope.partition(":")[2], removal=removal)
+    except HostsError as exc:
+        raise DestinationUnavailable(str(exc)) from exc
+    if skill and destination != "skill-md":
+        raise DestinationUnavailable(
+            "A project skill accepts only skill-md. To change the audience, change the lesson's scope."
+        )
+    return skill
+
+
+def _check_project_skill(spec: TargetSpec, *, removal: bool, writing: bool = False) -> None:
+    if spec.project_skill:
+        try:
+            if writing:
+                home = spec.bucket_dir.parent.parent
+                if project_skills.resolve(home, spec.bucket_dir.name, removal=removal) != spec.project_skill:
+                    raise HostsError(f"Project skill binding changed: {spec.bucket_dir}")
+            project_skills.check_write(spec.project_skill, removal=removal, writing=writing)
+        except (HostsError, OSError, ValueError, gitops.GitOpsError) as exc:
+            raise DestinationUnavailable(str(exc)) from exc
+
+
 def _resolve_target_unguarded(
     home: Path,
     bucket_dir: Path,
@@ -2568,6 +2601,15 @@ def _resolve_target_unguarded(
     fresh-route entrypoints reach. ``variant=None`` and a plain
     ``ref_name`` (or none) reproduces today's three-scope claude-md
     resolution byte-identically (P-A6)."""
+    skill = _project_skill(home, scope, destination, removal=removal)
+    if skill:
+        spec = TargetSpec("skill-md", "skill", bucket_dir, skill.target, skill.host,
+                          mode=skill.mode, project_skill=skill)
+        if check_dirty:
+            _check_project_skill(spec, removal=removal)
+            _abort_if_unsound(home, skill.host, skill.mode, skill.target, "managed",
+                              scope_kind="skill", spec=spec)
+        return spec
     if destination == "skill-md":
         if not scope.startswith("skill:"):
             raise SheetLineError(
@@ -2692,6 +2734,8 @@ def _resolve_target_unguarded(
             name = validate_skill_name(ref_name)
         except SkillScaffoldError as exc:
             raise VerbError(str(exc)) from exc
+        if (home / "skills" / name / "meta.yaml").exists():
+            raise DestinationUnavailable(f"{name} belongs to a project skill. Use skill:{name} and skill-md.")
         hosts = _load_hosts_or_refuse(home)
         if hosts.skills_root is None:
             raise DestinationUnavailable(
@@ -2913,6 +2957,7 @@ def _owns_hook_script(record: Record, root: Path, target: Path) -> bool:
 
 def _resolve_hook_target(home: Path, record: Record, bucket_dir: Path) -> TargetSpec:
     """PRE-FLIGHT the hook script path (raises before any commit)."""
+    _project_skill(home, record.scope, "hook")
     root, hooks_dir = _hooks_dir_for(home, record.scope)
     trigger = record_title(record)
     try:
@@ -3880,6 +3925,7 @@ def _target_matched_records(
         return []
     records: list[Record] = []
     seen: set[str] = set()
+    skill_targets: dict[str, Path | None] = {}
     for bucket in discover_buckets(home):
         resolved = bucket.path / "resolved"
         if not resolved.is_dir():
@@ -3895,10 +3941,13 @@ def _target_matched_records(
                 continue
             if (record.routing or {}).get("destination") not in destinations:
                 continue
-            if (
-                managed_target_for(home, bucket, record, user_claude_md=user_claude_md)
-                != target
-            ):
+            if bucket.scope == "skill" and (record.routing or {}).get("destination") == "skill-md":
+                if bucket.name not in skill_targets:
+                    skill_targets[bucket.name] = managed_target_for(home, bucket, record)
+                actual = skill_targets[bucket.name]
+            else:
+                actual = managed_target_for(home, bucket, record, user_claude_md=user_claude_md)
+            if actual != target:
                 continue
             seen.add(record.id)
             records.append(record)
@@ -4278,6 +4327,12 @@ def _retirement_preflight(
         return _Retirement()
     routing = record.routing or {}
     destination = routing.get("destination")
+    if destination == "skill-md" and record.scope.startswith("skill:") and (bucket_dir / "meta.yaml").is_file():
+        try:
+            if project_skills.nothing_to_remove(home, bucket_dir / "meta.yaml", record.id):
+                return _Retirement()
+        except (HostsError, OSError, ValueError) as exc:
+            raise DestinationUnavailable(str(exc)) from exc
     if destination in ("skill-md", "claude-md", "new-skill"):
         retiring = _Retirement(
             spec=_resolve_target(
@@ -5558,7 +5613,8 @@ def _plain_write_check(
         return repo, None, None
     if "\n" in rel or "\r" in rel:
         return repo, None, f"{shown} has a line break in its name, which no ignore line can name"
-    line = gitops.exclude_pattern(rel)
+    # Even the project itself may move inside a larger Git worktree.
+    line = project_skills.LOCAL if real.name == project_skills.LOCAL else gitops.exclude_pattern(rel)
     if not gitops.ignored_with_line(repo, rel, line):
         return repo, line, (
             f"{shown} would still not be ignored by git in {repo} with the line "
@@ -5809,6 +5865,8 @@ def _skills_root_of(spec: TargetSpec) -> Path | None:
     ``claude-md``, or a new skill -- else ``None``. Keyed off the spec's
     scope, never the path: claude-skills' PROJECT registration writes
     into the same repo, and a project lesson has ``claude-md:local``."""
+    if spec.project_skill:
+        return None
     if spec.destination == "new-skill" or spec.scope_kind in ("skill", "skill-root"):
         return spec.host_path
     return None
@@ -5823,6 +5881,7 @@ def _refuse_unsafe_plain_write(spec: TargetSpec, *, removal: bool = False) -> No
     the REGISTRATION the write goes through, never the repo's path."""
     if spec.mode != "plain":
         return
+    _check_project_skill(spec, removal=removal)
     _refuse_unsafe_plain_paths(
         _plain_guard_candidates(spec, removal=removal),
         removal=removal,
@@ -6017,6 +6076,7 @@ def _host_phase(
             if recovered is not None:
                 intents.announce_recovered(recovered)
             if spec.mode == "plain":
+                _check_project_skill(spec, removal=removal)
                 # G1 (D-DEPLOY §1.1): the ignore line goes in first, under
                 # this lock, just before the file is written -- and the
                 # guard runs once more here, since the file's tracking can
@@ -6028,6 +6088,7 @@ def _host_phase(
                     removal=removal,
                     skills_root=_skills_root_of(spec),
                 )
+            _check_project_skill(spec, removal=removal, writing=True)
             # S-89: a removal may take lines out of a tracked file; its bytes
             # are kept first, so a write that would do more is put back.
             tracked = (
@@ -6376,7 +6437,9 @@ def route_dry_run(
     resolved_dest: _Destination | None = None
     try:
         resolved_dest = _resolve_destination(bucket_dir, record_id, dest, rules_paths)
+        _project_skill(home, record.scope, resolved_dest.destination)
     except (VerbError, LedgerOpsError, ProposalError) as exc:
+        resolved_dest = None
         would_refuse.append(refusal_text(exc))
         errors.append(exc)
 
@@ -6597,7 +6660,7 @@ def _show_canon_info(home: Path, bucket, record: Record) -> dict:
         target = managed_target_for(home, bucket, record)
         try:
             if bucket.scope == "skill":
-                root = load_hosts(home).skills_root
+                root = bucket_project_path(bucket.path) or load_hosts(home).skills_root
                 host = Path(root) if root is not None else None
             elif record.scope == "project":
                 h = bucket_project_path(bucket.path)
@@ -6635,7 +6698,7 @@ def _show_canon_info(home: Path, bucket, record: Record) -> dict:
         try:
             info["mode"] = host_mode(
                 home, host,
-                registration="skills-root" if bucket.scope == "skill" else "project",
+                registration="skills-root" if bucket.scope == "skill" and not (bucket.path / "meta.yaml").exists() else "project",
             )
         except Exception:  # noqa: BLE001 — a resolution problem here must
             info["mode"] = None  # never break a read-only detail view
@@ -7106,6 +7169,10 @@ def _execute_route(
 
     with _ledger_write(home) as recovered, gitops.host_lock(spec.host_path, spec.mode):
         intents.announce_recovered(recovered)
+        if record.scope.startswith("skill:"):
+            if _project_skill(home, record.scope, spec.destination) != spec.project_skill:
+                raise DestinationUnavailable("Skill registration changed during routing. Retry the route.")
+            _check_project_skill(spec, removal=False)
         # Observe the region NOW — before anything below mutates the
         # ledger — so the compile record's `based_on_sha256` is the state
         # THIS write is based on, never a later re-read (U-hostmode
@@ -7213,9 +7280,13 @@ def _execute_route(
             )
         elif on_first_write == "direct":
             resolved_path = bucket_dir / "resolved" / f"{record_id}.md"
+            touched = [resolved_path]
+            if record.scope.startswith("skill:"):
+                meta = project_skills.ensure(home, bucket_dir.name, expected=spec.project_skill)
+                if meta:
+                    touched.append(meta)
             resolved_path.parent.mkdir(parents=True, exist_ok=True)
             record.write(resolved_path)
-            touched = [resolved_path]
             if record.scope == "project":
                 touched.append(ensure_project_meta(bucket_dir, project_path))
             routed_record = record
@@ -7579,6 +7650,7 @@ def route(
             bucket_dir,
         )
         destination = resolved_dest.destination
+        _project_skill(home, record.scope, destination)
         ref_name = resolved_dest.ref_name
 
         # (c) PRE-FLIGHT: registry gates (H-3 / doc 13 Q2) + host-repo
@@ -7815,6 +7887,7 @@ def route_direct(
         # scan, and the M3-12 replay — every refusal lands before any
         # write.
         hook_route: _HookRoute | None = None
+        _project_skill(home, record.scope, destination)
         if destination == "hook" and sheet_hook:
             # S-243 fix round: a replace line's hook block, classed as a
             # route line's is (`_prepare_sheet_hook`).
@@ -9057,7 +9130,9 @@ def restate_lesson(
             bucket = bucket_dir_for_scope(home, record.scope, project_path=plan.project_path)
             touched = [bucket / "pending" / f"{record.id}.md"]
             meta = bucket / "meta.yaml"
-            if record.scope == "project" or meta.is_file():
+            if record.scope == "project" or meta.is_file() or (
+                record.scope.startswith("skill:") and project_skills.resolve(home, bucket.name)
+            ):
                 touched.append(meta)
             touched.append(anchor_path)
             intent = intents.begin(home, "restate", touched, message)
@@ -9832,7 +9907,8 @@ def _resolve_move_target(home: Path, to: str) -> tuple[str, Path, Path | None]:
         hosts = _load_hosts_or_refuse(home)
         try:
             bucket = names.component_path(home / "skills", name)
-            skill_dir_for(hosts, name)  # validity gate only
+            if project_skills.resolve(home, name, capture=True) is None:
+                skill_dir_for(hosts, name)  # root skill
         except (HostsError, ValueError) as exc:
             raise VerbError(str(exc)) from exc
         return f"skill:{name}", bucket, None
@@ -13141,6 +13217,9 @@ def _retired_target_gone(
             if path is None or Path(path).expanduser().exists():
                 return False
             return not is_project_host(load_hosts(home), path)
+        if destination == "skill-md" and (bucket_dir / "meta.yaml").exists():
+            skill = project_skills.read(bucket_dir / "meta.yaml")
+            return project_skills.dormant(bucket_dir / "meta.yaml", skill)
         if destination not in ("skill-md", "new-skill"):
             return False
         root = load_hosts(home).skills_root
@@ -13155,7 +13234,7 @@ def _retired_target_gone(
         if not isinstance(name, str) or not name or "/" in name:
             return False
         return not (Path(root) / "plugins" / name).exists()
-    except (HostsError, OSError, ValueError):
+    except (HostsError, OSError, ValueError, RecordError, gitops.GitOpsError):
         return False
 
 
@@ -14323,6 +14402,19 @@ def recompile(
                 entry = ref_work.setdefault((spec.host_path, probe), (spec, []))
                 entry[1].append(record)
                 continue
+            if retired and spec.project_skill:
+                # No live lesson will be added by this record. Do not bootstrap
+                # an empty block in an absent file or after a mode change.
+                try:
+                    prior_skill_text = spec.project_skill.target.read_text(encoding="utf-8")
+                except FileNotFoundError:
+                    prior_skill_text = ""
+                except (OSError, ValueError) as exc:
+                    result.warnings.append(f"{record.id}: {exc}")
+                    continue
+                if BEGIN_MARKER not in prior_skill_text:
+                    result.gone.append(record.id)
+                    continue
             specs.setdefault((spec.host_path, spec.target), spec)
             spec_owners.setdefault((spec.host_path, spec.target), set()).add(record.id)
 
@@ -14651,6 +14743,7 @@ def recompile(
                         keep_rules = not _recompile_may_remove_rules(home, spec)
                         snapshot = _snapshot_host_files(_host_write_candidates(spec))
                         try:
+                            _check_project_skill(spec, removal=False, writing=True)
                             rendered, host_paths = _apply_target(
                                 home, spec, None, notes=result.warnings, keep_empty_rules=keep_rules,
                             )

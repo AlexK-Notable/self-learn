@@ -219,6 +219,43 @@ intent field, phase, or second executor.
 
 ## 4. Routing across repos — the revision of record
 
+**Project skills (2026-12-25).** Capture and moves search the skills
+root and registered projects for `plugins/*/skills/<name>/SKILL.md`.
+A double registration counts once, as the root. Reject ambiguous new
+names. A populated bucket keeps its original owner for later captures
+and corrections. A project skill keeps its recorded host, plugin and mode
+(02 §3) for placement, repair and retirement even if a second copy appears.
+A missing registration blocks writes. Normal host removal counts these
+routed lessons against the project. Gate-only removal leaves files in
+place. Rebind carries their metadata and compile receipts to the moved
+checkout. For a plugin folder rename, run `host rebind <path> <path>`
+on the same registered project. The old entry must be gone and the
+same skill name unique there. Its ignored sibling may remain after a pull. Move the receipt keys with the
+binding. Remove the old private copy only after rebind, once it is
+empty or the replacement matches. A skill name change still needs
+explicit migration. When Git deletes the entry, retirement can still
+remove lessons from the private block. Keep the remaining lessons
+ignored. A deleted skill with no live lessons and an empty or absent
+private file owes no rebuild. Refuse to abandon a line moved with
+the skill to the skills root. Mode changes must keep private lessons
+out of Git.
+
+The project registration supplies the lock and compile receipt. In Git
+mode use the existing entry's managed block. In plain mode keep the
+entry read-only and require the authored reading instruction shown in
+the repository README before placement. Only a regular, untracked and
+ignored `SKILL.local.md` beside it may receive the managed block in a
+work tree. Refuse links and nested checkouts. Cleanup can proceed without
+the instruction, but even cleanup must refuse a tracked sibling. Removing
+the last lesson leaves the empty block. Repair owes no absent empty file.
+
+The installed self-learn skill and teach and review commands read the
+sibling if present. Worker, analyst, steward and overseer phase B get
+the installed product skill's active rendered lines from the ledger as
+guidance in the user prompt. A copied installation with a different
+entry path gets no such lines. Pending lessons, evidence and surrounding
+host prose are excluded from this guidance.
+
 02 §2's "route = one commit" was already false for user scope: UNTIL
 2026-08-28, the chezmoi path had committed ledger-side and dotfiles-side
 separately since M1 (E-17 extended) — history now (`U-hostmode` §4.8.1

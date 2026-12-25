@@ -445,10 +445,12 @@ class TestRescopeRefusals:
         assert str(first_dir) in str(exc.value)
         assert str(dup_dir) in str(exc.value)
 
-    def test_refuses_when_no_skills_root_is_registered(self, env):
+    def test_refuses_when_no_skill_host_is_registered(self, env):
         rec = env.seed_user_record()
+        # The fixture's project also contains the plugin. Leaving it
+        # registered would now be a valid project skill destination.
         (env.home / "hosts.yaml").write_text(
-            f"skills_root: null\nprojects:\n  - path: {env.host}\n",
+            "skills_root: null\nprojects: []\n",
             encoding="utf-8",
         )
         commit_all(env.home, "unregister skills root")

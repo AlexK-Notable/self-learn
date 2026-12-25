@@ -269,7 +269,10 @@ def import_backlog(
         from .hosts import HostsError, load_hosts, skill_dir_for
 
         try:
-            skill_dir = skill_dir_for(load_hosts(home), skill_name)
+            from . import project_skills
+
+            skill = project_skills.resolve(home, skill_name, capture=True)
+            skill_dir = skill.entry.parent if skill else skill_dir_for(load_hosts(home), skill_name)
         except HostsError as exc:
             raise ImporterError(str(exc)) from exc
         journal_path = skill_dir / "references" / JOURNAL_BASENAME
@@ -327,7 +330,11 @@ def _import_entries(
         if entry.date is not None and not origin.endswith(entry.date):
             evidence["note"] = f"journal entry dated {entry.date}"
         record.append_evidence(evidence)
-        report.touched.append(create_record(home, record))
+        path = create_record(home, record)
+        report.touched.append(path)
+        meta = path.parent.parent / "meta.yaml"
+        if meta.is_file() and meta not in report.touched:
+            report.touched.append(meta)
         report.created.append(record.id)
         report.origins[record.id] = origin
 

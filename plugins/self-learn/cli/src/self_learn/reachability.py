@@ -743,7 +743,21 @@ def _verdict_for(
 
     if destination in ("skill-md", "new-skill"):
         target = managed_target_for(home, bucket, record, user_claude_md=user_claude_md)
-        state, reason, detail = _rp_skill(claude_dir, instrument, target)
+        from . import project_skills
+
+        if target and target.name == project_skills.LOCAL:
+            state, reason, detail = _rp_skill(claude_dir, instrument, target.with_name("SKILL.md"))
+            if state == "reachable":
+                try:
+                    skill = project_skills.resolve(home, bucket.name)
+                    if skill is None or not project_skills.instructed(skill):
+                        raise HostsError(f"Missing instruction to read {target} in SKILL.md")
+                    if record.id not in target.read_text(encoding="utf-8"):
+                        raise HostsError(f"{record.id} is absent from {target}")
+                except (HostsError, OSError, ValueError) as exc:
+                    state, reason, detail = "unreachable", "skill-local-missing", str(exc)
+        else:
+            state, reason, detail = _rp_skill(claude_dir, instrument, target)
     elif destination == "claude-md":
         target = managed_target_for(home, bucket, record, user_claude_md=user_claude_md)
         if variant == "rules":

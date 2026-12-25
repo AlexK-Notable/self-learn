@@ -8126,6 +8126,9 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             from .. import prompts_windows
 
             prompt_b = prompts_windows.overseer_phase_b(prompt_b)
+        from .. import project_skills
+
+        prompt_b += project_skills.guidance(home)
         _write_stage(stage, stage / "prompt-b.md", prompt_b)
         timeout_b = phase_timeout(timeout_seconds, len(blind) + len(parked_rows))
         outcome_b = _invoke(home, stage, prompt_b, timeout_b, "phase-b", run_id, sessions, model=model)

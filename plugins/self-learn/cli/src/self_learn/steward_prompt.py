@@ -1680,7 +1680,11 @@ def assemble(
         if conditions_items is None
         else list(conditions_items)
     )
+    from . import project_skills
+
     blocks = _ordered_blocks(home, run, inputs, items, briefs)
+    if guidance := project_skills.guidance(home):
+        blocks = (*blocks, ("routing_guidance", guidance))
     if returned:
         at = next(
             (index for index, (name, _body) in enumerate(blocks) if name == "briefs"),

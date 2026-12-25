@@ -173,6 +173,8 @@ def register(home: Path | str, argument: str, *, note: str, by: str) -> dict:
 
 def _register_locked(home: Path, root: Path, path: Path, *, note: str, by: str) -> dict:
     name, description, checks = _inspect(root, path)
+    if (home / "skills" / name / "meta.yaml").exists():
+        raise RegistrationError(f"{name} is bound to a project skill")
     registry = skill_registry.load(home)
     if registry.veto_of(name):
         raise RegistrationError(f"{name} is vetoed")

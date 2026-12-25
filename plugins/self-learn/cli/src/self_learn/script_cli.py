@@ -64,6 +64,8 @@ def dispatch(home, args):
             result = skill_scripts.review(home, args.id, note=args.note)
         elif command == "activate":
             result = skill_scripts.activate(home, args.id)
+            print(json.dumps(result, indent=2))
+            return 1 if "activation_error" in result else 0
         else:
             result = skill_scripts.deactivate(home, args.id, note=args.note)
         print(json.dumps(result, indent=2))

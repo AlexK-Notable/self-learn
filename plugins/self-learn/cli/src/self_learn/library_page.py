@@ -51,7 +51,17 @@ def _directory(home: Path):
             if path and not full_path:
                 full_path = places.display_path(path)
                 label, exists = Path(path).name, Path(path).is_dir()
-        if b.scope == "skill":
+        if b.scope == "skill" and (b.path / "meta.yaml").exists():
+            from . import project_skills
+
+            try:
+                skill = project_skills.read(b.path / "meta.yaml")
+                full_path = places.display_path(skill.entry.parent)
+                exists = skill.entry.is_file()
+                registered_here = hosts.is_project_host(registry, skill.host)
+            except hosts.HostsError:
+                registered_here = exists = False
+        elif b.scope == "skill":
             paths = skill_paths.get(b.name, [])
             registered_here = bool(registry.skills_root)
             if len(paths) == 1:

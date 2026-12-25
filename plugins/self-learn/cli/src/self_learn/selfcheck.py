@@ -141,7 +141,7 @@ from .compilers import (
 )
 from .compilers import surface_names_target as _surface_names_target
 from .hook_compiler import LOCALE_PIN_LINE, locale_problem, replay_examples
-from .hosts import POLICY_RULE, HostsError, ancestors_of, host_mode, host_slug, hosts_path, load_hosts, policy_changes, skill_dir_for
+from .hosts import is_project_host, POLICY_RULE, HostsError, ancestors_of, host_mode, host_slug, hosts_path, load_hosts, policy_changes, skill_dir_for
 from .ledger import Bucket, discover_buckets, home_state, home_state_message
 from .ledger_ops import (
     ProposalError,
@@ -327,6 +327,8 @@ def _managed_host_for(
     caller that overrode it everywhere else. ``None`` (the default)
     keeps existing behavior byte-identical."""
     if bucket.scope == "skill":
+        if (bucket.path / "meta.yaml").exists():
+            return bucket_project_path(bucket.path)
         try:
             root = load_hosts(home).skills_root
         except HostsError:
@@ -610,6 +612,11 @@ def _section_targets(
             ):
                 bucket_skipped = True
                 continue
+            if (bucket.scope == "skill" and (bucket.path / "meta.yaml").exists()
+                    and not domain.is_canon_live(record)):
+                # A dormant project skill owes no marker in a new mode,
+                # nor an empty private file someone already removed.
+                continue
             targets.setdefault(target, []).append(record)
         if bucket_skipped and skipped is not None:
             skipped.append(bucket.name)
@@ -651,7 +658,7 @@ def _plain_region_verdict(
     not resolve, or no managed region in *text*. The one computation the drift
     check and :func:`unrecorded_targets` share (L6, 2026-10-31)."""
     host_path = _managed_host_for(home, bucket, record, user_claude_md=user_claude_md)
-    registration = "skills-root" if bucket.scope == "skill" else "project"
+    registration = "skills-root" if bucket.scope == "skill" and not (bucket.path / "meta.yaml").exists() else "project"
     if host_path is None or host_mode(home, host_path, registration=registration) == "git":
         return None
     try:
@@ -1775,18 +1782,47 @@ def _check_hosts(home: Path) -> tuple[Verdict, str]:
         hosts = load_hosts(home)
     except HostsError as exc:
         return Verdict.FAIL, f"hosts.yaml unreadable: {exc}"
+    from . import project_skills
+
+    try:
+        exposed = project_skills.check_private_files(hosts)
+    except (OSError, ValueError, gitops.GitOpsError) as exc:
+        return Verdict.FAIL, f"Cannot check Git privacy of {project_skills.LOCAL}: {exc}"
+    if exposed:
+        return Verdict.FAIL, "Private skill files at risk: " + "; ".join(exposed)
+
+    inactive = []
+    for meta in sorted((home / "skills").glob("*/meta.yaml")):
+        try:
+            other = os_fit._other_system_of(os_fit._bucket_recorded_path(meta.parent))
+            if other:
+                inactive.append(f"{meta.parent.name} ({other})")
+                continue
+            bound = project_skills.read(meta)
+            if not is_project_host(hosts, bound.host) and not project_skills.has_live(meta):
+                continue
+            if project_skills.dormant(meta, bound):
+                continue
+            skill = project_skills.resolve(home, meta.parent.name)
+            if skill and skill.target.exists():
+                project_skills.check_write(skill, removal=False, writing=True)
+        except (HostsError, OSError, ValueError, RecordError, gitops.GitOpsError) as exc:
+            return Verdict.FAIL, f"Project skill {meta.parent.name}: {exc}"
     count = len(hosts.projects) + (1 if hosts.skills_root is not None else 0)
+    summary = f"{count} registration(s)"
+    if inactive:
+        summary += "; project skills inactive on this machine — " + ", ".join(inactive)
     root = hosts.skills_root
     if root is None or not any(
         Path(p).expanduser().resolve() == Path(root).expanduser().resolve()
         for p in hosts.projects
     ):
-        return Verdict.PASS, f"{count} registration(s); no repo is registered twice"
+        return Verdict.PASS, f"{summary}; no repo is registered twice"
     resolved_root = Path(root).expanduser().resolve()
     root_mode = host_mode(home, resolved_root, registration="skills-root")
     project_mode = host_mode(home, resolved_root, registration="project")
     shown = (
-        f"{count} registration(s); {resolved_root} is registered twice: "
+        f"{summary}; {resolved_root} is registered twice: "
         f"skills-root={root_mode}, project={project_mode}"
     )
     if root_mode == project_mode:

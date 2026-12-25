@@ -579,3 +579,12 @@ def test_interrupted_draft_is_covered_before_body_creation(env, monkeypatch):
         scripts.INDEX, "draft", "proposal.json"}
     result = held(env)
     assert scripts.rows(env.home) == [result] and not outstanding.exists()
+
+
+def test_refused_activate_reports_failure_with_the_reason(env, capsys):
+    row = held(env)
+    status = cli.main(["skill", "script", "activate", row["id"]])
+    result = json.loads(capsys.readouterr().out)
+    assert result["id"] == row["id"] and result["state"] == "drafted"
+    assert result["activation_error"] == "activation requires an approved version"
+    assert status == 1

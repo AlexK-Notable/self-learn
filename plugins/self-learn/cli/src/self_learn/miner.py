@@ -1516,19 +1516,35 @@ def _rejected_mark_landed(rid: str, home: Path | None = None) -> None:
 
 
 def _valid_skill_scope(home: Path, scope: str) -> bool:
-    """The SKILL directory must exist in the registered skills-root HOST
+    """The skill directory must exist on a registered host
     (doc 13 H-3) — not the bucket (which only exists after a first
     capture; create_record creates it on demand). The name is regex-gated
     BEFORE it reaches any glob (audit: `skill:s*` would otherwise
     validate against a real skill and land with a nonsense scope
-    string). No skills root registered → no skill scope is valid."""
+    string). A project skill needs no separate skills root."""
     name = scope.partition(":")[2]
     if not _SKILL_NAME_RE.match(name):
         return False
-    root = load_hosts(home).skills_root
-    if root is None:
+    from . import project_skills
+    from .hosts import SkillNotFound, hosts_path, skill_dir_for
+
+    # False is terminal. Let a registry parse error reach _write_lesson,
+    # and keep ambiguous or temporarily unreachable bindings for retry.
+    if not hosts_path(home).is_file():
+        raise _LandingHeld("hosts.yaml is unavailable")
+    hosts = load_hosts(home)
+    try:
+        if project_skills.resolve(home, name, capture=True) is None:
+            skill_dir_for(hosts, name)
+    except SkillNotFound:
+        if (any((home / "skills" / name).glob("*/lrn-*.md"))
+                or any(not p.is_dir() for p in hosts.projects)
+                or (hosts.skills_root is not None and not hosts.skills_root.is_dir())):
+            raise _LandingHeld("a registered host or previously recorded skill is unavailable") from None
         return False
-    return any(p.is_dir() for p in root.glob(f"plugins/*/skills/{name}"))
+    except (HostsError, ValueError, OSError) as exc:
+        raise _LandingHeld(f"skill scope cannot be resolved ({type(exc).__name__})") from None
+    return True
 
 
 

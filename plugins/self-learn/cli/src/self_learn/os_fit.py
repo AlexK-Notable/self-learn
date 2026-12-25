@@ -152,9 +152,9 @@ def lesson_host_reason(home: Path, bucket, record) -> str | None:
     a project bucket. ``None`` otherwise (its verdict is decided as before).
     Asked only once its target is already unresolvable or unreachable."""
     scope = getattr(bucket, "scope", None)
-    if scope == "skill":
+    if scope == "skill" and not (bucket.path / "meta.yaml").exists():
         other, where = skills_root_other_system(home), "the skills root in hosts.yaml"
-    elif scope == "project":
+    elif scope in ("project", "skill"):
         other, where = _other_system_of(_bucket_recorded_path(bucket.path)), "its project's recorded path"
     else:
         return None
