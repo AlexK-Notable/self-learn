@@ -225,6 +225,7 @@ from .ledger_ops import _compile_glob_pattern, _validate_rules_fields
 from . import premises as premises_mod
 from . import records as records_mod
 from .records import (
+    HOOK_SILENT_BASIS,
     RECORD_ID_RE,
     FrontmatterLoadError,
     Record,
@@ -11798,9 +11799,6 @@ def followup_done(
 #: which carries an outcome and no basis of its own -- the same label the
 #: miner's legacy backfill gives a violated fire (`miner._FIRE_VIOLATED_BASIS`).
 FIRE_SUSPECT_BASIS = "fire-suspected-violation"
-#: The basis for an occasion a hook said nothing about: the agent may have
-#: done exactly what the lesson wants, so it is no suspected violation.
-HOOK_SILENT_BASIS = "hook-silent"
 
 
 def _suspect_event(home: Path, event_ref: str) -> dict | None:

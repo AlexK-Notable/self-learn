@@ -12,13 +12,15 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
 import _test_platform as requires
 from self_learn import cli, miner, reads, record_page
 from self_learn import reads_wire as wire
-from self_learn.ledger_ops import create_record
+from self_learn.ledger_ops import create_record, resolve_record
 
 from support import make_behavior, make_env, make_knowledge, merge_proposal_text
 
@@ -60,6 +62,43 @@ def _command(capsys, *argv):
     code = cli.main(["read", *argv])
     out = capsys.readouterr()
     return code, out.out, out.err
+
+
+def test_record_occasions_are_optional_and_only_for_a_lesson_in_use(home, monkeypatch):
+    sentence = "Came up 6 times in 30 days. In front of the agent 5 times, followed 4."
+    older_fire = {"kind": "fire", "record": A, "ts": "2026-12-23T01:00:00Z", "outcome": "cannot-tell"}
+    occasion = {**older_fire, "ts": "2026-12-24T01:00:00Z", "result": "followed"}
+    other = {**occasion, "record": B}
+    rows = [older_fire, occasion, {**occasion, "kind": "route"}, occasion, other]
+    (home / "telemetry/2026-12.test.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    calls = []
+
+    def summary(ledger, *, events):
+        calls.append((ledger, events))
+        return SimpleNamespace(lesson=lambda record: {"sentence": sentence, "came_up": 6}
+                               if record.id == A else pytest.fail("Read occasions for a pending lesson"))
+
+    module = "self_learn.occasions.states"
+    monkeypatch.setitem(sys.modules, module, SimpleNamespace(summary=summary))
+    resolve_record(home, A, "routed", destination="skill-md")
+    page = _answered(home, "record", {"record_id": A})
+    assert page["record"]["status"] == "routed"
+    assert page["occasions"] == {"sentence": sentence, "came_up": 6}
+    pending = _answered(home, "record", {"record_id": B})
+    assert pending["record"]["status"] == "pending"
+    assert "occasions" not in pending
+    assert calls == [(home, [occasion])]
+
+    def failed(*args, **kwargs):
+        raise RuntimeError("summary unavailable")
+
+    for states in (SimpleNamespace(summary=failed),
+                   SimpleNamespace(summary=lambda *a, **kw: SimpleNamespace(lesson=lambda record: {})),
+                   None):
+        monkeypatch.setitem(sys.modules, module, states)
+        page = _answered(home, "record", {"record_id": A})
+        assert page["record"]["id"] == A
+        assert "occasions" not in page
 
 
 PROPOSAL = (

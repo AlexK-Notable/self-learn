@@ -83,6 +83,7 @@ def _reader(request: Request, date: str | None, template: str, edition: int | No
         "edition": detail.get("edition"), "view": view, "date": date, "report_text": report.text, "report_error": report.error,
         "failed": status == 503,
         "reader_url": reader_url, "canonical": canonical,
+        "occasion_sentence": ledger.occasion_sentence(detail.get("occasion_coverage")),
         "in_short": summary_routes.box_for_report(request, report.text, view["date"] if view else None, detail.get("summary")),
     }, status_code=status)
 

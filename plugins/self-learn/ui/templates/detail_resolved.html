@@ -26,6 +26,7 @@
     {% with links=record_links %}{% include "partials/library_references.html" %}{% endwith %}
     <section class="lesson-section">
       <h2>Source and later use</h2>
+      {% if occasion_sentence %}<p>{{ occasion_sentence }}</p>{% endif %}
       <p class="provenance">{{ model.finding.provenance_text }}{% if model.finding.created_at %} · created {{ model.finding.created_at |calendar_words('instant') }}{% endif %}</p>
       {% if model.finding.evidence %}
       <ul class="evidence">{% for e in model.finding.evidence %}<li>{{ e.get("quote", "") }} <span class="evidence-origin">{{ e.get("origin", "") }}</span></li>{% endfor %}</ul>

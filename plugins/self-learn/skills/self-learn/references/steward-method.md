@@ -415,7 +415,11 @@ fits, as a line of a `kind: reconsider` case:
   block, with the missed form among its examples. It does not matter that
   the agent did the right thing by itself.
 
-That case settles every event it was given, with no item per event. When an
+That case settles every event listed under `[occasions]`, with no item per
+event. Events under `[suspected violations]` in the same brief are the
+miner's own, and each still needs its own item. Every occasion is listed,
+but not every one has an excerpt: read the pointer of one that matters to
+your decision. When an
 excerpt shows a moment was not what it is said to be, dismiss that event as
 above; a dismissed moment stops counting. When the change is not yours to
 make, or no case covers the lesson, park it (`authority-unclear`) with the

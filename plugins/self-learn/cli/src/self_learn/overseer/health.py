@@ -161,7 +161,10 @@ roughly how much the reader misses. occasions-acted-on: what the steward moved, 
 since your last run because of occasions. Under Catalogue health write one sentence for each lesson
 in occasions-acted-on (what was done and why), one for each lesson you retired or propose to retire
 from occasions-fine-without-it, and one line on how much was read, from occasions-coverage. A state
-of unavailable means that could not be read: say so and claim nothing."""
+of unavailable means that could not be read: say so and claim nothing. incomplete means some of the
+steward's history could not be read or checked (unverified lists the cases): name what is there and
+say the list may be short. Never ask the user about an occasion: nothing in these rows becomes an
+entry in questions.yaml."""
 
 
 def _placed_occasions(home: Path) -> tuple[Any, list[tuple[Any, Record, dict]]]:
@@ -217,7 +220,7 @@ def occasion_rows(summary: Any, placed: list[tuple[Any, Record, dict]]) -> list[
         {
             "kind": _OCCASION_KINDS[2],
             "state": "ok",
-            "label": "Lessons nothing can be said about, because too little was looked at. Never a reason to act.",
+            "label": "Lessons with nothing counted and too little known to say more, by reason. Never a reason to act.",
             "count": len(unknown),
             "value": dict(sorted(Counter(row["reason"] for _record, row in unknown).items())),
         },
@@ -229,31 +232,49 @@ def occasion_rows(summary: Any, placed: list[tuple[Any, Record, dict]]) -> list[
     ]
 
 
+#: What a sheet line did to a placed lesson, in the overseer's words.
+_CHANGED_BY = {
+    "route": "moved", "replace": "reworded", "supersede": "replaced", "retire": "retired",
+    "reject": "taken out of use", "defer": "put off",
+}
+
+
 def occasions_acted_on(home: Path, since: str) -> dict[str, Any]:
     """The placed lessons the steward moved, reworded or retired on an input
-    their occasions raised, in the runs that finished since *since*."""
-    from .. import cases, ledger_ops, steward, steward_inputs
+    their occasions raised, in the runs that finished since *since*. What was
+    done is read from the lesson's own lines, all of which applied (a case
+    covers several lessons), and only from a case that is intact."""
+    from .. import cases, ledger_ops, steward
 
     start = chrono.to_dt(since)
-    outcomes = {row.get("case"): row.get("outcome") for row in cases.list_cases(home)}
+    intact = {row.get("case") for row in cases.list_cases(home, only_ok=True)}
+    manifests = steward.committed_manifests(home)
     value: list[dict[str, Any]] = []
-    for manifest in steward.committed_manifests(home):
+    unverified: set[str] = set()
+    for manifest in manifests:
         ended = chrono.to_dt(manifest.get("completed_at"))
         if ended is None or (start is not None and ended < start):
             continue
+        recipes = manifest.get("cases") or {}
         for packet in manifest.get("packets") or []:
             decided = packet.get("dispositions") or {}
             for row in packet.get("inputs") or []:
-                found = row.get("occasions")
-                done = decided.get(row.get("record")) or {}
-                outcome = outcomes.get(done.get("case"))
-                if (not isinstance(found, dict) or done.get("state") != "applied"
-                        or outcome not in steward_inputs._DECIDING_OUTCOMES):  # noqa: SLF001
+                found, rid = row.get("occasions"), row.get("record")
+                settled = decided.get(rid) or {}
+                if not isinstance(found, dict) or settled.get("state") != "applied":
                     continue
-                entry = {"lesson": row["record"], "case": done["case"], "done": outcome,
+                case = settled.get("case")
+                done = [_CHANGED_BY[item["verb"]] for item in (recipes.get(case) or {}).get("items") or []
+                        if item.get("id") == rid and item.get("verb") in _CHANGED_BY]
+                if not done:
+                    continue
+                if case not in intact:
+                    unverified.add(str(case))
+                    continue
+                entry = {"lesson": rid, "case": case, "done": " and ".join(done),
                          "because": f"{found.get('state')}: {found.get('sentence')}"}
                 try:
-                    now = Record.from_path(ledger_ops.find_record_path(home, row["record"])).superseded_by
+                    now = Record.from_path(ledger_ops.find_record_path(home, rid)).superseded_by
                 except (ledger_ops.LedgerOpsError, RecordError, OSError):
                     now = None
                 if is_replacement(now):
@@ -261,9 +282,10 @@ def occasions_acted_on(home: Path, since: str) -> dict[str, Any]:
                 value.append(entry)
     return {
         "kind": _OCCASION_KINDS[4],
-        "state": "ok",
+        "state": "ok" if manifests.complete and not unverified else "incomplete",
         "label": "What the steward changed since your last run because of a lesson's occasions",
         "value": value,
+        **({"unverified": sorted(unverified)} if unverified else {}),
     }
 
 
@@ -273,8 +295,9 @@ def _unavailable(kinds: Iterable[str], exc: Exception) -> list[dict[str, Any]]:
 
 
 def lesson_occasion_rows(home: Path, since: str) -> tuple[list[dict[str, Any]], dict[str, list[str]] | None]:
-    """The occasion rows, and for each skill the lessons in it that came up
-    while no agent had them (None when that is not known). A part that
+    """The occasion rows, and for each skill its ``misplaced`` lessons: the
+    trouble happened while the agent did not have them (None when that is
+    not known). A part that
     cannot be read says so and never ends the packet."""
     try:
         summary, placed = _placed_occasions(home)
@@ -282,7 +305,7 @@ def lesson_occasion_rows(home: Path, since: str) -> tuple[list[dict[str, Any]], 
         without: dict[str, list[str]] | None = {}
         for bucket, record, row in placed:
             skill = skill_loads.skill_of(record, bucket.scope, bucket.name)
-            if skill is not None and row["absent"]:
+            if skill is not None and row["state"] == "misplaced":
                 without.setdefault(skill, []).append(record.id)
     except Exception as exc:  # noqa: BLE001 -- a health row never ends the packet
         rows, without = _unavailable(_OCCASION_KINDS[:4], exc), None
@@ -300,9 +323,11 @@ health.yaml's catalogue_health also holds two rows about skills being loaded, re
 transcripts by code. skill-not-loaded: skills that hold placed lessons and that no observed session
 loaded in its window_days (the full 30 days, or fewer when observation began later: never claim more
 than the window says). That alone is no fault: its lessons may not have been needed. Each entry's
-came_up_without_it names the lessons in the skill whose moment did come up while no agent had them in
-front of it. An empty list means no such moment was seen, and null that it is not known: in both
-cases leave the skill and its lessons as they are. For each skill with lessons named there, read its
+came_up_without_it names the lessons in the skill whose trouble really happened, checked by a second
+reader, while the agent did not have them. A lesson that came up without its skill and went fine, or
+where nobody could tell how it went, is not named and is no reason to act. An empty list means no
+such trouble was seen, and null that it is not known: in both cases leave the skill and its lessons
+as they are. Never ask the user about these lessons. For each skill with lessons named there, read its
 description and those lessons' triggers: for a skill self-learn wrote or has registered (owner
 self-learn or registered), rewrite the description so it triggers at the moments those lessons name;
 for a skill self-learn does not own (owner null), write a notice for the project that holds it when
@@ -329,7 +354,7 @@ health, name what each row shows, or that its state is not-observed."""
 def skill_not_loaded(block: Any, came_up: dict[str, list[str]] | None = None) -> dict[str, Any]:
     """S-248: skills holding placed lessons that no observed session
     loaded in the window, from the report's ``skill_loads`` block. *came_up*
-    names, per skill, its lessons whose moment came up without them: not
+    names, per skill, its lessons whose trouble happened without them: not
     being loaded is no fault without one. Says
     ``not-observed`` (and lists nothing) before any observation, and names
     a window shorter than 30 days when observation began later."""

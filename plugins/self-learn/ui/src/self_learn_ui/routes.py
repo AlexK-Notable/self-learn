@@ -400,6 +400,7 @@ class DetailReadBundle:
     place: dict | None = None
     salvage: ledger.SalvageRecord | None = None
     links: dict | None = None
+    occasion_sentence: str | None = None
 
 
 def _gather_detail_bundle(home: Path, record_id: str) -> DetailReadBundle | None:
@@ -470,6 +471,7 @@ def _gather_detail_bundle(home: Path, record_id: str) -> DetailReadBundle | None
         next_id=page.next_id,
         place=page.place,
         links=page.links,
+        occasion_sentence=page.occasion_sentence,
     )
 
 
@@ -1183,6 +1185,7 @@ def detail_page(
             {
                 "model": resolved_model,
                 "record_links": bundle.links,
+                "occasion_sentence": bundle.occasion_sentence,
                 "place": _place(bundle.place, location.bucket_name),
                 "record_id": record_id,
                 "record_proposal": record_proposal,

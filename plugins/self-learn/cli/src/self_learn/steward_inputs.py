@@ -185,7 +185,8 @@ MIN_EXCERPT_CHARS = 400
 PACK_OTHER_SESSION_CAP = 60
 #: The closest existing lessons shown per lesson.
 NEAREST_LIMIT = 5
-#: Fire events shown per suspected-violation input (newest last).
+#: Excerpts per suspected-violation input, for its miner fires and for its
+#: occasions (more when more sessions are behind them). Every event is listed.
 FIRE_EVENTS_SHOWN = 5
 
 #: Extra verdicts beyond :data:`refs.VERDICTS` the pack can report.
@@ -2813,67 +2814,94 @@ def _event_line(event: Mapping[str, Any], origin: str) -> str:
         return (f"  event {event.get('nonce')}: at {event.get('ts')}, outcome {event.get('outcome')}, "
                 f"{there}, pointer {origin or '(none)'}")
     return (
-        f"  event {event.get('nonce')}: at {event.get('occurred_at') or event.get('ts')}, "
+        f"  event {event.get('nonce')}: at {event.get('occurred_at')}, "
         f"result {event['result']} ({'checked by a second reader' if event.get('checked') else 'not checked'}), "
         f"{there}{', the hook said nothing' if event.get('hook_silent') else ''}, pointer {origin or '(none)'}"
     )
 
 
+def _one_per_session(events: list[dict]) -> list[dict]:
+    """*events* in the order their excerpts are given: the newest of each
+    session first, then the rest, newest first. What brought the lesson here
+    can rest on one session's only moment."""
+    from .skill_loads import fire_session
+
+    first: dict[str | None, dict] = {}
+    for event in reversed(events):
+        first.setdefault(fire_session(event), event)
+    chosen = list(first.values())
+    rest = [event for event in reversed(events) if event not in chosen]
+    return chosen + rest[:max(0, FIRE_EVENTS_SHOWN - len(chosen))]
+
+
 def fire_pack(events: list[dict], *, roots: Sequence[Path], budget: int) -> tuple[str, dict]:
     """The suspected-violation events and the occasions of one routed record:
-    each event's nonce (what a sheet item names as ``event``), its pointer
-    resolved, and an excerpt around it."""
+    each event's nonce (what a sheet item names as ``event``) and pointer.
+    Every event is listed, because a decision settles them all; only the
+    excerpts around them are limited."""
     from .miner import _OriginIndex
 
     origin_index = _OriginIndex(roots=roots)
     fires = [e for e in events if e.get("result") is None]
     occasions = [e for e in events if e.get("result") is not None]
-    lines: list[str] = []
-    left = budget
     stats = {"items": len(events), "excerpted": 0, "excerpt_chars": 0, "verdicts": {}}
+
+    def around(event: dict, limit: int) -> tuple[list[str], int]:
+        """The event's resolved line and an excerpt, and the characters used."""
+        m = _ORIGIN_RE.match(origin_index.event(event, legacy_only=True).strip())
+        if not m:
+            return ["    the pointer is not a transcript line; nothing here checks it"], 0
+        try:
+            moment = event.get("moment")
+            ref = _resolve_origin(m.group(1), int(m.group(2)), roots,
+                                  uuid=moment if isinstance(moment, str) else None)
+        except (refs.RefError, OSError, ValueError) as exc:
+            return [f"    the cited transcript could not be read: {_one_line(exc)}"], 0
+        out = [f"    ref: {_ref_line(ref)}"]
+        if limit < MIN_EXCERPT_CHARS:
+            return [*out, "    excerpt left out: this lesson's pack budget is spent"], 0
+        try:
+            rows = _excerpt(ref, limit, roots)
+        except (refs.RefError, OSError) as exc:
+            return [*out, f"    excerpt unavailable: {_one_line(exc)}"], 0
+        used = sum(len(t) for _r, t in rows)
+        stats["excerpted"] += 1
+        stats["excerpt_chars"] += used
+        return [*out, "    excerpt (who spoke on each line; redacted, clipped):",
+                *_render_excerpt(rows, ref.line, "      ")], used
+
+    # Occasions first, so the miner's fires cannot use up the budget; each
+    # gets an even part of what is left, so the first cannot either.
+    shown: dict[int, list[str]] = {}
+    left = budget // 2 if fires else budget
+    chosen = _one_per_session(occasions)
+    for n, event in enumerate(chosen):
+        part = min(left, max(MIN_EXCERPT_CHARS, left // (len(chosen) - n)))
+        shown[id(event)], used = around(event, part)
+        left -= used
+    left += budget - budget // 2 if fires else 0
+    for event in fires[-FIRE_EVENTS_SHOWN:]:
+        shown[id(event)], used = around(event, left)
+        left -= used
+
+    lines: list[str] = []
     for group, head in (
         (fires, f"[suspected violations] {len(fires)} unhandled miner fire(s) with outcome "
-                "suspected-violation name this routed lesson"),
+                "suspected-violation name this routed lesson"
+                + ("; each needs its own item, whatever is decided on the occasions below" if occasions else "")),
         (occasions, f"[occasions] {len(occasions)} moment(s) when this routed lesson's situation "
                     "came up, found by reading the sessions"),
     ):
-        shown = group[-FIRE_EVENTS_SHOWN:]
-        if shown:
-            lines.append(head + (f"; the newest {len(shown)} are shown" if len(shown) < len(group) else ""))
-        for event in shown:
-            origin = str(event.get("origin") or "")
-            lines.append(_event_line(event, origin))
+        if group:
+            lines.append(head)
+        for event in group:
+            lines.append(_event_line(event, str(event.get("origin") or "")))
             if event.get("fire_nonce"):
                 lines.append(
                     f"    (the recurrence-suspect the miner raised for fire {event['fire_nonce']}; "
                     "deciding it also clears the review's card)"
                 )
-            m = _ORIGIN_RE.match(origin_index.event(event, legacy_only=True).strip())
-            if not m:
-                lines.append("    the pointer is not a transcript line; nothing here checks it")
-                continue
-            try:
-                moment = event.get("moment")
-                ref = _resolve_origin(m.group(1), int(m.group(2)), roots,
-                                      uuid=moment if isinstance(moment, str) else None)
-            except (refs.RefError, OSError, ValueError) as exc:
-                lines.append(f"    the cited transcript could not be read: {_one_line(exc)}")
-                continue
-            lines.append(f"    ref: {_ref_line(ref)}")
-            if left < MIN_EXCERPT_CHARS:
-                lines.append("    excerpt left out: this lesson's pack budget is spent")
-                continue
-            try:
-                rows = _excerpt(ref, left, roots)
-            except (refs.RefError, OSError) as exc:
-                lines.append(f"    excerpt unavailable: {_one_line(exc)}")
-                continue
-            used = sum(len(t) for _r, t in rows)
-            left -= used
-            stats["excerpted"] += 1
-            stats["excerpt_chars"] += used
-            lines.append("    excerpt (who spoke on each line; redacted, clipped):")
-            lines += _render_excerpt(rows, ref.line, "      ")
+            lines += shown.get(id(event), ["    no excerpt here: read the pointer if this one matters"])
     return "\n".join(lines), stats
 
 
