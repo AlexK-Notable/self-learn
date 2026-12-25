@@ -177,7 +177,7 @@ def test_pin1_pin2_cli_orphan_sweep_six_messages(tmp_path, monkeypatch):
     assert not sidecar.exists()
 
     # 2. no live process.
-    dead_pid = 999_999_999  # astronomically unlikely to be alive
+    dead_pid = 999_999_999  # above Linux's largest possible pid: never alive
     sidecar.write_text(
         json.dumps({"pid": dead_pid, "started_at": 0.0, "cli": "claude"}), encoding="utf-8"
     )
@@ -188,8 +188,9 @@ def test_pin1_pin2_cli_orphan_sweep_six_messages(tmp_path, monkeypatch):
     # (forced True via `worker._pid_alive`, looked up at CALL time --
     # `lifecycle.sweep_orphans`'s own docstring documents exactly this
     # seam: "worker.cache_dir() and worker._pid_alive are both looked
-    # up at CALL time"), but the pid names no real process -- it is a
-    # real child this test spawned and has already reaped -- so the
+    # up at CALL time"), but the pid names no process and never can: it
+    # is above the largest `pid_max` Linux accepts (2^22). A reaped
+    # child's pid, used here before, can be taken by another process. So the
     # REAL `/proc/<pid>/cmdline` read genuinely raises `OSError`
     # regardless of this host's privilege level or `hidepid` mount
     # option (gate r1 B-1: the old "am I root" probe via
@@ -198,9 +199,7 @@ def test_pin1_pin2_cli_orphan_sweep_six_messages(tmp_path, monkeypatch):
     # Linux install, so the skip fired unconditionally here and legs
     # 4-6 died with it, four of the 24 pinned messages asserted
     # nowhere). Unconditional: no skip, on any host.
-    reaped = subprocess.Popen(["true"])
-    reaped.wait()
-    phantom_pid = reaped.pid
+    phantom_pid = dead_pid
     with monkeypatch.context() as mp:
         mp.setattr(lifecycle_mod.worker, "_pid_alive", lambda pid: True)
         sidecar.write_text(
@@ -249,6 +248,14 @@ def test_pin1_pin2_cli_orphan_sweep_six_messages(tmp_path, monkeypatch):
     claude_bin.chmod(0o755)
     proc = subprocess.Popen([str(claude_bin), "60"])
     try:
+        # Popen can return just before the kernel publishes the new program's
+        # arguments; until then `/proc/<pid>/cmdline` reads empty, or still
+        # shows this process's own.
+        deadline = time.monotonic() + 30
+        own_cmdline = f"{claude_bin}\x0060\x00".encode()
+        while Path(f"/proc/{proc.pid}/cmdline").read_bytes() != own_cmdline:
+            assert proc.poll() is None and time.monotonic() < deadline, "the stand-in never started"
+            time.sleep(0.001)
         sidecar.write_text(
             json.dumps({"pid": proc.pid, "started_at": 0.0, "cli": str(claude_bin)}),
             encoding="utf-8",
