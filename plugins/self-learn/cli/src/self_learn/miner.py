@@ -387,7 +387,7 @@ def miner_enabled(home: Path | str | None = None) -> bool:
 
 def stale() -> bool:
     """SessionStart alarm predicate (R1 layer 3): no completed run in 36 h.
-    A missing marker counts as infinitely old — self-healing, because the
+    A missing marker counts as infinitely old. On an established ledger the
     verb watchdog spawns a run on the next CLI use, which touches the
     marker even when idle. A deliberately disabled miner never alarms.
 
@@ -2791,15 +2791,10 @@ def _spawn_run(home: Path, *, no_push: bool = False, trigger: str = "kick") -> i
     env.pop(worker.NO_PUSH_ENV, None)
     if no_push:
         env[worker.NO_PUSH_ENV] = "1"
+    # Reserve the cooldown under miner.spawn.lock before either platform
+    # launches. The child can take seconds to reach the attempt marker.
+    (miner_dir() / "miner.last-attempt").touch()
     if os.name == "nt":
-        # The same command, cwd, environment and log, detached the Windows
-        # way (breaking away from a job when allowed).
-        # The attempt is recorded before the spawn, under the caller's spawn
-        # lock: the kicked worker's own watchdog runs a moment later, while
-        # this child may still be starting (and has not touched the marker
-        # itself yet), and must read it as cooling rather than start a
-        # second run beside this one.
-        (miner_dir() / "miner.last-attempt").touch()
         child = procs.spawn_detached(
             [sys.executable, "-m", "self_learn.cli", "mine", "run", "--trigger", trigger],
             cwd=str(home), env=env, log_path=miner_dir() / "miner.log",
@@ -2994,6 +2989,18 @@ def maybe_kick(home: Path | str, *, no_push: bool = False) -> str:
     autokick, _a_source = settings.resolve_setting(home, settings.by_name("miner.autokick"))
     if not enabled or not autokick:
         return "disabled"
+    # A watchdog catches up an established installation. A first command
+    # in a scratch ledger must never start mining the user's transcripts.
+    # Check this ledger's stamp even if the ambient home differs.
+    if not (worker.cache_dir(home) / "miner" / "miner.last-run").is_file():
+        from .hosts import HostsError, load_hosts
+
+        try:
+            registered = load_hosts(home)
+        except HostsError:
+            return "disabled"
+        if not registered.projects and registered.skills_root is None:
+            return "disabled"
     if _last_run_age_secs() <= KICK_AFTER_SECS:
         return "fresh"
     if _last_attempt_age_secs() <= ATTEMPT_COOLDOWN_SECS:
@@ -3018,6 +3025,10 @@ def maybe_kick(home: Path | str, *, no_push: bool = False) -> str:
             if serve_mod.heartbeat_is_fresh(worker.cache_dir(home)):
                 serve_mod.request_poke(worker.cache_dir(home))
                 return "poked"
+            # Another caller can finish launching between our first
+            # cooldown check and taking this lock.
+            if _last_attempt_age_secs() <= ATTEMPT_COOLDOWN_SECS:
+                return "cooling"
             pid = _spawn_run(Path(home), no_push=no_push)
             _note_spawned(pid, f"watchdog: last run >24h — spawned run (pid {pid})")
             return "spawned"

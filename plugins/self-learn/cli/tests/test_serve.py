@@ -612,6 +612,10 @@ def test_hp6_fresh_heartbeat_pokes_and_spawns_nothing(monkeypatch, tmp_path):
     # (previously bare/ambient) -- the heartbeat this test writes must
     # therefore live under THIS `home`'s own cache_dir, matching what
     # `maybe_kick(home)` now actually checks.
+    stamp = worker.cache_dir(home) / "miner" / "miner.last-run"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    os.utime(stamp, (1, 1))
     cache_dir = worker.cache_dir(home)
     serve.write_heartbeat(cache_dir, pid=os.getpid(), next_job="idle", tick_secs=60.0)
 
