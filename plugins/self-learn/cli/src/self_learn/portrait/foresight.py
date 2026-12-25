@@ -14,6 +14,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from .. import user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
 from . import moments, view
@@ -21,6 +22,8 @@ from .call import CallFailed, answer, as_json
 
 TIMEOUT = 900.0
 VERDICTS = ("same", "partly", "different")
+#: How a guess that was not the same missed (S-264).
+MISSES = ("more", "less", "other")
 
 GUESS = """\
 You will be told what is known about a person, then a number of decisions they faced. For each one,
@@ -28,7 +31,8 @@ say what you think they decided. Commit to one answer even when you are unsure; 
 would fit anything is worth nothing. You do not know what they did and must not pretend to.
 Answer with one JSON object and nothing else:
 {"guesses": [{"n": 1, "guess": "what they decided, one sentence, specific",
-  "because": "what about them makes you think so, one sentence"}]}"""
+  "because": "what about them makes you think so, one sentence",
+  "from": ["the um-... ids of the lines you went by, at most three"]}]}"""
 
 COMPARE = """\
 For each decision below you have what was being decided, one guess at what a person would do, and what
@@ -38,8 +42,12 @@ they did. Compare the guess with what they did.
 "different": acting on the guess would have gone against them, or the guess is too vague to act on.
 Be strict and plain. In "why", say in one sentence what the guess got right or missed about the
 person, speaking to them as "you".
+In "missed", unless the verdict is "same": "more" when they wanted more than the guess, or wanted it sooner;
+"less" when they wanted less; "other" when they chose something the guess had not considered.
+In "topic", name what was being decided in two to eight plain words, as a heading ("speeds on the test plates").
 Answer with one JSON object and nothing else:
-{"verdicts": [{"n": 1, "verdict": "same | partly | different", "why": "..."}]}"""
+{"verdicts": [{"n": 1, "verdict": "same | partly | different", "why": "...", "missed": "more | less | other",
+  "topic": "..."}]}"""
 
 
 def path(home: Path) -> Path:
@@ -80,6 +88,7 @@ def guess(home: Path, *, limit: int) -> int:
     if not due:
         return 0
     stamp = f"{int(time.time()):x}"
+    entries = {e["id"] for c in user_model.show(home)["containers"].values() for e in c}
     asked = "\n\n".join(f"{n}. ({m['project']}) {m['call']['before']}" for n, m in enumerate(due, 1))
     guesses = _numbered(as_json(answer(
         home, task="user_distiller", name=f"guess-{stamp}", doctrine=GUESS, timeout=TIMEOUT,
@@ -102,6 +111,10 @@ def guess(home: Path, *, limit: int) -> int:
                "situation": m["call"]["before"], "guessed": guesses[n]["guess"],
                "because": str(guesses[n].get("because") or ""), "did": m["call"]["did"],
                "verdict": verdict["verdict"], "why": str(verdict.get("why") or "")}
+        went_by = guesses[n].get("from")
+        row["from"] = [i for i in went_by if isinstance(i, str) and i in entries] if isinstance(went_by, list) else []
+        row["topic"] = user_model.one_line(verdict["topic"])[:120] if isinstance(verdict.get("topic"), str) else None
+        row["missed"] = verdict.get("missed") if row["verdict"] != "same" and verdict.get("missed") in MISSES else None
         if not secret_scan(json.dumps(row, ensure_ascii=False)):
             out.append(row)
     if out:

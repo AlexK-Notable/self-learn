@@ -67,6 +67,7 @@ __all__ = [
     "revise",
     "vouched",
     "show",
+    "taken_off",
 ]
 
 CONTAINERS = ("A", "B", "C", "D", "E", "F")
@@ -297,8 +298,11 @@ def _split_entries(container_text: str) -> list[tuple[str, str, int, str]]:
 
 #: S-253, all optional. Free text is kept as text even when it
 #: looks like a list or a boolean; the rest are lists of plain ids.
-_TEXT_FIELDS = frozenset({"about", "limits", "confirmed_at"})
-_ID_LIST_FIELDS = ("yields_to", "moments", "against")
+#: S-264: ``acted_on`` and ``acted_against`` each finish "In 7 conversations
+#: you ..."; ``judged`` names the moments whose fit was looked at, so one that
+#: is on neither side was taken off (:func:`taken_off`).
+_TEXT_FIELDS = frozenset({"about", "limits", "acted_on", "acted_against", "confirmed_at"})
+_ID_LIST_FIELDS = ("yields_to", "moments", "against", "judged")
 
 
 def _parse_entry_fields(body: str) -> dict:
@@ -493,7 +497,7 @@ def _render_entry(e: dict) -> str:
     lines = [f"### {e['id']} — {e['title']}          (r{e['r']})"]
     lines.append(f"- held_since: {e['held_since']}")
     lines.append(f"- because: {e['because']}")
-    for name in ("about", "limits"):
+    for name in ("about", "limits", "acted_on", "acted_against"):
         if e.get(name):
             lines.append(f"- {name}: {e[name]}")
     lines.append(f"- conditions: {_fmt_list(e.get('conditions') or [])}")
@@ -896,6 +900,13 @@ def vouched(entry: dict) -> bool:
     drop or reword it; only they can."""
     return bool(entry.get("confirmed_at")) or (
         entry.get("source") == "own-words" and entry.get("recorded_by") == "human")
+
+
+def taken_off(entry: dict) -> list[str]:
+    """The moments found to say nothing about *entry* (S-264). No job links
+    them to it again."""
+    linked = {*(entry.get("moments") or []), *(entry.get("against") or [])}
+    return [m for m in entry.get("judged") or [] if m not in linked]
 
 
 def lapsed(entry: dict, why: str) -> None:

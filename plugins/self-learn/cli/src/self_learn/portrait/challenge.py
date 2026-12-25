@@ -27,7 +27,7 @@ from typing import Any
 from .. import user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import moments, view
+from . import fit, moments, view
 from .call import CallFailed, answer, as_json
 
 ID_RE = re.compile(r"^chal-[0-9a-f]{8}$")
@@ -53,8 +53,9 @@ A case is one more part of your answer:
    place, or null to let it go, "moments": ["mo-..."], "argument": "what changed, when it shows, and why the
    line no longer explains what they do, to them, three to six sentences", "for_keeping": "the best honest
    case for leaving it as it is, one to three sentences"}}]
-"instead" is {{"title": "...", "because": "...", "limits": "Except ..." or null}} for an entry, and the new
-text for a paragraph. For something they said is not them, "instead" is the line you would bring back.
+"instead" is {{"title": "...", "because": "...", "limits": "Except ..." or null, "acted_on": "...",
+"acted_against": "..."}} for an entry, and the new text for a paragraph. For something they said is not
+them, "instead" is the line you would bring back.
 Someone else hears the case and decides. Until then everything else in your answer must treat the line as
 standing: keep it in "order", keep the paragraph in "portrait", and do not change it in "changes"."""
 
@@ -163,7 +164,7 @@ def _instead(kind: str, raw: Any) -> Any:
     if not isinstance(raw, dict):
         return None
     return {"title": _line(raw.get("title"), 4000), "because": _line(raw.get("because"), 2000),
-            "limits": _line(raw.get("limits"), 1000) or None}
+            "limits": _line(raw.get("limits"), 1000) or None, **{key: fit.phrase(raw, key) for key in fit.KEYS}}
 
 
 def _cases(proposed: dict) -> list[dict]:
@@ -192,6 +193,8 @@ def faults(home: Path, proposed: dict, containers: dict[str, list[dict]], known:
             wrong.append(f"{what}: say what should stand instead, in the form given")
         if isinstance(new, dict) and (not new["title"] or not new["because"] or len(new["title"]) > TITLE_MAX):
             wrong.append(f"{what}: 'instead' needs a title of at most {TITLE_MAX} characters, and because")
+        if isinstance(new, dict):
+            wrong += fit.faults(f"{what}: 'instead'", new)
         if not _line(case.get("argument"), 4000) or not _line(case.get("for_keeping"), 2000):
             wrong.append(f"{what}: give both the argument and the case for keeping it")
         said = json.dumps([new, case.get("argument"), case.get("for_keeping")], ensure_ascii=False)

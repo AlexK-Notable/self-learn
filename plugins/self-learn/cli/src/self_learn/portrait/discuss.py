@@ -28,7 +28,7 @@ from .. import ask as ask_mod
 from .. import user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import foresight, moments, page, view
+from . import fit, foresight, moments, page, view
 from .call import CallFailed, answer, as_json
 from .distil import NOT_THEM, TITLE_MAX, _ids, _text
 
@@ -593,6 +593,12 @@ def apply(home: Path, disc: str, n: int) -> dict:
                 yields_to=list(dict.fromkeys(y for i in sources for y in held[i][1].get("yields_to") or [])),
                 held_since=min(since) if since else today, confirmed_at=today, provisional=False)
             made[e["key"]] = entry["id"]
+            # S-264: a line that reads as it did keeps its two phrases, and what was taken off it stays off.
+            same = next((held[i][1] for i in sources if held[i][1]["title"] == entry["title"]), None)
+            if same:
+                entry.update({key: same[key] for key in fit.KEYS if same.get(key)})
+                entry["judged"] = [m for m in user_model.taken_off(same)
+                                   if m not in entry["moments"] and m not in entry["against"]]
         order = _order(order, draft.get("entries") or [], _replaced(draft), made)
         for e in draft.get("entries") or []:
             for old in _ids(e, "from"):

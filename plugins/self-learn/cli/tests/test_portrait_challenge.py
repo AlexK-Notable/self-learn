@@ -10,10 +10,11 @@ import pytest
 
 from self_learn import cli, settings, user_model
 from self_learn.portrait import challenge, distil, moments, page, view
-from test_portrait import home, model, proposal, seed  # noqa: F401  (home is a fixture)
+from test_portrait import ACTS, home, model, proposal, seed  # noqa: F401  (home is a fixture)
 
 ARGUED = {"argument": "You patch now, every time.", "for_keeping": "It was a busy month."}
-NEW = {"title": "You would rather patch", "because": "You have patched since spring.", "limits": None}
+NEW = {"title": "You would rather patch", "because": "You have patched since spring.", "limits": None,
+       "acted_on": ACTS["acted_against"], "acted_against": ACTS["acted_on"]}
 
 
 def later(home, n, start, *, month="09", talks=3, gap=4, year="2099"):  # noqa: F811
@@ -164,3 +165,15 @@ def test_only_the_person_answers_a_case(confirmed, monkeypatch, capsys):
     monkeypatch.setattr(settings, "agent_caller", lambda: False)
     assert cli.main(["user-model", "answer", found, "--verdict", "right"]) == 0
     assert page.data(home)["principles"][0]["standing"] == "confirmed" and page.data(home)["argued"] == []
+
+
+def test_a_case_brings_the_new_lines_phrases(confirmed, monkeypatch):
+    home, entry = confirmed
+    ids = later(home, 6, 50)
+    known, containers = moments.load(home).moments, user_model.show(home)["containers"]
+    bare = {k: v for k, v in NEW.items() if k != "acted_on"}
+    assert any("acted_on is needed" in w for w in challenge.faults(home, night(entry, case(entry, ids, bare)), containers, known))
+    model(monkeypatch, night(entry, case(entry, ids)), {"verdict": "changes", "why": "Yes."})
+    assert distil.distil(home)["fit"]["judged"] == 6
+    (shown,) = page.data(home)["principles"]
+    assert (shown["acted_on"]["phrase"], shown["acted_against"]["phrase"]) == (NEW["acted_on"], NEW["acted_against"])
