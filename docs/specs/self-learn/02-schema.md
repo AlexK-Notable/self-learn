@@ -5795,7 +5795,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     reason, §3a.14), `topic`, `blind` (false for a row that does not say) and
     `outcome`: `{kind, at, text, conclusions, question, case}`. `kind` is as stored (§3a.14), or `waiting` with a text that says self-learn has not looked at it
     yet, or `right`. Each of `conclusions` has `id`, `title`, `did` (as in `touched`, or `right`), its `standing` today (`yours`, `confirmed`,
-    `unreviewed`, `replaced`, `dropped`, or `gone`), `dropped_because`, and `now`, the entry that stands in its place at the end of the chain. `question`
+    `unreviewed`, `replaced`, `dropped`, or `gone`), `dropped_because`, `into` (`{id, title, standing}` of the entry that took its place in that change, also
+    after it was put back; else null), and `now`, the entry that stands in its place at the end of the chain. `question`
     has `text`, `state` (`open`, `answered`, `closed`) and `answer`; `case` has `id`, `was`, `now`, `upheld`, `why` and
     `answered`. An id in any stored text is given as that entry's title. `foresight.waiting` counts the misses without an outcome. Each belief has
     `changed_by`, the predictions and the reversed decisions that changed it (`{moment, decision, topic, situation, decided, decided_at, at, did, text}`; a
@@ -6540,7 +6541,7 @@ from and the times it did not hold.
     for the same moment that keeps everything else in the old one. `kind` is `changed`, `kept` (nothing changed) or
     `asked`. `text` is the reason, told to the person, at most 500 characters. `touched` lists `{id, did, moments?, by?}`
     for the entries concerned: `wrote`, `replaced` (`by` the new one), `dropped` or `evidence` (with the `moments`
-    added) for `changed`; `kept`, or `same` where another miss of that run changed the entry, for `kept`; `asked` or
+    added; also for the entry that another went into, with the moments that came along) for `changed`; `kept`, or `same` where another miss of that run changed the entry, for `kept`; `asked` or
     `argued`. `question` is `{id, text}` of a question under `unsure`, `case` the id of a case (§3a.16). `at` says when it
     was looked at: an old miss is judged against the model as it stands then.
     `counted` lists the entries that stood and held the miss's own moment as evidence, for or against, when the session

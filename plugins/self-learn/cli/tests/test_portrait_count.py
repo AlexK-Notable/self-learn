@@ -403,6 +403,27 @@ def test_a_line_keeps_its_place_through_a_belief_and_a_principle_put_back(home, 
         assert held(home, new)["status"] == "CURRENT"
 
 
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_line_that_took_another_in_has_that_in_its_history(home, monkeypatch, line, kept):  # noqa: F811
+    twin = add(home, *seed(home, 1, start=20), title="You tape", judged=["mo-00000014"], **ACTS)
+    (i,) = missed(home, went_by=[line])
+    model(monkeypatch, changed(i, fold(line, twin)))
+    misses.look(home)
+    went = [m for m in held(home, line)["moments"]]
+    assert stored(home)[-1]["outcome"]["touched"] == [
+        {"id": twin, "did": "evidence", "moments": went}, {"id": line, "did": "replaced", "by": twin}]
+    if not kept:  # the fit check finds that none of it says anything about the other line
+        model(monkeypatch, {"conclusions": [{"id": twin, "acting": [], "against": [], "neither": went}]}, fits=False)
+        fit.refresh(home, only={twin})
+        assert held(home, twin)["moments"] == ["mo-00000014"]
+    for put_back in (False, True):
+        if put_back:
+            page.restore(home, line)
+        assert [c["did"] for c in lines(home)[twin]["changed_by"]] == (["evidence"] if kept else [])
+        (gone,) = [c for c in shown(home, i)["conclusions"] if c["id"] == line]
+        assert gone["did"] == "replaced" and gone["into"] == {"id": twin, "title": "You tape", "standing": "unreviewed"}
+
+
 def test_a_case_puts_no_line_into_one_that_changed_meanwhile(home, monkeypatch, line):  # noqa: F811
     twin = add(home, *seed(home), title="You tape", **ACTS)
     (i,) = missed(home, went_by=[line])

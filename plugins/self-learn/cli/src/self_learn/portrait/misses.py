@@ -847,6 +847,12 @@ class Told:
                 "dropped_because": self.say(entry.get("changed_condition")) if standing == "dropped" else None,
                 "now": {"id": last["id"], "title": last["title"], "standing": self._standing(last)} if last is not entry else None}
 
+    def _into(self, entry_id: str | None) -> dict | None:
+        """The conclusion that took the place of one, as it was written down
+        then: also when the old one was put back since."""
+        entry = self._entries.get(str(entry_id))
+        return {"id": entry["id"], "title": entry["title"], "standing": self._standing(entry)} if entry else None
+
     def _learned(self, row: dict) -> list[dict]:
         """The conclusions that count what the person did in *row* as evidence today."""
         return [{**self._where(i), "side": side} for side, ids in counted(row, self._entries).items() for i in ids]
@@ -864,7 +870,7 @@ class Told:
         touched = [t for t in found.get("touched") or [] if not _undone(t, self._entries)]
         case = self._cases.get(str(found.get("case")))
         if case and case["upheld"]:
-            touched = [{"id": case["target"], "did": "replaced" if case["new"] else "dropped"}
+            touched = [{"id": case["target"], "did": "replaced" if case["new"] else "dropped", "by": case["new"]}
                        ] if case["target"] in self._entries else []
             touched += [{"id": case["new"], "did": "wrote"}] if case["new"] else []
         return touched
@@ -883,7 +889,7 @@ class Told:
         asked = found.get("question")
         return {
             "kind": found["kind"], "at": found["at"], "text": self.say(found["text"]),
-            "conclusions": [{**self._where(t["id"]), "did": t["did"]} for t in self._touched(found)],
+            "conclusions": [{**self._where(t["id"]), "did": t["did"], "into": self._into(t.get("by"))} for t in self._touched(found)],
             "learned_from": self._learned(row),
             "question": {"text": self.say(asked["text"]), "answer": self._answers.get(asked["id"]),
                          "state": "open" if asked["id"] in self._open else "answered" if asked["id"] in self._answers else "closed"

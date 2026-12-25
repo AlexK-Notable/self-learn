@@ -578,11 +578,15 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
                     continue
                 if side not in "AE":  # to a line in their own words no job adds anything
                     linked = {*(into.get("moments") or []), *(into.get("against") or [])}
+                    went: list[str] = []
                     for key, found in _adds(into, behind, known).items():
                         if found := [m for m in found if m not in linked]:
+                            went += found
                             both: list[str] = [*(into.get(key) or []), *found]
                             into[key] = sorted(both, key=when)
-                            touched.add(into["id"])
+                    if went:
+                        touched.add(into["id"])
+                        did.append({"id": into["id"], "did": "evidence", "moments": went})
                 into["gathered"] = True
                 replace(entry["id"], into["id"], _text(change, "why", 500))
             elif entry["id"] in touchable:
