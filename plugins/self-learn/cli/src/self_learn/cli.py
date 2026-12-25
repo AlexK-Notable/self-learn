@@ -5880,7 +5880,7 @@ def _main(argv: list[str] | None = None) -> int:
 
         if _extra:
             print(f"self-learn {args.command}: unrecognized arguments: {' '.join(_extra)}", file=sys.stderr)
-            return 2
+            return EXIT_USAGE
         refused = capabilities.refused(args, parser)
         if refused:
             print(f"self-learn {refused}: unavailable in Windows capture mode", file=sys.stderr)

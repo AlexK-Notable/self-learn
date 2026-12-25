@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from _test_platform import UNKNOWN_OPTION
 from self_learn import cli, select
 from self_learn.index.related import COSINE_THRESHOLDS
 from self_learn.index.store import LessonIndex, index_path
@@ -180,7 +179,7 @@ def test_cli_read_only_even_when_autokick_enabled(home, tmp_path, monkeypatch, c
     assert "**When" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("args,code", [(["--query", " "], 64), (["--query", "x", "--limit", "-1"], 64), (["--query", "x", "--unknown"], UNKNOWN_OPTION)])
+@pytest.mark.parametrize("args,code", [(["--query", " "], 64), (["--query", "x", "--limit", "-1"], 64), (["--query", "x", "--unknown"], 64)])
 def test_invalid_cli_args(home, args, code):
     assert cli.main(["select", *args]) == code
 
@@ -190,7 +189,7 @@ def test_missing_home_not_empty_and_malformed_record_reported(home, tmp_path, mo
     (home / "user" / "resolved" / "lrn-99999999.md").write_text("broken")
     assert cli.main(["select", "--query", "Docker container", "--no-embed", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert ids(data) and data["unreadable"] == ["user/resolved/lrn-99999999.md"]
+    assert ids(data) and data["unreadable"] == [str(Path("user/resolved/lrn-99999999.md"))]
     missing = tmp_path / "missing"
     monkeypatch.setenv("SELF_LEARN_HOME", str(missing))
     assert cli.main(["select", "--query", "Docker container", "--json"]) == 5

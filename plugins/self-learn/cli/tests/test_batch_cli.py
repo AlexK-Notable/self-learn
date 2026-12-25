@@ -24,7 +24,6 @@ import json
 import pytest
 from ruamel.yaml import YAML
 
-from _test_platform import UNKNOWN_OPTION
 from self_learn import cases, cli
 from self_learn.ledger_ops import create_record, find_record_path
 from self_learn.records import Record
@@ -723,7 +722,7 @@ class TestNoCliFlagExposesOverseerParameters:
         )
         rc = cli.main(["batch", str(sheet), "--actor", "overseer"])
         err = capsys.readouterr().err
-        assert rc == UNKNOWN_OPTION
+        assert rc == cli.EXIT_USAGE
         assert "unrecognized arguments" in err and "--actor" in err
         # nothing ran -- the verb was never dispatched
         assert Record.from_path(find_record_path(home, rid)).status == "pending"
@@ -736,6 +735,6 @@ class TestNoCliFlagExposesOverseerParameters:
         )
         rc = cli.main(["batch", str(sheet), "--hook-activation"])
         err = capsys.readouterr().err
-        assert rc == UNKNOWN_OPTION
+        assert rc == cli.EXIT_USAGE
         assert "unrecognized arguments" in err and "--hook-activation" in err
         assert Record.from_path(find_record_path(home, rid)).status == "pending"

@@ -36,10 +36,6 @@ linked_cache = _unix("Linux capture contract")
 #: has no signals: there the call ends the process at once with status 9.
 KILLED = 9 if os.name == "nt" else -9
 
-#: What a command with an option it does not know returns. Windows keeps the
-#: argument parser's own status, 2.
-UNKNOWN_OPTION = 2 if os.name == "nt" else 64
-
 #: The mode `stat` gives for a file only its owner may read. On Windows the
 #: access list says so instead (tests/test_platform_fsops.py checks it).
 PRIVATE_MODE = 0o666 if os.name == "nt" else 0o600

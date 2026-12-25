@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from _test_platform import UNKNOWN_OPTION
 from self_learn import cli
 from self_learn.hosts import slug_for
 from self_learn.ledger_ops import create_record
@@ -418,7 +417,7 @@ def test_unknown_skill_errors_and_writes_nothing(home, capsys):
 
 def test_unrecognized_flag_rejected(home, capsys):
     rc = run_cli(["teach", "a fact", "--bogus"])
-    assert rc == UNKNOWN_OPTION
+    assert rc == 64
     assert "--bogus" in capsys.readouterr().err
     assert all_pending(home) == []
 
