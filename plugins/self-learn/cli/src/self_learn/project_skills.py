@@ -52,14 +52,20 @@ def read(meta: Path) -> Binding:
     raise HostsError(f"Invalid project skill binding in {meta}")
 
 
-def bindings(home: Path, host: Path):
+def bindings(home: Path, host: Path, *, changing_mode: bool = False):
+    from pathlib import PurePosixPath, PureWindowsPath
+
     from . import os_fit
 
     for meta in sorted((home / "skills").glob("*/meta.yaml")):
-        # A damaged bucket with no identifiable host is a self-check issue.
-        # Never interpret another platform's path relative to this process.
         raw = os_fit._bucket_recorded_path(meta.parent)
-        if not isinstance(raw, str) or os_fit._other_system_of(raw) or Path(raw) != host:
+        # Without an absolute path we cannot rule out this project's own
+        # lessons. Keep malformed empty buckets visible in self-check.
+        if not isinstance(raw, str) or not (PurePosixPath(raw).is_absolute() or PureWindowsPath(raw).is_absolute()):
+            if changing_mode and any(meta.parent.glob("*/lrn-*.md")):
+                raise HostsError(f"Cannot change mode until the project path in {meta} is repaired")
+            continue
+        if os_fit._other_system_of(raw) or Path(raw) != host:
             continue
         binding = read(meta)
         if binding.host == host:
@@ -80,7 +86,7 @@ def mode_updates(home: Path, host: Path, old_mode: str, mode: str) -> dict[Path,
     from .records import RecordError
 
     changes = {}
-    for meta, skill in bindings(home, host):
+    for meta, skill in bindings(home, host, changing_mode=True):
         if skill.mode != old_mode or any((meta.parent / "pending").glob("lrn-*.md")):
             raise HostsError(f"Project skill {skill.name} still needs {skill.mode} mode")
         try:

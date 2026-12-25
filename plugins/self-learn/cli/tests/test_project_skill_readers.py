@@ -136,3 +136,19 @@ def test_project_lesson_in_routing_prompt_only(tmp_path, monkeypatch, actor):
         prompt = prompts["phase-b"]
     assert prompt.count(FACT) == 1 and lesson.stem in prompt
     assert "Host-only text." not in prompt
+
+
+@pytest.mark.parametrize("damage", ["yaml", "no-path", "relative"])
+def test_mode_change_refuses_unidentifiable_private_skill(tmp_path, monkeypatch, damage):
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach("--route", "--dest", "skill-md") == 0
+    meta = env.ledger / "skills/self-learn/meta.yaml"
+    meta.write_text({"yaml": "path: [", "no-path": "plugin: demo\nmode: plain\n",
+                     "relative": "path: somewhere\nplugin: demo\nmode: plain\n"}[damage])
+    commit_all(env.ledger)
+    before = snapshot(env.ledger), snapshot(project)
+    with pytest.raises(hosts.HostsError, match="meta.yaml"):
+        hosts.host_set_mode(env.ledger, project, "git")
+    assert (snapshot(env.ledger), snapshot(project)) == before
+    assert hosts.host_mode(env.ledger, project, registration="project") == "plain"
+    assert FACT in entry.with_name("SKILL.local.md").read_text()
