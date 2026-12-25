@@ -53,7 +53,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
-from . import attribution, gitops, intents, invocation, provenance, provider, refs, sentinel, settings, steward_prompt, telemetry, worker
+from . import attribution, gitops, intents, invocation, job_days, provenance, provider, refs, sentinel, settings, steward_prompt, telemetry, worker
 from .primitives import chrono, fsops, locks
 from . import transcript_lines
 from . import reconcile as reconcile_mod
@@ -3069,7 +3069,7 @@ def _run_locked(
         for intent_id in healed.restored:
             log(f"run {run_id}: recovered {intent_id} (restored: its mutation was undone)")
         for line in healed.blocked:
-            log(f"run {run_id}: reconcile left a half-committed change: {line}")
+            log(f"run {run_id}: reconcile did not commit a half-committed rename or a git conflict: {line}")
         # M-C: an invalid orphan refuses the whole reconcile batch the
         # same as a blocked rename does — logged the same way, never
         # fatal. A miner that cannot heal must still mine.
@@ -3673,7 +3673,7 @@ def _run_session_engine(
     calls: dict[str, engine_mod.CallRecord] = {}
     stopped = False
     results: dict[str, engine_mod.SessionResult] = {}
-    model = provider.model_for(engine_mod.SURFACE, home=home)
+    model = base["model"]  # read once a run: asked of every call, and recorded
     if calling:
         shared_path = folder.put("shared-instructions.md", shared_text)
         if not preview:  # a preview never prunes another run's folder or copies
@@ -3688,7 +3688,7 @@ def _run_session_engine(
         def make_spec(plan: engine_mod.Plan, k: int) -> invocation.SessionSpec:
             return engine_mod.session_spec(
                 plan, k, home=home, run_id=run_id, stage=stage, shared=shared_path, timeout=timeout,
-                disallowed_tools=READER_DISALLOWED_TOOLS, log=log, sweep=not preview,
+                disallowed_tools=READER_DISALLOWED_TOOLS, log=log, sweep=not preview, model=model,
             )
 
         calls, stopped = engine_mod.call_sessions(
@@ -3878,6 +3878,7 @@ def _run_session_engine(
               # called sessions whose cursor did not move (nothing saved)
               "cursors_held": len(to_call) - len(saved) if calling else 0,
               "waiting": waiting,
+              **job_days.models(model, *(r.call for r in results.values())),
               "duration_secs": round(time.time() - t0, 1)})
     log(
         f"run {run_id}: {result.status} — {len(results)} sessions called, {len(saved)} saved, "
@@ -4219,11 +4220,12 @@ def backfill_tasks(
         stage = folder.path / "stage"
         stage.mkdir(parents=True, exist_ok=True)
         timeout = reader_timeout_secs(home)
+        model = provider.model_for(engine_mod.SURFACE, home=home)
 
         def make_spec(plan: engine_mod.Plan, k: int) -> invocation.SessionSpec:
             return engine_mod.session_spec(
                 plan, k, home=home, run_id=run_id, stage=stage, shared=shared_path, timeout=timeout,
-                disallowed_tools=READER_DISALLOWED_TOOLS, log=log, sweep=False,
+                disallowed_tools=READER_DISALLOWED_TOOLS, log=log, sweep=False, model=model,
             )
 
         for _s, plan in plans:
@@ -4232,7 +4234,6 @@ def backfill_tasks(
             [p for _s, p in plans], make_spec=make_spec, call=call, parallel=cfg.parallel,
             max_usd=cfg.max_usd if max_usd is None else max_usd,
         )
-        model = provider.model_for(engine_mod.SURFACE, home=home)
         roots = list(dict.fromkeys([root, *refs.transcript_roots(home)]))
         store = mining_tasks.Store.load(
             folder.path / "tasks.json" if dry_run else mining_tasks.store_path(miner_dir())

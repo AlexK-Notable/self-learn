@@ -1382,7 +1382,9 @@ file that does not read writes `run.json` and journals it even when it
 called no one. The journal row keeps every
 digest-engine key and adds `engine: "session"`, `method_version`,
 `sessions_called`, `sessions_failed`, `sessions_saved`, `not_run`, `drops`
-by reason and `waiting` (the counts below, stuck items counted);
+by reason, `waiting` (the counts below, stuck items counted) and, when a
+reply named a model, `models` (`{asked, answered}`, 02 §3a.5), which each
+called session's `calls/<session>.json` has too;
 `cursors_held` counts the called sessions whose answer was not saved. A run
 that called no one and found no waiting answer journals `idle` as before; a
 flood-gate run journals `held-gate`, with its `waiting` counts. `run.json` is

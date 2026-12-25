@@ -499,3 +499,11 @@ def test_a_night_that_fails_says_so_on_the_page_and_to_the_host(home, monkeypatc
     monkeypatch.setattr(reader, "read", lambda *_a, **_k: {"problem": None})
     monkeypatch.setattr(foresight, "guess", lambda *_a, **_k: 0)
     assert job.run(home, now=3e9, distilling=False)["status"] == "ok"
+
+
+def test_the_journal_names_the_model_that_answered(home, monkeypatch):
+    from self_learn.portrait import call
+    model(monkeypatch, SimpleNamespace(ok=True, stdout="Yes.", cost_usd=0, assistant_models=("m-1", "m-1")))
+    call.answer(home, task="user_reader", name="t", doctrine="", prompt="?", timeout=5)
+    row, = [json.loads(line) for line in (call.cache_dir(home) / "journal.jsonl").read_text().splitlines()]
+    assert row["models"] == {"asked": row["model"], "answered": ["m-1"]}

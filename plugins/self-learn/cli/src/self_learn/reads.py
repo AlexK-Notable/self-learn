@@ -47,6 +47,7 @@ summary-state   whether a written summary exists and is current
 health-detail   jobs, word limits and the premise checks, with
                 (``details``) each check's lesson and history
 nightly-week    seven nights of steward runs
+job-days        what each job did on each day of a range of dates
 user-model      what self-learn believes about the person
 user-discussion one conversation about that model
 rule-use        every rule in use: sessions reached, times set off,
@@ -631,6 +632,17 @@ def _read_nightly_week(home: Path, args: dict) -> dict:
     return health_page.nightly_week(home, _day(args, "end") or date.today())
 
 
+def _read_job_days(home: Path, args: dict) -> dict:
+    from . import job_days
+    _only(args, "from", "to")
+    end = _day(args, "to") or date.today()
+    start = _day(args, "from") or end - timedelta(days=20)
+    if not 0 <= calendar_days(start, end) < 366:
+        raise ReadRefused(wire.KIND_BAD_REQUEST, "choose a range of one to 366 dates")
+    _gate(home)
+    return job_days.job_days(home, start, end)
+
+
 def _read_user_model(home: Path, args: dict) -> dict:
     """What self-learn believes about the person (`portrait/page.py`)."""
     from .portrait import page
@@ -663,6 +675,7 @@ READS: dict[str, Callable[[Path, dict], Any]] = {
     "summary-state": _read_summary_state,
     "health-detail": _read_health_detail,
     "nightly-week": _read_nightly_week,
+    "job-days": _read_job_days,
     "attention": _read_attention,
     "list": _read_list,
     "status": _read_status,
@@ -1149,7 +1162,7 @@ def _load_readers() -> None:
         # `provenance` and `transcript_lines`: a packet quoting an agent
         # transcript resolves lines and sweeps sends.
         ask, attention, attention_answers, attention_packet, cases, cli, grant_uses, hosts, inbox_page,
-        decision_page, health_page, library_page, page_slice, premise_sweep, summarise, weekly_facts,
+        decision_page, health_page, job_days, library_page, page_slice, premise_sweep, summarise, weekly_facts,
         ledger, ledger_ops, lesson_titles, places, provenance, record_cache, record_page, records, refs, report,
         report_answers,
         scan, sentinel, series, serve, settings, settings_plain, statements, telemetry, transcript_lines, workspace,

@@ -40,6 +40,7 @@ from .. import always_loaded, attribution, batch, cases, conditions, config, exe
 from .. import effects as effects_mod
 from .. import prompt_platform
 from .. import hosts as hosts_mod
+from .. import job_days
 from .. import notices as project_notices
 from .. import report as report_mod
 from .. import report_impacts, report_titles
@@ -1225,7 +1226,7 @@ def _phase_s_journal(workspace: Path) -> str | None:
 
 def _run_phase_s(
     home: Path, stage: Path, *, run_id: str, week: str, date: str, timeout_floor: float,
-    sessions: list[dict[str, Any]], dry_run: bool, answers_since: str | None,
+    sessions: list[dict[str, Any]], dry_run: bool, answers_since: str | None, model: str,
 ) -> "discovery_mod.PhaseS":
     """SK4 (S-107): phase S, skill discovery, between phases
     A and B. It runs in its own workspace (``discovery.workspace_dir``),
@@ -1274,11 +1275,12 @@ def _run_phase_s(
             "this run instead of a new phase S.)",
         )
     else:
-        outcome = _invoke(home, workspace, prompt, timeout, "phase-s", run_id, sessions)
+        outcome = _invoke(home, workspace, prompt, timeout, "phase-s", run_id, sessions, model=model)
         model_calls = 1
         record = _session_record(outcome, "phase-s")
         _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "phase-s-returned",
             "ok": bool(outcome.ok), "tool_turns": _reported_turns(outcome),
+            **job_days.models(model, outcome),
             **({"session": record} if record is not None else {})})
         # Whatever happens next, what phase S logged is part of the run.
         _append_journal_entries(stage, _phase_s_journal(workspace))
@@ -1326,8 +1328,9 @@ def _session_record(outcome: Any, phase: str) -> dict[str, Any] | None:
 
 def _invoke(
     home: Path, stage: Path, prompt: str, timeout: float, label: str, run_id: str,
-    sessions: list[dict[str, Any]] | None = None,
+    sessions: list[dict[str, Any]] | None = None, *, model: str | None = None,
 ):
+    model = model or provider.model_for("overseer", home=home)
     containment = invocation.containment_for(
         "overseer",
         # `Edit` joins `Write` (2026-09-24, the journal). Both are in the
@@ -1362,6 +1365,9 @@ def _invoke(
             # 2026-09-28: the run's transcript copies sit in one folder,
             # `<cache>/sessions/overseer/<run id>/`.
             transcript_group=run_id,
+            # The caller's one reading of the setting: what is asked for is
+            # what the journal and the report name.
+            model=model,
         )
     )
     outcome = invocation.write_session(spec)
@@ -1376,6 +1382,7 @@ def _invoke(
         _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "transient-retry",
             "phase": label, "detail": _failure_detail(outcome.detail),
             **model_failures.failure_fields(outcome),
+            **job_days.models(model, outcome),
             **({"session": record} if record is not None else {})})
         model_failures.backoff()
         outcome = invocation.write_session(spec)
@@ -7905,11 +7912,12 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
         _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "phase-a-reused",
             "week": week})
     else:
-        outcome_a = _invoke(home, stage, prompt_a, timeout_a, "phase-a", run_id, sessions)
+        outcome_a = _invoke(home, stage, prompt_a, timeout_a, "phase-a", run_id, sessions, model=model)
         model_calls = 1
         record_a = _session_record(outcome_a, "phase-a")
         _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "phase-a-returned",
             "ok": bool(outcome_a.ok), "tool_turns": _reported_turns(outcome_a),
+            **job_days.models(model, outcome_a),
             **({"session": record_a} if record_a is not None else {})})
     # A15: a failure of the FIRST model call leaves a committed trace with
     # its real reason. It happens before any `intents.begin` here, so the
@@ -7999,7 +8007,7 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
     if discovery_on:
         phase_s = _run_phase_s(
             home, stage, run_id=run_id, week=week, date=started[:10],
-            timeout_floor=timeout_seconds, sessions=sessions, dry_run=dry_run,
+            timeout_floor=timeout_seconds, sessions=sessions, dry_run=dry_run, model=model,
             answers_since=answers_since,
         )
         model_calls += phase_s.model_calls
@@ -8097,11 +8105,12 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             prompt_b = prompts_windows.overseer_phase_b(prompt_b)
         _write_stage(stage, stage / "prompt-b.md", prompt_b)
         timeout_b = phase_timeout(timeout_seconds, len(blind) + len(parked_rows))
-        outcome_b = _invoke(home, stage, prompt_b, timeout_b, "phase-b", run_id, sessions)
+        outcome_b = _invoke(home, stage, prompt_b, timeout_b, "phase-b", run_id, sessions, model=model)
         model_calls += 1
         record_b = _session_record(outcome_b, "phase-b")
         _journal(home, {"at": chrono.now_iso(), "run": run_id, "status": "phase-b-returned",
             "ok": bool(outcome_b.ok), "tool_turns": _reported_turns(outcome_b),
+            **job_days.models(model, outcome_b),
             **({"session": record_b} if record_b is not None else {})})
         # Both phases have written to it by now; every commit below carries
         # it (already secret-scanned; a hit is the stub).

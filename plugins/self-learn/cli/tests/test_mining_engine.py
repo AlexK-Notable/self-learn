@@ -158,6 +158,7 @@ class FakeOutcome:
     denials: tuple = ()
     failure_class: str | None = None
     transcript: dict | None = None
+    assistant_models: tuple = ()
 
 
 @dataclass
@@ -622,6 +623,20 @@ def test_e8_the_journal_row_keeps_every_old_key_and_adds_the_new(home, root, bac
     assert {"origin": f"transcript:{sid}", "outcome": "dropped-check", "reason": "quote-not-found",
             "item": "L1.evidence[0]"} in row["outcomes"]
     assert row["model"] == miner.provider.model_for("miner-session", home=home)
+    assert "models" not in row  # the backend named none
+
+
+def test_the_journal_and_the_call_record_name_the_models_that_answered(home, root, backend, tmp_path):
+    for sid, seen in (("s1mmmmmm-0000", ("m-1", "m-1")), ("s1nnnnnn-0000", ("m-2",))):
+        write_session(root, sid, session_rows(sid, host(tmp_path)))
+        backend.answers[sid] = [FakeOutcome(ok=True, stdout=output(), assistant_models=seen)]
+    result = run(home)
+    asked = journal_last()["model"]
+    assert journal_last()["models"]["asked"] == asked
+    assert {spec.model for spec in backend.specs} == {asked}
+    assert sorted(journal_last()["models"]["answered"]) == ["m-1", "m-2"]
+    call = json.loads((run_dir(result) / "calls" / "s1mmmmmm-0000.json").read_text())
+    assert call["models"] == {"asked": asked, "answered": ["m-1"]}
 
 
 # ===================================================================== E9

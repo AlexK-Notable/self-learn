@@ -40,8 +40,10 @@ from . import (
     gitops,
     intents,
     invocation,
+    job_days,
     ledger_ops,
     premise_tool,
+    provider,
     settings,
     statements,
     steward_inputs,
@@ -3694,7 +3696,7 @@ def _placement_reader(home: Path) -> premise_tool.PlacementReader:
 
 def _session_spec(
     home: Path, run_dir: Path, prompt: str, *, label: str, lessons: int = 1,
-    run_id: str | None = None, shared_brief: Path | None = None,
+    run_id: str | None = None, shared_brief: Path | None = None, model: str | None = None,
 ) -> invocation.SessionSpec:
     timeout_value, _source = settings.resolve_setting(
         home, settings.by_name("steward.timeout_secs")
@@ -3752,6 +3754,7 @@ def _session_spec(
         # 2026-09-28: every session of one run keeps its transcript copy in
         # one folder, `<cache>/sessions/steward/<run id>/`.
         transcript_group=run_id,
+        model=model,
         # 2026-10-31 (U5): the read-only `premise_probe` tool, served beside
         # the built-in tools; `containment.allowed_tools` names it, and the
         # seam refuses the session when the two disagree. It reads the
@@ -7561,6 +7564,9 @@ def _drive_run(
     )
     packet_size = cast(int | str, packet_size_value)
     attempt_cap = int(cast(int | str, attempt_cap_value))
+    # Read once: what every call of this attempt asks for is what is recorded.
+    model = provider.model_for("steward", home=home)
+    outcomes: list[invocation.Outcome] = []
     feed_items: list[conditions.Item] | None = None  # built once, on the first model call
     if resume is not None:
         manifest = resume
@@ -7774,10 +7780,11 @@ def _drive_run(
             spec = _session_spec(
                 home, run_dir, prompt.per_packet,
                 label=f"steward-{run_id}-{packet_index}", lessons=len(inputs),
-                run_id=run_id, shared_brief=shared_brief,
+                run_id=run_id, shared_brief=shared_brief, model=model,
             )
             started = time.monotonic()
             outcome = invocation.write_session(spec)
+            outcomes.append(outcome)
             result.calls += 1
             # 2026-09-27 (fail-state audit finding 4): a transient
             # failure (overloaded, 5xx, rate limit, network) is retried
@@ -7788,6 +7795,7 @@ def _drive_run(
                 transient_retry = {"failure": outcome.failure,
                     "detail": _failure_detail(outcome.detail),
                     **model_failures.failure_fields(outcome),
+                    **job_days.models(model, outcome),
                     **_attempt_transcript(outcome)}
                 _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
                     "status": "transient-retry", "packet": packet_index,
@@ -7796,6 +7804,7 @@ def _drive_run(
                 stage.mkdir(parents=True, exist_ok=True)
                 model_failures.backoff()
                 outcome = invocation.write_session(spec)
+                outcomes.append(outcome)
                 result.calls += 1
             duration = float(time.monotonic() - started)
             if not outcome.ok:
@@ -7805,6 +7814,7 @@ def _drive_run(
                 "failure": outcome.failure, "duration_secs": duration,
                 **model_failures.failure_fields(outcome),
                 **({"transient_retry": transient_retry} if transient_retry else {}),
+                **job_days.models(model, outcome),
                 **_attempt_usage(outcome),
                 **_attempt_transcript(outcome),
                 # U3a data points: what the brief carried, and how much
@@ -7954,6 +7964,7 @@ def _drive_run(
                 repair_started = time.monotonic()
                 fsops.atomic_write(shared_brief, prompt.shared, fsync=True)
                 repair = invocation.write_session(_repair_spec(spec, repair_message))
+                outcomes.append(repair)
                 result.calls += 1
                 # 2026-09-27 (fail-state audit finding 4): one retry of
                 # a transient failure here too; the repair works on the
@@ -7964,12 +7975,14 @@ def _drive_run(
                     repair_retry = {"failure": repair.failure,
                         "detail": _failure_detail(repair.detail),
                         **model_failures.failure_fields(repair),
+                        **job_days.models(model, repair),
                         **_attempt_transcript(repair)}
                     _journal(home, {"ts": chrono.now_iso(), "run_id": run_id,
                         "status": "transient-retry", "packet": packet_index,
                         "call": "repair", **repair_retry})
                     model_failures.backoff()
                     repair = invocation.write_session(_repair_spec(spec, repair_message))
+                    outcomes.append(repair)
                     result.calls += 1
                 if not repair.ok:
                     result.failed_calls += 1
@@ -7977,6 +7990,7 @@ def _drive_run(
                     "duration_secs": float(time.monotonic() - repair_started),
                     **model_failures.failure_fields(repair),
                     **({"transient_retry": repair_retry} if repair_retry else {}),
+                    **job_days.models(model, repair),
                     **_attempt_usage(repair),
                     **_attempt_transcript(repair),
                     "reads": steward_inputs.tool_reads(repair, home)})
@@ -8291,7 +8305,8 @@ def _drive_run(
     if halt_code == gitops.EXIT_GIT_FAILED:
         _project_manifest(home, manifest)
         _journal(home, {"ts": finished, "run_id": run_id, "status": result.status,
-            "stopped": True, "decided": len(result.decided), "unfinished": result.unfinished})
+            "stopped": True, "decided": len(result.decided), "unfinished": result.unfinished,
+            **job_days.models(model, *outcomes)})
         return result
     _update_manifest(home, run_id, reason="run complete" if complete else "run partial", update=lambda current: current.update(
         status="complete" if complete else "unfinished", outcome=result.status,
@@ -8318,6 +8333,7 @@ def _drive_run(
             "abandoned_units": result.abandoned_units,
             "close_out_error": result.close_out_error,
             "coverage": result.coverage,
+            **job_days.models(model, *outcomes),
             **({"held": result.held} if result.held else {}),
             **({"ledger_held": result.ledger_held} if result.ledger_held else {}),
         },
