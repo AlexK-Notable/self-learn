@@ -301,6 +301,12 @@ NOT_REPO_TRUTH = {
     "serve._consider_restart": "XDG cache: atomically renames serve.restart to serve.restart.claimed",
     "serve.request_poke": "XDG cache: cache_dir()/serve.poke (Sec 5.3's verb-to-daemon poke request)",
     "serve._consume_poke": "XDG cache: cache_dir()/serve.poke, unlinked once the tick has read it",
+    # `mine kick`: a person's request to mine now, and the detached run's pid
+    # when no host is up to take one.
+    "serve.request_mine": "XDG cache: cache_dir()/serve.mine-request, one waiting request to mine now; never ledger truth",
+    "serve.take_mine_request": "XDG cache: unlinks cache_dir()/serve.mine-request before the run it asks for",
+    "miner.kick": "XDG cache: touches miner.last-attempt under miner.spawn.lock; never ledger truth",
+    "miner._note_spawned": "XDG cache: miner.spawned, the detached run's pid; never ledger truth",
     # S-188: Windows only. `serve --stop`'s request in the
     # per-user control folder, the host's claim and removal of it, and the
     # restart id a host hands to its launcher before it exits 75.
@@ -1119,6 +1125,9 @@ _ARGV_FOR = {
     # S-155: both write only the XDG cache (tasks.json, a run folder) and the
     # znote tracker, never the ledger; `mine tasks` only reads.
     "_cmd_mine_tasks": None,
+    # `mine kick` writes a request (or starts a detached run) in the cache
+    # only, never the ledger.
+    "_cmd_mine_kick": None,
     "_cmd_mine_backfill_tasks": None,
     "_cmd_proposal": [["proposal", "validate", "lrn-eeee0001"]],
     "_cmd_prune_memory": None,  # rewrites ~/.claude memory, not the ledger

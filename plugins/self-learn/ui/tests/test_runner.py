@@ -17,11 +17,8 @@ import pytest
 
 from self_learn_ui import runner as runner_module
 from self_learn_ui.runner import (
-    DEFAULT_MINE_RUN_TIMEOUT_SECS,
-    MINE_RUN_TIMEOUT_ENV,
     FakeRunner,
     RunResult,
-    _verb_timeout_for,
     communicate_bounded,
 )
 
@@ -290,48 +287,3 @@ class TestCommunicateBounded:
         assert proc.term_signals == 1
         assert proc.kill_signals == 1
         assert proc.returncode == -9
-
-
-class TestVerbTimeoutFor:
-    """Fold m-4: `mine run` gets its own, much longer bound — every
-    other pinned verb keeps the flat `default`."""
-
-    def test_short_verb_uses_the_flat_default(self) -> None:
-        assert _verb_timeout_for(["route", "lrn-aa000001"], default=600.0, env={}) == 600.0
-        assert _verb_timeout_for(["push"], default=600.0, env={}) == 600.0
-        assert _verb_timeout_for(["worker", "kick"], default=600.0, env={}) == 600.0
-
-    def test_mine_run_bound_differs_from_the_default_for_a_short_verb(self) -> None:
-        """The gate's own framing (m-4): the bound used for a `mine`
-        argv differs from the default."""
-        short = _verb_timeout_for(["push"], default=600.0, env={})
-        mine = _verb_timeout_for(["mine", "run", "--trigger", "manual"], default=600.0, env={})
-        assert mine != short
-        assert mine == DEFAULT_MINE_RUN_TIMEOUT_SECS
-
-    def test_mine_run_uses_the_env_var_when_set(self) -> None:
-        value = _verb_timeout_for(
-            ["mine", "run"], default=600.0, env={MINE_RUN_TIMEOUT_ENV: "42"}
-        )
-        assert value == 42.0
-
-    def test_mine_run_ignores_an_unparseable_env_value(self) -> None:
-        value = _verb_timeout_for(
-            ["mine", "run"], default=600.0, env={MINE_RUN_TIMEOUT_ENV: "not-a-number"}
-        )
-        assert value == DEFAULT_MINE_RUN_TIMEOUT_SECS
-
-    def test_mine_run_ignores_a_non_positive_env_value(self) -> None:
-        value = _verb_timeout_for(
-            ["mine", "run"], default=600.0, env={MINE_RUN_TIMEOUT_ENV: "-5"}
-        )
-        assert value == DEFAULT_MINE_RUN_TIMEOUT_SECS
-
-    def test_none_env_falls_back_to_os_environ(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """`env=None` (RealRunner's own production default when no
-        explicit `env=` override is given) reads the REAL process
-        environment, exactly like every other env lookup in this
-        module."""
-        monkeypatch.setenv(MINE_RUN_TIMEOUT_ENV, "17")
-        value = _verb_timeout_for(["mine", "run"], default=600.0, env=None)
-        assert value == 17.0

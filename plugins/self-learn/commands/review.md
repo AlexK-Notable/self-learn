@@ -483,7 +483,7 @@ written" from a layer that did not do the writing — that is the same bug
 class, and it is worth a capture.
 
 Separately from the table above, the unattended run commands — `mine
-run`, `worker run`, `worker kick`, and `steward run` (the `## Cases` and
+run`, `mine kick`, `worker run`, `worker kick`, and `steward run` (the `## Cases` and
 `## Steward run` sections, below) — use a smaller, separate contract
 (FW-85): `0` something ran and landed; the new `EXIT_HELD` (10) means
 the run found nothing due and held — this is NOT a failure, and before

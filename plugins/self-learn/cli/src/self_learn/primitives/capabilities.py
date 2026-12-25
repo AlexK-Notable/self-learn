@@ -101,6 +101,7 @@ REQUIRES = {
     # and its success ends a login hold.
     "attention check-login": frozenset({"ledger", "sdk", "desktop"}),
     "steward run": frozenset({"ledger", "sdk"}),
+    "mine kick": frozenset({"ledger", "sdk", "background"}),
     **dict.fromkeys(("mine run", "mine status", "mine tasks", "mine backfill-tasks"),
                     frozenset({"ledger", "sdk"})),
     "canary plant": _L,

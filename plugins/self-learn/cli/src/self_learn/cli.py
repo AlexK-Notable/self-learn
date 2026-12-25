@@ -115,8 +115,8 @@ EXIT_OK = 0
 # exit stays 2 but cannot occur on a well-formed programmatic invocation.
 EXIT_USAGE = 64
 
-#: FW-85 (U0): the unattended-run contract for `mine run` / `worker run` /
-#: `worker kick` — a SEPARATE, smaller integer space from the eight-plus-
+#: FW-85 (U0): the unattended-run contract for `mine run` / `mine kick` /
+#: `worker run` / `worker kick` — a SEPARATE, smaller integer space from the eight-plus-
 #: one verb/batch contract above (`EXIT_BATCH_PARTIAL`'s own docstring
 #: draws that line; `mine run`/`worker kick` were never inside it). `10`
 #: is the next free integer (0-9 and 64 are taken above). Means: the run
@@ -1222,9 +1222,20 @@ def _build_parser() -> argparse.ArgumentParser:
     steward_run.add_argument("--json", action="store_true", dest="as_json")
 
     mine_p = sub.add_parser(
-        "mine", help="transcript miner: run | status (doc 12)"
+        "mine", help="transcript miner: run | kick | status (doc 12)"
     )
     mine_sub = mine_p.add_subparsers(dest="mine_command", metavar="<verb>")
+    mkick = mine_sub.add_parser(
+        "kick",
+        help="ask for one mining pass now and return at once: the host process runs it, "
+        "or a detached run when no host is up",
+    )
+    mkick.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="one outcome object on stdout: requested | spawned | waiting | running | held | disabled",
+    )
     mrun = mine_sub.add_parser(
         "run", help="one mining pass over unread transcripts (timer/manual/kick)"
     )
@@ -2140,8 +2151,38 @@ def mine_status_json() -> dict:
     return payload
 
 
+#: `mine kick`'s outcomes (:func:`miner.kick`) in words, for the terminal.
+_MINE_KICK_WORDS = {
+    "requested": "the host process starts it within a minute, or when the job it is running ends",
+    "spawned": "no host process is up, so it runs on its own; `self-learn mine status` shows how it ends",
+    "waiting": "a run was already asked for and has not started yet; nothing was added",
+    "running": "a run is already under way; nothing was added",
+    "held": "the host process holds the mine job after a failed check; `self-learn doctor invocation` names the cause",
+    "disabled": "the miner is switched off (miner.enabled)",
+}
+
+
+def _cmd_mine_kick(home: Path, args: argparse.Namespace) -> int:
+    """`mine kick`: :func:`miner.kick`'s outcome unchanged, `worker kick`'s
+    envelope and exit codes (0 only when this call brought a run about). A
+    detached run's process id rides along as `pid`."""
+    try:
+        outcome = miner.kick(home, no_push=worker.no_push_requested())
+    except OSError as exc:
+        print(f"self-learn mine kick: no run was asked for: {exc}", file=sys.stderr)
+        return 1
+    if args.as_json:
+        pid = {"pid": miner.spawned_pid()} if outcome == "spawned" else {}
+        print(json.dumps({"command": "mine kick", "outcome": outcome, "ok": True, **pid}))
+    else:
+        print(f"mine kick: {outcome} ({_MINE_KICK_WORDS[outcome]})")
+    return EXIT_OK if outcome in ("requested", "spawned") else EXIT_HELD
+
+
 def _cmd_mine(args: argparse.Namespace) -> int:
     home = resolve_home()
+    if args.mine_command == "kick":
+        return _cmd_mine_kick(home, args)
     if args.mine_command == "run":
         if args.since is not None:
             try:
@@ -2294,7 +2335,7 @@ def _cmd_mine(args: argparse.Namespace) -> int:
                 suffix = f"  {extra}" if extra else ""
                 print(f"    {o.get('outcome', '?'):22s} {o.get('origin', '?')}{suffix}")
         return EXIT_OK
-    print("usage: self-learn mine run [--trigger …] [--since …] | mine status", file=sys.stderr)
+    print("usage: self-learn mine run [--trigger …] [--since …] | mine kick | mine status", file=sys.stderr)
     return EXIT_USAGE
 
 

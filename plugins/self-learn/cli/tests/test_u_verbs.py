@@ -1526,6 +1526,41 @@ class TestProd:
         assert data["ok"] is True
 
     @pytest.mark.parametrize(
+        "outcome,expect_rc",
+        [
+            ("requested", 0),
+            ("spawned", 0),
+            ("waiting", cli.EXIT_HELD),
+            ("running", cli.EXIT_HELD),
+            ("held", cli.EXIT_HELD),
+            ("disabled", cli.EXIT_HELD),
+        ],
+    )
+    def test_mine_kick_json(self, env2, monkeypatch, capsys, outcome, expect_rc):
+        """`mine kick` keeps `worker kick`'s contract: the library's outcome
+        unchanged, exit 0 only when this call brought a run about. The web
+        UI reads the outcome, and a detached run's pid, from this object."""
+        monkeypatch.setenv("SELF_LEARN_HOME", str(env2.home))
+        monkeypatch.setattr(cli.miner, "kick", lambda home, **kw: outcome)
+        monkeypatch.setattr(cli.miner, "spawned_pid", lambda: 4242)
+        assert cli.main(["mine", "kick", "--json"]) == expect_rc
+        data = json.loads(capsys.readouterr().out)
+        assert data == {"command": "mine kick", "outcome": outcome, "ok": True,
+                        **({"pid": 4242} if outcome == "spawned" else {})}
+        assert cli.main(["mine", "kick"]) == expect_rc
+        assert capsys.readouterr().out.startswith(f"mine kick: {outcome} (")
+
+    def test_mine_kick_that_could_not_ask_is_a_failure(self, env2, monkeypatch, capsys):
+        monkeypatch.setenv("SELF_LEARN_HOME", str(env2.home))
+
+        def refuse(home, **kw):
+            raise OSError("no space left")
+
+        monkeypatch.setattr(cli.miner, "kick", refuse)
+        assert cli.main(["mine", "kick", "--json"]) == 1
+        assert "no space left" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
         "status,expect_ok,expect_rc",
         [
             ("ok", True, 0),

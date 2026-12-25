@@ -21,9 +21,11 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -901,6 +903,100 @@ def test_hp9_a_stale_poke_whose_conditions_have_since_resolved_does_not_force_a_
 
     assert records == [], f"a stale poke whose conditions have since resolved must not force a mine, got {records}"
     assert calls == [], "miner.run must not have been called"
+
+
+# ===================================================================== #
+# A person's request to mine now (`mine kick`): a command, taken once
+# ===================================================================== #
+
+
+@pytest.fixture
+def asked(tmp_path, monkeypatch):
+    """A host cache whose mine is due by no rule at all (it just ran), with a
+    recording `miner.run`; `tick()` runs one scheduler tick, mine job only."""
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    just_now = datetime.now(timezone.utc).isoformat()
+    monkeypatch.delenv("SELF_LEARN_MINER", raising=False)
+    monkeypatch.setattr(miner, "last_run_iso", lambda: just_now)
+    monkeypatch.setattr(miner, "last_attempt_iso", lambda: just_now)
+    runs = []
+
+    def fake_run(home, *, trigger):
+        assert serve.read_heartbeat(cache_dir)["running"] == "mine"
+        assert not serve.mine_request_waiting(cache_dir), "taken before the run, so a crash cannot repeat it"
+        runs.append(trigger)
+        return miner.MineResult(status="ok")
+
+    monkeypatch.setattr(miner, "run", fake_run)
+    real_due = serve._due_or_hold
+    monkeypatch.setattr(serve, "_due_or_hold", lambda job, *a: job == "mine" and real_due(job, *a))
+
+    def tick():
+        return serve._run_tick(tmp_path / "home", cache_dir, now=time.time(), pid=os.getpid(), tick_secs=60.0)
+
+    def dropped():
+        path = cache_dir / serve.SERVE_JOURNAL_FILENAME
+        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.is_file() else []
+        return [row["why"] for row in rows if row["status"] == "mine-request-dropped"]
+
+    return SimpleNamespace(home=tmp_path / "home", cache=cache_dir, runs=runs, tick=tick, dropped=dropped)
+
+
+def test_a_request_mines_once_whatever_the_last_run_and_the_cooldown_say(asked):
+    assert asked.tick() == [] and asked.runs == []  # control: nothing is due
+    serve.request_mine(asked.cache)
+    assert [record.name for record in asked.tick()] == ["mine"]
+    assert asked.runs == ["manual"]
+    assert asked.tick() == [] and asked.runs == ["manual"]
+
+
+def test_the_nightly_mine_answers_a_waiting_request(asked, monkeypatch):
+    monkeypatch.setattr(serve, "_mine_is_due", lambda *a, **k: True)
+    asked.tick()
+    serve.request_mine(asked.cache)
+    asked.tick()
+    assert asked.runs == ["serve", "manual"]
+    assert not serve.mine_request_waiting(asked.cache)
+
+
+def test_a_request_the_host_may_not_run_is_dropped_and_says_why(asked, monkeypatch):
+    serve._write_holds(asked.cache, {"mine": {"at": time.time(), "cause": "git wedged"}})
+    serve.request_mine(asked.cache)
+    asked.tick()
+    serve._write_holds(asked.cache, {})
+    monkeypatch.setenv("SELF_LEARN_MINER", "0")
+    serve.request_mine(asked.cache)
+    asked.tick()
+    assert asked.dropped() == ["the mine job is on hold (git wedged)", "the miner is switched off"]
+    monkeypatch.delenv("SELF_LEARN_MINER")
+    asked.tick()
+    assert asked.runs == []
+
+
+def test_a_request_left_by_a_host_long_gone_starts_nothing(asked, monkeypatch):
+    real_time = time.time
+    monkeypatch.setattr(serve.time, "time", lambda: real_time() - serve.MINE_REQUEST_MAX_AGE_SECS - 60)
+    serve.request_mine(asked.cache)
+    monkeypatch.setattr(serve.time, "time", real_time)
+    asked.tick()
+    assert asked.runs == [] and asked.dropped() == ["it was too old"]
+
+
+def test_a_request_wakes_an_idle_host_but_a_file_already_there_never_spins_it(asked):
+    def wait(secs):
+        began = time.monotonic()
+        serve._wait_between_ticks(threading.Event(), secs, asked.home, asked.cache, None, pid=1)
+        return time.monotonic() - began
+
+    timer = threading.Timer(0.2, serve.request_mine, [asked.cache])
+    timer.start()
+    try:
+        assert wait(20) < 5
+    finally:
+        timer.join()
+    assert serve.mine_request_waiting(asked.cache)
+    assert wait(1.5) >= 1.5
 
 
 # ===================================================================== #

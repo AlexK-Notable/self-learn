@@ -7,7 +7,8 @@ pinned subject, exactly as when a verb or the nightly timer started it.
 ``serve`` itself never stages, never commits, never pushes, and writes
 into ``cache_dir()`` only. Scheduler cache files include ``serve.heartbeat`` (the heartbeat itself), ``serve.poke`` (a
 verb's watchdog handoff, a separate file so a write never races the
-heartbeat), and ``serve.schedule`` (today's jittered mine target).
+heartbeat), ``serve.mine-request`` (a person's "mine now", ``mine kick``),
+and ``serve.schedule`` (today's jittered mine target).
 Explicit ``serve --restart`` requests use ``serve.restart`` and
 ``serve.restart-results/<id>.json``: claimed after a whole tick, via the same safe
 re-exec as a code change, with no ledger write. These cache writers are
@@ -92,9 +93,11 @@ __all__ = [
     "heartbeat_age_secs",
     "heartbeat_is_fresh",
     "heartbeat_path",
+    "host_is_alive",
     "is_configured",
     "is_enabled",
     "read_heartbeat",
+    "request_mine",
     "request_poke",
     "run_forever",
     "run_one_job",
@@ -134,6 +137,12 @@ OVERSEER_MINUTE = overseer_run.WEEK_MINUTE
 HEARTBEAT_FILENAME = "serve.heartbeat"
 _SCHEDULE_STATE_FILENAME = "serve.schedule"
 _POKE_FILENAME = "serve.poke"
+_MINE_REQUEST_FILENAME = "serve.mine-request"
+
+#: How long a request to mine now stays good. Long enough to wait behind the
+#: longest job of a night (jobs run one at a time); short enough that one left
+#: behind by a host that never came back starts nothing days later.
+MINE_REQUEST_MAX_AGE_SECS = 12 * 60 * 60
 #: U1/A13: one cache-only file recording, per job, the due-check failure
 #: that is currently holding it — read by the heartbeat preview (and so by
 #: `doctor`'s serve row) and by the once-per-cause notification. Cache, so
@@ -355,6 +364,81 @@ def _consume_poke(cache_dir: Path) -> bool:
     return True
 
 
+# ------------------------------------------------------------ mine request
+
+
+def host_is_alive(cache_dir: Path) -> bool:
+    """Whether a host is there to take a request left in *cache_dir*: its last
+    heartbeat is at most two ticks old and its process still exists.
+
+    :func:`heartbeat_is_fresh` allows one tick, and an idle host beats once a
+    tick, a little late each time (the due checks come first), so for a moment
+    every minute a healthy host reads as absent there. The process check is
+    what makes the second tick safe, and it also tells a host stopped a few
+    seconds ago from a live one, which the age alone cannot."""
+    record = read_heartbeat(cache_dir) or {}
+    age, pid, tick = heartbeat_age_secs(cache_dir), record.get("pid"), record.get("tick_secs")
+    if age is None or not isinstance(pid, int) or pid <= 0:
+        return False
+    tick = tick if isinstance(tick, (int, float)) and tick > 0 else DEFAULT_TICK_SECS
+    return age <= 2 * tick and procs.pid_alive(pid)
+
+
+def _mine_request_path(cache_dir: Path) -> Path:
+    return cache_dir / _MINE_REQUEST_FILENAME
+
+
+def request_mine(cache_dir: Path) -> None:
+    """A person asks the running host to mine now (``mine kick``). A command,
+    where :func:`request_poke` is a hint: neither how recently a mine ran nor
+    the attempt cooldown applies to it. One file, so requests never pile up;
+    the caller (:func:`miner.kick`) has checked that none is waiting."""
+    fsops.atomic_write(_mine_request_path(cache_dir), str(time.time()), fsync=False, preserve_mode=False)
+
+
+def mine_request_waiting(cache_dir: Path, *, now: float | None = None) -> bool:
+    """Whether a request no host has taken yet is still good. A file that is
+    too old, or that cannot be read as a time, is not."""
+    try:
+        asked = float(_mine_request_path(cache_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return abs((now if now is not None else time.time()) - asked) <= MINE_REQUEST_MAX_AGE_SECS
+
+
+def take_mine_request(cache_dir: Path) -> bool:
+    """Remove the request; True when there was one. It is gone before the run
+    it asks for starts, so a host that dies in that run does not mine again
+    from it. A file that cannot be removed raises, so nothing runs from it."""
+    try:
+        _mine_request_path(cache_dir).unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _drop_mine_request(cache_dir: Path, why: str) -> None:
+    """Remove a request nothing will run for, and say why (serve's journal and
+    its error output)."""
+    with contextlib.suppress(OSError):
+        if take_mine_request(cache_dir):
+            _append_serve_journal(cache_dir, {"status": "mine-request-dropped", "why": why})
+            print(f"serve: the request to mine now was dropped: {why}.", file=sys.stderr)
+
+
+def _mine_request_stamp(cache_dir: Path) -> tuple[int, int] | None:
+    try:
+        found = _mine_request_path(cache_dir).stat()
+    except OSError:
+        return None
+    return found.st_ino, found.st_mtime_ns
+
+
+def mine_on_hold(cache_dir: Path) -> bool:
+    """Whether a failing due check is holding the mine job right now."""
+    return _held_cause(cache_dir, "mine", time.time()) is not None
+
+
 # --------------------------------------------------------------- restart
 
 
@@ -511,7 +595,13 @@ def _consider_restart(home: Path, cache_dir: Path, watch: _CodeWatch, *,
 
 def _wait_between_ticks(stop: threading.Event, secs: float, home: Path,
                         cache_dir: Path, watch: _CodeWatch, *, pid: int) -> None:
+    """Wait *secs*, or less: a stop, a restart request, and a request to mine
+    now are each noticed within about a second. Only a mine request that
+    arrives during this wait ends it early; one already here was left while
+    the tick's jobs ran, and the next tick takes it at its ordinary time, so a
+    file that cannot be removed never makes the ticks spin."""
     deadline = time.monotonic() + secs
+    already_here = _mine_request_stamp(cache_dir)
     while not stop.is_set():
         if os.name == "nt":
             from . import _serve_windows
@@ -523,6 +613,8 @@ def _wait_between_ticks(stop: threading.Event, secs: float, home: Path,
                 _consider_restart(home, cache_dir, watch, pid=pid, tick_secs=secs)
             except Exception as exc:  # cache failure must not stop scheduling
                 print(f"serve: restart check failed — {_short_cause(exc)}", file=sys.stderr)
+        if _mine_request_stamp(cache_dir) not in (None, already_here):
+            return
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
@@ -1855,7 +1947,7 @@ def _worker_autokick_disabled():
         yield
 
 
-def _run_mine_job(home: Path) -> "miner.MineResult":
+def _run_mine_job(home: Path, *, trigger: str = "serve") -> "miner.MineResult":
     """`N-1`'s negative space: a plain in-process call to `miner.run` —
     never `worker.kick`'s setsid `Popen`. `miner.run` is UNCHANGED
     (files-may-touch §9.3) and, when it lands candidates, still calls
@@ -1864,7 +1956,18 @@ def _run_mine_job(home: Path) -> "miner.MineResult":
     THIS call and the worker job that may follow it (gate r1 M-2: the
     window BETWEEN the two must stay closed too, not just this one
     call, so the neutralisation lives one level up now)."""
-    return miner.run(home, trigger="serve")
+    return miner.run(home, trigger=trigger)
+
+
+def _mine_as_asked(home: Path, cache_dir: Path) -> "miner.MineResult":
+    """The mine job as the tick starts it. A request to mine now is taken
+    HERE, once the heartbeat already names the mine as running: a click finds
+    either the request still waiting or the mine running, never a moment
+    between the two. Any mine takes it, the nightly one too: one run answers
+    both. The run is journaled ``manual`` when a person asked for it."""
+    if take_mine_request(cache_dir):
+        return _run_mine_job(home, trigger="manual")
+    return _run_mine_job(home)
 
 
 def _run_worker_job(home: Path) -> "worker.RunResult":
@@ -2152,20 +2255,30 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
     cooldown added for HP8 was never consulted on that path — measured:
     a ledger mined 0.0s ago still produced a full mine attempt on the
     very next poke, five verb invocations producing five full mine
-    passes with `serve` alive."""
+    passes with `serve` alive.
+
+    A person's request (`mine kick`) IS a command: it skips staleness and
+    cooldown too, and only `miner.enabled` and a hold on the job stop it. It
+    is then dropped, with the reason in serve's journal; the heartbeat's
+    `next_job`, which Home shows, names either one."""
     ran: list[JobRecord] = []
     poked = _consume_poke(cache_dir)
+    request_seen = _mine_request_stamp(cache_dir) is not None
+    requested = request_seen and mine_request_waiting(cache_dir, now=now)
+    if request_seen and not requested:
+        _drop_mine_request(cache_dir, "it was too old")
     with _worker_autokick_disabled():
         if _due_or_hold(
             "mine",
             home,
             cache_dir,
             now,
-            lambda: (poked and _mine_is_due(cache_dir, now, ignore_schedule=True, home=home))
+            lambda: (requested and miner.miner_enabled(home))
+            or (poked and _mine_is_due(cache_dir, now, ignore_schedule=True, home=home))
             or _mine_is_due(cache_dir, now, home=home),
         ):
             mine_record = run_one_job(
-                cache_dir, Job("mine", "miner-reader", lambda: _run_mine_job(home)), pid=pid, tick_secs=tick_secs, home=home
+                cache_dir, Job("mine", "miner-reader", lambda: _mine_as_asked(home, cache_dir)), pid=pid, tick_secs=tick_secs, home=home
             )
             ran.append(mine_record)
             _log_stopped_refusal("mine", getattr(mine_record.result, "stopped", None) or [])
@@ -2180,6 +2293,11 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
                 )
                 ran.append(worker_record)
                 _log_stopped_refusal("worker", getattr(worker_record.result, "stopped", None) or [])
+        elif requested:
+            cause = _held_cause(cache_dir, "mine", now)
+            _drop_mine_request(
+                cache_dir, "the miner is switched off" if cause is None else f"the mine job is on hold ({cause})"
+            )
         # S-112: the host policy, at most once a day and only when
         # a registration does not follow it, before the premise sweep, so a
         # registration it changes is probed in its new mode the same night.

@@ -20,6 +20,7 @@ needed for T-A (09 §7 / 10 §2 T-A).
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from collections.abc import Hashable
@@ -1451,10 +1452,8 @@ async def worker_kick(request: Request) -> Response:
     ``unanalyzed`` counts update as proposals land, an ``HX-Redirect``
     back to Front.
 
-    UNLIKE ``mine_run``, this does NOT hold the server resident for the
-    whole analysis pass (Y-14 — ``mine run`` "executes immediately", 12
-    §"R2"/08 §7.1, so THAT await genuinely spans the whole mining run;
-    ``worker kick`` is a different verb): per 08 §7.1, ``self-learn
+    This does NOT hold the server resident for the whole analysis pass
+    (Y-14; ``mine_run`` below does not either): per 08 §7.1, ``self-learn
     worker kick`` touches ``worker.dirty``, takes ``worker.spawn.lock``,
     and — unless a coalescing window is already open — ``setsid``-spawns
     the real ``worker run --coalesce`` DETACHED before returning. The
@@ -1517,23 +1516,43 @@ async def worker_kick(request: Request) -> Response:
 # ---------------------------------------------------------------- miner
 
 
+#: `mine kick`'s outcomes (`self_learn.miner.kick`) that Home has a sentence
+#: for (index.html, `notice == "mine-<outcome>"`).
+_MINE_KICK_OUTCOMES = frozenset({"requested", "spawned", "waiting", "running", "held", "disabled"})
+
+
+def _mine_kick_envelope(result: runner.RunResult) -> dict[str, Any]:
+    """`mine kick --json`'s object, printed on a held exit too (where
+    ``RunResult.evidence`` is ``None``); ``{}`` when stdout holds none."""
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 @router.post("/mine/run")
 async def mine_run(request: Request) -> Response:
-    """09 §11 Y-5's ONE miner action (R3's one-action pin): force a
-    mining pass. No arm-then-confirm ceremony — the miner run is
+    """09 §11 Y-5's ONE miner action (R3's one-action pin): ask for a
+    mining pass now. No arm-then-confirm ceremony — the miner run is
     idempotent/non-destructive (unlike route/reject/defer/retire,
     which is why THOSE verbs get the arm dance and this doesn't).
 
-    UI-walk defect fix: same "Force run" perceptibility gap as
-    ``worker_kick`` above, same fix — EXTEND the S-20 `applying` Map
-    machinery rather than duplicate it. UNLIKE ``worker_kick``, this
-    await genuinely spans the whole mining pass (the docstring above:
-    "the miner run is ... force a mining pass", 12 §"R2"/08 §7.1 — "mine
-    run" executes immediately, in-process), so the in-flight window this
-    reports is the pass's real duration, not a detached kick's."""
-    runner = request.app.state.runner
+    Like ``worker_kick`` above, the subprocess awaited here is a short
+    one: ``mine kick`` leaves a request for the host process, or starts a
+    detached run when no host is up, and returns. The pass itself holds
+    neither the verb queue nor this request, and no limit of this server's
+    applies to it. One click gives at most one run, and that is the CLI's
+    doing too (12 §8 R2).
+
+    What came of the click is the verb's ``outcome``, carried to Home as
+    ``?notice=mine-<outcome>``: asked for, started, already asked for,
+    already running, on hold, or switched off. The run is then followed in
+    what Home shows anyway (the Jobs section and the miner's journal). The
+    ``applying`` envelopes cover the short verb alone."""
+    verbs_runner = request.app.state.runner
     await _publish_applying(request, "mine", "run", "start")
-    result = await runner.run(["mine", "run", "--trigger", "manual"])
+    result = await verbs_runner.run(["mine", "kick", "--json"])
     await _publish_applying(
         request, "mine", "run", "done" if result.ok or result.held else "error"
     )
@@ -1543,9 +1562,17 @@ async def mine_run(request: Request) -> Response:
     # a failure).
     if not result.ok and not result.held:
         return Response(status_code=200)
+    envelope = _mine_kick_envelope(result)
+    outcome = envelope.get("outcome")
+    if outcome == "spawned" and isinstance(envelope.get("pid"), int):
+        # The detached run lives in this server's own unit, which ends with
+        # the server: the idle exit waits for it (app.py's `runner_busy`).
+        request.app.state.detached_mine_pid = envelope["pid"]
     _force_refresh(request, "front")
     resp = Response(status_code=200)
-    resp.headers["HX-Redirect"] = "/"
+    resp.headers["HX-Redirect"] = (
+        f"/?notice=mine-{outcome}" if outcome in _MINE_KICK_OUTCOMES else "/"
+    )
     return resp
 
 
