@@ -2583,6 +2583,57 @@ def _statement_words(home: Path, statement_id: str) -> str | None:
     return None
 
 
+#: A `corrected` later observation (`case observe --kind corrected`): the
+#: decision was wrong, or never took effect. Up to the next observation,
+#: since a note's text may hold more than one line.
+_CORRECTED_OBSERVATION_RE = re.compile(
+    r"^- (obs-[0-9a-f]{8}) \S+ (?P<by>\S+) corrected: (?P<text>.+?)(?=^- obs-[0-9a-f]{8} |\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+#: How much of one correction a reconsider card quotes.
+_CORRECTION_QUOTE_MAX = 2000
+
+
+def _open_corrections(observations: str, consumed: set[str], decided_by: object) -> list[re.Match[str]]:
+    """The `corrected` observations of one case no committed run has read,
+    oldest first. A run names only the last observation it was offered, so a
+    consumed one uses up every correction before it. The user's own decision
+    is brought back only by the user's own correction, never by an agent's."""
+    used_to = max(
+        (match.start() for match in re.finditer(r"^- (obs-[0-9a-f]{8}) ", observations, re.MULTILINE)
+         if match.group(1) in consumed),
+        default=-1,
+    )
+    return [
+        match for match in _CORRECTED_OBSERVATION_RE.finditer(observations)
+        if match.start() > used_to and (decided_by != "human" or match.group("by") == "human")
+    ]
+
+
+def _correction_context(
+    home: Path, case_id: str, run_id: object, corrections: Sequence[re.Match[str]]
+) -> str:
+    """The card's words for a case *corrections* bring back: what was noted,
+    by whom, where the sheet it recorded is kept, and what is asked."""
+    quoted: list[str] = []
+    for match in corrections:
+        words = " ".join(match.group("text").split())
+        if len(words) > _CORRECTION_QUOTE_MAX:
+            words = words[: _CORRECTION_QUOTE_MAX - 1] + "…"
+        by = match.group("by")
+        whose = {"human": "the user", "agent": "an agent"}.get(by, f"the {by}")
+        quoted.append(f"{whose} noted: {json.dumps(words, ensure_ascii=False)}")
+    record = f"cases/runs/{run_id}.json"
+    kept = f" (the sheet it wrote is in {record})" if run_id and (home / record).is_file() else ""
+    return (
+        f"The decision in {case_id} was recorded as wrong or as never having taken effect; "
+        + "; ".join(quoted)
+        + f". Read that case{kept} and check the correction against how things are now, then decide the "
+        "lesson again. If the decision was right and did not land, write its line again in full. "
+        "If nothing needs changing any more, say so with `outcome: no-action`."
+    )
+
+
 def _reconsider_proposals(home: Path) -> tuple[list[tuple[_QueuedProposal, dict]], dict[str, str]]:
     """Every lesson a case's new statement or dependency observation brings
     back, as a reconsider input. An observation counts when its `ref` is one
@@ -2591,6 +2642,9 @@ def _reconsider_proposals(home: Path) -> tuple[list[tuple[_QueuedProposal, dict]
     the case (S-96): a deferral waits on that answer, and
     the answers to earlier questions on cases that decided something else
     were acted on long ago.
+    A `corrected` observation counts whatever its `ref` (it says the decision
+    was wrong or never took effect), once, for a lesson that can still be
+    decided again (:func:`_open_corrections`).
     A lesson the overseer holds is not (S-81): its observation stays
     unconsumed.
 
@@ -2639,9 +2693,15 @@ def _reconsider_proposals(home: Path) -> tuple[list[tuple[_QueuedProposal, dict]
                 or _CONFLICT_RULING_OBSERVATION_RE.match(match.group(0)) is not None
             )
         ]
-        if not matches:
+        corrections = _open_corrections(observations, consumed_observations, row.get("actor"))
+        if not matches and not corrections:
             continue
-        context = _ask_context(home, matches[-1].group(0))
+        context = " ".join(part for part in (
+            _ask_context(home, matches[-1].group(0)) if matches else None,
+            _correction_context(home, case_id, view.frontmatter.get("run_id"), corrections) if corrections else None,
+        ) if part)
+        # The run names one observation: the last it was offered.
+        last = max([*matches, *corrections], key=lambda match: match.start())
         if any(rid in held for rid in row.get("records") or []):
             continue
         for rid in row.get("records") or []:
@@ -2652,6 +2712,8 @@ def _reconsider_proposals(home: Path) -> tuple[list[tuple[_QueuedProposal, dict]
                 record = Record.from_path(record_path)
             except (ledger_ops.LedgerOpsError, RecordError, OSError):
                 continue
+            if not matches and record.status not in ledger_ops.RECONSIDERABLE_STATUSES | {"pending"}:
+                continue  # replaced or retired since: nothing left to correct
             seen.add(rid)
             predecessors[rid] = case_id
             selected.append(
@@ -2660,14 +2722,21 @@ def _reconsider_proposals(home: Path) -> tuple[list[tuple[_QueuedProposal, dict]
                         record,
                         Path("reconsider") / f"{rid}.yaml",
                         predecessor=case_id,
-                        observation_id=matches[-1].group(1),
+                        observation_id=last.group(1),
                     ),
                     {
                         "id": rid,
                         "card": {
-                            "headline": "A dependency of the prior decision changed.",
+                            "headline": (
+                                "A dependency of the prior decision changed." if matches
+                                else "The prior decision was corrected."
+                            ),
                             "unresolved": " ".join(
-                                part for part in (_reconsider_unresolved(home, record), context) if part
+                                part for part in (
+                                    _reconsider_unresolved(home, record)
+                                    if matches or record.status == "pending" else None,
+                                    context,
+                                ) if part
                             ),
                         },
                         "recommendation": "reconsider",

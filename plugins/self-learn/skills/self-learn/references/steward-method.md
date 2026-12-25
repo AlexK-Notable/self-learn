@@ -181,6 +181,12 @@ decided with a `kind: resolution` case too (its `reject`, `defer` or `route`
 line takes a deferred lesson); its card says so. The runner refuses a
 reconsider case that names a pending lesson, or whose `supersedes` names no
 case that covers the lesson, and the repair turn tells you so.
+A card that opens "The prior decision was corrected" carries a note someone
+left on that case: the decision was wrong, or it was right and never landed.
+Check the note against the lesson, the file and the case as they are now. A
+decision that never landed needs its line written again in full, not a note
+that agrees with it. When things have been put right since, close it with
+`outcome: no-action` and one `note` line. You are asked once.
 A reconsider case that finds a rejection still right has `outcome:
 no-action` and one `note` line on the lesson saying why; `confirm-held` says
 a placed (routed) rule was seen working, and the ledger refuses it on any
