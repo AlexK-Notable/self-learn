@@ -757,8 +757,8 @@ def test_r1_minor2_a_record_refused_at_the_commit_is_named_by_the_maintenance_jo
     real_plan = verbs._plan_warn_hook_refresh
     calls: list[int] = []
 
-    def plan(home, only_records=None):
-        out = real_plan(home, only_records)
+    def plan(home, only_records=None, **kwargs):
+        out = real_plan(home, only_records, **kwargs)
         calls.append(len(out.todo))
         if len(calls) == 1:  # after selection, before the ledger write
             _plant_secret(env)
@@ -1089,8 +1089,8 @@ def test_a_guard_deleted_after_the_job_looked_is_not_recreated(env, monkeypatch,
     script, old = _route_deny(env, monkeypatch)
     real = verbs._plan_warn_hook_refresh
 
-    def look_then_delete(home, only_records=None):
-        found = real(home)
+    def look_then_delete(home, only_records=None, **kwargs):
+        found = real(home, only_records, **kwargs)
         script.unlink()
         _commit_host(env, "hand delete")
         return found
