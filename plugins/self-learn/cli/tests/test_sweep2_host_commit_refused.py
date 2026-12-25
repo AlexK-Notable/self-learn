@@ -17,7 +17,7 @@ import subprocess
 
 import pytest
 
-from self_learn import verbs
+from self_learn import attention, verbs
 from self_learn.compilers import BEGIN_MARKER, END_MARKER
 from self_learn.ledger_ops import create_record, write_proposal
 from self_learn.records import Record
@@ -182,6 +182,9 @@ def test_a_refused_reference_commit_costs_only_that_file(tmp_path, monkeypatch, 
     assert any("HOST PHASE FAILED" in w for w in out.warnings)
     assert refs_file.read_bytes() == before_route
     assert _status(env.host) == ""
+    if not hooked:
+        (item,) = [i for i in attention.collect(home) if i["kind"] == "host.commit-refused"]
+        assert item["refs"] == [flagged.id]
     # a managed target elsewhere drifts too (the positive control for "the rest")
     _seed(home, "lrn-9d000003", "t")
     verbs.route(home, "lrn-9d000003", dest="skill-md", no_push=True)
@@ -189,6 +192,9 @@ def test_a_refused_reference_commit_costs_only_that_file(tmp_path, monkeypatch, 
     _drift(env, t_md)
     if not hooked:
         _remove_hook(env.host)
+    else:
+        # A fresh cache isolates the recompile from the route's own refusal.
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "fresh-cache"))
 
     result = verbs.recompile(home, no_push=True)
 
@@ -196,8 +202,14 @@ def test_a_refused_reference_commit_costs_only_that_file(tmp_path, monkeypatch, 
     ref_entry = next(e for e in result.entries if e.target == refs_file)
     if not hooked:
         assert ref_entry.commit_sha and flagged.id in refs_file.read_text()
+        refs_file.write_bytes(before_route)  # later unrelated edit
+        inbox = attention.read(home)
+        assert inbox["error"] is None
+        assert not any(i["kind"] == "host.commit-refused" for i in inbox["items"])
         return
     assert ref_entry.skipped and "host commit refused" in ref_entry.skipped
+    (item,) = [i for i in attention.collect(home) if i["kind"] == "host.commit-refused"]
+    assert item["refs"] == [flagged.id]
     assert refs_file.read_bytes() == before_route
     assert _status(env.host) == ""
 
@@ -255,8 +267,21 @@ def test_a_refused_hook_script_commit_costs_only_that_script(tmp_path, monkeypat
         assert entry.commit_sha and script.is_file()
         return
     assert entry.skipped and "host commit refused" in entry.skipped
+    (item,) = [i for i in attention.collect(home) if i["kind"] == "host.commit-refused"]
+    assert item["refs"] == [record.id]
     assert not script.exists()  # put back: it did not exist before
     assert _status(env.host) == ""
+    script.write_text("#!/bin/sh\nexit 0\n")
+    script.chmod(0o755)
+    assert any(i["kind"] == "host.commit-refused" for i in attention.collect(home))
+    script.unlink()
+    _remove_hook(env.host)
+    verbs.recompile(home, no_push=True)
+    assert script.read_text() == routed.routing["hook"]["script"]
+    script.write_text("later edit")
+    inbox = attention.read(home)
+    assert inbox["error"] is None
+    assert not any(i["kind"] == "host.commit-refused" for i in inbox["items"])
 
 
 # ------------------------------------------------------------------ the undo

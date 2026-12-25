@@ -122,6 +122,14 @@ def test_directory_filters_use_real_kinds_counts_and_destinations(decision_clien
     assert "data-decision-kind-row" not in restarted
 
 
+def test_reclassified_project_refusal_has_a_plain_name(decision_client):
+    client, reads, _ = decision_client
+    reads.rows = [event("host.commit-refused", "Example refused the commit", 0)]
+    page = client.get("/decisions").text
+    assert "Example refused the commit" in page
+    assert "Project refused a commit" in page
+
+
 def test_empty_and_failed_reads_have_distinct_states(decision_client):
     client, reads, _ = decision_client
     body = client.get("/decisions?kind=unknown").text

@@ -202,4 +202,5 @@ def test_dated_read_reaches_the_first_recorded_week_and_prints_coverage(page_cli
     oldest = _section(page_client.get("/report/body?week=4").text, "nights")
     assert "Sun 25 Oct" in oldest and oldest.count('scope="row"') == 7
     assert "0 hours" in oldest and "2 dated pairs" in oldest and "A retirement has no date." in oldest
+    assert "Median time from capture to first decision" in oldest
     assert "Previous week" not in oldest and "Latest week" in oldest

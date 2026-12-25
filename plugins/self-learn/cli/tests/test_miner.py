@@ -12,11 +12,12 @@ import json
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from _test_locks import hold_lock
-from self_learn import cli, intents, miner, telemetry
+from self_learn import cli, intents, miner, serve, telemetry, worker
 from self_learn.ledger_ops import create_record
 from self_learn.records import Record
 from support import commit_all, git, make_behavior, make_home
@@ -467,6 +468,116 @@ def test_maybe_kick_disabled_fresh_spawned(home, monkeypatch):
     assert miner.maybe_kick(home) == "fresh"
     monkeypatch.setenv("SELF_LEARN_MINER", "0")
     assert miner.maybe_kick(home) == "disabled"
+
+
+# ----------------------------------------------------------- mine kick
+
+
+@pytest.fixture()
+def kicks(home, monkeypatch):
+    """A ledger mined a moment ago, so staleness and the cooldown would both
+    stop the watchdog; every detached spawn is recorded, none is made."""
+    for name in ("miner.last-run", "miner.last-attempt"):
+        (miner.miner_dir() / name).touch()
+    spawned = []
+    monkeypatch.setattr(
+        miner.subprocess, "Popen",
+        lambda argv, **kw: spawned.append(argv) or SimpleNamespace(pid=os.getpid()),
+    )
+    return SimpleNamespace(home=home, cache=worker.cache_dir(home), spawned=spawned)
+
+
+def test_kick_asks_a_live_host_once_and_starts_nothing_itself(kicks):
+    serve.write_heartbeat(kicks.cache, pid=os.getpid(), next_job="idle", tick_secs=60.0)
+    assert miner.kick(kicks.home).outcome == "requested"
+    assert serve.mine_request_waiting(kicks.cache)
+    assert miner.kick(kicks.home).outcome == "waiting"
+    # the host marks the mine as running, then takes the request
+    serve.write_heartbeat(kicks.cache, pid=os.getpid(), next_job="idle", tick_secs=60.0,
+                          running="mine", running_since=time.time())
+    assert serve.take_mine_request(kicks.cache)
+    assert miner.kick(kicks.home).outcome == "running"
+    assert not serve.mine_request_waiting(kicks.cache) and kicks.spawned == []
+
+
+def test_kick_finds_a_host_whose_next_beat_is_a_little_late(kicks):
+    serve.write_heartbeat(kicks.cache, pid=os.getpid(), next_job="idle", tick_secs=60.0)
+    beat = serve.read_heartbeat(kicks.cache)
+    serve.heartbeat_path(kicks.cache).write_text(json.dumps({**beat, "ts": time.time() - 65}))
+    assert miner.kick(kicks.home).outcome == "requested"
+    assert kicks.spawned == []
+
+
+def test_kick_without_a_host_starts_one_detached_run(kicks, monkeypatch):
+    """No host: its last heartbeat is seconds old, but the process is gone,
+    and a request it never took must not run a second time later."""
+    serve.write_heartbeat(kicks.cache, pid=4194305, next_job="idle", tick_secs=60.0)  # above pid_max
+    serve.request_mine(kicks.cache)
+    old = time.time() - miner.KICK_AFTER_SECS - 60
+    for name in ("miner.last-run", "miner.last-attempt"):
+        os.utime(miner.miner_dir() / name, (old, old))
+    # conftest switches the watchdog's miner.autokick off: not a person's switch
+    assert miner.kick(kicks.home) == ("spawned", os.getpid())
+    assert [argv[-4:] for argv in kicks.spawned] == [["mine", "run", "--trigger", "manual"]]
+    assert not serve.mine_request_waiting(kicks.cache)
+    # the child lives but holds no lock yet: a second click adds nothing
+    assert miner.kick(kicks.home).outcome == "running"
+    # nor does the next verb's watchdog
+    monkeypatch.setenv("SELF_LEARN_MINER_AUTOKICK", "1")
+    assert miner.maybe_kick(kicks.home) == "cooling"
+    assert len(kicks.spawned) == 1
+
+
+def test_kick_beside_a_run_started_elsewhere_adds_nothing(kicks):
+    with hold_lock(miner.miner_dir() / "miner.lock"):
+        assert miner.kick(kicks.home).outcome == "running"
+        serve.write_heartbeat(kicks.cache, pid=os.getpid(), next_job="idle", tick_secs=60.0)
+        assert miner.kick(kicks.home).outcome == "running"
+    assert miner.kick(kicks.home).outcome == "requested"  # the lock is free again
+    assert kicks.spawned == []
+
+
+@pytest.mark.parametrize("host_up", [True, False])
+def test_kick_says_when_the_job_is_held_or_switched_off(kicks, monkeypatch, host_up):
+    if host_up:
+        serve.write_heartbeat(kicks.cache, pid=os.getpid(), next_job="idle", tick_secs=60.0)
+    old = time.time() - 60
+    os.utime(miner.miner_dir() / "miner.last-attempt", (old, old))
+    attempted = miner.last_attempt_iso()
+    serve._write_holds(kicks.cache, {"mine": {"at": time.time(), "cause": "git wedged"}})
+    assert miner.kick(kicks.home).outcome == "held"
+    assert miner.last_attempt_iso() == attempted
+    # the cause is told without a host's heartbeat to tell it
+    assert "git wedged" in cli.mine_status_json()["refused_request"]["why"]
+    monkeypatch.setenv("SELF_LEARN_MINER", "0")
+    assert miner.kick(kicks.home).outcome == "disabled"
+    assert not serve.mine_request_waiting(kicks.cache) and kicks.spawned == []
+
+
+def test_a_failed_note_after_the_launch_is_still_a_launch(kicks, capsys):
+    """The child is already going: Home needs its real pid, so the idle exit
+    waits for it, and must not be told that no run was asked for."""
+    miner._spawned_path().mkdir()  # the pid cannot be saved
+    assert cli.main(["mine", "kick", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["pid"] == os.getpid()
+    assert len(kicks.spawned) == 1
+
+
+def test_a_refused_request_is_told_until_a_later_request_or_run(kicks, capsys):
+    attempt = miner.miner_dir() / "miner.last-attempt"
+    os.utime(attempt, (time.time() - 60,) * 2)
+    assert "refused_request" not in cli.mine_status_json()
+    serve.record_refused_mine(kicks.cache, "another read was running")
+    told = cli.mine_status_json()["refused_request"]
+    assert told["why"] == "another read was running" and told["at"]
+    assert cli.main(["mine", "status"]) == 0
+    assert "did not start: another read was running" in capsys.readouterr().out
+    serve.request_mine(kicks.cache)
+    assert "refused_request" not in cli.mine_status_json()
+    assert serve.take_mine_request(kicks.cache)
+    assert "refused_request" in cli.mine_status_json()
+    os.utime(attempt, (time.time() + 1,) * 2)
+    assert "refused_request" not in cli.mine_status_json()
 
 
 def test_stale_predicate(home, monkeypatch):

@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+from datetime import datetime, timezone
 
 import pytest
 
@@ -33,7 +34,7 @@ from self_learn.ledger_ops import (
     write_proposal,
 )
 from self_learn.records import Record
-from self_learn.report import _resolution_dates
+from self_learn.report import _resolution_history
 from support import git, init_repo, make_behavior, make_env, proposal_dict
 
 OLD_ID = "lrn-00c0ffee"
@@ -381,10 +382,10 @@ class TestWorkerPromptPin:
 # ------------------------------------------------ report tz normalization
 
 
-class TestResolutionDatesUtc:
-    def test_local_offset_normalized_to_utc_date(self, tmp_path):
+class TestResolutionInstants:
+    def test_local_offset_preserves_the_resolution_instant(self, tmp_path):
         """%aI carries a local offset — 23:30 at -0700 is 06:30 NEXT DAY
-        in UTC, and the triage metric compares against UTC dates."""
+        in UTC, and the triage metric measures the elapsed time."""
         repo = tmp_path / "ledger"
         init_repo(repo)
         (repo / "x").write_text("x", encoding="utf-8")
@@ -399,8 +400,8 @@ class TestResolutionDatesUtc:
              "self-learn: reject lrn-aa000001"],
             check=True, env=env,
         )
-        dates = _resolution_dates(repo)
-        assert dates["lrn-aa000001"] == "2026-07-17"
+        first, _ = _resolution_history(repo)
+        assert first["lrn-aa000001"] == datetime(2026, 7, 17, 6, 30, tzinfo=timezone.utc)
 
 
 # ------------------------------------- shared CLAUDE.md (both host roles)

@@ -170,10 +170,15 @@ def place_words(destination: Any, scope: Any, bucket_label: Any, variant: Any = 
 
 def _fmt_number(name: str, value: float) -> str:
     if name.endswith(("_rate", "_ceiling")):
-        pct = round(value * 100, 1)
-        return f"{int(pct)}%" if pct == int(pct) else f"{pct}%"
+        pct = value * 100
+        rounded = round(pct, 1)
+        if pct and not rounded:
+            return f"{pct:.2g}%"
+        return f"{int(rounded)}%" if rounded == int(rounded) else f"{rounded}%"
     if name.endswith("_pct"):
         return f"{value:g}%"
+    if 0 < abs(value) < 0.01:
+        return f"{value:.2g}"
     return f"{round(value, 2):g}"
 
 
@@ -240,12 +245,21 @@ def _tiles(report: dict, metrics: Any, status_buckets: Any) -> list[dict]:
     else:
         waiting_note = f"the oldest has waited {days_in_words(oldest)}" if oldest else "the oldest arrived today"
 
-    wait = metrics.get("time_to_triage_median_days")
-    if isinstance(wait, (int, float)) and not isinstance(wait, bool):
-        wait_value = f"{wait:g} {'day' if wait == 1 else 'days'}"
-        wait_note = "half are decided within this long"
-    elif wait is None and "time_to_triage_median_days" in metrics:
-        wait_value, wait_note = "none yet", "no lesson has been decided yet"
+    wait_days = metrics.get("time_to_triage_median_days")
+    wait_hours = metrics.get("time_to_triage_median_hours")
+    if isinstance(wait_days, (int, float)) and not isinstance(wait_days, bool):
+        if isinstance(wait_hours, (int, float)) and not isinstance(wait_hours, bool):
+            if wait_hours < 24:
+                wait_value = f"{wait_hours:g} {'hour' if wait_hours == 1 else 'hours'}"
+            else:
+                days = round(wait_days, 1)
+                wait_value = f"{days:g} {'day' if days == 1 else 'days'}"
+        else:
+            # Older payloads only measured whole calendar days.
+            wait_value = f"{wait_days:g} {'day' if wait_days == 1 else 'days'}"
+        wait_note = "from capture to first decision"
+    elif wait_days is None and "time_to_triage_median_days" in metrics:
+        wait_value, wait_note = "none yet", "no dated capture and decision pair"
     else:
         wait_value, wait_note = NOT_KNOWN, ""
 

@@ -48,9 +48,7 @@ from self_learn.cli import EXIT_HELD
 from self_learn.primitives import procs
 
 __all__ = [
-    "DEFAULT_MINE_RUN_TIMEOUT_SECS",
     "FakeRunner",
-    "MINE_RUN_TIMEOUT_ENV",
     "RealRunner",
     "RunResult",
     "VerbRunner",
@@ -179,7 +177,7 @@ SELF_LEARN_BIN_ENV = "SELF_LEARN_UI_CLI_BIN"
 
 def extract_record_id(argv: list[str]) -> str | None:
     """The record id a verb call is *about*, or ``None`` for an id-less
-    verb (``push``, ``mine run``). The FIRST ``lrn-xxxxxxxx`` TOKEN
+    verb (``push``, ``mine kick``). The FIRST ``lrn-xxxxxxxx`` TOKEN
     (exact match, not substring — a ``--note`` value is never mistaken
     for an id unless it IS one verbatim) in argv order — every pinned
     verb's own record id appears before any second id it might also
@@ -358,30 +356,11 @@ def release_after(proc: asyncio_subprocess.Process, leaving: BaseException | Non
 # task cancellation the child is escalated terminate -> grace -> kill ->
 # reap, never left running (leaked) or left a zombie (un-reaped).
 
-#: Ceiling on a SHORT verb subprocess's `communicate()` (every pinned verb
-#: except `mine run` — route/reject/defer/retire/confirm-recurrence/
-#: link-contradicts/followup-done/push/worker-kick: all seconds, not
-#: minutes) — generous by design, a backstop against a HANG, never a
-#: normal-operation budget. `mine run` gets its OWN, much longer bound;
-#: see :func:`_verb_timeout_for` and :data:`MINE_RUN_TIMEOUT_ENV` below
-#: (fold m-4).
+#: Ceiling on a verb subprocess's `communicate()`. Every verb this server
+#: runs is short (seconds): the long jobs are started by `mine kick` and
+#: `worker kick`, which return at once. Generous by design, a backstop
+#: against a HANG, never a normal-operation budget.
 DEFAULT_VERB_TIMEOUT_SECS = 600.0
-
-#: Env var carrying `mine run`'s bound (fold m-4: a flat 600s ceiling on
-#: the OUTER subprocess could SIGKILL a legitimate run before the CLI's
-#: OWN inner timeout — `self_learn.worker.INVOKE_TIMEOUT_SECS`, the batch
-#: invocation the miner drives — even fires). Read directly from the
-#: environment rather than importing the CLI package (this module has no
-#: dependency on the cli package's internals, module docstring above), so
-#: the UI's outer bound tracks whatever the operator has configured for
-#: the CLI's own inner timeout instead of hardcoding a second, possibly
-#: -drifting copy of the same number. Same var the CLI's own
-#: `settings.py` registers as `worker.invoke_timeout_secs`.
-MINE_RUN_TIMEOUT_ENV = "SELF_LEARN_INVOKE_TIMEOUT_SECS"
-
-#: Fallback when the env var above is unset/unparseable/non-positive —
-#: mirrors `worker.INVOKE_TIMEOUT_SECS`'s own default exactly (30 min).
-DEFAULT_MINE_RUN_TIMEOUT_SECS = 1800.0
 
 #: SIGTERM -> SIGKILL grace window when a subprocess must be forced to
 #: exit. Long enough for an ordinary child to clean up after SIGTERM;
@@ -393,34 +372,6 @@ DEFAULT_KILL_GRACE_SECS = 5.0
 
 def _exit_code_of(proc: asyncio_subprocess.Process) -> int:
     return proc.returncode if proc.returncode is not None else 1
-
-
-def _verb_timeout_for(
-    argv: list[str], *, default: float, env: dict[str, str] | None
-) -> float:
-    """Per-verb bound (fold m-4). `mine run` legitimately runs for
-    minutes — it drives the SDK-backed analyst through the CLI's own
-    worker/miner pipeline, itself bounded internally by
-    :data:`MINE_RUN_TIMEOUT_ENV` (default 1800s/30min — the same number
-    `self_learn.worker.INVOKE_TIMEOUT_SECS` uses). A flat ``default``
-    ceiling on the OUTER subprocess this UI spawns would SIGKILL a
-    legitimate run before that INNER timeout even fires. Every other
-    pinned verb (route/reject/defer/retire/confirm-recurrence/
-    link-contradicts/followup-done/push/worker-kick) is fast — seconds,
-    not minutes — and keeps the flat ``default`` (still generous: a hang
-    backstop, not a normal-operation budget)."""
-    if argv[:2] == ["mine", "run"]:
-        source = env if env is not None else os.environ
-        raw = source.get(MINE_RUN_TIMEOUT_ENV)
-        if raw:
-            try:
-                value = float(raw)
-            except ValueError:
-                value = None
-            if value is not None and value > 0:
-                return value
-        return DEFAULT_MINE_RUN_TIMEOUT_SECS
-    return default
 
 
 async def _terminate_then_kill(
@@ -505,20 +456,12 @@ class RealRunner(VerbRunner):
     it). A forced ledger refresh fires after every completed verb,
     scoped to the touched record when one is identifiable
     (:func:`extract_record_id`), else ``front`` (``push``, ``mine
-    run``).
+    kick``).
 
-    Per-verb subprocess bound (fold m-4, :func:`_verb_timeout_for`):
-    ``mine run`` — the only pinned verb that legitimately runs for
-    minutes (it drives the SDK-backed analyst through the CLI's own
-    worker/miner pipeline) — is bounded by :data:`MINE_RUN_TIMEOUT_ENV`
-    (``SELF_LEARN_INVOKE_TIMEOUT_SECS``, default 1800s/30min — the same
-    number the CLI's own inner batch timeout,
-    ``self_learn.worker.INVOKE_TIMEOUT_SECS``, uses). Every OTHER pinned
-    verb (``route``/``reject``/``defer``/``retire``/
-    ``confirm-recurrence``/``link contradicts``/``followup done``/
-    ``push``/``worker kick``) is fast (seconds) and keeps the flat
-    ``verb_timeout`` constructor default (600s — still a hang backstop,
-    never a normal-operation budget).
+    Every verb subprocess has the same bound, the ``verb_timeout``
+    constructor default (600s: a hang backstop, never a normal-operation
+    budget). No verb here runs for minutes: ``mine kick`` and ``worker
+    kick`` only start their long runs elsewhere.
     """
 
     def __init__(
@@ -606,14 +549,10 @@ class RealRunner(VerbRunner):
         # BOUNDED (M-H / C05): never a bare `await proc.communicate()` —
         # see `communicate_bounded` for the terminate -> grace -> kill ->
         # reap contract on timeout AND on this task being cancelled.
-        # Per-verb bound (fold m-4): `mine run` gets a much longer
-        # ceiling than every other pinned verb — see
-        # `_verb_timeout_for`'s own docstring.
         if os.name == "nt":
-            return await self._finish_windows(proc, argv)
-        timeout = _verb_timeout_for(argv, default=self._verb_timeout, env=self._env)
+            return await self._finish_windows(proc)
         stdout_b, stderr_b, exit_code = await communicate_bounded(
-            proc, timeout=timeout, kill_grace=self._kill_grace
+            proc, timeout=self._verb_timeout, kill_grace=self._kill_grace
         )
         return RunResult(
             exit_code=exit_code,
@@ -621,14 +560,13 @@ class RealRunner(VerbRunner):
             stderr=stderr_b.decode("utf-8", errors="replace"),
         )
 
-    async def _finish_windows(self, proc: asyncio_subprocess.Process, argv: list[str]) -> RunResult:
+    async def _finish_windows(self, proc: asyncio_subprocess.Process) -> RunResult:
         """Windows: the rest of :meth:`_spawn`, with the verb's job released
         on every way out (whatever it left in its job, a child that did not
         break away, ends now, not when the object is dropped)."""
-        timeout = _verb_timeout_for(argv, default=self._verb_timeout, env=self._env)
         try:
             stdout_b, stderr_b, exit_code = await communicate_bounded(
-                proc, timeout=timeout, kill_grace=self._kill_grace
+                proc, timeout=self._verb_timeout, kill_grace=self._kill_grace
             )
         except BaseException as leaving:
             release_after(proc, leaving)

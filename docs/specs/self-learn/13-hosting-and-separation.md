@@ -599,8 +599,9 @@ STARTS producers (`miner.run`, `worker.run`) on a schedule, and each
 producer still takes its own `commit_lock`, commits only its own
 pathspec, and uses its own pinned subject — exactly as when a verb or a
 timer started it. `serve` never stages, never commits, never pushes,
-and writes into `cache_dir()` only — three files (`serve.heartbeat`,
-`serve.poke`, `serve.schedule`), all already `NOT_REPO_TRUTH` by the
+and writes into `cache_dir()` only — `serve.heartbeat`,
+`serve.poke`, `serve.schedule` and, since 2026-12-24, the removal of a
+taken `serve.mine-request` among them — all already `NOT_REPO_TRUTH` by the
 same rule as every other cache write. The `reconcile` backstop is
 unchanged and still runs at the start of every `mine` and before every
 `push`. The mechanical consequence is in `test_lock_invariant.py`:

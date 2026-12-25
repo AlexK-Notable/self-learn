@@ -31,7 +31,7 @@ from pathlib import Path
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from .primitives import names
+from .primitives import chrono, names
 from . import attribution
 from . import domain
 from . import gitops
@@ -94,7 +94,7 @@ _PROJECT_BUCKET_DIGEST_RE = re.compile(r"-([0-9a-f]{8})$")
 
 
 def _days_since(value, today: date) -> int | None:
-    """DATE-granularity age (deferred_until/resolution-commit dates carry
+    """DATE-granularity age (deferred_until and other calendar dates carry
     no time-of-day to lose — unlike ``created_at``, so this is NOT the A1
     class and stays date-only, never routed through
     ``domain.record_age_days``). ``toordinal()`` subtraction, not
@@ -144,57 +144,67 @@ def supply_mix(home: Path | str) -> dict[str, int]:
     return dict(counts)
 
 
-#: Resolution-verb commit subjects (02 §2 pinned formats). Every lrn-id in
-#: a matching subject resolved in that commit — collapse losers ride the
-#: route subject's "supersedes …" suffix, so extracting ALL ids is the
-#: honest read. S-67: `retire` joins the set (its own pinned subject);
-#: `graduate` STAYS — both a pre-rename ledger's real history and the
-#: hidden alias's own commits (unchanged subject, `self-learn: graduate
-#: <id>`) still need to read as a resolution here, or `ledger_metrics`'s
-#: time-to-triage/routed_and_corrected counters silently drop every one.
-#: E1: `replace` joins (`self-learn: replace lrn-old → lrn-new (<dest>)`):
-#: the commit that resolves the old lesson and, with a destination, routes
-#: the new one.
+#: Resolution-verb commit subjects (02 §2). Keep the historical graduate
+#: spelling alongside retire so both old ledgers and the alias count.
 _RESOLUTION_SUBJECT_RE = re.compile(
     r"^self-learn: (?:route|reject|graduate|retire|supersede|replace) "
 )
 _LRN_ID_RE = re.compile(r"lrn-[0-9a-f]{8}")
 
 
-def _utc_date(ts: str) -> str:
-    """``%aI`` carries the author's LOCAL offset, but every other date in
-    the triage metric (created_at, routed_at, today) is UTC — normalize
-    before truncating, or the calendar day disagrees for a few hours
-    around UTC midnight and the median walks (caught live 2026-07-17
-    ~01:00Z: median 14.5 where the hand-count says 15.0)."""
-    try:
-        return datetime.fromisoformat(ts).astimezone(timezone.utc).date().isoformat()
-    except ValueError:
-        return ts[:10]
+def _decision_instant(value: object) -> datetime | None:
+    # A calendar date alone supplies no time of day.
+    stamp = str(value).strip()
+    if "T" not in stamp and " " not in stamp:
+        return None
+    return chrono.to_dt(value)
 
 
-def _resolution_dates(home: Path) -> dict[str, str]:
-    """record id → the UTC date (YYYY-MM-DD) of its FIRST resolution
-    commit, from the ledger's own history (02 §2: git is the who/when for
-    non-routed resolutions). Empty on a history-less repo."""
-    try:
-        proc = gitops._git(  # noqa: SLF001 — same module family
-            home, "log", "--format=%aI%x09%s"
-        )
-    except gitops.GitOpsError:
-        return {}
-    if proc.returncode != 0:
-        return {}
-    dates: dict[str, str] = {}
-    # log is newest-first: walk reversed so the FIRST (oldest) resolution
-    # wins — a later metadata commit must not restate the triage moment.
-    for line in reversed(proc.stdout.splitlines()):
-        ts, _, subject = line.partition("\t")
+def _resolution_history(home: Path) -> tuple[dict[str, datetime], dict[str, list[datetime]]]:
+    """First resolution commits and placement removals, in Git history order."""
+    log = gitops._git(home, "log", "--reverse", "--format=%aI%x09%s")
+    first: dict[str, datetime] = {}
+    removed: dict[str, list[datetime]] = {}
+    for line in log.stdout.splitlines() if not log.returncode else ():
+        stamp, _, subject = line.partition("\t")
         if not _RESOLUTION_SUBJECT_RE.match(subject):
             continue
-        for rid in _LRN_ID_RE.findall(subject):
-            dates.setdefault(rid, _utc_date(ts))
-    return dates
+        ids = _LRN_ID_RE.findall(subject)
+        at = _decision_instant(stamp)
+        if not ids or at is None:
+            continue
+        verb = subject.split()[1]
+        retired = [] if verb in ("route", "reject") else ids[:1]
+        decided = ids[:1]
+        if verb == "route":
+            # Collapse losers are named in the supersedes suffix.
+            retired = _LRN_ID_RE.findall(subject.partition("supersedes ")[2])
+            decided += retired
+        elif verb == "replace" and not subject.endswith("(pending)"):
+            # A replacement with a destination is placed in this commit.
+            decided += ids[1:2]
+        for rid in decided:
+            first.setdefault(rid, at)
+        for rid in retired:
+            removed.setdefault(rid, []).append(at)
+    return first, removed
+
+
+def _first_decision_at(record: Record, first: dict[str, datetime]) -> datetime | None:
+    """Earliest dated evidence of a decision, including displaced placements."""
+    candidates = [first.get(record.id), _decision_instant((record.routing or {}).get("routed_at"))]
+    for entry in record.history:
+        routing = entry.get("routing")
+        if entry.get("event") == "routing" and isinstance(routing, dict):
+            candidates.append(_decision_instant(routing.get("routed_at")))
+    return min((at for at in candidates if at is not None), default=None)
+
+
+def _triage_hours(record: Record, decided: datetime) -> float | None:
+    created = _decision_instant(record.created_at)
+    if created is None or created > decided:
+        return None
+    return (decided - created).total_seconds() / 3600
 
 
 #: S-105 (hand-maintenance cures, lane C): the census of hand steps.
@@ -584,14 +594,14 @@ def hand_step_groups(steps: list[dict]) -> list[dict]:
     return groups
 
 
-def ledger_metrics(home: Path | str, *, today: date | None = None, records: list[Record] | None = None) -> dict:
+def ledger_metrics(home: Path | str, *, records: list[Record] | None = None) -> dict:
     """The 04 §Success-metrics counters (T19) — counted, never modeled;
     computed from the ledger + git on demand, no state files:
 
-    - ``time_to_triage_median_days``: median days a RESOLVED lesson sat
-      pending (created_at → routed_at, or the resolution commit's author
-      date for reject/graduate/supersede). None when nothing resolved —
-      no data is "n/a", never a confident zero.
+    - ``time_to_triage_median_days`` / ``time_to_triage_median_hours``:
+      median elapsed time from capture to the first decision for resolved
+      lessons with both instants. Days retain fractional precision, hours
+      are rounded to one decimal. Both are None without usable pairs.
     - ``pending_over_30d_pct`` / ``pending_total``: queue health — % of
       QUEUED records (M-B: ``domain.is_queued`` — a lapsed deferral counts,
       never the literal ``status == "pending"`` string, which used to
@@ -606,14 +616,11 @@ def ledger_metrics(home: Path | str, *, today: date | None = None, records: list
     walked them.
     """
     home = Path(home)
-    # M-B: ONE clock for membership+age (domain.is_queued/record_age_days)
-    # — ``today`` stays date-granularity for the git-derived resolution
-    # dates below, which are themselves date-only.
+    # One clock for queue membership and age.
     now = datetime.now(timezone.utc)
-    today = today if today is not None else now.date()
-    resolution_dates: dict[str, str] | None = None  # lazy: git only if needed
+    first: dict[str, datetime] | None = None  # lazy: git only if needed
 
-    triage_days: list[int] = []
+    triage_hours: list[float] = []
     pending_ages: list[int] = []
     corrected = 0
     for record in _walk_records(home) if records is None else records:
@@ -624,26 +631,22 @@ def ledger_metrics(home: Path | str, *, today: date | None = None, records: list
             if not is_retirement(record.superseded_by):
                 corrected += 1
         if record.status in ("routed", "rejected", "superseded"):
-            resolved_on = None
-            if record.routing is not None:
-                resolved_on = (record.routing or {}).get("routed_at")
-            if resolved_on is None:
-                if resolution_dates is None:
-                    resolution_dates = _resolution_dates(home)
-                resolved_on = resolution_dates.get(record.id)
-            if resolved_on is None:
-                continue  # unattributable (pre-history import): skip, honest
-            created_age = _days_since(record.created_at, today)
-            resolved_age = _days_since(str(resolved_on)[:10], today)
-            if created_age is None or resolved_age is None:
-                continue
-            triage_days.append(created_age - resolved_age)
+            if first is None:
+                try:
+                    first, _ = _resolution_history(home)
+                except gitops.GitOpsError:
+                    first = {}
+            decided = _first_decision_at(record, first)
+            if decided is not None:
+                hours = _triage_hours(record, decided)
+                if hours is not None:
+                    triage_hours.append(hours)
 
     over_30 = sum(1 for age in pending_ages if age > 30)
+    median_hours = statistics.median(triage_hours) if triage_hours else None
     return {
-        "time_to_triage_median_days": (
-            float(statistics.median(triage_days)) if triage_days else None
-        ),
+        "time_to_triage_median_days": median_hours / 24 if median_hours is not None else None,
+        "time_to_triage_median_hours": round(median_hours, 1) if median_hours is not None else None,
         "pending_total": len(pending_ages),
         "pending_over_30d_pct": (
             round(100.0 * over_30 / len(pending_ages), 1)

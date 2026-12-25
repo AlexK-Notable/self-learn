@@ -1280,19 +1280,20 @@ def rule_for_record(
     record: Record, meta: dict, script_name: str, examples: dict | None = None
 ) -> tuple[dict, str | None]:
     """The rule artifact for a hook-routed record, and a note when its
-    approved script came from the emitter before decision 180's locale pin.
+    approved script has an earlier emitter's form: no locale pin (decision
+    180), or a deny guard's older blank-input test (UI-B10).
 
     Raises :class:`RuleUnavailable` when the evaluator refuses the pattern
     (or disagrees with an approved example), when the Trigger no longer
     names the placed file, or when the approved script is neither what the
-    current compiler makes from the stored hook block nor exactly that
-    without the locale pin (the previous emitter): only then can the rule
-    vouch for deciding what the approved script decides."""
+    current compiler makes from the stored hook block nor one of those forms
+    of it (:func:`hook_compiler.earlier_emitter_scripts`): only then can the
+    rule vouch for deciding what the approved script decides."""
     from . import hook_rules
     from .hook_compiler import (
         HookCompileError,
+        earlier_emitter_scripts,
         hook_mode,
-        previous_emitter_script,
         rule_artifact_for_hook,
         script_for_hook,
     )
@@ -1313,10 +1314,11 @@ def rule_for_record(
     stored = meta.get("script")
     if stored == current:
         return artifact, None
-    if previous_emitter_script(current, record.id, hook_mode(meta)) == stored:
+    if stored in earlier_emitter_scripts(current, record.id, hook_mode(meta)):
         return artifact, (
-            "its approved script is the previous emitter's (before the locale "
-            "pin, decision 180); the rule decides as the current script does"
+            "its approved script is an earlier emitter's (without the locale pin, "
+            "decision 180, or with the older blank-input test); the rule decides "
+            "as the current script does"
         )
     raise RuleUnavailable(
         "its approved script is not what the current compiler makes from its "
@@ -1363,6 +1365,19 @@ def earlier_matcher(meta: dict) -> str | None:
     registration, which activation and recompile bring forward."""
     old = "|".join(meta.get("tools") or [])
     return None if old == registered_matcher(meta) else old
+
+
+def _earlier_script_digests(record: Record, meta: dict) -> set[str]:
+    """The ``script_sha256`` a rule for this guard holds when an earlier
+    emitter wrote its script (:func:`hook_compiler.earlier_emitter_scripts`)."""
+    from .hook_compiler import earlier_emitter_scripts, hook_mode, script_for_hook
+    from .ledger_ops import record_title
+
+    current = script_for_hook(record.id, record_title(record), meta)
+    return {
+        hashlib.sha256(form.encode("utf-8")).hexdigest()
+        for form in earlier_emitter_scripts(current, record.id, hook_mode(meta))
+    }
 
 
 def _without_twins(view: dict) -> dict:
@@ -1861,9 +1876,10 @@ def record_registration(
     """One record's registration state on this machine, read-only (M4):
     ``(state, detail)`` with state one of
 
-    - ``registered``: the rule file is this guard's current rule, byte for
-      byte as self-learn writes it, a regular file, replays clean, and
-      settings.json holds exactly self-learn's entry for it (event, matcher,
+    - ``registered``: the rule file is this guard's current rule (or that
+      rule naming the digest of the script an earlier emitter wrote), laid
+      out byte for byte as self-learn writes it, a regular file, replays
+      clean, and settings.json holds exactly self-learn's entry for it (event, matcher,
       program, every argument, timeout, failure policy) and nothing else
       refers to it;
     - ``outdated`` (S-198): registered as an earlier self-learn
@@ -1910,8 +1926,13 @@ def record_registration(
                           f"(a hand edit) — remove it, then `self-learn hook activate {record.id}`")
     keep = lambda art: {k: v for k, v in art.items() if k not in ("examples", "digest")}  # noqa: E731
     earlier_rule = False
-    if keep(loaded.data) != keep(artifact):
-        if earlier is None or keep(loaded.data) != _without_twins(keep(artifact)):
+    have = keep(loaded.data)
+    if have["script_sha256"] in _earlier_script_digests(record, meta):
+        # Built when the compiler wrote this guard's script an earlier way
+        # (UI-B10's blank-input test): the same rule in everything it decides.
+        have["script_sha256"] = artifact["script_sha256"]
+    if have != keep(artifact):
+        if earlier is None or have != _without_twins(keep(artifact)):
             return "broken", (f"rule file {rule_path} is not this guard's current rule — run "
                               f"`self-learn hook activate {record.id}`, which replaces it")
         earlier_rule = True

@@ -13,6 +13,20 @@
 <p class="banner banner-notice">Nothing is waiting in that place now.</p>
 {% elif notice == "not-found" %}
 <p class="banner banner-notice">That record could not be found.</p>
+{# What came of "Run now" on the overnight read (`mine kick`'s outcome). Said
+   in the past tense: the page keeps this line when it refreshes itself. #}
+{% elif notice == "mine-requested" %}
+<p class="banner banner-notice" role="status">You asked for a read of your sessions. The background service starts it within a minute, or once the jobs it is busy with are done; the result appears under Jobs.</p>
+{% elif notice == "mine-spawned" %}
+<p class="banner banner-notice" role="status">You started a read of your sessions. The result appears under Jobs when it ends.</p>
+{% elif notice == "mine-waiting" %}
+<p class="banner banner-notice" role="status">A read of your sessions had already been asked for when you clicked, so no second one was added.</p>
+{% elif notice == "mine-running" %}
+<p class="banner banner-notice" role="status">A read of your sessions was already running when you clicked, so no second one was added.</p>
+{% elif notice == "mine-held" %}
+<p class="banner banner-notice" role="alert">No read of your sessions was started: that job is on hold because its last check failed. Jobs names the cause.</p>
+{% elif notice == "mine-disabled" %}
+<p class="banner banner-notice" role="alert">No read of your sessions was started: it is switched off in <a href="/settings">Settings</a>.</p>
 {% endif %}
 
 {% if model.status.total_unreadable %}
@@ -246,6 +260,7 @@
         <p class="home-row-meta">{% if job.last_run %}Last ran {{ job.last_run |calendar_words('instant') }}.{% elif not job.detail %}Has not run yet.{% endif %} {{ job.detail }}</p>
         {% if job.key == "miner" %}
         {% if model.miner.ok %}
+        {% if model.miner.refused_request %}<p class="home-row-meta" data-refused-read>The read you asked for ({{ model.miner.refused_request.at |calendar_words('instant') }}) did not start: {{ model.miner.refused_request.why }}.</p>{% endif %}
         {# 09 §11 Y-24: the run list and the near-misses stay here, under
            the job they belong to. #}
         <details class="job-more">

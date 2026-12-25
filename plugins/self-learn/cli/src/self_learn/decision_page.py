@@ -144,6 +144,8 @@ def _history_items(home, start):
                    attention._src_ledger_paths, attention._src_broken):
         items.extend(source(home, ctx))
     overrides = attention._class_overrides(home)
+    if overrides.get("host.commit-refused") == "decided":
+        items.extend(attention._src_host_refusals(home, ctx))
     if overrides.get("conflict.case-tampered") == "decided":
         items.extend(_tampered_items(home, (home / "cases").glob("*/case-*.md")))
     seen = attention._read_seen(home)

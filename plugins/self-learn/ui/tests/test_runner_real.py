@@ -36,8 +36,6 @@ from self_learn_ui.app import create_app
 from self_learn_ui.env import load_env
 from self_learn_ui.routes import build_argv
 from self_learn_ui.runner import (
-    DEFAULT_MINE_RUN_TIMEOUT_SECS,
-    MINE_RUN_TIMEOUT_ENV,
     RealRunner,
     SELF_LEARN_BIN_ENV,
     communicate_bounded,
@@ -600,55 +598,6 @@ class TestRealRunnerBoundedTimeoutAndLockRelease:
         result = await runner.run(["push"])
         assert result.ok is True
         assert runner.busy is False
-
-
-class TestRealRunnerPerVerbTimeout:
-    """Fold m-4 (behaviour, gate-flagged MINOR): a flat 600s ceiling
-    could SIGKILL a legitimate `mine run`. `test_runner.py`'s
-    `TestVerbTimeoutFor` unit-tests `_verb_timeout_for` in isolation;
-    this proves the WIRING through the real `RealRunner`."""
-
-    async def test_mine_run_uses_the_env_configured_bound_not_the_flat_default(
-        self, tmp_path: Path
-    ) -> None:
-        """`argv_prefix` bakes the hanging TERM-ignoring script in
-        DIRECTLY (rather than deriving it from `argv`, the way
-        `TestRealRunnerBoundedTimeoutAndLockRelease` does) so the VERB
-        argv passed to `run()` can be the real `["mine", "run", ...]`
-        shape `_verb_timeout_for` keys off of, while what actually spawns
-        stays a controllable, boundable child regardless of the huge
-        `verb_timeout` default below."""
-        home = tmp_path / "ledger-home"
-        runner = RealRunner(
-            home=home,
-            argv_prefix=["bash", "-c", 'trap "" TERM; sleep 60'],
-            verb_timeout=600.0,  # the flat default -- proves it's NOT what bounds this call
-            kill_grace=0.3,
-            env={MINE_RUN_TIMEOUT_ENV: "0.2"},
-        )
-        start = time.monotonic()
-        result = await runner.run(["mine", "run", "--trigger", "manual"])
-        elapsed = time.monotonic() - start
-        # Bounded by the SHORT mine-specific override (0.2s), never the
-        # 600s flat default this test could not afford to wait out.
-        assert elapsed < 5.0
-        assert result.ok is False
-
-    async def test_short_verb_is_unaffected_by_the_mine_run_env_override(
-        self, tmp_path: Path
-    ) -> None:
-        """Sibling control: the SAME env override that shortens `mine
-        run`'s bound must not shorten anything else's -- an absurdly
-        tiny value would time out a normal fast verb if misapplied."""
-        log = tmp_path / "calls.jsonl"
-        home = tmp_path / "ledger-home"
-        runner = RealRunner(
-            home=home,
-            argv_prefix=_direct_prefix(),
-            env={"FAKE_SELF_LEARN_LOG": str(log), MINE_RUN_TIMEOUT_ENV: "0.0001"},
-        )
-        result = await runner.run(["push"])
-        assert result.ok is True
 
 
 # ------------------------------------------------- argv shapes (full matrix)

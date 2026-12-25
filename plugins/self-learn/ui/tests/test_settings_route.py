@@ -255,6 +255,7 @@ class TestSettingsPageRender:
         text = c.get("/settings").text
         assert text.count("Where each kind of item goes") == 1
         row_html = _row_html(text, "setting-row-attention-class-hold-credentials")
+        assert "A project refused a commit" in _row_html(text, "setting-row-attention-class-host-commit-refused")
         assert "Login problems" in row_html and "Inbox: " not in row_html
         for words in ("Waits for you", "Shows as decided", "Stays silent", "Its kind&#39;s default"):
             assert words in row_html, words

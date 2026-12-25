@@ -483,13 +483,17 @@ written" from a layer that did not do the writing — that is the same bug
 class, and it is worth a capture.
 
 Separately from the table above, the unattended run commands — `mine
-run`, `worker run`, `worker kick`, and `steward run` (the `## Cases` and
+run`, `mine kick`, `worker run`, `worker kick`, and `steward run` (the `## Cases` and
 `## Steward run` sections, below) — use a smaller, separate contract
 (FW-85): `0` something ran and landed; the new `EXIT_HELD` (10) means
 the run found nothing due and held — this is NOT a failure, and before
 FW-85 it was indistinguishable from `0`; `6` a STOP intent blocked the
 run before it started — a different cause from the verb table's `6`
 above, with the same consequence: nothing was written; `64` usage.
+The two kicks only start work and return, so their `0` means a run was
+asked for or started, not that it did anything: `mine kick`'s `requested`
+and `spawned`, `worker kick`'s `spawned`. `self-learn mine status` shows
+how the mine ended, or why it never started.
 Before FW-85, a held run and an actually-successful run both returned
 `0`, so a wrapper script or a human glancing at `$?` could not tell
 "nothing to do" from "something happened" — `EXIT_HELD` is the fix, not

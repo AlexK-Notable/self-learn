@@ -6,50 +6,20 @@ from statistics import median
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from . import attention, attention_packet, decision_page, gitops, places, premise_sweep, premises, report, series, serve
+from . import attention, attention_packet, decision_page, places, premise_sweep, premises, report, series, serve
 from .ledger import discover_buckets
 from .lesson_titles import resolve_title
 
 
-def _instant(value):
-    # A date alone cannot measure hours, even if a parser assigns it midnight.
-    if value is None or "T" not in str(value) and " " not in str(value):
-        return None
-    return attention._dt(value)
-
-
 def _window_metrics(home: Path, start: date, end: date) -> dict:
     quarter = date.fromordinal(max(1, end.toordinal() - 89))
-    log = gitops._git(home, "log", "--reverse", "--format=%aI%x09%s")
-    first = {}
-    removed: dict[str, list[str]] = {}
-    for line in log.stdout.splitlines() if not log.returncode else ():
-        stamp, _, subject = line.partition("\t")
-        if not report._RESOLUTION_SUBJECT_RE.match(subject):
-            continue
-        ids = report._LRN_ID_RE.findall(subject)
-        verb = subject.split()[1]
-        if not ids:
-            continue
-        resolved = ids[:1]
-        if verb == "route" and "supersedes " in subject:
-            resolved += report._LRN_ID_RE.findall(subject.partition("supersedes ")[2])
-        elif verb == "replace" and not subject.endswith("(pending)"):
-            resolved += ids[1:2]
-        for rid in resolved:
-            first.setdefault(rid, stamp)
-        retired = [] if verb in ("route", "reject") else ids[:1]
-        if verb == "route" and "supersedes " in subject:
-            retired = report._LRN_ID_RE.findall(subject.partition("supersedes ")[2])
-        for rid in retired:
-            removed.setdefault(rid, []).append(stamp)
+    first, removed = report._resolution_history(home)
     earliest = None
     hours = []
     missing_resolution = missing_capture = cohort = changed = unknown_outcome = undated_placements = 0
     for record in report._walk_records(home):
-        placed = _instant((record.routing or {}).get("routed_at"))
-        committed = _instant(first.get(record.id))
-        decided = min(at for at in (committed, placed) if at) if committed or placed else None
+        placed = report._decision_instant((record.routing or {}).get("routed_at"))
+        decided = report._first_decision_at(record, first)
         if decided:
             local_day = decided.astimezone().date().isoformat()
             earliest = min(earliest, local_day) if earliest else local_day
@@ -57,9 +27,9 @@ def _window_metrics(home: Path, start: date, end: date) -> dict:
             if decided is None:
                 missing_resolution += 1
             elif start <= decided.astimezone().date() <= end:
-                created = _instant(record.created_at)
-                if created and created <= decided:
-                    hours.append((decided - created).total_seconds() / 3600)
+                elapsed = report._triage_hours(record, decided)
+                if elapsed is not None:
+                    hours.append(elapsed)
                 else:
                     missing_capture += 1
         if record.routing and not placed:
@@ -70,7 +40,7 @@ def _window_metrics(home: Path, start: date, end: date) -> dict:
         if record.superseded_by:
             # A lesson can be removed, reopened and placed again: only a
             # removal after the placement being counted ends that placement.
-            at = next((at for at in map(_instant, removed.get(record.id, ())) if at and at >= placed), None)
+            at = next((at for at in removed.get(record.id, ()) if at >= placed), None)
             if at:
                 changed += int(at.astimezone().date() <= end)
             elif end == date.today():
@@ -81,7 +51,7 @@ def _window_metrics(home: Path, start: date, end: date) -> dict:
         "earliest": earliest,
         "triage": dict(start=str(start), end=str(end), hours=round(median(hours), 1) if hours else None,
                        pairs=len(hours), missing_capture=missing_capture, undated=missing_resolution,
-                       reason=None if hours else "No dated capture and resolution pair in this week."),
+                       reason=None if hours else "No dated capture and decision pair in this week."),
         "replacement": dict(start=str(quarter), end=str(end), eligible=cohort, known=cohort - unknown_outcome,
                             undated=undated_placements, replaced=changed if not unknown_outcome else None,
                             percent=round(100 * changed / cohort, 1) if cohort and not unknown_outcome else None,

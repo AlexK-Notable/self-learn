@@ -242,6 +242,7 @@ def _attention_label(kind: str) -> str:
         "broken.host": "A project folder is broken",
         "broken.stopped": "The ledger is stopped",
         "broken.job": "A job keeps failing",
+        "host.commit-refused": "A project refused a commit",
         "conflict.case-tampered": "A decision file was edited by hand",
         "approved.pending": "Approved work waiting to run",
         "decided.overseer-run": "A weekly check finished",
