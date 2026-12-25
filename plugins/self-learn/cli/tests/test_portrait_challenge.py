@@ -72,12 +72,12 @@ def test_a_won_case_changes_it_and_they_can_put_it_back_for_good(confirmed, monk
     assert "bind it properly 1" in prompts[1] and "It was a busy month." in prompts[1]
     assert titles(home) == ["You would rather patch"]
     shown = page.data(home)["argued"][0]
-    assert shown["was"] == "Would rather fix the cause" and shown["now"] == "You would rather patch"
+    assert shown["was"] == "You would rather fix the cause" and shown["now"] == "You would rather patch"
     assert shown["why"] == "Six times since, you patched." and len(shown["moments"]) == 6
     assert page.data(home)["principles"][0]["standing"] == "unreviewed"
 
     page.restore(home, shown["id"])
-    assert titles(home) == ["Would rather fix the cause"] and page.data(home)["argued"] == []
+    assert titles(home) == ["You would rather fix the cause"] and page.data(home)["argued"] == []
     assert page.data(home)["argued_past"] == [{
         "id": shown["id"], "at": shown["at"], "was": shown["was"], "upheld": True,
         "answered": "put back", "why": "Six times since, you patched.",
@@ -93,7 +93,7 @@ def test_a_lost_case_leaves_it_and_needs_more_to_come_back(confirmed, monkeypatc
     ids = later(home, 6, 50)
     model(monkeypatch, night(entry, case(entry, ids)), {"verdict": "stays", "why": "One busy month."})
     distil.distil(home)
-    assert titles(home) == ["Would rather fix the cause"] and page.data(home)["argued"] == []
+    assert titles(home) == ["You would rather fix the cause"] and page.data(home)["argued"] == []
     (past,) = page.data(home)["argued_past"]
     assert past["upheld"] is False and past["answered"] is None and past["why"] == "One busy month."
     known, containers = moments.load(home).moments, user_model.show(home)["containers"]
@@ -108,7 +108,7 @@ def test_an_unclear_hearing_never_changes_it(confirmed, monkeypatch, reply):
     home, entry = confirmed
     model(monkeypatch, night(entry, case(entry, later(home, 6, 50))), reply)
     distil.distil(home)
-    assert titles(home) == ["Would rather fix the cause"]
+    assert titles(home) == ["You would rather fix the cause"]
 
 
 def test_an_ordinary_change_still_cannot_touch_it(confirmed, monkeypatch):
@@ -117,7 +117,7 @@ def test_an_ordinary_change_still_cannot_touch_it(confirmed, monkeypatch):
     drop = night(entry, order=[], changes=[{"do": "drop", "id": entry, "why": "patches now"}])
     prompts = model(monkeypatch, drop, night(entry))
     distil.distil(home)
-    assert "stays as it is" in prompts[1] and titles(home) == ["Would rather fix the cause"] and ids
+    assert "stays as it is" in prompts[1] and titles(home) == ["You would rather fix the cause"] and ids
 
 
 def test_what_they_said_is_not_them_can_return_and_be_turned_down_again(confirmed, monkeypatch):
@@ -129,7 +129,7 @@ def test_what_they_said_is_not_them_can_return_and_be_turned_down_again(confirme
     page.restore(home, page.data(home)["argued"][0]["id"])
     assert titles(home) == []
     not_them, _replaced = distil._refused(user_model.show(home)["containers"])
-    assert not_them == {"Would rather fix the cause", "You would rather patch"}
+    assert not_them == {"You would rather fix the cause", "You would rather patch"}
 
 
 @pytest.mark.parametrize("fair, kept", [(True, "You like wool."), (False, "You like linen.")])
@@ -187,7 +187,7 @@ def test_a_case_for_the_same_line_leaves_out_what_was_taken_off_it(confirmed, mo
         containers["F"][0]["judged"] = [off]
 
     user_model.revise(home, judged, by="distiller", message="seed")
-    same = {**NEW, "title": "Would rather fix the cause.", "limits": "Except for toys"}
+    same = {**NEW, "title": "You would rather fix the cause.", "limits": "Except for toys"}
     known, containers = moments.load(home).moments, user_model.show(home)["containers"]
     assert any("not enough" in w for w in challenge.faults(home, night(entry, case(entry, [off, *ids[1:]], same)), containers, known))
     model(monkeypatch, night(entry, case(entry, [off, *ids], same)), {"verdict": "changes", "why": "Yes."})

@@ -41,6 +41,11 @@ BOTH = tuple(ACTS[key] for key in fit.KEYS)
 TIMED_OUT = SimpleNamespace(ok=False, stdout="", failure="timeout", cost_usd=0)
 
 
+def todo(done):
+    """What a run left to do, by kind."""
+    return {kind: n for kind, n in done["left"].items() if n}
+
+
 def answers(*items):
     return {"conclusions": list(items)}
 
@@ -77,7 +82,7 @@ def test_missing_phrases_are_written_and_nothing_else_moves(home, monkeypatch): 
     prompts = model(monkeypatch, answers({"id": old, **ACTS}, {"id": mine, "acted_on": "bought linen", "acted_against": ""}),
                     answers({"id": mine, "acted_on": "bought linen", "acted_against": "bought paper"}))
     done = job.refresh_words(home)
-    assert done["phrased"] == 2 and done["left"] == {"conclusions": 0, "moments": 0} and done["problem"] is None
+    assert done["phrased"] == 2 and todo(done) == {} and done["problem"] is None
     assert f"{mine}: acted_against is needed" in prompts[1] and f"{old}  " not in prompts[1]
     after = held(home)
     for i in (old, mine):
@@ -101,7 +106,7 @@ def test_the_phrases_last_until_the_line_is_reworded(home, monkeypatch):  # noqa
     assert phrases(home, new) == (None, None) and held(home, new)["moments"] == ids
 
 
-@pytest.mark.parametrize("title, kept", [("Would rather fix the cause", True), ("You rebind books", False)])
+@pytest.mark.parametrize("title, kept", [("You would rather fix the cause", True), ("You rebind books", False)])
 def test_a_talked_through_line_keeps_them_only_if_it_reads_the_same(home, monkeypatch, title, kept):  # noqa: F811
     ids = seed(home, 5)
     model(monkeypatch, proposal(ids))
@@ -178,7 +183,7 @@ def test_what_an_answer_leaves_out_is_asked_again_and_never_guessed(home, monkey
     done = job.refresh_words(home)
     assert ids[0] not in prompts[1] and all(i in prompts[1] for i in ids[1:])
     assert held(home, entry)["moments"] == ids and held(home, entry)["judged"] == ids[:2]
-    assert done["left"] == {"conclusions": 0, "moments": 2} and "Still to do" in done["message"]
+    assert todo(done) == {"moments": 2} and "Still to do" in done["message"]
 
 
 @pytest.mark.parametrize("shape", ["two replies", "a null in a list", "not a list"])
@@ -297,7 +302,7 @@ def test_an_answer_that_was_paid_for_is_used_after_an_interruption(home, monkeyp
         monkeypatch.setattr(user_model, "revise", whole)
         if calls == (1, 0):
             assert fit.refresh(home, calls=0)["phrased"] == 1
-    assert job.refresh_words(home)["left"] == {"conclusions": 0, "moments": 0}
+    assert todo(job.refresh_words(home)) == {}
     assert (len(sent), len(sent.judged)) == (1, 1)
     assert not list((call.cache_dir(home) / "answers").glob("*"))
 
@@ -349,7 +354,7 @@ def test_a_failure_on_the_last_call_of_the_night_is_said(home, monkeypatch):  # 
 
 
 def test_a_stopped_run_keeps_the_answers_it_did_not_get_to(home, monkeypatch):  # noqa: F811
-    add(home, *seed(home))
+    entry = add(home, *seed(home))
     folder = call.cache_dir(home) / "answers"
     folder.mkdir(parents=True)
     (folder / "later").write_text("paid for")
@@ -361,7 +366,10 @@ def test_a_stopped_run_keeps_the_answers_it_did_not_get_to(home, monkeypatch):  
         out.setattr(fit, "answer", refuse)
         fit.refresh(home)
     assert (folder / "later").exists()
-    assert fit.refresh(home, calls=0)["problem"] is None and not (folder / "later").exists()
+    fit.refresh(home, calls=0)
+    assert (folder / "later").exists()  # a run without calls left did not get to it either
+    model(monkeypatch, answers({"id": entry, **ACTS}))
+    assert todo(fit.refresh(home)) == {} and not (folder / "later").exists()
 
 
 def test_an_unusable_answer_is_neither_kept_nor_called_done(home, monkeypatch):  # noqa: F811
@@ -393,7 +401,7 @@ def test_a_run_cut_short_keeps_what_it_finished_and_goes_on(home, monkeypatch): 
     assert done["phrased"] == 1 and "did not answer" in done["problem"] and done["left"]["conclusions"] == 1
     assert held(home, one)["judged"] == ids and "judged" not in held(home, two)
     prompts = model(monkeypatch, answers({"id": two, **ACTS}))
-    assert job.refresh_words(home)["left"] == {"conclusions": 0, "moments": 0}
+    assert todo(job.refresh_words(home)) == {}
     assert len(prompts) == len(prompts.judged) == 1 and f"{one}  " not in prompts[0] + prompts.judged[0]
 
 
@@ -420,10 +428,10 @@ def test_a_night_has_a_bound_and_the_next_one_goes_on(home, monkeypatch):  # noq
     prompts = model(monkeypatch, *[answers({"id": i, **ACTS}) for i in entries])
     first = job.run(home, now=2e9)
     assert first["status"] == "ok" and first["words"]["calls"] == 2 == len(prompts)
-    assert first["words"]["left"] == {"conclusions": 1, "moments": 9} and prompts.judged == []
+    assert todo(first["words"]) == {"conclusions": 1, "moments": 9} and prompts.judged == []
     for n in range(3, 5):
         last = job.run(home, now=n * 1e9)["words"]
-    assert last["left"] == {"conclusions": 0, "moments": 0} and (len(prompts), len(prompts.judged)) == (3, 3)
+    assert todo(last) == {} and (len(prompts), len(prompts.judged)) == (3, 3)
 
 
 def test_the_command_says_what_it_did(home, monkeypatch, capsys):  # noqa: F811
@@ -511,7 +519,7 @@ def test_a_prediction_comes_with_their_words_and_what_it_went_by(home, monkeypat
     found = page.data(home)["foresight"]
     same, missed = found["recent"]
     assert missed["quote"] == "bind it properly 10" and missed["did"] == "Chose to sew."
-    assert missed["from"] == [{"id": entry, "title": "Would rather fix the cause"}]
+    assert missed["from"] == [{"id": entry, "title": "You would rather fix the cause"}]
     assert (missed["topic"], missed["missed"], same["missed"]) == ("a cracked spine", "more", None)
     assert found["missed"] == {"more": 1, "less": 0, "other": 0, "unsorted": 0}
 

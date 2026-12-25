@@ -16,7 +16,7 @@ from typing import Any
 from .. import settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import challenge, decided, foresight, moments, view
+from . import challenge, decided, foresight, moments, view, voice
 from .call import answer as model_answer
 from .call import cache_dir
 from .distil import NOT_THEM, TITLE_MAX
@@ -89,6 +89,7 @@ def _in_a_row_against(entry: dict, known: dict[str, dict]) -> int:
 
 def _moment(m: dict) -> dict:
     row = {k: m.get(k) for k in ("id", "at", "project", "quote", "picked", "situation", "shows", "mood")}
+    row["situation"] = voice.situation(m)
     if row["picked"]:  # the question and the other options are for the agents; the situation tells it here
         row["picked"] = "; ".join(p.partition(" (asked: ")[0] for p in row["picked"].split(" | "))
     return row
@@ -173,7 +174,8 @@ def data(home: Path | str) -> dict[str, Any]:
         return {**{k: r.get(k) for k in ("moment", "at", "situation", "guessed", "did", "verdict", "why", "because",
                                          "guessed_at", "topic", "missed")},
                 "quote": said.get("quote"), "picked": said.get("picked"),
-                "from": [{"id": i, "title": entries[i]["title"]} for i in r.get("from") or [] if i in entries]}
+                "from": [{"id": i, "title": entries[i]["title"]} for i in r["from"] if i in entries]
+                if isinstance(r.get("from"), list) else None}
 
     return {
         "state": "ok" if store.through or any(held.values()) else "empty",

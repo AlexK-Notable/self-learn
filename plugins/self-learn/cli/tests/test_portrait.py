@@ -99,7 +99,7 @@ def seed(home, n=4, start=1, **extra):
 
 
 def proposal(ids, **extra):
-    return {"changes": [{"do": "principle", "key": "root", "title": "Would rather fix the cause", "because": "So it stays fixed.",
+    return {"changes": [{"do": "principle", "key": "root", "title": "You would rather fix the cause", "because": "So it stays fixed.",
                          "limits": "not when it is thrown away tomorrow", "about": "quality", "moments": ids,
                          "against": [], "yields_to": [], "replaces": [], **ACTS}],
             "order": ["root"], "portrait": ["You fix things once."], "unsure": [{"text": "Does it hold for toys?"}], **extra}
@@ -261,7 +261,7 @@ def test_a_distilled_model_reaches_the_agents(home, monkeypatch):
     (entry,) = user_model.show(home)["containers"]["F"]
     assert entry["limits"] == "not when it is thrown away tomorrow" and entry["moments"] == ids
     text = view.for_agents(home)
-    for expected in ("Would rather fix the cause", "You fix things once.", "Seen four times, in 2 conversations",
+    for expected in ("You would rather fix the cause", "You fix things once.", "Seen four times, in 2 conversations",
                      "not yet seen by them", "bind it properly 4", "Does it hold for toys?"):
         assert expected in text
 
@@ -351,7 +351,7 @@ def test_what_they_said_is_not_them_stays_gone(home, monkeypatch):
     page.answer(home, entry, verdict="not-me")
     prompts = model(monkeypatch, proposal(ids))
     distil.distil(home)
-    assert "THE PERSON SAID THIS IS NOT THEM\n- Would rather fix the cause" in prompts[0]
+    assert "THE PERSON SAID THIS IS NOT THEM\n- You would rather fix the cause" in prompts[0]
     assert [e["status"] for e in user_model.show(home)["containers"]["F"]] == ["LAPSED"]
 
 

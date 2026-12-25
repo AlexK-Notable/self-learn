@@ -1,7 +1,7 @@
 """``<ledger>/user-moments.jsonl``: the evidence, append only.
 
 Two kinds of row. A ``moment`` is one thing the person said or chose that
-shows something about them. A ``read`` row says how far a chunk got
+shows something about them; a later row with the same id takes its place. A ``read`` row says how far a chunk got
 (``through``, the time of its last turn, even when passed over). The
 furthest timestamp is the bookmark for transcripts without a pending retry."""
 
