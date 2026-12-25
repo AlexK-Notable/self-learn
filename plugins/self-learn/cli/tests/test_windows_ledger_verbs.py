@@ -1458,7 +1458,7 @@ def test_windows_script_audit_enforces_only_where_the_lifecycle_runs(tmp_path, m
 
     (tmp_path / "skill-scripts").mkdir()
     monkeypatch.setattr(skill_scripts, "inspect", lambda home: ["inspected"])
-    monkeypatch.setattr(skill_scripts, "_integrity", lambda home, enforce: ["enforced"])
+    monkeypatch.setattr(skill_scripts, "_integrity", lambda home: ["enforced"])
     monkeypatch.setattr(skill_scripts.intents, "ledger_write", lambda home: contextlib.nullcontext())
     monkeypatch.setattr(skill_scripts.gitops, "host_lock", lambda root, mode: contextlib.nullcontext())
     monkeypatch.setattr(skill_scripts.skill_writer, "_skills_root", lambda home: tmp_path)
