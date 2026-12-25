@@ -420,3 +420,35 @@ def test_no_implicit_retirement_or_rebind_if_moved_lesson_survives(tmp_path, mon
     with pytest.raises(hosts.HostsError):
         hosts.host_rebind(env.ledger, str(project), project)
     assert snapshot(env.ledger) == before
+
+
+@pytest.mark.parametrize("damage", ["foreign", "invalid", "unparseable"])
+def test_unrelated_skill_meta_does_not_block_host_commands(tmp_path, monkeypatch, damage):
+    import os
+    from self_learn import selfcheck
+
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    meta = env.ledger / "skills/elsewhere/meta.yaml"
+    meta.parent.mkdir(parents=True)
+    foreign = "/home/elsewhere/project" if os.name == "nt" else r"C:\Users\example\project"
+    raw = {"foreign": f"path: '{foreign}'\nplugin: demo\nmode: plain\n",
+           "invalid": f"path: '{tmp_path / 'elsewhere'}'\nplugin: .\nmode: plain\n",
+           "unparseable": "path: ["}[damage]
+    meta.write_text(raw)
+    commit_all(env.ledger)
+    other = tmp_path / "local"
+    init_repo(other)
+    (other / "README.md").write_text("project")
+    commit_all(other)
+    hosts.host_add(env.ledger, other, "project", mode="git")
+    hosts.host_set_mode(env.ledger, project, "git")
+    new = tmp_path / "moved"
+    project.rename(new)
+    hosts.host_rebind(env.ledger, str(project), new)
+    assert hosts.is_project_host(hosts.load_hosts(env.ledger), new)
+    assert meta.read_text() == raw
+    verdict, detail = selfcheck._check_hosts(env.ledger)
+    if damage == "foreign":
+        assert verdict == selfcheck.Verdict.PASS and "inactive" in detail and "elsewhere" in detail
+    else:
+        assert verdict == selfcheck.Verdict.FAIL and "elsewhere" in detail

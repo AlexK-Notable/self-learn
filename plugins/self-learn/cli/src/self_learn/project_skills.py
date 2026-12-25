@@ -53,7 +53,14 @@ def read(meta: Path) -> Binding:
 
 
 def bindings(home: Path, host: Path):
+    from . import os_fit
+
     for meta in sorted((home / "skills").glob("*/meta.yaml")):
+        # A damaged bucket with no identifiable host is a self-check issue.
+        # Never interpret another platform's path relative to this process.
+        raw = os_fit._bucket_recorded_path(meta.parent)
+        if not isinstance(raw, str) or os_fit._other_system_of(raw) or Path(raw) != host:
+            continue
         binding = read(meta)
         if binding.host == host:
             yield meta, binding

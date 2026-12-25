@@ -1784,8 +1784,13 @@ def _check_hosts(home: Path) -> tuple[Verdict, str]:
         return Verdict.FAIL, f"hosts.yaml unreadable: {exc}"
     from . import project_skills
 
-    for meta in (home / "skills").glob("*/meta.yaml"):
+    inactive = []
+    for meta in sorted((home / "skills").glob("*/meta.yaml")):
         try:
+            other = os_fit._other_system_of(os_fit._bucket_recorded_path(meta.parent))
+            if other:
+                inactive.append(f"{meta.parent.name} ({other})")
+                continue
             bound = project_skills.read(meta)
             if (not is_project_host(hosts, bound.host) or not bound.target.exists()) and not project_skills.has_live(meta):
                 continue
@@ -1795,17 +1800,20 @@ def _check_hosts(home: Path) -> tuple[Verdict, str]:
         except (HostsError, OSError, ValueError, RecordError, gitops.GitOpsError) as exc:
             return Verdict.FAIL, f"Project skill {meta.parent.name}: {exc}"
     count = len(hosts.projects) + (1 if hosts.skills_root is not None else 0)
+    summary = f"{count} registration(s)"
+    if inactive:
+        summary += "; project skills inactive on this machine — " + ", ".join(inactive)
     root = hosts.skills_root
     if root is None or not any(
         Path(p).expanduser().resolve() == Path(root).expanduser().resolve()
         for p in hosts.projects
     ):
-        return Verdict.PASS, f"{count} registration(s); no repo is registered twice"
+        return Verdict.PASS, f"{summary}; no repo is registered twice"
     resolved_root = Path(root).expanduser().resolve()
     root_mode = host_mode(home, resolved_root, registration="skills-root")
     project_mode = host_mode(home, resolved_root, registration="project")
     shown = (
-        f"{count} registration(s); {resolved_root} is registered twice: "
+        f"{summary}; {resolved_root} is registered twice: "
         f"skills-root={root_mode}, project={project_mode}"
     )
     if root_mode == project_mode:
