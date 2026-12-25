@@ -49,14 +49,24 @@ def write(home, session, *rows):
     path.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
 
 
+class Sent(list):
+    """The prompts a fake was sent; ``judged`` holds those it answered by
+    itself (:func:`model`), so that no call goes unseen."""
+
+    def __init__(self):
+        super().__init__()
+        self.judged = []
+
+
 def model(monkeypatch, *replies, fits=True):
     """The model answers *replies* in turn; returns the prompts it was sent.
     With *fits*, a session that asks whether evidence fits is told "all of it,
-    where it is", and is neither counted nor listed."""
-    prompts, left = [], list(replies)
+    where it is", and is listed under ``judged`` instead."""
+    prompts, left = Sent(), list(replies)
 
     def session(spec):
         if fits and fit.JUDGE in spec.prompt:
+            prompts.judged.append(spec.prompt)
             return SimpleNamespace(ok=True, stdout=json.dumps(all_fit(spec)), cost_usd=0)
         prompts.append(spec.prompt)
         reply = left.pop(0)

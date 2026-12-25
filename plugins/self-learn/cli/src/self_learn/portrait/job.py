@@ -65,10 +65,9 @@ def worth_distilling(home: Path, now: float) -> bool:
 def _catch_up(home: Path, done: dict[str, Any], say: Callable[[str], Any]) -> None:
     """Phrases and evidence checks still missing anywhere (S-264), with the
     calls the distil left of the night's share."""
-    first = (done["distilled"] or {}).get("fit") or {"calls": 0, "problem": None}
-    words = done["words"] = fit.refresh(home, calls=max(0, fit.A_NIGHT - first["calls"]), say=say)
+    words = done["words"] = fit.refresh(home, calls=fit.A_NIGHT, after=(done["distilled"] or {}).get("fit"), say=say)
     if any(words["left"].values()):
-        done["problem"] = words["problem"] or first["problem"]
+        done["problem"] = words["problem"]
 
 
 @attribution.as_job("distiller")

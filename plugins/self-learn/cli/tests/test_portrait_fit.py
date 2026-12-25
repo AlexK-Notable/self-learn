@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from self_learn import cases, cli, user_model
-from self_learn.portrait import call, discuss, distil, fit, foresight, job, page
+from self_learn import cases, cli, gitops, user_model
+from self_learn.portrait import call, decided, discuss, distil, fit, foresight, job, moments, page
 from support import make_behavior
 from test_cases import _record
 from test_portrait import ACTS, S1, home, model, proposal, seed  # noqa: F401  (home is a fixture)
@@ -31,6 +31,14 @@ def add(home, *ids, against=(), title="You rebind", **extra):  # noqa: F811
 
 def fits(entry, acting=(), against=(), neither=()):
     return {"id": entry, "acting": list(acting), "against": list(against), "neither": list(neither)}
+
+
+def phrases(home, entry_id):  # noqa: F811
+    return tuple(held(home, entry_id).get(key) for key in fit.KEYS)
+
+
+BOTH = tuple(ACTS[key] for key in fit.KEYS)
+TIMED_OUT = SimpleNamespace(ok=False, stdout="", failure="timeout", cost_usd=0)
 
 
 def answers(*items):
@@ -85,12 +93,12 @@ def test_the_phrases_last_until_the_line_is_reworded(home, monkeypatch):  # noqa
     model(monkeypatch, proposal(ids))
     distil.distil(home)
     entry = page.data(home)["principles"][0]["id"]
-    page.answer(home, entry, verdict="right")
-    page.answer(home, entry, verdict="not-me")
-    page.restore(home, entry)
-    assert held(home, entry)["acted_on"] == ACTS["acted_on"]
+    for act in (lambda: page.answer(home, entry, verdict="right"), lambda: page.answer(home, entry, verdict="not-me"),
+                lambda: page.restore(home, entry)):
+        act()
+        assert phrases(home, entry) == BOTH
     new = page.answer(home, entry, words="I rebind books")["entry"]
-    assert not held(home, new).get("acted_on") and held(home, new)["moments"] == ids
+    assert phrases(home, new) == (None, None) and held(home, new)["moments"] == ids
 
 
 @pytest.mark.parametrize("title, kept", [("Would rather fix the cause", True), ("You rebind books", False)])
@@ -112,9 +120,9 @@ def test_a_talked_through_line_keeps_them_only_if_it_reads_the_same(home, monkey
     discuss.apply(home, disc, 1)
     new = held(home, page.data(home)["principles"][0]["id"])
     assert new["id"] != entry and new["limits"] == "Except for toys"
-    assert (new.get("acted_on"), user_model.taken_off(new)) == ((ACTS["acted_on"], ids[:1]) if kept else (None, []))
+    assert (phrases(home, new["id"]), user_model.taken_off(new)) == ((BOTH, ids[:1]) if kept else ((None, None), []))
     discuss.undo(home, disc)
-    assert held(home, entry)["status"] == "CURRENT" and held(home, entry)["acted_on"] == ACTS["acted_on"]
+    assert held(home, entry)["status"] == "CURRENT" and phrases(home, entry) == BOTH
 
 
 # --------------------------------------------------------------------- the fit
@@ -165,7 +173,7 @@ def test_the_last_moment_for_a_conclusion_stays_and_the_run_says_so(home, monkey
 def test_what_an_answer_leaves_out_is_asked_again_and_never_guessed(home, monkeypatch):  # noqa: F811
     ids = seed(home, 4)
     entry = add(home, *ids, **ACTS)
-    prompts = model(monkeypatch, answers({**fits(entry, ids[:2], neither=ids[1:2]), "against": "none"}),
+    prompts = model(monkeypatch, answers(fits(entry, ids[:2], neither=ids[1:2])),
                     answers(fits(entry, ids[1:2], neither=["mo-ffffffff"])), fits=False)
     done = job.refresh_words(home)
     assert ids[0] not in prompts[1] and all(i in prompts[1] for i in ids[1:])
@@ -173,18 +181,220 @@ def test_what_an_answer_leaves_out_is_asked_again_and_never_guessed(home, monkey
     assert done["left"] == {"conclusions": 0, "moments": 2} and "Still to do" in done["message"]
 
 
+@pytest.mark.parametrize("shape", ["two replies", "a null in a list", "not a list"])
+def test_an_answer_that_contradicts_itself_takes_nothing_off(home, monkeypatch, shape):  # noqa: F811
+    ids = seed(home, 2)
+    entry = add(home, *ids, **ACTS)
+    first = {"two replies": answers(fits(entry, ids), fits(entry, ids[1:], neither=ids[:1])),
+             "a null in a list": answers({**fits(entry, neither=ids[:1]), "acting": [*ids, None]}),
+             "not a list": answers({**fits(entry, ids[1:], neither=ids[:1]), "acting": ids[0]})}[shape]
+    prompts = model(monkeypatch, first, answers(fits(entry, ids)), fits=False)
+    done = job.refresh_words(home)
+    assert held(home, entry)["moments"] == ids == held(home, entry)["judged"]
+    assert done["taken_off"] == 0 and all(i in prompts[1] for i in ids)
+
+
+@pytest.mark.parametrize("verdict", ["neither", "against"])
+def test_the_last_moment_gives_way_once_another_speaks(home, monkeypatch, verdict):  # noqa: F811
+    first, second, third = seed(home, 3)
+    entry = add(home, first, against=[second], **ACTS)
+    model(monkeypatch, answers(fits(entry, **{verdict: [first]})), answers(fits(entry, [second])), fits=False)
+    done = job.refresh_words(home)  # the second answer brings the support the first had to do without
+    now = held(home, entry)
+    assert now["moments"] == [second] and (now.get("against") or []) == ([first] if verdict == "against" else [])
+    assert user_model.taken_off(now) == ([first] if verdict == "neither" else [])
+    assert done["kept"] == [] and done["judged"] == 2 and done["left"]["moments"] == 0
+
+    later = add(home, first, title="You glue", **ACTS)  # and the same when it comes another day
+    prompts = model(monkeypatch, answers(fits(later, **{verdict: [first]})), answers(fits(later, [third])), fits=False)
+    assert job.refresh_words(home)["kept"] == [{"id": later, "title": "You glue"}]
+    assert held(home, later)["moments"] == [first] and job.refresh_words(home)["calls"] == 0
+    def learn(**links):
+        distil._apply(home, {"changes": [{"do": "evidence", "id": later, **links}], "order": [], "portrait": ["You."]},
+                      moments.load(home).moments, "2026")
+
+    learn(against=[first])
+    assert not held(home, later).get("against")  # it is on one side at a time
+    learn(moments=[third])
+    assert job.refresh_words(home)["kept"] == [] and first not in prompts[1]
+    assert held(home, later)["moments"] == [third]
+    assert (held(home, later).get("against") or []) == ([first] if verdict == "against" else [])
+
+
+# ------------------------------------------------------------ what stays off
+
+
+def removed(home, title="You rebind", n=5):  # noqa: F811
+    """An entry with one of its *n* moments taken off, and that moment."""
+    ids = seed(home, n)
+    entry = add(home, *ids[1:], title=title, judged=ids, **ACTS)
+    return entry, ids[0], ids[1:]
+
+
+@pytest.mark.parametrize("title, stays_off", [("You rebind", True), ("You rebind books at home", False)])
+def test_a_replacement_that_reads_the_same_cannot_bring_it_back(home, title, stays_off):  # noqa: F811
+    entry, off, ids = removed(home)
+    change = {"do": "belief", "key": "k", "title": title, "because": "Said better.", "limits": "", "about": "quality",
+              "moments": [off, *ids], "against": [off], "replaces": [entry], **ACTS}
+    whole = {"changes": [change], "order": [], "portrait": ["You."]}
+    containers, known = user_model.show(home)["containers"], moments.load(home).moments
+    assert distil.check(whole, containers, known) == []
+    alone = {**whole, "changes": [{**change, "moments": [off]}]}
+    assert any("rests on no moment" in w for w in distil.check(alone, containers, known)) == stays_off
+    distil._apply(home, whole, known, "2026")
+    (new,) = [e for e in held(home).values() if e["status"] == "CURRENT"]
+    assert new["id"] != entry and (off in new["moments"], off in (new.get("against") or [])) == ((False, False) if stays_off else (True, True))
+    assert user_model.taken_off(new) == ([off] if stays_off else [])
+    assert new["ref"] == f"moment:{ids[0] if stays_off else off}"
+
+
+def test_a_draft_that_reads_the_same_cannot_bring_it_back(home, monkeypatch):  # noqa: F811
+    entry, off, ids = removed(home)
+    other = add(home, off, title="You sew")
+    line = {"key": "a", "from": [entry, other], "kind": "belief", "title": "You rebind", "because": "You said so.",
+            "limits": None, "about": "quality", "moments": [], "against": []}
+    named = {"entries": [{**line, "moments": [off, *ids]}]}
+    assert any(off in w and "nothing about" in w for w in discuss.check(named, home))
+    assert not discuss.check({"entries": [{**line, "title": "You rebind and sew", "moments": [off]}]}, home)
+    disc = discuss.start(home, "entry", entry)["discussion"]
+    model(monkeypatch, f"Yes.\n{discuss.MARK}\n" + json.dumps({"summary": "s", "entries": [line]}))
+    discuss.say(home, disc, "they are one")
+    discuss.apply(home, disc, 1)
+    (new,) = [e for e in held(home).values() if e["status"] == "CURRENT"]
+    assert new["moments"] == ids and user_model.taken_off(new) == [off]
+
+
+def test_writing_phrases_leaves_the_persons_reason_as_it_was(home, monkeypatch):  # noqa: F811
+    made = {user_model.add_entry(home, container="A", title=f"I like {t}", because=t, source="own-words", by="human",
+                                 ref="stmt-00000000") for t in ("[only at work]", "true")}
+
+    def reasons():
+        return [x for x in (home / "user-model.md").read_text().splitlines() if x.startswith("- because:")]
+
+    before = reasons()
+    monkeypatch.setattr(fit, "BATCH_CHARS", 1)
+    model(monkeypatch, *[answers({"id": i, **ACTS}) for i in [e["id"] for e in user_model.show(home)["containers"]["A"]]])
+    assert job.refresh_words(home)["phrased"] == len(made) == 2
+    assert reasons() == before == ["- because: [only at work]", "- because: true"]
+
+
+# --------------------------------------------------------------------- the run
+
+
+def test_an_answer_that_was_paid_for_is_used_after_an_interruption(home, monkeypatch):  # noqa: F811
+    entry = add(home, *seed(home))
+    sent = model(monkeypatch, answers({"id": entry, **ACTS}))
+    whole = user_model.revise
+
+    def refuse(*_a, **_k):
+        raise gitops.GitOpsError("the ledger is locked")
+
+    for calls in ((1, 0), (1, 1)):  # once for the phrases, once for the fit
+        monkeypatch.setattr(user_model, "revise", refuse)
+        with pytest.raises(gitops.GitOpsError):
+            job.refresh_words(home)
+        assert (len(sent), len(sent.judged)) == calls
+        monkeypatch.setattr(user_model, "revise", whole)
+        if calls == (1, 0):
+            assert fit.refresh(home, calls=0)["phrased"] == 1
+    assert job.refresh_words(home)["left"] == {"conclusions": 0, "moments": 0}
+    assert (len(sent), len(sent.judged)) == (1, 1)
+    assert not list((call.cache_dir(home) / "answers").glob("*"))
+
+
+@pytest.mark.parametrize("bad", [{}, {"acted_on": "sent ghp_" + "a1B2" * 9, "acted_against": "kept it"}], ids=["empty", "secret"])
+def test_two_unusable_answers_are_a_problem_and_say_so(home, monkeypatch, capsys, bad):  # noqa: F811
+    entry = add(home, *seed(home))
+    reply = answers({"id": entry, **bad}) if bad else answers()
+    said = []
+    model(monkeypatch, reply, reply)
+    monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
+    done = job.run(home, now=1e9, say=said.append)
+    assert done["status"] == "failed" and "could not be used for 1 conclusion" in done["reason"]
+    assert "um-" not in done["reason"] and "ghp_" not in json.dumps(done)
+    assert page.data(home)["reading"]["problem"] == done["reason"]
+    assert not any("already has its words" in line for line in said)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    model(monkeypatch, reply, reply)
+    assert cli.main(["user-model", "refresh-words"]) == 1
+    assert "already has its words" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("failure, calls", [("timeout", 2), ("login", 1)])
+def test_a_batch_that_failed_in_the_distil_is_not_tried_again_that_night(home, monkeypatch, failure, calls):  # noqa: F811
+    ids = seed(home)
+    old = add(home, *ids, title="You sew", **ACTS)
+    sent = model(monkeypatch, proposal(ids))
+    real, tried = fit.answer, []
+
+    def flaky(h, **kw):
+        tried.append(kw["prompt"])
+        if old in kw["prompt"]:
+            return real(h, **kw)
+        raise call.CallFailed("no answer", environment=failure == "login")
+
+    monkeypatch.setattr(fit, "answer", flaky)
+    done = job.run(home, now=1e9)
+    new = user_model.show(home)["containers"]["F"][0]["id"]
+    assert sum(new in p for p in tried) == calls
+    assert len(sent.judged) == (1 if failure == "timeout" else 0)  # the rest of the night's work goes on, or stops
+    assert done["problem"] == "no answer"
+
+
+def test_a_failure_on_the_last_call_of_the_night_is_said(home, monkeypatch):  # noqa: F811
+    add(home, *seed(home))
+    model(monkeypatch, TIMED_OUT)
+    done = fit.refresh(home, calls=1)
+    assert done["calls"] == 1 and "did not answer" in done["problem"]
+
+
+def test_a_stopped_run_keeps_the_answers_it_did_not_get_to(home, monkeypatch):  # noqa: F811
+    add(home, *seed(home))
+    folder = call.cache_dir(home) / "answers"
+    folder.mkdir(parents=True)
+    (folder / "later").write_text("paid for")
+
+    def refuse(*_a, **_k):
+        raise call.CallFailed("not logged in", environment=True)
+
+    with monkeypatch.context() as out:
+        out.setattr(fit, "answer", refuse)
+        fit.refresh(home)
+    assert (folder / "later").exists()
+    assert fit.refresh(home, calls=0)["problem"] is None and not (folder / "later").exists()
+
+
+def test_an_unusable_answer_is_neither_kept_nor_called_done(home, monkeypatch):  # noqa: F811
+    entry, said = add(home, *seed(home)), []
+    model(monkeypatch, answers())
+    done = fit.refresh(home, only={entry}, calls=1, say=said.append)
+    assert said == [] and done["left"]["conclusions"] == 1
+    assert not list((call.cache_dir(home) / "answers").glob("*"))  # the next run asks afresh
+
+
+def test_the_distil_and_the_backlog_share_one_nights_calls(home, monkeypatch):  # noqa: F811
+    ids = seed(home)
+    for n in range(4):
+        add(home, *ids, title=f"You sew {n}", **ACTS)
+    monkeypatch.setattr(fit, "BATCH_CHARS", 1)
+    monkeypatch.setattr(fit, "A_NIGHT", 3)
+    sent = model(monkeypatch, proposal(ids))
+    done = job.run(home, now=1e9)
+    assert (len(sent), len(sent.judged)) == (1, 3) and done["words"]["left"]["moments"] == 8
+    assert done["status"] == "ok"  # there is more to do, but nothing failed
+
+
 def test_a_run_cut_short_keeps_what_it_finished_and_goes_on(home, monkeypatch):  # noqa: F811
     ids = seed(home)
     one, two = add(home, *ids), add(home, *ids, title="You sew")
     monkeypatch.setattr(fit, "BATCH_CHARS", 1)  # one conclusion a session
-    down = SimpleNamespace(ok=False, stdout="", failure="timeout", cost_usd=0)
-    model(monkeypatch, answers({"id": one, **ACTS}), down, down)
+    model(monkeypatch, answers({"id": one, **ACTS}), TIMED_OUT, TIMED_OUT)
     done = job.refresh_words(home)
     assert done["phrased"] == 1 and "did not answer" in done["problem"] and done["left"]["conclusions"] == 1
     assert held(home, one)["judged"] == ids and "judged" not in held(home, two)
     prompts = model(monkeypatch, answers({"id": two, **ACTS}))
     assert job.refresh_words(home)["left"] == {"conclusions": 0, "moments": 0}
-    assert len(prompts) == 1 and f"{one}  " not in prompts[0]
+    assert len(prompts) == len(prompts.judged) == 1 and f"{one}  " not in prompts[0] + prompts.judged[0]
 
 
 def test_no_login_stops_the_run_at_once(home, monkeypatch):  # noqa: F811
@@ -210,10 +420,10 @@ def test_a_night_has_a_bound_and_the_next_one_goes_on(home, monkeypatch):  # noq
     prompts = model(monkeypatch, *[answers({"id": i, **ACTS}) for i in entries])
     first = job.run(home, now=2e9)
     assert first["status"] == "ok" and first["words"]["calls"] == 2 == len(prompts)
-    assert first["words"]["left"] == {"conclusions": 1, "moments": 9}
+    assert first["words"]["left"] == {"conclusions": 1, "moments": 9} and prompts.judged == []
     for n in range(3, 5):
         last = job.run(home, now=n * 1e9)["words"]
-    assert last["left"] == {"conclusions": 0, "moments": 0} and len(prompts) == 3
+    assert last["left"] == {"conclusions": 0, "moments": 0} and (len(prompts), len(prompts.judged)) == (3, 3)
 
 
 def test_the_command_says_what_it_did(home, monkeypatch, capsys):  # noqa: F811
@@ -230,15 +440,16 @@ def test_the_command_says_what_it_did(home, monkeypatch, capsys):  # noqa: F811
 
 
 def test_the_page_gets_every_moment_by_side(home):  # noqa: F811
-    ids = seed(home, 12)
-    add(home, *ids[:9], against=ids[9:], **ACTS)
+    ids = seed(home, 8)
+    other = [seed(home, 1, start=9 + n, ref=f"transcript:talk-{n % 3}#L{n}")[0] for n in range(9)]
+    add(home, *ids, against=other, **ACTS)
     (shown,) = page.data(home)["groups"][0]["items"]
     acting, opposing = shown["acted_on"], shown["acted_against"]
-    assert [m["id"] for m in acting["moments"]] == ids[:9][::-1] and [m["id"] for m in opposing["moments"]] == ids[9:][::-1]
+    assert [m["id"] for m in acting["moments"]] == ids[::-1] and [m["id"] for m in opposing["moments"]] == other[::-1]
     assert (acting["phrase"], acting["conversations"]) == (ACTS["acted_on"], 2)
-    assert (opposing["phrase"], opposing["conversations"]) == (ACTS["acted_against"], 2)
-    assert acting["moments"][0]["conversation"] == S1 and "in 2 conversations" in shown["strength"]
-    assert len(shown["moments"]) == 6 and shown["more_moments"] == 3  # what the page of today reads
+    assert (opposing["phrase"], opposing["conversations"]) == (ACTS["acted_against"], 3)
+    assert acting["moments"][1]["conversation"] == S1 and "in 2 conversations" in shown["strength"]
+    assert len(shown["moments"]) == 6 and shown["more_moments"] == 2  # what the page of today reads
 
 
 def test_a_conclusion_looks_out_of_date_after_three_talks_against_it(home):  # noqa: F811
@@ -250,6 +461,38 @@ def test_a_conclusion_looks_out_of_date_after_three_talks_against_it(home):  # n
     shown = {b["title"]: b for g in page.data(home)["groups"] for b in g["items"]}
     assert {t: (b["against_in_a_row"], b["looks_out_of_date"]) for t, b in shown.items()} == {
         "lately not": (3, True), "lately so": (0, False), "confirmed since": (0, False)}
+
+
+def test_what_came_before_they_confirmed_it_cannot_hide_the_warning(home):  # noqa: F811
+    early = seed(home, 1, start=1, ref="transcript:talk-0#L1")
+    late = [seed(home, 1, start=day, ref=f"transcript:talk-{talk}#L2")[0] for day, talk in ((3, 1), (4, 2), (5, 0))]
+    add(home, *early, against=late, confirmed_at="2026-01-02", held_since="2026-01-01", **ACTS)
+    (shown,) = page.data(home)["groups"][0]["items"]
+    assert (shown["against_in_a_row"], shown["looks_out_of_date"]) == (3, True)
+
+
+def test_every_prediction_can_be_opened(home):  # noqa: F811
+    ids = seed(home, 31)
+    moments.append(home, foresight.path(home), [
+        {"at": f"2026-02-01T00:00:{n:02d}Z", "moment": i, "verdict": "same" if n else "different", "did": "d"}
+        for n, i in enumerate(ids)], subject="seed")
+    found = page.data(home)["foresight"]
+    assert found["total"] == len(found["all"]) == 31 and len(found["recent"]) == 30
+    assert found["all"][:30] == found["recent"]
+    assert (found["all"][-1]["verdict"], found["all"][-1]["quote"]) == ("different", "bind it properly 1")
+
+
+def test_a_paragraph_loses_its_moment_when_told_to(home, monkeypatch):  # noqa: F811
+    ids = seed(home)
+    known = moments.load(home).moments
+
+    def shown(**extra):
+        distil._apply(home, {"changes": [], "order": [], "portrait": ["You fix things once."], **extra}, known, "2026")
+        return page.data(home)["portrait"]["parts"][0]["moment"]
+
+    assert shown(portrait_from=[ids[0]])["id"] == ids[0]
+    assert shown()["id"] == ids[0]  # nothing said about it
+    assert shown(portrait_from=[None]) is None
 
 
 def test_a_prediction_comes_with_their_words_and_what_it_went_by(home, monkeypatch):  # noqa: F811
@@ -283,46 +526,145 @@ def lesson(home, record_id, title, *, scope="skill:s", history=()):  # noqa: F81
     record.write(path)
 
 
-def applied(home, case, verb, state="applied"):  # noqa: F811
-    cases.receipt(home, case, {"sheet": "a.yaml", "items": [{"n": 1, "id": "lrn-08ed825b", "verb": verb, "state": state}]})
+A, B = "lrn-08ed825b", "lrn-1c2d3e4f"
 
 
-def test_a_decision_is_told_from_what_was_recorded(home, tmp_path):  # noqa: F811
+def applied(home, case, *lines):  # noqa: F811
+    """The receipt of one sheet: ``(lesson, verb, state)`` a line."""
+    cases.receipt(home, case, {"sheet": "a.yaml", "items": [
+        {"n": n, "id": i, "verb": verb, "state": state} for n, (i, verb, state) in enumerate(lines, 1)]})
+
+
+@pytest.fixture
+def desk(home, tmp_path):  # noqa: F811
+    """Two lessons and a conclusion; ``case`` records a decision that leaned
+    on it, ``told`` is what the page says of each."""
     entry = add(home, *seed(home), **ACTS)
-    leaned = {"dependencies": {"user_model": [f"{entry}@r1"]}}
-    decision = {"because": "b", "confidence": "settled"}
-
-    def case(outcome, verb=None, **kw):
-        return _record(tmp_path, home, outcome=outcome, decision={**decision, "verb": verb or outcome}, **leaned, **kw)
-
     (home / "cases" / "runs").mkdir(parents=True, exist_ok=True)
-    routed, elsewhere, refused = case("route", run_id="abc123"), case("route"), case("reject")
-    moved, unapplied, kept = case("rehome"), case("defer"), case("no-action", "confirm-held")
-    (home / "cases" / "runs" / "abc123.json").write_text(json.dumps({"attention_effects": [
-        {"case": routed, "lesson": "lrn-08ed825b", "verb": "route", "destination": "skill-md"},
-        {"case": "case-00000000", "lesson": "lrn-08ed825b", "verb": "route", "destination": "hook"}]}))
-    for c, verb, state in ((routed, "route", "applied"), (elsewhere, "route", "applied"), (refused, "reject", "refused"),
+    lesson(home, A, "Bind it properly")
+    lesson(home, B, "Sew it twice")
+
+    def case(outcome, verb=None, *, lessons=(A,), **kw):
+        return _record(tmp_path, home, outcome=outcome, records=list(lessons),
+                       decision={"because": "b", "confidence": "settled", **({"verb": verb} if verb else {})},
+                       dependencies={"user_model": [f"{entry}@r1"]}, **kw)
+
+    def told():
+        (shown,) = page.data(home)["groups"][0]["items"]
+        return {d["case"]: (d["decided"], d["carried_out"]) for d in shown["used"]["decisions"]}
+
+    def run(name, **manifest):
+        (home / "cases" / "runs" / f"{name}.json").write_text(json.dumps(manifest))
+
+    return SimpleNamespace(home=home, case=case, told=told, run=run)
+
+
+ONE, TWO = 'the lesson "Bind it properly"', 'the lesson "Sew it twice"'
+
+
+def test_a_decision_is_told_from_what_was_recorded(desk):
+    routed, elsewhere, refused = desk.case("route", run_id="abc123", scope="skill:folio"), desk.case("route"), desk.case("reject")
+    moved, unapplied, parked = desk.case("rehome"), desk.case("defer"), desk.case("no-action")
+    desk.run("abc123", attention_effects=[
+        {"case": routed, "lesson": A, "verb": "route", "destination": "skill-md"},
+        {"case": "case-00000000", "lesson": A, "verb": "route", "destination": "hook"}])
+    for c, verb, state in ((routed, "route", "applied"), (elsewhere, "route", "already-applied"), (refused, "reject", "refused"),
                            (moved, "rehome", "applied")):
-        applied(home, c, verb, state)
-    lesson(home, "lrn-08ed825b", "Bind it properly", history=[
+        applied(desk.home, c, (A, verb, state))
+    lesson(desk.home, A, "Bind it properly", history=[  # it is filed under the skill s today
         ("moved", {"from": "user", "to": "skills/binding", "by": "steward", "case": moved})])
-    (shown,) = page.data(home)["groups"][0]["items"]
-    told = {d["case"]: d["decided"] for d in shown["used"]["decisions"]}
-    the = 'the lesson "Bind it properly"'
-    assert told == {
-        routed: f"put {the} into the s skill", elsewhere: f"put {the} to use",
-        refused: f"decided to turn down {the}, but that was not carried out",
-        moved: f"moved {the} to the binding skill", unapplied: f"decided to leave {the} for later",
-        kept: f"confirmed that {the} still holds"}
+    assert desk.told() == {
+        routed: (f"put {ONE} into the folio skill", True), elsewhere: (f"put {ONE} to use", True),
+        refused: (f"decided to turn down {ONE}, but that was not carried out", False),
+        moved: (f"moved {ONE} to the binding skill", True), unapplied: (f"decided to leave {ONE} for later", None),
+        parked: (f"looked at {ONE} and left it as it was", None)}
+    (shown,) = page.data(desk.home)["groups"][0]["items"]
     assert shown["used"]["count"] == 6 and len(shown["used"]["recent"]) == 5
-    assert shown["used"]["decisions"][0]["about"] == "Bind it properly"
+    assert {d["about"] for d in shown["used"]["decisions"]} == {"Bind it properly"}
 
 
-def test_a_decision_nobody_can_read_is_not_told(home):  # noqa: F811
-    entry = add(home, *seed(home), **ACTS)
-    folder = home / "cases" / "2026-01"
-    folder.mkdir(parents=True)
-    (folder / "case-00000001.md").write_text(f"no header\n- user_model: [{entry}@r1]\n")
-    (shown,) = page.data(home)["groups"][0]["items"]
+def test_the_skill_is_named_as_it_was_or_not_at_all(desk):
+    case = desk.case("route", run_id="abc123", scope="user")
+    applied(desk.home, case, (A, "route", "applied"))
+    desk.run("abc123", attention_effects=[{"case": case, "lesson": A, "verb": "route", "destination": "skill-md"}])
+    assert desk.told()[case] == (f"put {ONE} into a skill", True)
+
+
+def test_a_sheet_carried_out_in_part_says_which_part(desk):
+    split = desk.case("route", lessons=(A, B), run_id="abc123")
+    applied(desk.home, split, (A, "route", "applied"), (B, "route", "refused"))
+    desk.run("abc123", attention_effects=[{"case": split, "lesson": A, "verb": "route", "destination": "hook"}])
+    masked = desk.case("no-action", "confirm-held")
+    applied(desk.home, masked, (A, "note", "applied"), (A, "confirm-held", "refused"))
+    silent = desk.case("reject", lessons=(A, B))
+    applied(desk.home, silent, (A, "reject", "applied"))
+    merged = desk.case("replaced", lessons=(A, B))
+    applied(desk.home, merged, (A, "replace", "applied"))  # B goes with A's line (`also`)
+    assert desk.told() == {
+        split: (f"put {ONE} into a hook; decided to put {TWO} to use, but that was not carried out", None),
+        masked: (f"decided to confirm that {ONE} still holds, but that was not carried out", False),
+        silent: (f"turned down {ONE}; decided to turn down {TWO}", None),
+        merged: ('replaced the lessons "Bind it properly" and "Sew it twice" with a new version', True)}
+
+
+def test_an_action_is_done_only_when_a_receipt_says_so(desk):
+    planned, noted = desk.case("no-action", "note"), desk.case("no-action")
+    other, unrelated = desk.case("no-action", "confirm-held"), desk.case("route")
+    for c in (noted, other):
+        applied(desk.home, c, (A, "note", "applied"))
+    applied(desk.home, unrelated, (A, "note", "applied"))
+    assert desk.told() == {
+        planned: (f"decided to add a note to {ONE}", None), noted: (f"added a note to {ONE}", True),
+        other: (f"decided to confirm that {ONE} still holds; added a note to {ONE}", None),
+        unrelated: (f"decided to put {ONE} to use", None)}
+
+
+def test_a_place_is_never_borrowed_from_another_case(desk):
+    refused, hooked, twin = (desk.case("route", run_id=run) for run in ("abc123", "abc123", "def456"))
+    applied(desk.home, refused, (A, "route", "refused"))
+    applied(desk.home, hooked, (A, "route", "applied"))
+    applied(desk.home, twin, (A, "route", "applied"))
+    effect = {"lesson": A, "verb": "route", "destination": "hook"}  # as older runs wrote them, with no case
+
+    def line(state):
+        return {"result": {"items": [{"n": 1, "id": A, "verb": "route", "state": state}]}}
+
+    desk.run("abc123", attention_effects=[effect], cases={refused: line("refused"), hooked: line("applied")})
+    desk.run("def456", attention_effects=[effect], cases={twin: line("applied"), "case-00000000": line("applied")})
+    assert desk.told() == {
+        refused: (f"decided to put {ONE} to use, but that was not carried out", False),
+        hooked: (f"put {ONE} into a hook", True), twin: (f"put {ONE} to use", True)}
+
+
+def test_a_lesson_that_cannot_be_read_is_not_called_gone(desk):
+    one, both = desk.case("defer"), desk.case("defer", lessons=(A, B))
+    (desk.home / "skills" / "s" / "resolved" / f"{A}.md").write_text("---\nbroken: [\n")
+    assert desk.told() == {
+        one: ("decided to leave a lesson whose title is unavailable for later", None),
+        both: (f"decided to leave a lesson whose title is unavailable and {TWO} for later", None)}
+
+
+@pytest.mark.parametrize("old, new", [("records:\n- lrn-08ed825b\n", "records: 7\n"), ("run_id:", "run_id: ../../config #"),
+                                      ("outcome: defer", "outcome: [defer]"), (None, None)],
+                         ids=["records", "run", "outcome", "no header"])
+def test_a_damaged_case_keeps_its_place_on_the_page(desk, old, new):
+    case = desk.case("defer")
+    (path,) = (desk.home / "cases").glob(f"*/{case}.md")
+    text = path.read_text()
+    assert old is None or old in text
+    path.write_text(text.replace(old, new) if old else text.partition("---\n")[2].partition("---\n")[2])
+    (shown,) = page.data(desk.home)["groups"][0]["items"]
     (row,) = shown["used"]["decisions"]
-    assert row["case"] == "case-00000001" and row["decided"] is None
+    assert row["case"] == case and row["date"]
+    assert row["decided"] == (f"decided to leave {ONE} for later" if new and new.startswith("run_id") else None)
+
+
+def test_a_case_found_by_another_reader_does_not_break_this_one(desk, monkeypatch):
+    case, real = desk.case("defer"), decided.tell
+
+    def meanwhile(*args):
+        page._cases[f"{desk.home}/cases/2026-01/case-ffffffff.md"] = (0, "2026-01-01", frozenset(), {})
+        return real(*args)
+
+    monkeypatch.setattr(decided, "tell", meanwhile)
+    assert list(desk.told()) == [case]

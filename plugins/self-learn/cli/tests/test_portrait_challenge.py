@@ -177,3 +177,20 @@ def test_a_case_brings_the_new_lines_phrases(confirmed, monkeypatch):
     assert distil.distil(home)["fit"]["judged"] == 6
     (shown,) = page.data(home)["principles"]
     assert (shown["acted_on"]["phrase"], shown["acted_against"]["phrase"]) == (NEW["acted_on"], NEW["acted_against"])
+
+
+def test_a_case_for_the_same_line_leaves_out_what_was_taken_off_it(confirmed, monkeypatch):
+    home, entry = confirmed
+    off, *ids = later(home, 6, 50)
+
+    def judged(containers):
+        containers["F"][0]["judged"] = [off]
+
+    user_model.revise(home, judged, by="distiller", message="seed")
+    same = {**NEW, "title": "Would rather fix the cause.", "limits": "Except for toys"}
+    known, containers = moments.load(home).moments, user_model.show(home)["containers"]
+    assert any("not enough" in w for w in challenge.faults(home, night(entry, case(entry, [off, *ids[1:]], same)), containers, known))
+    model(monkeypatch, night(entry, case(entry, [off, *ids], same)), {"verdict": "changes", "why": "Yes."})
+    distil.distil(home)
+    (new,) = [e for e in user_model.show(home)["containers"]["F"] if e["status"] == "CURRENT"]
+    assert new["id"] != entry and new["moments"] == ids and user_model.taken_off(new) == [off]

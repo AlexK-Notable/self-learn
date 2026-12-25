@@ -36,9 +36,10 @@ _DATED = re.compile(r"^(?:opened_at|created_at): ['\"]?(\d{4}-\d{2}-\d{2})", re.
 _cases: dict[str, tuple[int, str, frozenset[str], dict]] = {}
 
 
-def _used(home: Path) -> dict[str, list[dict]]:
+def _used(home: Path, facts: dict[str, dict] | None = None) -> dict[str, list[dict]]:
     """Which decisions leaned on which entry, newest first. Case files
-    rarely change, so each is read again only when it does."""
+    rarely change, so each is read again only when it does. *facts* collects
+    what each of those decisions says (`decided.facts`), by case."""
     found: dict[str, list[dict]] = {}
     for path in (home / "cases").glob("[0-9]*/case-*.md"):
         key = str(path)
@@ -54,19 +55,13 @@ def _used(home: Path) -> dict[str, list[dict]]:
                 _cases[key] = kept
         except (OSError, UnicodeError):
             continue
+        if facts is not None and kept[2]:
+            facts[path.stem] = kept[3]
         for entry_id in kept[2]:
             found.setdefault(entry_id, []).append({"case": path.stem, "date": kept[1]})
     for rows in found.values():
         rows.sort(key=lambda r: (r["date"], r["case"]), reverse=True)
     return found
-
-
-def _decisions(home: Path, used: dict[str, list[dict]]) -> dict[str, dict]:
-    """What each of the decisions in *used* was about and decided, by case."""
-    paths = decided.where_lessons_are(home) if used else {}
-    cited = {row["case"] for rows in used.values() for row in rows}
-    return {Path(key).stem: decided.tell(home, kept[3], paths) for key, kept in _cases.items()
-            if Path(key).stem in cited and Path(key).parent.parent.parent == home}
 
 
 #: This many conversations in a row against a conclusion, with none for it
@@ -81,12 +76,12 @@ def _in_a_row_against(entry: dict, known: dict[str, dict]) -> int:
     since = max(str(entry.get("confirmed_at") or ""), str(entry.get("held_since") or "")) if user_model.vouched(entry) else ""
     talks: dict[str, tuple[str, bool]] = {}
     for key in ("moments", "against"):
-        for m in (known[i] for i in entry.get(key) or [] if i in known):
+        for m in (known[i] for i in entry.get(key) or [] if i in known and str(known[i]["at"])[:10] > since):
             last, held = talks.get(moments.session_of(m), ("", False))
             talks[moments.session_of(m)] = (max(last, str(m["at"])), held or key == "moments")
     n = 0
-    for last, held in sorted(talks.values(), reverse=True):
-        if held or last[:10] <= since:
+    for _last, held in sorted(talks.values(), reverse=True):
+        if held:
             break
         n += 1
     return n
@@ -105,8 +100,10 @@ def data(home: Path | str) -> dict[str, Any]:
     store = moments.load(home)
     known = store.moments
     doc = view.portrait(home)
-    used = _used(home)
-    told = _decisions(home, used)
+    facts: dict[str, dict] = {}
+    used = _used(home, facts)
+    paths = decided.where_lessons_are(home) if facts else {}
+    told = {case: decided.tell(home, found, paths) for case, found in facts.items()}
     from . import discuss  # it builds on this module
 
     entries = {e["id"]: e for c in containers.values() for e in c}
@@ -162,7 +159,7 @@ def data(home: Path | str) -> dict[str, Any]:
               if (items := [b for b in rest if b["about"] == key])]
     gone = sorted((e for e in entries.values() if e["status"] == "LAPSED"),
                   key=lambda e: str(e.get("lapsed_at")), reverse=True)
-    guesses = foresight.rows(home)
+    guesses = sorted(foresight.rows(home), key=lambda r: str(r.get("at")), reverse=True)
     missed = [r.get("missed") or "unsorted" for r in guesses if r["verdict"] != "same"]
     cases = challenge.rows(home)
     waiting = challenge.waiting(home, containers, doc, cases=cases)
@@ -200,7 +197,7 @@ def data(home: Path | str) -> dict[str, Any]:
             "total": len(guesses), **{v: sum(r["verdict"] == v for r in guesses) for v in foresight.VERDICTS},
             "by_week": foresight.by_week(guesses),
             "missed": {k: missed.count(k) for k in (*foresight.MISSES, "unsorted")},
-            "recent": [guess(r) for r in sorted(guesses, key=lambda r: str(r.get("at")), reverse=True)[:30]],
+            "recent": [guess(r) for r in guesses[:30]], "all": [guess(r) for r in guesses],
         } if guesses else None,
         "discussions": discuss.recent(home),
         "argued": [{k: r.get(k) for k in ("id", "at", "kind", "since", "was", "new", "argument", "for_keeping", "why")}

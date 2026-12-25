@@ -300,8 +300,11 @@ def _split_entries(container_text: str) -> list[tuple[str, str, int, str]]:
 #: looks like a list or a boolean; the rest are lists of plain ids.
 #: S-264: ``acted_on`` and ``acted_against`` each finish "In 7 conversations
 #: you ..."; ``judged`` names the moments whose fit was looked at, so one that
-#: is on neither side was taken off (:func:`taken_off`).
-_TEXT_FIELDS = frozenset({"about", "limits", "acted_on", "acted_against", "confirmed_at"})
+#: is on neither side was taken off (:func:`taken_off`); ``unfit_kept`` is the
+#: last supporting moment, kept though it does not fit, and where it goes once
+#: another supports the entry ("mo-... neither").
+_TEXT_FIELDS = frozenset({"because", "changed_condition", "ref", "about", "limits", "acted_on", "acted_against",
+                          "unfit_kept", "confirmed_at"})
 _ID_LIST_FIELDS = ("yields_to", "moments", "against", "judged")
 
 
@@ -517,6 +520,8 @@ def _render_entry(e: dict) -> str:
     for name in _ID_LIST_FIELDS:
         if e.get(name):
             lines.append(f"- {name}: {_fmt_list(e[name])}")
+    if e.get("unfit_kept"):
+        lines.append(f"- unfit_kept: {e['unfit_kept']}")
     if e.get("confirmed_at"):
         lines.append(f"- confirmed_at: {e['confirmed_at']}")
     if "provisional" in e and e["provisional"] is not None:
@@ -883,7 +888,8 @@ def one_line(text: str) -> str:
 
 def fresh_entry(containers: dict[str, list[dict]], container: str, **fields: Any) -> dict:
     """Append a new CURRENT entry to *container* and return it; for an
-    ``edit`` passed to :func:`revise`. The caller has checked the text."""
+    ``edit`` passed to :func:`revise`. The caller has checked the text. What was
+    taken off an entry that read the same stays off this one."""
     entry: dict[str, Any] = {
         "id": _new_um_id(containers), "r": 1, "held_since": chrono.now_iso()[:10],
         "conditions": [], "status": "CURRENT", "source": "system-reading", "ref": None,
@@ -891,6 +897,11 @@ def fresh_entry(containers: dict[str, list[dict]], container: str, **fields: Any
     }
     if entry["source"] == "system-reading":
         entry.setdefault("provisional", True)
+    if off := barred(containers, str(entry.get("title"))):
+        for key in ("moments", "against"):
+            if entry.get(key):
+                entry[key] = [m for m in entry[key] if m not in off]
+        entry["judged"] = sorted(off)
     containers[container].append(entry)
     return entry
 
@@ -907,6 +918,18 @@ def taken_off(entry: dict) -> list[str]:
     them to it again."""
     linked = {*(entry.get("moments") or []), *(entry.get("against") or [])}
     return [m for m in entry.get("judged") or [] if m not in linked]
+
+
+def reads_the_same(one: str, other: str) -> bool:
+    """Whether two titles say the same, capitals and the full stop aside."""
+    return one_line(one).casefold().rstrip(" .") == one_line(other).casefold().rstrip(" .")
+
+
+def barred(containers: dict[str, list[dict]], title: str) -> set[str]:
+    """The moments taken off any entry, held or not, that reads as *title*
+    does. A line that says something else starts afresh."""
+    return {m for entries in containers.values() for e in entries if reads_the_same(e["title"], title)
+            for m in taken_off(e)}
 
 
 def lapsed(entry: dict, why: str) -> None:

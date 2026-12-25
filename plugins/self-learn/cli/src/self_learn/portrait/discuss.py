@@ -211,6 +211,8 @@ def check(draft: Any, home: Path) -> list[str]:
             m for m in _ids(e, "moments") + _ids(e, "against") if m not in known]
         if missing:
             wrong.append(f"{what}: no such {', '.join(missing[:5])}")
+        if off := user_model.barred(containers, texts[0]) & {*_ids(e, "moments"), *_ids(e, "against")}:
+            wrong.append(f"{what}: {', '.join(sorted(off))} said nothing about this line and was taken off it; leave it out")
         gone |= set(_ids(e, "from"))
     for d in draft.get("drop") or []:
         if str(d.get("id")) not in held:
@@ -584,7 +586,8 @@ def apply(home: Path, disc: str, n: int) -> dict:
             # What stood behind the old line stands behind the new one, unless the draft says otherwise.
             mine, against = ([m for m in _ids(e, key) or [m for i in sources for m in held[i][1].get(key) or []]
                               if m in known] for key in ("moments", "against"))
-            mine = list(dict.fromkeys(mine))
+            off = user_model.barred(containers, _text(e, "title", TITLE_MAX))
+            mine = [m for m in dict.fromkeys(mine) if m not in off]
             since = [str(known[m]["at"])[:10] for m in mine] + [held[i][1]["held_since"] for i in sources]
             entry = user_model.fresh_entry(
                 containers, "F" if e["kind"] == "principle" else "D", title=_text(e, "title", TITLE_MAX),
@@ -593,12 +596,10 @@ def apply(home: Path, disc: str, n: int) -> dict:
                 yields_to=list(dict.fromkeys(y for i in sources for y in held[i][1].get("yields_to") or [])),
                 held_since=min(since) if since else today, confirmed_at=today, provisional=False)
             made[e["key"]] = entry["id"]
-            # S-264: a line that reads as it did keeps its two phrases, and what was taken off it stays off.
-            same = next((held[i][1] for i in sources if held[i][1]["title"] == entry["title"]), None)
+            # S-264: a line that reads as it did keeps its two phrases; what was taken off it stays off.
+            same = next((held[i][1] for i in sources if user_model.reads_the_same(held[i][1]["title"], entry["title"])), None)
             if same:
                 entry.update({key: same[key] for key in fit.KEYS if same.get(key)})
-                entry["judged"] = [m for m in user_model.taken_off(same)
-                                   if m not in entry["moments"] and m not in entry["against"]]
         order = _order(order, draft.get("entries") or [], _replaced(draft), made)
         for e in draft.get("entries") or []:
             for old in _ids(e, "from"):

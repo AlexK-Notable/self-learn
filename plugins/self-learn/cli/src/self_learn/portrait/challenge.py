@@ -203,7 +203,8 @@ def faults(home: Path, proposed: dict, containers: dict[str, list[dict]], known:
         if secret_scan(said):
             wrong.append(f"{what}: holds something that looks like a secret")
         since = {m["id"]: m for m in _since(known, target["since"])}
-        cited = [since[m] for m in _ids(case, "moments") if m in since]
+        off = user_model.barred(containers, new["title"]) if isinstance(new, dict) else set()
+        cited = [since[m] for m in _ids(case, "moments") if m in since and m not in off]
         if not _enough(cited):
             wrong.append(f"{what}: that is not enough to move something they settled on {target['since']}. It needs {QUOTES} "
                          f"moments with their own words after that day, from {TALKS} conversations on {DAYS} days, at least "
@@ -302,14 +303,15 @@ def settle(home: Path, containers: dict[str, list[dict]], doc: dict, heard: list
             doc["kept"] = [p for p in doc.get("kept") or [] if p != row["target"]]
             continue
         old = target["entry"]
+        behind = [m for m in row["moments"] if new is None or m not in user_model.barred(containers, new["title"])]
         if new is None:
             user_model.lapsed(old, row["why"])
             doc["order"] = [i for i in doc["order"] if i != old["id"]]
             continue
         entry = user_model.fresh_entry(
             containers, "F" if target["container"] == "F" else "D", **new, about=old.get("about") or "person",
-            ref=f"moment:{row['moments'][0]}", moments=row["moments"],
-            yields_to=[i for i in old.get("yields_to") or []], held_since=min(str(known[m]["at"]) for m in row["moments"])[:10])
+            ref=f"moment:{behind[0]}", moments=behind,
+            yields_to=[i for i in old.get("yields_to") or []], held_since=min(str(known[m]["at"]) for m in behind)[:10])
         row["new"] = entry["id"]
         if target["kind"] == "not them":
             old["changed_condition"] = f"consolidated-into:{entry['id']}"

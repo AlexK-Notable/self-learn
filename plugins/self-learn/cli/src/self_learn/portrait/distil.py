@@ -219,11 +219,13 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
             if secret_scan(" ".join(texts)):
                 wrong.append(f"{what}: holds something that looks like a secret")
             wrong += fit.faults(what, change)
-            good = [known[m] for m in _ids(change, "moments") if m in known]
+            off = user_model.barred(containers, texts[0]) & set(_ids(change, "moments"))
+            good = [known[m] for m in _ids(change, "moments") if m in known and m not in off]
+            note = f" ({', '.join(sorted(off))} said nothing about this line and cannot support it)" if off else ""
             if not good:
-                wrong.append(f"{what}: rests on no moment")
+                wrong.append(f"{what}: rests on no moment{note}")
             elif change["do"] == "principle" and (len(good) < 3 or len({moments.session_of(m) for m in good}) < 2):
-                wrong.append(f"{what}: a principle needs three moments from more than one conversation")
+                wrong.append(f"{what}: a principle needs three moments from more than one conversation{note}")
             if not isinstance(change.get("about"), str) or change["about"] not in view.SUBJECTS:
                 wrong.append(f"{what}: about must be one of {', '.join(view.SUBJECTS)}")
             bad = [i for i in _ids(change, "yields_to") if i not in entries and i not in keys]
@@ -320,10 +322,13 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
             title = _text(change, "title", TITLE_MAX)
             if title in refused or (replaced and not any(i in touchable for i in replaced)):
                 continue  # they answered it while this was being written
-            mine = [m for m in _ids(change, "moments") if m in known]
+            off = user_model.barred(containers, title)
+            mine = [m for m in _ids(change, "moments") if m in known and m not in off]
             for old in replaced:
                 if old in touchable:
-                    mine += [m for m in touchable[old].get("moments") or [] if m in known and m not in mine]
+                    mine += [m for m in touchable[old].get("moments") or [] if m in known and m not in mine and m not in off]
+            if not mine:
+                continue  # what it rested on was taken off since it was checked
             entry = user_model.fresh_entry(
                 containers, "F" if change["do"] == "principle" else "D", title=title,
                 because=_text(change, "because", 2000), limits=_text(change, "limits", 1000) or None,
@@ -351,7 +356,8 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
                 user_model.lapsed(touchable.pop(entry["id"]), _text(change, "why", 500))
                 counts["dropped"] += 1
             elif change["do"] == "evidence":
-                settled = set(entry.get("judged") or [])  # its side is known, or it was taken off
+                # Its side is known, or it was taken off, or it goes when another speaks for the entry.
+                settled = {*(entry.get("judged") or []), str(entry.get("unfit_kept")).partition(" ")[0]}
                 for key in ("moments", "against"):
                     both = (entry.get(key) or []) + [m for m in _ids(change, key) if m in known and m not in settled]
                     if both:
@@ -379,7 +385,9 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
         shown_by = dict(doc.get("portrait_from") or {})
         given = proposed.get("portrait_from")
         for p, m in zip(proposed["portrait"], given if isinstance(given, list) else []):
-            if isinstance(p, str) and isinstance(m, str) and m in known:
+            if isinstance(p, str) and m is None:
+                shown_by.pop(" ".join(p.split()), None)
+            elif isinstance(p, str) and isinstance(m, str) and m in known:
                 shown_by[" ".join(p.split())] = m
         after["portrait_from"] = {p: shown_by[p] for p in after["portrait"] if p in shown_by}
         kept_rows.extend(challenge.settle(home, containers, after, cases or [], known))
