@@ -7,7 +7,8 @@ of (09 §3, as reworked at the Y-14 spec gate):
 1. zero SSE subscribers (both hubs);
 2. zero in-flight HTTP requests (delta F2's belt — a long bulk POST
    whose client vanished must still block);
-3. the verb runner between verbs;
+3. the verb runner between verbs, and no mining run this server started
+   detached still going (``app._detached_mine_alive``);
 4. no live pane session in an INTERRUPTIBLE state (starting/streaming/
    interrupting — an agent mid-turn is work-in-flight; a session parked
    at awaiting-input does NOT block, it is torn down instead — Y-14

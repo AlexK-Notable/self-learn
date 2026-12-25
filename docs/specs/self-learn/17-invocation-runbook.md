@@ -1348,6 +1348,15 @@ the verb spawning a second detached `mine` process. So a stray timer
 firing next to a healthy `serve` degrades to "ran a little earlier than
 `serve` would have", not a race between two real miners.
 
+**Mining now, on request.** `self-learn mine kick` (the web UI's "Run
+now" on the overnight read; 12 §8 R2) leaves `serve.mine-request` in the
+same cache directory when `serve` is alive. Unlike the poke it is a
+command: `serve` mines whatever the last run's age or the attempt cooldown
+say, unless `miner.enabled` is off or the mine job is on hold. An idle
+`serve` starts within about a second, a busy one as soon as the jobs of its
+current tick are all done. One that comes to nothing is named, with the
+reason, by `self-learn mine status` and on Home.
+
 **The reduced watchdog's two legs.** Every CLI verb except `mine` and
 `init` still ticks `miner.maybe_kick` on a stale ledger, but its
 disposition now has exactly two shapes: **poke** `serve` when its

@@ -12,6 +12,7 @@ the security matrix (Host/token/HX-Request live in test_middleware.py).
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -3716,6 +3717,54 @@ class TestForceRunHeldIsNotFailure:
         assert r.headers.get("hx-redirect") == "/"
         event = q_refresh.get_nowait()
         assert event.scope == "front"
+
+
+class TestMineRunSaysWhatCameOfTheClick:
+    """The miner's "Run now" asks (`mine kick`) and returns; Home then says
+    in one line what came of it, from the verb's own outcome."""
+
+    @pytest.mark.parametrize("outcome, code, said", [
+        ("requested", 0, "You asked for a read of your sessions."),
+        ("spawned", 0, "You started a read of your sessions."),
+        ("waiting", EXIT_HELD, "had already been asked for"),
+        ("running", EXIT_HELD, "was already running"),
+        ("held", EXIT_HELD, "that job is on hold"),
+        ("disabled", EXIT_HELD, "it is switched off"),
+    ])
+    def test_each_outcome_reaches_home(self, tmp_path: Path, outcome: str, code: int, said: str) -> None:
+        sb = make_env(tmp_path)
+        c, runner = make_client(sb)
+        runner.queue_result(RunResult(code, stdout=json.dumps(
+            {"command": "mine kick", "outcome": outcome, "ok": True})))
+        r = c.post("/mine/run", headers={"HX-Request": "true"})
+        assert runner.calls == [["mine", "kick", "--json"]]
+        assert r.headers["hx-redirect"] == f"/?notice=mine-{outcome}"
+        assert said in c.get(r.headers["hx-redirect"]).text
+
+    def test_an_outcome_home_has_no_words_for_is_not_put_in_the_address(self, tmp_path: Path) -> None:
+        sb = make_env(tmp_path)
+        c, runner = make_client(sb)
+        runner.queue_result(RunResult(0, stdout='{"outcome": "x&y"}'))
+        r = c.post("/mine/run", headers={"HX-Request": "true"})
+        assert runner.calls == [["mine", "kick", "--json"]]
+        assert r.headers["hx-redirect"] == "/"
+
+    def test_home_says_that_an_accepted_read_never_started(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from self_learn_ui import ledger as ledger_mod
+
+        sb = make_env(tmp_path)
+        status = {"last_run": None, "stale": False, "runs": []}
+        monkeypatch.setattr(ledger_mod, "mine_status", lambda home, **kw: ledger_mod.CliRead(data=status))
+        c, _runner = make_client(sb)
+        page = c.get("/").text
+        assert 'formaction="/mine/run"' in page and "did not start" not in page
+        status = {**status, "refused_request": {
+            "at": "2026-12-24T14:02:00+00:00", "why": "another read of your sessions was already running"}}
+        c, _runner = make_client(sb)
+        page = c.get("/").text
+        assert "did not start: another read of your sessions was already running." in page
 
 
 # --------------------------------------------------- Y-24: near-miss promote

@@ -45,6 +45,7 @@ from typing import Any
 import yaml as pyyaml
 import watchfiles
 
+from self_learn import serve as sl_serve
 from self_learn import worker as sl_worker
 
 from .models import CliRead
@@ -1312,7 +1313,9 @@ def read_registry() -> list[dict]:
 def watch_paths(home: Path) -> list[Path]:
     """09 §3: every bucket's ``pending/`` + ``proposals/`` dirs, plus
     ``events.jsonl`` (a wake-up signal only — never read for content
-    here or anywhere in this module)."""
+    here or anywhere in this module), plus two cache journals, equally only
+    as signals: the miner's and the host's, so an open Home shows a read that
+    ended (or never started) without changing the ledger."""
     paths: list[Path] = []
     try:
         buckets = discover_buckets(home)
@@ -1322,6 +1325,8 @@ def watch_paths(home: Path) -> list[Path]:
         paths.append(bucket.path / "pending")
         paths.append(bucket.path / "proposals")
     paths.append(home / "events.jsonl")
+    cache = sl_serve.cache_dir_readonly(home)
+    paths += [cache / "miner" / "journal.jsonl", cache / sl_serve.SERVE_JOURNAL_FILENAME]
     return paths
 
 

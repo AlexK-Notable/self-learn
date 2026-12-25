@@ -12,7 +12,9 @@ stderr text from the script's own ``echo`` lines, the same exit code.
 What "exactly" models, step by step (the script's own order):
 
 - bash's ``INPUT=$(cat)``: NUL bytes dropped, trailing newlines stripped; the
-  empty-input test removes every ``[[:space:]]`` character (glibc's table);
+  empty-input test looks for one character outside ``[[:space:]]`` (glibc's
+  table), and a byte that is not part of any character is not one
+  (:func:`_blank`);
 - ``jq -r '.tool_name // empty'`` and ``.tool_input.<field> // empty``: the
   input is a stream of JSON values; a non-object, non-null value is an error
   (``//`` does not catch it); ``false``/``null`` print nothing; a string
@@ -1224,16 +1226,28 @@ def _jq_field(values: list, path: tuple[str, ...], budget: _Budget) -> str:
     return "".join(o + "\n" for o in outs).replace("\x00", "").rstrip("\n")
 
 
+#: The byte sequences glibc's UTF-8 reads as one character beyond U+10FFFF,
+#: which Python does not decode.
+_BEYOND_UNICODE = re.compile(
+    rb"\xf4[\x90-\xbf][\x80-\xbf]{2}|[\xf5-\xf7][\x80-\xbf]{3}"
+    rb"|\xf8[\x88-\xbf][\x80-\xbf]{3}|[\xf9-\xfb][\x80-\xbf]{4}"
+    rb"|\xfc[\x84-\xbf][\x80-\xbf]{4}|\xfd[\x80-\xbf]{5}"
+)
+
+
 def _blank(data: bytes, budget: _Budget) -> bool:
-    """bash's ``-z "${INPUT//[[:space:]]/}"`` under a UTF-8 locale."""
+    """bash's ``! "$INPUT" =~ [^[:space:]]`` under a UTF-8 locale: no
+    character that is not whitespace. An undecodable byte is no character,
+    so an input of nothing else is blank too (the deny guards' older test
+    called that text, and ``jq`` then failed on it: also exit 2)."""
     if not data:
         return True
     space = _named_set("space")
     for c in data.decode("utf-8", "surrogateescape"):
         budget.tick()
-        if not space.contains(ord(c)):
+        if not ("\udc80" <= c <= "\udcff" or space.contains(ord(c))):
             return False
-    return True
+    return _BEYOND_UNICODE.search(data) is None
 
 
 # ===================================================================

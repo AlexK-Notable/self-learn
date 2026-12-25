@@ -21,7 +21,7 @@ import os
 
 import pytest
 
-from self_learn import verbs
+from self_learn import attention, verbs
 from self_learn.ledger_ops import create_record
 from support import git, make_behavior
 from test_route_hook import NAME, RID, Env, seed_hook
@@ -88,6 +88,9 @@ def test_a_refused_removal_leaves_the_script_in_place_and_nothing_staged(
     assert _head(env.host) == host_head
     assert script.read_bytes() == before
     assert script.stat().st_mode & 0o7777 == mode
+
+    (item,) = [i for i in attention.collect(env.home) if i["kind"] == "host.commit-refused"]
+    assert item["refs"] == [RID]
 
     # a recompile while the hook still refuses reports the skip, still clean
     again = verbs.recompile(env.home, no_push=True)

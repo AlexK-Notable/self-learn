@@ -1609,6 +1609,17 @@
   // back edit) without an htmx swap to settle; see leg (g)'s note above.
   document.addEventListener("self-learn:release-reload", releaseReload);
 
+  /** An action's answer that sends this page elsewhere (htmx's HX-Redirect)
+   * IS the reload: the verb behind it also pushed a refresh, and a reload
+   * of the old address 1.5 s later would cancel a page still loading and
+   * lose what its address says (Home's "?notice=…"). An address that
+   * differs only after "#" loads nothing, so it is left alone. */
+  document.addEventListener("htmx:beforeOnLoad", function (evt) {
+    const xhr = evt.detail && evt.detail.xhr;
+    const to = xhr && xhr.getResponseHeader && xhr.getResponseHeader("HX-Redirect");
+    if (to && to.indexOf("#") === -1) reloadStarted = true;
+  });
+
   /** Leg (b)'s flag: a verb-confirm POST (any .../confirm route) in
    * flight. Set at htmx's request start; cleared unconditionally on
    * completion (swap settle), error, or abort (the F14 fold) — a

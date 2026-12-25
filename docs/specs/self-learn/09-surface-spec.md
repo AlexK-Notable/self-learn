@@ -877,6 +877,14 @@ section records what the surface is.
   confirm runs `attention stop` and draws the bar again, with the other
   options clickable and a new terminal offered; otherwise it says to tell
   the session in its own terminal.
+- **A refused project commit** (`host.commit-refused`) names the project,
+  the number of lessons still affected and the project's reason. Fix the
+  cause and run `self-learn recompile` to retry. A file left behind by a
+  move needs the stale line removed by hand only when no resolved lesson,
+  even a retired one, points to it. A refused reference retirement needs
+  the manual removal, commit and adoption in the retirement warning.
+  **Check again** opens a fresh inbox without submitting an answer or
+  attempting a commit.
 - **A hand-edited case** (`conflict.case-tampered`) shows "What was
   decided, and what the file says now" from the packet's `case_edit`
   (follow-ups 2): each passage that differs as "Was decided:" beside
@@ -1293,14 +1301,16 @@ permission surface of §4.3).
   blind spec review, findings folded in place: residency is now
   **resident while in use**, not resident-forever. The server
   self-monitors an idle predicate — ALL of: zero SSE subscribers;
-  zero in-flight HTTP requests; the verb runner between verbs; no
+  zero in-flight HTTP requests; the verb runner between verbs, and no
+  mining run this server started detached still going (2026-12-24: it
+  lives in the server's own unit, which ends with the server); no
   live pane session in an INTERRUPTIBLE state (starting / streaming
   / interrupting — an agent mid-turn is work-in-flight; a session
   parked at awaiting-input does NOT block, see the teardown line
   below); and no HTTP request COMPLETION for
   `SELF_LEARN_UI_IDLE_EXIT_SECONDS` seconds (the request clock
-  stamps at completion, never arrival — an in-flight bulk loop or
-  long mine run must not age toward idleness while it works; the
+  stamps at completion, never arrival — an in-flight bulk loop
+  must not age toward idleness while it works; the
   in-flight-zero leg is the belt for the same class) — sampled by
   one in-process task on the SAME event loop as the request
   handlers, which decides and signals in one loop step (no `await`
@@ -2476,9 +2486,20 @@ removed the last competing workstream — the build gate is open.*
   listed it as new substrate)** — emitting the pinned `{last_run,
   stale, runs: […]}`; the journal file stays the
   truth and the CLI owns staleness derivation ("CLI parity precedes
-  the UI", 12 A1). Exactly **one action**: force-run, arming
-  `self-learn mine run` (R3's one-action pin — nothing else is
-  actionable from the miner block). Mined pending records carry a
+  the UI", 12 A1). Exactly **one action**: force-run, which runs
+  `self-learn mine kick` (R3's one-action pin — nothing else is
+  actionable from the miner block). *(2026-12-24: it used to await
+  `mine run` itself, which held the one-at-a-time verb queue for the
+  whole pass, so an Approve clicked meanwhile waited silently, and was
+  killed after 30 minutes. `mine kick` (12 §8 R2) returns at once, no
+  limit of the server's applies to the run, and Home opens on one line
+  saying what came of the click, from the verb's `outcome`: asked for,
+  started, already asked for, already running, on hold, or switched
+  off. The run is then followed in the Jobs section and the run list; an
+  accepted request that never became a run is named there with its reason
+  (`mine status`'s `refused_request`). The refresh watcher also watches the
+  miner's and the host's cache journals, so an open Home shows either end
+  even when the ledger did not change.)* Mined pending records carry a
   "mined" provenance badge on rows and Detail (from `list --json
   .source`, 08 §1 edit) — provenance display, zero behavioral
   difference (12's L0 rung: mined cards adjudicate identically).
@@ -3183,10 +3204,9 @@ removed the last competing workstream — the build gate is open.*
   is itself a short-lived trigger that `setsid`-spawns the real
   analysis pass DETACHED before returning, so awaiting it in the verb
   runner never holds the server resident for the whole coalesce+analyze
-  window the way `mine run`'s own Force-run genuinely does (12 §"R2":
-  `mine run` "executes immediately", i.e. in-process, for its own
-  button) — Y-14's idle-exit posture is respected by construction, not
-  by a special case in this route. Double-click safety is CLI-owned
+  window — Y-14's idle-exit posture is respected by construction, not
+  by a special case in this route. (The miner's own button awaited the
+  whole pass until 2026-12-24; it now runs `mine kick`, Y-5.) Double-click safety is CLI-owned
   (the kick's own flock + `worker.window` absorption — outcomes
   `spawned` \| `absorbed-window` \| `absorbed-race` \| `disabled`), not
   a client-side guard, mirroring the miner's own button, which carries

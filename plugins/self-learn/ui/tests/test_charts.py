@@ -700,6 +700,17 @@ class TestHealthPage:
 
 
 class TestHealthModelUnits:
+    @pytest.mark.parametrize("days, hours, expected", [
+        (0.12 / 24, 0.1, "0.1 hours"),
+        (1 / 24, 1.0, "1 hour"),
+        (23.98 / 24, 24.0, "1 day"),
+        (37.5 / 24, 37.5, "1.6 days"),
+    ])
+    def test_median_decision_wait_uses_hours_below_a_day(self, days, hours, expected) -> None:
+        metrics = {"time_to_triage_median_days": days, "time_to_triage_median_hours": hours}
+        tiles = {t["label"]: t for t in health.build_health(REPORT, metrics, None, [])["tiles"]}
+        assert tiles["Median time to decision"]["value"] == expected
+
     def test_days_in_words(self) -> None:
         assert [health.days_in_words(x) for x in (0, 1, 99, None)] == ["today", "1 day", "99 days", "not known"]
 
@@ -718,13 +729,14 @@ class TestHealthModelUnits:
         # lesson was ever decided
         tiles = {t["label"]: t for t in health.build_health(REPORT, None, None, None)["tiles"]}
         assert tiles["Median time to decision"]["value"] == "not known"
-        assert "no lesson has been decided" not in tiles["Median time to decision"]["note"]
-        # Only an explicit null median means no lesson has been decided.
+        assert tiles["Median time to decision"]["note"] == ""
+        # An explicit null median means there were no measurable pairs.
         for metrics in ({"pending_total": 0}, {"time_to_triage_median_days": "unavailable"}):
             partial = {t["label"]: t for t in health.build_health(REPORT, metrics, None, [])["tiles"]}
             assert partial["Median time to decision"]["value"] == "not known"
         ok = {t["label"]: t for t in health.build_health(REPORT, {"time_to_triage_median_days": None}, None, [])["tiles"]}
         assert ok["Median time to decision"]["value"] == "none yet"
+        assert ok["Median time to decision"]["note"] == "no dated capture and decision pair"
 
     def test_a_missing_recurrence_count_is_not_known_not_zero(self) -> None:
         report = {"routed_live": [
@@ -746,9 +758,13 @@ class TestHealthModelUnits:
         assert line == "By kind: 107 instructions files, 8 warning hooks, 1 skill, 1 new skill."
 
     def test_an_empty_dict_is_a_counter_row_not_nothing(self) -> None:
-        names = dict(health.build_health({"destinations": {}, "telemetry": {"decline_reasons": {}, "captures": 3}}, {}, {}, [])["counters"])
+        report = {"destinations": {}, "telemetry": {"decline_reasons": {}, "captures": 3},
+                  "supersede_rate": 0.00024}
+        metrics = {"time_to_triage_median_days": 0.1 / 24}
+        names = dict(health.build_health(report, metrics, {}, [])["counters"])
         assert names["destinations"] == "empty"
         assert names["telemetry.decline_reasons"] == "empty" and names["telemetry.captures"] == "3"
+        assert (names["metrics.time_to_triage_median_days"], names["supersede_rate"]) == ("0.0042", "0.024%")
 
     def test_deferred_rows_sort_by_real_overdue_days(self) -> None:
         rows = health.build_health(

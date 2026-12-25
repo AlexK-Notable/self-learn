@@ -241,6 +241,7 @@ def test_status_json_pinned_shape_with_unanalyzed(home, capsys):
         "supply_mix": {"teach": 4},
         "metrics": {
             "time_to_triage_median_days": None,
+            "time_to_triage_median_hours": None,
             "pending_total": 3,
             "pending_over_30d_pct": 0.0,
             "routed_and_corrected": 0,

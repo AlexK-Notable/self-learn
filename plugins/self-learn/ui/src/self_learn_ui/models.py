@@ -839,6 +839,9 @@ class MinerBlock:
     near_miss_rows: tuple[NearMissRow, ...]
     #: ``None`` when no canary has ever been planted.
     canaries: CanarySummary | None
+    #: ``{at, why}`` of a read the person asked for ("Run now") that never
+    #: started; the CLI drops it once a later run or request supersedes it.
+    refused_request: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -1120,6 +1123,7 @@ def _build_miner_block(mine_read: CliRead) -> MinerBlock:
         near_miss_count=int((latest or {}).get("near_miss_count") or 0),
         near_miss_rows=_build_near_miss_rows(latest),
         canaries=_build_canary_summary(data),
+        refused_request=data.get("refused_request"),
     )
 
 

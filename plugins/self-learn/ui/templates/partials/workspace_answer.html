@@ -260,6 +260,8 @@
          panel and words). #}
       {% if o.via in ("run --login",) %}
       <button type="button" class="{{ cls }}" data-option-index="{{ loop.index }}" data-arm="local" data-arm-says="It opens a terminal running claude, where you type /login." hx-post="/inbox/{{ item.id }}/run" hx-vals='{"login": "1"}' hx-target="#ws-run-result" hx-swap="innerHTML">{{ label }}</button>
+      {% elif o.via == "--json" %}
+      <a class="{{ cls }}" data-option-index="{{ loop.index }}" data-arm="local" data-arm-says="It reads the inbox again." href="/inbox">{{ label }}</a>
       {% elif o.via == "check-login" %}
       <button type="button" class="{{ cls }}" data-option-index="{{ loop.index }}" data-arm="local" data-arm-says="It checks the Claude login now, with one small model call on your subscription." hx-post="/inbox/{{ item.id }}/check-login" hx-target="#ws-run-result" hx-swap="innerHTML"{% if o.disabled %} disabled title="{{ o.disabled }}"{% endif %}>{{ label }}</button>
       {% elif o.via == "stop" %}
@@ -272,7 +274,7 @@
       {% endif %}
       {% endfor %}
     </div>
-    {% if options | rejectattr('via', 'in', ('run --login','check-login','stop','fix')) | list %}
+    {% if options | rejectattr('via', 'in', ('run --login','check-login','stop','fix','--json')) | list %}
     <button type="submit" class="btn btn-primary" data-confirm-choice name="intent" value="choice" disabled>Confirm answer</button>
     {% endif %}
     {% for o in options if o.disabled %}<p class="ws-meta">{{ o.label }} is off: {{ o.disabled }}</p>{% endfor %}

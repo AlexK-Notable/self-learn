@@ -125,11 +125,11 @@ PINS = {
     "deny Edit|Write": (
         (_RID, "About to edit a stored config", ["Edit", "Write"], r"(^|/)\.storage/",
          "self-learn lrn-0a1b2c3d: stop the 'container' first"), {},
-        "a6e8bd0f9fc657b28a18714a5a6f1b5b21669857d7fefac4b0785fd03733e130"),
+        "87f4e938630a08ce97146652972401d795044f230c1296607ce517d8f2f948d6"),
     "deny Bash|Edit|Write": (
         (_RID, "About to run pkill -f with a pattern", ["Bash", "Edit", "Write"], _REGEX,
          "self-learn lrn-0a1b2c3d: no"), {},
-        "3a79ad29234fea9bba4bbacbced5fba15db1c25957851bdfb8576d4b144f3237"),
+        "5cac99299eaf0df41039160880d5d541497ba232978ee59a16aaaf0c6e2c4af8"),
     "warn PreToolUse Bash|Edit": (
         (_RID, "About to run pkill -f", ["Bash", "Edit"], _REGEX, _MESSAGE),
         {"mode": "warn", "event": "PreToolUse"},

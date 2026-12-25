@@ -1994,7 +1994,7 @@ REGISTRY += (
 #: `tests/test_attention.py` pins this tuple to ``attention.KINDS``.
 ATTENTION_CODE_KINDS: tuple[str, ...] = (
     "hold.credentials", "hold.money", "broken.host", "broken.stopped", "broken.job",
-    "conflict.case-tampered", "approved.pending", "decided.overseer-run",
+    "host.commit-refused", "conflict.case-tampered", "approved.pending", "decided.overseer-run",
     "decided.steward-run", "decided.always-loaded", "decided.instruction-line",
     "decided.hook-activated",
     "decided.ask-default", "decided.reading", "decided.grant-use", "decided.registration",

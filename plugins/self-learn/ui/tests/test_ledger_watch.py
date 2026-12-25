@@ -40,10 +40,13 @@ class TestWatchPaths:
 
         home = bare_ledger(tmp_path)
         paths = ledger.watch_paths(home)
+        cache = ledger.sl_serve.cache_dir_readonly(home)
         assert paths == [
             home / "user" / "pending",
             home / "user" / "proposals",
             home / "events.jsonl",
+            cache / "miner" / "journal.jsonl",
+            cache / "serve.journal.jsonl",
         ]
 
 
@@ -133,6 +136,38 @@ class TestRefreshHub:
 
 
 class TestWatchLedgerLive:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("journal", ["miner/journal.jsonl", "serve.journal.jsonl"])
+    async def test_a_cache_journal_row_refreshes_home(self, sandbox, monkeypatch, journal):
+        """A read that ended, or never started, with nothing changed in the
+        ledger still reaches a Home left open."""
+        path = ledger.sl_serve.cache_dir_readonly(sandbox.ledger) / journal
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}\n", encoding="utf-8")
+        hub = ledger.RefreshHub()
+        q = hub.subscribe()
+        stop, ready = asyncio.Event(), asyncio.Event()
+        awatch = ledger.watchfiles.awatch
+
+        async def live_watcher(*paths, **options):
+            async for changes in awatch(*paths, **options, rust_timeout=80, yield_on_timeout=True):
+                ready.set()
+                yield changes
+
+        monkeypatch.setattr(ledger.watchfiles, "awatch", live_watcher)
+        watcher = asyncio.create_task(
+            ledger.watch_ledger(sandbox.ledger, hub, stop_event=stop, debounce_ms=50)
+        )
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=5)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write("{}\n")
+            event = await asyncio.wait_for(q.get(), timeout=5)
+        finally:
+            stop.set()
+            await asyncio.wait_for(watcher, timeout=5)
+        assert event.scope == "front"
+
     @pytest.mark.asyncio
     async def test_file_write_under_pending_triggers_a_refresh_event(self, sandbox, monkeypatch):
         seed_record(sandbox.ledger, make_behavior(record_id="lrn-aa000002"))

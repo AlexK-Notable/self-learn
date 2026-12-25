@@ -205,7 +205,9 @@ Layers 2–3 need no registration: any `self-learn` verb spawns a catch-up
 run when the last one is >24 h old, `self-learn mine status` reports a
 run older than 36 h as stale, and a mine job with no completed run in
 72 h and failures since is an item in the inbox (`self-learn attention`). Force a run any time with `self-learn mine run`
-(`--since YYYY-MM-DD` for a deliberate historical sweep); inspect runs
+(`--since YYYY-MM-DD` for a deliberate historical sweep), or ask for one
+without waiting for it with `self-learn mine kick`, which is what the web
+UI's "Run now" does: the host process runs it when it is up; inspect runs
 with `self-learn mine status` (the run journal answers what was caught,
 skipped, folded, and clipped — the same data the future web UI reads).
 
