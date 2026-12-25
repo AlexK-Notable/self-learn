@@ -1668,7 +1668,13 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="no_push",
         help="commit host changes exactly as pinned, skip only the pushes",
     )
-    recompile_p.add_argument(
+    repair = recompile_p.add_mutually_exclusive_group()
+    repair.add_argument(
+        "--repair-hook", metavar="ID",
+        help="retry one pending hook after inspecting it. Leave the file missing "
+        "or restore its original bytes first. Other edits are preserved.",
+    )
+    repair.add_argument(
         "--adopt",
         metavar="TARGET",
         action="append",
@@ -4278,6 +4284,7 @@ def _cmd_recompile(args: argparse.Namespace) -> int:
             home,
             no_push=args.no_push,
             adopt=args.adopt or None,
+            repair_hook=args.repair_hook,
         )
     except intents.LedgerStoppedError as exc:
         # Gate r1 MAJOR-1 (§7.2a.5(4)/(5)): `recompile` is THE named
@@ -4296,6 +4303,10 @@ def _cmd_recompile(args: argparse.Namespace) -> int:
         return EXIT_GIT_FAILED
     for warning in result.warnings:
         print(f"recompile: WARNING {warning}", file=sys.stderr)
+    if args.repair_hook and (not result.entries or result.hooks_pending
+                             or any(entry.skipped for entry in result.entries)):
+        print(f"recompile: could not repair {args.repair_hook}", file=sys.stderr)
+        return EXIT_BATCH_PARTIAL
     if result.adopt_only:
         return _report_adopt_only(result)
     regenerated, updated = verbs.split_hooks(home, result.hooks_regenerated)

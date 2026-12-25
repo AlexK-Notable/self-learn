@@ -1375,3 +1375,55 @@ def test_interrupted_before_first_record_write_resumes(env, monkeypatch, cache_d
     assert old != _current(env).encode()
     assert maintenance.run(env.home, cache_dir).hooks_regenerated == [RID]
     assert script.read_bytes() == _current(env).encode() and not _pending(env)
+
+
+@pytest.mark.parametrize("restore", ["missing", "original", "edited"])
+def test_owner_can_resume_a_refused_placement(env, monkeypatch, cache_dir, restore):
+    from self_learn import cli
+
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    original = script.read_bytes()
+    assert verbs.refresh_warn_hooks(env.home).regenerated == [RID]
+    script.unlink()
+    _commit_host(env, "remove while pending")
+    job = maintenance.run(env.home, cache_dir)
+    assert _pending(env)[RID]["refused"] and not script.exists()
+    if restore != "missing":
+        script.write_bytes(original if restore == "original" else b"my own script")
+        _commit_host(env, "replace after refusal")
+    assert RID in maintenance.run(env.home, cache_dir).hooks_refused
+    assert RID in verbs.recompile(env.home, no_push=True).hooks_refused
+    assert f"recompile --repair-hook {RID}" in job.hooks_refused[RID]
+    monkeypatch.setenv("SELF_LEARN_HOME", str(env.home))
+    rc = cli.main(["recompile", "--no-push", "--repair-hook", RID])
+    assert (rc == 0) == (restore != "edited")
+    if restore == "edited":
+        assert script.read_bytes() == b"my own script" and _pending(env)[RID]["refused"]
+    else:
+        assert script.read_bytes() == _current(env).encode() and not _pending(env)
+
+
+@pytest.mark.parametrize("kind", ["moved", "legacy", "legacy_current"])
+def test_obsolete_placement_no_longer_blocks_repair(env, monkeypatch, cache_dir, tmp_path, kind):
+    from dataclasses import replace
+    from self_learn import hosts, serve
+
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=kind == "moved")
+    if kind == "moved":
+        assert verbs.refresh_warn_hooks(env.home).regenerated == [RID]
+        other = tmp_path / "new-root"
+        env.host.rename(other)
+        hosts.save_hosts(env.home, replace(hosts.load_hosts(env.home), skills_root=other))
+        script = other / script.relative_to(env.host)
+    else:
+        path = serve.cache_dir_readonly(env.home) / "hooks" / "pending-placements.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({RID: {"missing": True, "script_path": _meta(env)["script_path"]}}))
+    if kind != "legacy_current":
+        script.unlink()
+        _git(script.parent, "commit", "-qam", "remove before repair")
+    maintenance.run(env.home, cache_dir)
+    assert script.exists() == (kind == "legacy_current")
+    result = verbs.recompile(env.home, no_push=True)
+    assert script.is_file() and script.read_bytes() == _current(env).encode()
+    assert not result.hooks_refused and not _pending(env)

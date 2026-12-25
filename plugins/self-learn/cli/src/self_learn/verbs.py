@@ -13621,6 +13621,7 @@ def _warn_refresh_refusal(
 @dataclass
 class HookPlan:
     """One observation shared by selection, regeneration and re-apply."""
+    repair_hook: str | None = None
     entries: hook_pending.Entries = field(default_factory=dict)
     todo: list[tuple[Path, Record, str]] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)
@@ -13632,6 +13633,13 @@ class HookPlan:
     error: str | None = None
 
     def unattended(self) -> None:
+        for rid, key in self.keys.items():
+            if key not in self.entries and self.observed[rid] is None and any(
+                old[0] == rid for old in self.done
+            ):
+                self.pending_left[rid] = (
+                    "obsolete placement discarded — run self-learn recompile to restore the missing file"
+                )
         for _, record, _ in self.todo:
             rid = record.id
             if self.observed[rid] is None and rid not in self.place:
@@ -13668,30 +13676,40 @@ def _observe_hook(home: Path, path: Path, record: Record, stored: str,
     state = plan.observed[rid] = _placed_hook_state(target, host)
     current = compiled.sha256_hex(stored.encode())
     if previous is None:
-        if any(k[0] == rid for k in plan.entries):
-            return "pending placement belongs to a different or unknown host or path"
+        obsolete = {k: e for k, e in plan.entries.items() if k[0] == rid}
+        if obsolete:
+            # No authority transfers between roots. Keep an unresolved
+            # mismatch safe even on a subsequent full recompile.
+            if state not in (None, current):
+                return "different or unknown host or path — inspect the file and move it aside to repair"
+            plan.done.update(obsolete)
         if state == "a link":
             return f"{WARN_HOOK_HAND_EDITED}: {target} is a symlink, not the placed script"
         if state not in (None, current, compiled.sha256_hex(new.encode())):
             return f"{WARN_HOOK_HAND_EDITED}: {target} matches neither its approved bytes nor the new ones"
         return None
 
-    if state == current and previous.get("target") == current:
+    if state == current and (previous.get("target") == current or new == stored):
         plan.done[key] = previous
         return None
-    if previous.get("refused"):
-        return str(previous.get("why") or "previously refused placement")
     if state == "a link":
         return f"{target} became a symlink after self-learn's write failed"
     if state == "unreadable":
         return f"{target} cannot be read as a regular file"
-    if state is None and not previous.get("missing"):
-        return f"{target} was deleted after self-learn's write failed — left as it is"
-    if state != previous.get("placed_sha256"):
-        return f"{target} was changed after self-learn's write failed — left as it is"
+    retry = rid == plan.repair_hook and state in (None, previous.get("placed_sha256"))
+    if not retry:
+        if previous.get("refused"):
+            return str(previous.get("why") or "previously refused placement")
+        if state is None and not previous.get("missing"):
+            return "the file was deleted after self-learn's write failed — left as it is"
+        if state != previous.get("placed_sha256"):
+            return "the file was changed after self-learn's write failed — left as it is"
     if previous.get("target") != current:
         # Interrupted before the ledger commit. Only resume a regeneration
         # of the exact input recorded, never replay a superseded target.
+        if retry and state is None:
+            plan.done[key] = previous
+            return None
         if previous.get("source") != current or new == stored:
             return "the stored hook changed since placement was planned"
         return None
@@ -13712,18 +13730,20 @@ def pending_warn_hook_placements(
     return plan.place, plan.pending_left
 
 
-def plan_hook_placements(home: Path, only_records: Iterable[str] | None = None) -> HookPlan:
+def plan_hook_placements(home: Path, only_records: Iterable[str] | None = None,
+                         *, repair_hook: str | None = None) -> HookPlan:
     """One check for the nightly job and a hand recompile alike."""
     if os.name == "nt":
         from . import _windows_integration as _win
 
         if _win.hooks_off():
             return HookPlan()
-    return _plan_warn_hook_refresh(home, only_records)
+    return _plan_warn_hook_refresh(home, only_records, repair_hook=repair_hook)
 
 
-def _plan_warn_hook_refresh(home: Path, only_records: Iterable[str] | None = None) -> HookPlan:
-    plan = HookPlan()
+def _plan_warn_hook_refresh(home: Path, only_records: Iterable[str] | None = None,
+                            *, repair_hook: str | None = None) -> HookPlan:
+    plan = HookPlan(repair_hook=repair_hook)
     try:
         plan.entries = hook_pending.read(home)
     except OSError as exc:
@@ -13766,6 +13786,12 @@ def _plan_warn_hook_refresh(home: Path, only_records: Iterable[str] | None = Non
                 continue
             why = _observe_hook(home, path, record, stored, new, plan)
             if why and rid in pending:
+                key = plan.keys.get(rid)
+                if (key is not None and key in plan.entries and "--repair-hook" not in why
+                        and (plan.entries[key].get("refused")
+                             or plan.observed[rid] != plan.entries[key].get("placed_sha256")
+                             or plan.entries[key].get("target") != compiled.sha256_hex(stored.encode()))):
+                    why += f". After inspection, move edits aside and run self-learn recompile --repair-hook {rid}"
                 plan.pending_left[rid] = why
             if new == stored:
                 continue
@@ -13999,6 +14025,7 @@ def recompile(
     commit_note: str | None = None,
     recreate_missing_hooks: bool = True,
     hook_plan: HookPlan | None = None,
+    repair_hook: str | None = None,
 ) -> RecompileResult:
     """The doc-13 drift repair (H-2: recompile is always safe and repairs
     any two-phase interruption). For every ROUTED record, recompute each
@@ -14094,7 +14121,15 @@ def recompile(
     pending_place: list[str] = []
     plan = HookPlan()
     if not _adopt_list(adopt):
-        plan = hook_plan or plan_hook_placements(home, only_records)
+        if repair_hook is not None:
+            only_records = [repair_hook]
+        plan = hook_plan or plan_hook_placements(home, only_records, repair_hook=repair_hook)
+        if repair_hook is not None and not (
+            repair_hook in plan.keys and any(k[0] == repair_hook for k in plan.entries)
+        ):
+            result.warnings.append(plan.error or plan.pending_left.get(repair_hook)
+                                   or f"{repair_hook}: no pending hook to repair")
+            return result
         if plan.error:
             result.warnings.append(f"hook placement check failed — {plan.error}")
         refresh = refresh_warn_hooks(
