@@ -15,16 +15,8 @@ def _month(now):
     return now.astimezone(timezone.utc).strftime("%Y-%m")
 
 
-def _read(path, *, first=False):
-    marker = path.with_suffix(".lock")
-    if path.is_symlink() or (marker.exists() and marker.stat().st_size):
-        raise ValueError("Cannot verify the last embedding charge.")
-    try:
-        data = json.loads(path.read_bytes())
-    except FileNotFoundError:
-        if not first and marker.exists():
-            raise ValueError("The embedding spend record is missing.") from None
-        return {}
+def _decode(raw):
+    data = json.loads(raw)
     if not isinstance(data, dict) or not data or any(
         not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", key) or type(n) is not int or not 0 <= n < 2**63
         for key, n in data.items()
@@ -33,8 +25,35 @@ def _read(path, *, first=False):
     return data
 
 
+def _finish(path, fh, data):
+    fsops.private_write(path, json.dumps(data))
+    fh.truncate(0)
+    fsops.flush_file(fh.fileno())
+
+
+def _read(path, fh=None, *, first=False):
+    if path.is_symlink():
+        raise ValueError("Cannot verify the last embedding charge.")
+    pending = fh.read() if fh else None
+    try:
+        data = _decode(path.read_bytes())
+    except FileNotFoundError:
+        if not first and not pending:
+            raise ValueError("The embedding spend record is missing.") from None
+        data = {}
+    if pending:
+        # Replay the target totals, never a delta. A crash after replace
+        # leaves exactly the same charge as a crash before it.
+        target = _decode(pending)
+        if any(target.get(key, -1) < total for key, total in data.items()):
+            raise ValueError("Cannot verify the last embedding charge.")
+        _finish(path, fh, target)
+        return target
+    return data
+
+
 def record(home, tokens, now):
-    """Serialize updates. An interrupted charge must stop further spending."""
+    """Serialize updates, completing an interrupted charge first."""
     if type(tokens) is not int or tokens < 0:
         raise ValueError("Token counts must be nonnegative integers.")
     path = cache_dir(home) / "embedding-spend.json"
@@ -42,15 +61,16 @@ def record(home, tokens, now):
     lock = path.with_suffix(".lock")
     first = not lock.exists()
     with locks.open_lock(lock, purpose="private") as fh, locks.acquire(fh.fileno(), path=lock, wait=5):
-        data = _read(path, first=first)
+        data = _read(path, fh, first=first)
         month = _month(now)
         data[month] = data.get(month, 0) + tokens
         # Never mistake yesterday's valid total for a successful update.
-        fh.write(b"pending")
+        raw = json.dumps(data).encode()
+        fh.seek(0)
+        if fh.write(raw) != len(raw):
+            raise OSError("Could not record the pending embedding charge.")
         fsops.flush_file(fh.fileno())
-        fsops.private_write(path, json.dumps(data))
-        fh.truncate(0)
-        fsops.flush_file(fh.fileno())
+        _finish(path, fh, data)
 
 
 def status(home, now) -> dict:
@@ -58,7 +78,14 @@ def status(home, now) -> dict:
     cap = settings.resolve_float(home, "occasions.embed_monthly_usd")
     why = None
     try:
-        tokens = _read(cache_dir(home) / "embedding-spend.json").get(month, 0)
+        path = cache_dir(home) / "embedding-spend.json"
+        lock = path.with_suffix(".lock")
+        if lock.exists():
+            with locks.open_lock(lock, purpose="private") as fh, locks.acquire(fh.fileno(), path=lock, wait=5):
+                data = _read(path, fh)
+        else:
+            data = _read(path, first=True)
+        tokens = data.get(month, 0)
         usd = tokens * _USD_PER_MILLION / 1_000_000
         if cap == 0:
             why = "Search embeddings are switched off."

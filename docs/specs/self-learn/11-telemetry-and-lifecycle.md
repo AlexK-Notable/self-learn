@@ -404,7 +404,11 @@ and `unclear` gives `cannot-tell`. Older and miner events may lack these
 occasion fields. The reader's description and the piece stay in the cache.
 
 For an occasion, `presence` concerns only the cited file through that moment.
-An observed delivery gives `present`. Incomplete evidence or an unseen
+A prior delivery gives `present`. A warning or block answering the cited
+tool call also counts, even when recorded later. For a warning or block
+without a known call time, a delivery up to 20 minutes later leaves the
+answer unknown. Absence requires a sweep through the cited second.
+Incomplete evidence or an unseen
 reference gives `unknown`. With a known inventory, a silent hook gives
 `unknown` and `hook_silent: true` (omit the field otherwise). Any other
 lesson missing from a known inventory gives `absent`.

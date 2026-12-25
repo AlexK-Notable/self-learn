@@ -54,6 +54,7 @@ class Coverage:
     since: str | None
     reader_checked: int
     reader_missed: int
+    held: int = 0
 
 
 _TABLES = {
@@ -213,8 +214,11 @@ class Store:
         waiting = counts.get("new", 0) + counts.get("waiting", 0)
         failed, expired = counts.get("failed", 0), counts.get("expired", 0)
         due = read + waiting + failed + expired
+        # Held files have unknown piece counts. Even one could change the
+        # denominator enough to change a decision about an unused lesson.
+        held = int(self.meta("held_files") or 0)
         return Coverage(due, read, waiting, failed, expired, counts.get("skipped", 0),
-                        read / due if due else None, first[0] if first else None, checked, missed)
+                        read / due if due and not held else None, first[0] if first else None, checked, missed, held)
 
     def vectors(self, model_id, ids) -> dict[str, list[float]]:
         rows = self.db.execute("""SELECT id,data FROM vectors WHERE model=?

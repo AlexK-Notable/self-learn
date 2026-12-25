@@ -4,13 +4,15 @@ import json
 import os
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from self_learn import ask, miner, rule_evidence, skill_loads, telemetry
+from self_learn import ask, miner, provenance, rule_evidence, settings, skill_loads, telemetry
 from self_learn.invocation.fake import Exits, FakeBackend, Text
 from self_learn.invocation_sdk import backend
+from self_learn.mining import sources
 from self_learn.occasions import call, land, pieces, presence, spend, store
 from self_learn.primitives import fsops
 from support import make_home
@@ -207,20 +209,20 @@ def test_routes_reject_other_billing_and_keep_the_key_local(logs, monkeypatch):
     monkeypatch.setattr(ask, "_backend", fake)
     kwargs = dict(name="first", doctrine="shared", prompt="private words")
     monkeypatch.setenv("SELF_LEARN_OVERRIDE_OCCASIONS_ROUTE", "api")
-    assert call.answer(home, **kwargs).text == "ok"
+    assert call.answer(home, job="reader", **kwargs).text == "ok"
     spec, = fake.specs
     assert spec.max_turns == 1 and spec.doctrine == "shared" and backend.options_kwargs(spec)["tools"] == []
     monkeypatch.setenv("ANTHROPIC_API_KEY", "ambient")
     with pytest.raises(call.CallFailed) as exc:
-        call.answer(home, **kwargs)
+        call.answer(home, job="reader", **kwargs)
     assert exc.value.environment
     (home / "config.yaml").write_text("occasions:\n  route: api\n")
     with pytest.raises(call.CallFailed, match="SELF_LEARN_ANTHROPIC_API_KEY"):
-        call.answer(home, **kwargs)
+        call.answer(home, job="reader", **kwargs)
     monkeypatch.setenv("SELF_LEARN_ANTHROPIC_API_KEY", "placeholder")
     monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
     with pytest.raises(call.CallFailed, match="Bedrock"):
-        call.answer(home, **kwargs)
+        call.answer(home, job="reader", **kwargs)
     monkeypatch.delenv("CLAUDE_CODE_USE_BEDROCK")
     with pytest.raises(call.CallFailed):
         call.answer(home, job="search", **kwargs)
@@ -231,7 +233,7 @@ def test_routes_reject_other_billing_and_keep_the_key_local(logs, monkeypatch):
     assert env["ANTHROPIC_API_KEY"] == "placeholder" and not env["SELF_LEARN_ANTHROPIC_API_KEY"]
     assert os.environ["ANTHROPIC_API_KEY"] == "ambient"
     with pytest.raises(call.CallFailed) as exc:
-        call.answer(home, **kwargs)
+        call.answer(home, job="reader", **kwargs)
     journal = (store.cache_dir(home) / "journal.jsonl").read_text()
     assert any(json.loads(line)["route"] == "api" for line in journal.splitlines())
     assert "private words" not in journal and "placeholder" not in journal + str(exc.value) + repr(paid)
@@ -304,3 +306,223 @@ def test_miner_fires_block_same_origin_or_same_moment(logs):
         assert land.run(home, db, NOW + timedelta(days=31)) == 1
         fires = [e for e in telemetry.read_events(home) if e["kind"] == "fire"]
         assert len(fires) == 3 and [e["moment"] for e in fires if "result" in e] == ["three"]
+
+
+def _inventory():
+    return dict(type="attachment", timestamp="2026-12-24T12:00:00Z",
+                attachment=dict(type="instructions", files=[]))
+
+
+def test_absence_needs_a_sweep_through_the_citation(logs):
+    home, project = logs
+    path = project / "main.jsonl"
+    _write(path, [_inventory()])
+    skill_loads.sweep(home)
+    piece = SimpleNamespace(source=rule_evidence.source_key(path), session="main")
+    rec = SimpleNamespace(id=LESSON, routing={"destination": "hook"})
+    _write(path, [_row("next")])
+    assert presence.judge(home, piece, rec, AT) == ("unknown", False)
+    rec.routing["destination"] = "claude-md"
+    assert presence.judge(home, piece, rec, AT) == ("unknown", False)
+    skill_loads.sweep(home)
+    assert presence.judge(home, piece, rec, AT.replace("Z", ".900Z")) == ("absent", False)
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+@pytest.mark.parametrize("later", ["2026-12-24T18:19:53Z", "2026-12-24T18:00:00.950Z"])
+def test_hook_answers_its_own_call_even_across_sweeps(logs, blocked, later):
+    home, project = logs
+    path = project / "main.jsonl"
+    cited = "2026-12-24T18:00:00.900Z"
+    use = dict(type="assistant", timestamp=cited, message={"content": [
+        dict(type="tool_use", name="Bash", id="tool1", input={})]})
+    _write(path, [_inventory(), use])
+    skill_loads.sweep(home)
+    if blocked:
+        answer = dict(type="user", timestamp=later, message={"content": [
+            dict(type="tool_result", tool_use_id="tool1", is_error=True,
+                 content=f"PreToolUse:Bash hook error: [check]: self-learn {LESSON}: stop")]})
+    else:
+        answer = dict(type="attachment", timestamp=later, attachment=dict(
+            type="hook_additional_context", toolUseID="tool1", content=f"self-learn {LESSON}: check"))
+    _write(path, [answer])
+    if not blocked:
+        _write(path, [dict(type="user", timestamp=later, message={"content": [
+            dict(type="tool_result", tool_use_id="tool1", content="ok")]})])
+    _write(path, [dict(type="attachment", timestamp=later,
+                       attachment=dict(type="nested_memory", content="check (lrn-abc00002)"))])
+    skill_loads.sweep(home)
+    piece = SimpleNamespace(source=rule_evidence.source_key(path), session="main")
+    rec = SimpleNamespace(id=LESSON, routing={"destination": "hook"})
+    assert presence.judge(home, piece, rec, cited) == ("present", False)
+    assert presence.judge(home, piece, rec, AT) == ("unknown", True)
+    assert rule_evidence.delivered(home, piece.source, "main", "lrn-abc00002", cited) is False
+    counts = rule_evidence.window(home, now=NOW).for_lesson(LESSON)
+    assert counts.warned + counts.blocked == 1 and counts.last_at == later[:19] + "Z"
+
+
+def test_bad_lesson_only_holds_its_own_fire(logs):
+    home, project = logs
+    ids = [LESSON, "lrn-abc00002", "lrn-abc00003"]
+    for lesson in ids:
+        _write_always_loaded(home, lesson)
+    (home / "user" / "resolved" / f"{ids[1]}.md").write_text("broken")
+    path = project / "main.jsonl"
+    _write(path, [_row("one")])
+    _quiet(path)
+    with store.Store.open(home) as db:
+        pieces.refresh(home, db, NOW)
+        piece, = db.pieces()
+        db.add_occasions([_hit(piece, lesson) for lesson in ids], now=NOW)
+        assert land.run(home, db, NOW) == 2
+        assert db.occasions(status="ready") == [_hit(piece, ids[1])]
+        _write_always_loaded(home, ids[1])
+        assert land.run(home, db, NOW) == 1
+        assert sorted(e["record"] for e in telemetry.read_events(home) if e["kind"] == "fire") == ids
+
+
+@pytest.mark.parametrize("field", ["message", "cwd", "uuid"])
+def test_broken_emoji_does_not_drop_work(logs, field):
+    home, project = logs
+    bad = "hello\ud83d"
+    row = _row("one")
+    row[field] = {"content": bad} if field == "message" else bad
+    for name, entry in [("main", row), ("other", _row("two"))]:
+        path = project / f"{name}.jsonl"
+        _write(path, [entry])
+        _quiet(path)
+    with store.Store.open(home) as db:
+        assert pieces.refresh(home, db, NOW) == 2
+        assert db.coverage(now=NOW).waiting == 2
+        assert pieces.refresh(home, db, NOW) == 0
+
+
+@pytest.mark.parametrize("replaced", [True, False])
+def test_interrupted_charge_finishes_exactly_once(logs, monkeypatch, replaced):
+    home, _ = logs
+    spend.record(home, 100_000, NOW)
+    write = fsops.private_write
+
+    def interrupt(path, data):
+        if replaced:
+            write(path, data)
+        raise OSError("crash")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fsops, "private_write", interrupt)
+        with pytest.raises(OSError, match="crash"):
+            spend.record(home, 900_000, NOW)
+    if not replaced:
+        assert spend.remaining(home, NOW) == 9.8
+    spend.record(home, 500_000, NOW + timedelta(days=10))
+    assert spend.remaining(home, NOW) == 9.8
+    assert spend.remaining(home, NOW + timedelta(days=10)) == 9.9
+
+
+@pytest.mark.parametrize("omit_job", [True, False])
+def test_paid_route_needs_explicit_job_and_keeps_answer_on_journal_error(logs, monkeypatch, omit_job):
+    home, _ = logs
+    (home / "config.yaml").write_text("occasions:\n  route: api\n")
+    monkeypatch.setenv("SELF_LEARN_ANTHROPIC_API_KEY", "placeholder")
+    fake = FakeBackend([Text("paid")])
+    monkeypatch.setattr(ask, "_backend", fake)
+    kwargs = dict(name="one", doctrine="shared", prompt="question")
+    if omit_job:
+        with pytest.raises(TypeError, match="job"):
+            call.answer(home, **kwargs)
+        assert not fake.specs
+        return
+
+    def broken(*args):
+        raise OSError("journal unavailable")
+
+    monkeypatch.setattr(call, "_journal", broken)
+    assert call.answer(home, **kwargs, job="checker").text == "paid"
+    assert len(fake.specs) == 1
+
+
+@pytest.mark.parametrize("meta", [True, False])
+def test_queued_words_start_a_typed_piece(logs, meta):
+    home, project = logs
+    path = project / "main.jsonl"
+    queued = dict(type="attachment", timestamp=AT, uuid="two", isMeta=meta, attachment=dict(
+        type="queued_command", origin={"kind": "human"}, prompt="Please stop"))
+    _write(path, [_row("one"), queued, dict(queued, uuid="three", attachment=dict(
+        queued["attachment"], origin={"kind": "agent"}))])
+    _quiet(path)
+    with store.Store.open(home) as db:
+        assert pieces.refresh(home, db, NOW) == 2
+        second, = [p for p in db.pieces() if p.start == 2]
+        assert second.kind == "typed" and second.text == "L2 USER Please stop"
+
+
+@pytest.mark.parametrize("unreadable", [True, False])
+def test_held_work_follows_the_miners_verdict(logs, monkeypatch, unreadable):
+    home, project = logs
+    path = project / "main.jsonl"
+    _write(path, [_row("one")])
+    _quiet(path)
+    with store.Store.open(home) as db:
+        pieces.refresh(home, db, NOW)
+        db.set_state([db.pieces()[0].id], "read", now=NOW)
+        other = project / "other.jsonl"
+        _write(other, [_row("two"), _row("three")])
+        _quiet(other)
+        unread = {str(other if unreadable else project / "brief"): "cannot read"}
+        monkeypatch.setattr(pieces.refs, "sent_index", lambda *_: provenance.SentIndex(unread=unread))
+        original = Path.open
+
+        def fail(file, *args, **kwargs):
+            if file == other:
+                raise PermissionError
+            return original(file, *args, **kwargs)
+
+        if unreadable:
+            monkeypatch.setattr(Path, "open", fail)
+        for _ in range(sources.SKIP_AFTER - 1):
+            sources.settle(miner.miner_dir(), unread)
+            assert pieces.refresh(home, db, NOW) == 0
+            coverage = store.coverage(home, now=NOW)
+            assert coverage.share is None and coverage.held == 1
+        assert sources.settle(miner.miner_dir(), unread).skipped
+        assert pieces.refresh(home, db, NOW) == (0 if unreadable else 2)
+        assert db.coverage(now=NOW).held == 0
+        monkeypatch.setattr(Path, "open", original)
+        pieces.refresh(home, db, NOW)
+        assert db.coverage(now=NOW).share == 1 / 3
+
+
+@pytest.mark.parametrize("value", ["-1", "wrong", ".nan", "null", "["])
+def test_invalid_embedding_cap_cannot_authorize_spending(logs, value):
+    home, _ = logs
+    (home / "config.yaml").write_text(f"occasions:\n  embed_monthly_usd: {value}\n")
+    assert spend.status(home, NOW)["cap"] == 0
+    assert spend.remaining(home, NOW) == 0
+    with pytest.raises(settings.InvalidSettingValueError):
+        settings.config_set(home, "occasions.embed_monthly_usd", value)
+
+
+def test_pending_call_and_unlinked_warning_cannot_prove_silence(logs):
+    home, project = logs
+    path = project / "main.jsonl"
+    source = rule_evidence.source_key(path)
+    use = dict(type="assistant", timestamp=AT, message={"content": [
+        dict(type="tool_use", name="Bash", id="pending", input={})]})
+    _write(path, [_inventory(), use])
+    skill_loads.sweep(home)
+    assert rule_evidence.delivered(home, source, "main", LESSON, AT) is None
+    _write(path, [dict(type="attachment", timestamp="2026-12-24T18:19:53Z", attachment=dict(
+        type="hook_additional_context", content=f"self-learn {LESSON}: check"))])
+    skill_loads.sweep(home)
+    assert rule_evidence.delivered(home, source, "main", LESSON, "2026-12-24T18:00:01Z") is None
+
+
+def test_nonhook_delivery_must_precede_the_moment(logs):
+    home, project = logs
+    path = project / "main.jsonl"
+    _write(path, [_inventory(), dict(type="attachment", timestamp=AT.replace("Z", ".500Z"),
+                                     attachment=dict(type="nested_memory", content=f"check ({LESSON})"))])
+    skill_loads.sweep(home)
+    source = rule_evidence.source_key(path)
+    assert rule_evidence.delivered(home, source, "main", LESSON, AT) is False
+    assert rule_evidence.delivered(home, source, "main", LESSON, AT.replace("Z", ".600Z")) is True

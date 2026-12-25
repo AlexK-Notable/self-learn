@@ -6476,7 +6476,7 @@ existing rule checks until the reader is enabled.
 | `occasions.reader_enabled` | `false` | Read new pieces of work each night. |
 | `occasions.search_enabled` | `true` | Search weekly for lessons without recent occasions. |
 | `occasions.route` | `subscription` | Use the Claude subscription or explicitly choose `api` for Anthropic credits. Both refuse Bedrock. |
-| `occasions.embed_monthly_usd` | `10.00` | Limit embedding charges per UTC month. Zero disables embeddings. Negative and nonfinite limits are refused. |
+| `occasions.embed_monthly_usd` | `10.00` | Limit embedding charges per UTC month. Zero disables embeddings. An invalid limit or unreadable configuration switches embeddings off. `config set` refuses invalid limits. |
 
 The subscription route refuses a session that would use a key, token or cloud
 account. The API route needs `SELF_LEARN_ANTHROPIC_API_KEY`. It applies only to
@@ -6484,7 +6484,9 @@ the nightly reader and its second check. The weekly search uses the
 subscription. Only the selected sessions receive the key as
 `ANTHROPIC_API_KEY`. Keep credentials out of the ledger and journal. Embeddings
 have their own limit at $0.20 per million tokens. The monthly tally survives
-rebuilding the pieces database. If it cannot be read, embedding stops.
+rebuilding the pieces database. An interrupted write leaves the intended
+monthly totals for the next call to finish. If the totals cannot be verified,
+embedding stops.
 
 The positive tier A settings are `occasions.calls_per_night` (12),
 `occasions.pieces_per_call` (40), `occasions.search_calls` (6 per week),

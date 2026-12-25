@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import time
 from dataclasses import dataclass, replace
@@ -57,7 +58,7 @@ def _journal(home, row):
         fh.write((json.dumps(row) + "\n").encode())
 
 
-def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str = "reader") -> Answer:
+def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str) -> Answer:
     if locks.held_here(gitops.commit_lock_path(home)):
         raise RuntimeError("a model call must not hold the ledger lock")
     from ..invocation_sdk import lifecycle
@@ -106,6 +107,9 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str = "rea
         raise CallFailed("Could not run the model session.", environment=True) from None
     finally:
         seconds = round(time.monotonic() - started, 3)
-        _journal(home, dict(at=chrono.now_iso(), name=name, model=chosen, route=route,
-                            ok=ok, cost_usd=cost, duration_secs=seconds))
+        try:
+            _journal(home, dict(at=chrono.now_iso(), name=name, model=chosen, route=route,
+                                ok=ok, cost_usd=cost, duration_secs=seconds))
+        except OSError:
+            logging.getLogger(__name__).warning("Could not write the occasions call journal.")
     return Answer(text, chosen, cost, seconds, getattr(outcome, "usage_session", None))

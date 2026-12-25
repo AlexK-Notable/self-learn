@@ -5,16 +5,18 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat as filemode
 from dataclasses import astuple, dataclass
 from datetime import timedelta
 from pathlib import Path
 
 from .. import miner, provenance, refs, rule_evidence, skill_loads, transcript_lines
-from ..mining import discovery, spine, tools
-from ..primitives import chrono
+from ..mining import discovery, sources, spine, tools
+from ..primitives import chrono, names
 
 _SETTLE_SECONDS = 15 * 60
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,9 @@ class Piece:
 
 
 def _text(entry, typed):
+    if entry["type"] == "attachment":
+        words = tools.raw(entry).strip()
+        return "USER " + tools.clip(words, 900) if typed and words else ""
     parts = []
     for block in tools.blocks(entry):
         kind = block.get("type")
@@ -61,6 +66,12 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
         log = spine.Session(path, session, path.parent.name, (), tuple(entries))
         reason = spine.skip_reason(log, 1, len(entries), sent=sent)
         kind = "worker" if reason in ("no-marker", "no-typed-turns") else "typed"
+        # A human queued_command carries its marker inside the attachment.
+        if kind == "worker" and any(
+            e and e.get("type") == "attachment" and refs.role_of(e, sent=sent) == "user" and tools.raw(e).strip()
+            for e in entries
+        ):
+            kind = "typed"
         if kind == "typed":
             # A first human turn on resume brings earlier skipped work due.
             db.execute("""UPDATE pieces SET kind='typed', state=CASE WHEN state='skipped' THEN 'new' ELSE state END
@@ -92,20 +103,26 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
         if not entry:
             continue
         if isinstance(entry.get("cwd"), str):
-            cwd = entry["cwd"]
-        if entry.get("type") not in ("user", "assistant") or entry.get("isMeta"):
+            cwd = _SURROGATE.sub("�", entry["cwd"])
+        if entry.get("type") != "attachment" and (
+            entry.get("type") not in ("user", "assistant") or entry.get("isMeta")
+        ):
             continue
         stamp = entry.get("timestamp")
         when = spine.epoch(stamp)
         if when is None or when < cutoff or when > until:
             continue
+        typed = refs.role_of(entry, in_subagent_file=bool(agent), sent=sent) == "user"
+        if entry["type"] == "attachment" and not typed:
+            continue
         uid = miner._ref_uuid(entry) or _digest([source, n, entry])
+        if _SURROGATE.search(uid):
+            uid = _digest(uid)  # Distinct broken UUIDs must not collapse to one replacement character.
         seen = {r[0] for r in db.execute("SELECT source FROM moments WHERE uuid=?", (uid,))}
         if source in seen or uid in keys:
             flush()
             continue
-        typed = refs.role_of(entry, in_subagent_file=bool(agent), sent=sent) == "user"
-        text = _text(entry, typed)
+        text = _SURROGATE.sub("�", _text(entry, typed))
         if not text:
             continue
         line = f"L{n} {text}"
@@ -142,6 +159,8 @@ def refresh(home, store, now) -> int:
     own_sessions = {s for (s,) in db.execute("SELECT session FROM files WHERE own")}
     skipped = set(miner.skip_sessions(home))
     headers = miner._headers_fingerprint()
+    tolerated = sources.tolerated(names.home_cache(home) / "miner")
+    held = 0
     changed = []
     with db:
         for session in skipped:
@@ -170,12 +189,17 @@ def refresh(home, store, now) -> int:
                     continue
                 agent = Path(*path.relative_to(root).parts[2:]).as_posix() if sub else None
                 changed.append((path, session, agent, source, stamp, settled))
-            except OSError:
+            except FileNotFoundError:
                 continue
+            except OSError:
+                held += int(str(path) not in tolerated)
     if not changed:
+        if held or store.meta("held_files") not in (None, "0"):
+            store.set_meta("held_files", str(held))
         return 0
     with provenance.saving():
         sent = refs.sent_index([root])
+    sent.tolerate(tolerated)
     added = 0
     with db:
         for path, session, agent, source, stamp, settled in changed:
@@ -185,14 +209,23 @@ def refresh(home, store, now) -> int:
                 with path.open("rb") as stream:
                     lines = transcript_lines.split(stream.read().decode("utf-8", "replace"), complete=True)
                 if str((headers, provenance._stat_fingerprint(path.stat()))) != stamp:
+                    held += int(str(path) not in tolerated)
                     continue
                 if os.name == "nt" and not discovery.proof(lines, session)[0]:
                     continue
                 entries = [refs._entry(line) for line in lines]
                 count = _cut(db, path, session, agent, source, entries, sent, settled, now)
-            except (OSError, RecursionError):
+            except FileNotFoundError:
                 continue
-            if count is not None:
+            except (OSError, RecursionError):
+                held += int(str(path) not in tolerated)
+                continue
+            if count is None:
+                # Sender evidence is missing elsewhere. The held session
+                # can itself be a previously tolerated, now readable file.
+                held += 1
+            else:
                 db.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?,0)", (source, session, stamp, settled))
                 added += count
+        db.execute("INSERT OR REPLACE INTO meta VALUES ('held_files', ?)", (str(held),))
     return added
