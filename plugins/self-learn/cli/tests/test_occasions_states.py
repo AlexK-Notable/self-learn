@@ -20,7 +20,7 @@ from self_learn.records import Record
 from support import days_ago, make_env, make_home
 from test_skill_loads import _tracked, _write_always_loaded, _write_skill_lesson
 from test_steward import _configure_steward
-from test_steward_inputs import _fire, _routed
+from test_steward_inputs import OTHER, THIRD, _asst, _fire, _routed, _write_session
 from test_u3b_steward_authority import (  # noqa: F401 -- three are fixtures
     _case, _hook_input, _notifications, _route_through_a_case, _stage_pairs, claude_dir, hooks_on, roots,
 )
@@ -40,6 +40,7 @@ class Coverage:
     since: str | None = None
     reader_checked: int = 0
     reader_missed: int = 0
+    held: int = 0
 
 
 def stand_in(monkeypatch, coverage=None, searches=None, reader=True) -> dict:
@@ -139,17 +140,71 @@ def test_only_this_placements_own_occasions_count(tmp_path, monkeypatch):
     (Coverage(), True, None, 40, "not-searched"),
     (Coverage(), True, 31, 40, "not-searched"),
     (Coverage(), True, "older words", 40, "not-searched"),
+    (Coverage(), True, -1, 40, "not-searched"),
+    (Coverage(share=None, held=1), True, 5, 40, "files-held"),
+    (Coverage(share=None, held=1, read=50), True, 5, 40, "too-little-read"),
+    (Coverage(share=None, held=2, due=0, read=0), True, 5, 40, "files-held"),
 ])
 def test_silence_means_not_needed_only_after_looking(tmp_path, monkeypatch, coverage, reader, searched, placed, reason):
     home = make_home(tmp_path)
     record = _placed(home, placed)
     search = None if searched is None else SimpleNamespace(
-        at=days_ago(searched if isinstance(searched, int) else 5),
+        found=0, at=days_ago(searched if isinstance(searched, int) else 5),
         text_sha=states.text_sha(record) if isinstance(searched, int) else "other")
     stand_in(monkeypatch, coverage, {RID: search} if search else {}, reader)
     row = _row(home)
     assert (row["state"], row["reason"]) == ("not-looked-enough" if reason else "not-needed", reason)
-    assert ("not looked enough" in row["sentence"]) is bool(reason)
+    assert row["sentence"].startswith("Looked for in 30 days of work" if not reason else "Not seen to come up, but")
+
+
+@pytest.mark.parametrize("searched", [5, 31])
+def test_a_search_that_found_something_never_reads_as_silence(tmp_path, monkeypatch, searched):
+    home = make_home(tmp_path)
+    record = _placed(home, 40)
+    stand_in(monkeypatch, Coverage(), {RID: SimpleNamespace(
+        found=1, at=days_ago(searched), text_sha=states.text_sha(record))})
+    row = _row(home)
+    assert (row["state"], row["reason"]) == ("not-looked-enough", "found-not-counted")
+    assert "found a moment" in row["sentence"] and "not among the counted ones" in row["sentence"]
+    _tracked(home, [occasion(RID, "a", "followed", "present")])
+    assert _row(home)["state"] == "working"
+
+
+def test_did_not_come_up_is_always_about_thirty_days(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    record = _placed(home, 50)
+    asked = []
+    stand_in(monkeypatch, None, {RID: SimpleNamespace(
+        found=0, at=days_ago(5), text_sha=states.text_sha(record))})
+
+    def coverage(_home, *, days, now):
+        asked.append(days)
+        return Coverage(share=0.11 if days == 30 else 1.0)
+
+    monkeypatch.setattr(occasions.store, "coverage", coverage)
+    assert _row(home, days=3)["reason"] == "too-little-read"
+    assert _row(home, days=90)["reason"] == "too-little-read"
+    assert set(asked) == {30}
+    monkeypatch.setattr(occasions.store, "coverage", lambda *_a, **_k: Coverage())
+    assert _row(home, days=90)["sentence"] == "Looked for in 30 days of work, did not come up."
+    _tracked(home, [occasion(RID, "a", "followed", "present", days=10)])
+    row = _row(home, days=3)
+    assert (row["came_up"], row["reason"]) == (0, "came-up-earlier")
+    assert row["sentence"] == "Did not come up in 3 days, but it did earlier in the last 30."
+
+
+def test_held_files_leave_the_known_counts_readable(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    _write_always_loaded(home, RID)
+    for held, due, words in ((1, 100, "Read 90 of the 100 pieces"), (2, 0, "2 transcripts could not be read yet")):
+        stand_in(monkeypatch, Coverage(share=None, held=held, due=due, read=min(due, 90)))
+        reply = reads.answer_without_upkeep(home, {
+            "v": reads_wire.VERSION, "home": str(home), "read": "rule-use", "args": {}})
+        assert reply["ok"], reply
+        read = reply["data"]["occasion_coverage"]
+        assert read["held"] == held and words in read["sentence"] and "%" not in read["sentence"]
+        assert "could not be read yet" in read["sentence"] and "No work" not in read["sentence"]
 
 
 def test_rule_use_keeps_occasions_apart_from_the_miners_checks(tmp_path, monkeypatch):
@@ -230,6 +285,52 @@ def test_occasions_reach_the_steward_together_and_once(ledger):
     assert _offered(home) == [], "a confirmed one is settled without a run"
 
 
+def _replace_routing(home: Path, routed_at) -> None:
+    path = ledger_ops.find_record_path(home, RID)
+    record = Record.from_path(path)
+    record.set_routing({**(record.routing or {}), "routed_at": routed_at})
+    record.write(path)
+
+
+@pytest.mark.parametrize("bad", [None, "some day"])
+def test_what_cannot_be_dated_to_this_placement_selects_nothing(ledger, bad):
+    home = ledger.ledger
+    _routed(home, RID)
+    _tracked(home, [{**occasion(RID, "undated", "problem", "absent"), "occurred_at": bad}])
+    assert _offered(home) == [] and _row(home)["came_up"] == 0
+    _tracked(home, [occasion(RID, "dated", "problem", "absent", days=0)])
+    assert _offered(home) == [("misplaced", ["dated"])], "positive control"
+    plain = _fire(home, RID)
+    _replace_routing(home, bad)
+    assert _offered(home) == [(None, [plain])], "the miner's fires keep their own rule"
+    row = _row(home)
+    assert (row["came_up"], row["reason"]) == (0, "no-placement-date")
+
+
+def test_the_brief_shows_every_event_and_an_excerpt_from_each_session(roots):  # noqa: F811
+    fires = [{"nonce": f"f{n}", "ts": days_ago(1), "origin": f"transcript:{OTHER}#L2",
+              "line_format": "newline-v1", "outcome": "suspected-violation"} for n in range(7)]
+    many = [{**occasion(RID, f"e{n}", "ignored", "present"), "origin": f"transcript:{THIRD}#L2"} for n in range(9)]
+    first = {**occasion(RID, "only", "ignored", "present"), "origin": f"transcript:{OTHER}#L2"}
+    text, stats = steward_inputs.fire_pack([*fires, first, *many], roots=[roots], budget=1000)
+    for event in (*fires, first, *many):
+        line = next(line for line in text.splitlines() if line.startswith(f"  event {event['nonce']}: "))
+        assert event["origin"] in line
+    shown = text[text.index("[occasions]"):].split("  event ")
+    assert "matched its own shell" in next(part for part in shown if part.startswith("only: "))
+    assert any("checked the result" in part for part in shown if part.startswith("e"))
+    assert stats["items"] == 17 and stats["excerpt_chars"] <= 1000
+    assert "needs its own item" in text, "a miner's fire is not settled by the case alone"
+
+    # Long moments share the budget, so the first cannot use up the second's.
+    for session in ("long-1", "long-2"):
+        _write_session(roots, session, [_asst(f"{session} step {n} " + "word " * 200, n) for n in range(1, 6)])
+    pair = [{**occasion(RID, session, "ignored", "present"), "origin": f"transcript:{session}#L3"}
+            for session in ("long-1", "long-2")]
+    text, stats = steward_inputs.fire_pack(pair, roots=[roots], budget=3000)
+    assert "long-1 step 3" in text and "long-2 step 3" in text and stats["excerpted"] == 2
+
+
 def test_a_decided_state_does_not_hide_the_next_one(ledger):
     home = ledger.ledger
     _routed(home, RID)
@@ -255,6 +356,10 @@ def test_a_silent_hook_can_be_set_aside_but_not_called_a_recurrence(ledger):
     record = Record.from_path(ledger_ops.find_record_path(home, RID))
     assert record.dismissed_suspects[0]["basis"] == "hook-silent"
     assert _offered(home) == [] and _row(home)["state"] == "working"
+    data = reads.answer_without_upkeep(home, {
+        "v": reads_wire.VERSION, "home": str(home), "read": "rule-use", "args": {}})["data"]
+    came_back = next(row for row in data["rows"] if row["id"] == RID)["came_back"]
+    assert (came_back["reported"], came_back["dismissed"]) == (0, 0), "nobody said the problem came back"
 
 
 def test_the_steward_changes_the_lesson_and_the_overseer_is_told(
@@ -285,9 +390,23 @@ def test_the_steward_changes_the_lesson_and_the_overseer_is_told(
     assert "  event b: at " in prompts[0] and "result problem (checked by a second reader)" in prompts[0]
     assert _offered(home) == []
     (done,) = health.occasions_acted_on(home, since)["value"]
-    assert (done["lesson"], done["done"]) == (RID, "route") and done["because"].startswith("too-weak: Came up 2")
+    assert (done["lesson"], done["done"]) == (RID, "moved") and done["because"].startswith("too-weak: Came up 2")
     tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
     assert health.occasions_acted_on(home, tomorrow)["value"] == []
+
+    manifests = steward.committed_manifests(home)
+    monkeypatch.setattr(steward, "committed_manifests", lambda _home: manifests)
+    manifests[-1]["cases"][done["case"]]["items"][0]["verb"] = "note"
+    assert health.occasions_acted_on(home, since)["value"] == [], "the case's label is not what was done to it"
+    manifests[-1]["cases"][done["case"]]["items"][0]["verb"] = "route"
+    manifests.complete = False
+    row = health.occasions_acted_on(home, since)
+    assert row["state"] == "incomplete" and len(row["value"]) == 1
+    manifests.complete = True
+    path = next((home / "cases").glob(f"*/{done['case']}.md"))
+    path.write_text(path.read_text().replace("## Decision", "## Decision\n\nedited later", 1))
+    row = health.occasions_acted_on(home, since)
+    assert (row["state"], row["value"], row["unverified"]) == ("incomplete", [], [done["case"]])
 
 
 # ----------------------------------------------------------------- the overseer
@@ -300,10 +419,12 @@ def test_the_overseer_gets_the_states_and_never_silence_as_a_fault(tmp_path, mon
         _write_always_loaded(home, rid)
     _write_skill_lesson(home, "alpha", reached)
     _write_skill_lesson(home, "beta", "lrn-0cc00015")
+    _write_skill_lesson(home, "beta", "lrn-0cc00016")
     searched = Record.from_path(home / "user" / "resolved" / f"{quiet}.md")
-    stand_in(monkeypatch, Coverage(), {quiet: SimpleNamespace(at=days_ago(1), text_sha=states.text_sha(searched))})
+    stand_in(monkeypatch, Coverage(), {quiet: SimpleNamespace(found=0, at=days_ago(1), text_sha=states.text_sha(searched))})
     _tracked(home, [occasion(fine, f"f{n}", "followed", "absent", session=n) for n in range(5)]
-             + [occasion(reached, "r", "unclear", "absent"),
+             + [occasion(reached, "r", "problem", "absent"),
+                occasion("lrn-0cc00015", "s", "unclear", "absent"),
                 {"ts": days_ago(40), "kind": "skill-load", "skill": "other", "session": "session-9",
                  "loaded_at": days_ago(40)}])
     rows = {row["kind"]: row for row in health.gather(home)}
@@ -316,6 +437,7 @@ def test_the_overseer_gets_the_states_and_never_silence_as_a_fault(tmp_path, mon
     assert rows["occasions-acted-on"]["value"] == []
     assert {e["skill"]: e["came_up_without_it"] for e in rows["skill-not-loaded"]["value"]} == {
         "alpha": [reached], "beta": []}
+    assert "never ask the user about an occasion" in health.OCCASION_FACTS_DOCTRINE.lower().replace("\n", " ")
     json.dumps([rows[kind] for kind in health._OCCASION_KINDS])
     prompt = overseer_run._phase_b_prompt(tmp_path, (), ())
     assert health.OCCASION_FACTS_DOCTRINE in prompt

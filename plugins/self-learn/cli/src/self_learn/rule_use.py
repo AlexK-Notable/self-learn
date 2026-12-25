@@ -19,7 +19,7 @@ from .ledger_ops import UNREADABLE_RECORD_ERRORS, record_title
 from .occasions import states
 from .places import bucket_places
 from .primitives import chrono
-from .records import Record, is_replacement
+from .records import HOOK_SILENT_BASIS, Record, is_replacement
 
 
 def _reports(record: Record, reports: dict[str, str | None], since: datetime, now: datetime) -> dict:
@@ -30,6 +30,8 @@ def _reports(record: Record, reports: dict[str, str | None], since: datetime, no
     times = []
     for status, entries in (("accepted", record.recurrences), ("dismissed", record.dismissed_suspects)):
         for entry in entries:
+            if entry.get("basis") == HOOK_SILENT_BASIS:
+                continue
             ref = entry.get("ref")
             if isinstance(ref, str):
                 reports.pop(ref, None)

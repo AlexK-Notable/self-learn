@@ -43,7 +43,7 @@ from .hosts import HostsError, load_hosts
 from .ledger import discover_buckets
 from .ledger_ops import open_followups
 from .reachability import observation_summary, observation_text, reachability_rows
-from .records import Record, RecordError, is_retirement
+from .records import HOOK_SILENT_BASIS, Record, RecordError, is_retirement
 from .refread import resolve_ref_target
 from .telemetry import filing_state, read_events
 from . import series as series_mod
@@ -2339,7 +2339,9 @@ def gather(
                                 else None
                             ),
                             "recurrences": len(record.recurrences),
-                            "dismissed_suspects": len(record.dismissed_suspects),
+                            "dismissed_suspects": sum(
+                                entry.get("basis") != HOOK_SILENT_BASIS for entry in record.dismissed_suspects
+                            ),
                         }
                     )
                 elif record.status == "rejected":
