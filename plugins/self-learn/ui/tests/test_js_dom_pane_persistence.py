@@ -333,8 +333,11 @@ def test_close_pane_presses_q_and_ends_the_session(page: "Page", server: ServerH
     _seed_errored_live(server, REC_RETRY)
     _open(page, server, f"/record/{REC_RETRY}")
     page.wait_for_selector('[data-key-action="close_pane"]')
-    page.keyboard.press("q")
-    page.wait_for_url(f"{server.base_url}/record/{REC_RETRY}")
+    # The redirect leads back to the URL the page is already on, so waiting for
+    # that URL waits for nothing: wait for the navigation itself, which the
+    # server's answer starts, after the session has ended.
+    with page.expect_navigation(url=f"{server.base_url}/record/{REC_RETRY}"):
+        page.keyboard.press("q")
     assert server.pane_manager.active_record_id is None
 
 

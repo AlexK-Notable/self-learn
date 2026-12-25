@@ -730,6 +730,10 @@ _FAKE_OPENER = textwrap.dedent('''\
         time.sleep(float(os.environ["FAKE_LAUNCH_SLEEP"]))
         with open(log + ".launch-done", "w", encoding="utf-8") as fh:
             fh.write("done\\n")
+    hold = os.environ.get("FAKE_LAUNCH_HOLD")  # run until this file exists
+    end = time.monotonic() + 120
+    while hold and not os.path.exists(hold) and time.monotonic() < end:
+        time.sleep(0.02)
 ''')
 
 
@@ -1340,20 +1344,59 @@ def _opener_runs(tray) -> int:
     return tray.side("opener").count("<argv>")
 
 
-@pytest.mark.parametrize("sleep", ["6", None], ids=["still-running", "ended"])
-def test_tray_starts_no_second_opener_while_the_one_it_started_runs(tray, sleep):
+@pytest.mark.parametrize("ended", [False, True], ids=["still-running", "ended"])
+def test_tray_starts_no_second_opener_while_the_one_it_started_runs(tray, monkeypatch, ended):
     """Two clicks during a cold start: while the opener the first click
     started still runs (its identity checked, never a time limit), the second
     starts none, so one opener decides and one server starts. Positive
     control: once that opener has ended, a click starts a new one. Break:
-    start an opener for every click -> red."""
-    extra = {"FAKE_LAUNCH_SLEEP": sleep} if sleep else {}
-    out = tray.pure("click", "--item", "open-inbox", "--then", "open-inbox", "--then-after", "2.5",
-                    "--linger", "3.5", **extra)
-    assert out["rc"] == 0 and out["then_rc"] == 0
-    assert _wait(lambda: _opener_runs(tray) >= 1, 15)
-    time.sleep(0.5)
-    assert _opener_runs(tray) == (1 if sleep else 2)
+    start an opener for every click -> red.
+
+    The opener runs until the test lets it end, and every step waits for the
+    one before it, so no clock decides what the second click meets."""
+    from self_learn.primitives import procs
+
+    release = tray.tmp / "opener-may-end"
+    monkeypatch.setenv("FAKE_LAUNCH_HOLD", str(release))
+    real_spawn, started = procs.spawn_detached, []
+
+    def spawn(argv, **kw):
+        child = real_spawn(argv, **kw)
+        started.append(child.pid)
+        # Linux names a process by its command line, which is not the child's
+        # own yet for a moment after the start; Windows, where the tray runs,
+        # by its creation time, fixed from the start. Wait that moment out.
+        if sys.platform != "win32":
+            own = b"".join(os.fsencode(arg) + b"\0" for arg in argv)
+            assert _wait(lambda: getattr(procs.process_identity(child.pid), "cmdline", None) == own, step=0.001)
+        return child
+
+    monkeypatch.setattr(procs, "spawn_detached", spawn)
+    loop = tray_windows.Loop()
+    app = tray_windows.Tray(loop)
+
+    def click() -> list[int]:
+        answers: list[int] = []
+        app.click("open-inbox", lambda rc: (answers.append(rc), loop.quit()))
+        guard = loop.call_later(60, loop.quit)
+        loop.run()
+        loop.cancel(guard)
+        return answers
+
+    try:
+        assert click() == [0] and len(started) == 1
+        assert _wait(lambda: _opener_runs(tray) == 1), "the stand-in opener never ran"
+        if ended:
+            first = procs.process_identity(started[0])
+            release.touch()
+            assert _wait(lambda: procs.process_identity(started[0]) != first), "the opener did not end"
+            release.unlink()  # the next opener runs until the end of the test
+        # the click has answered, so whether it starts an opener is settled
+        assert click() == [0]
+        assert len(started) == (2 if ended else 1)
+        assert _wait(lambda: _opener_runs(tray) == len(started)), "an opener that was started never ran"
+    finally:
+        release.touch()
 
 
 def test_tray_grants_the_foreground_only_to_the_opener_it_just_started(monkeypatch, tmp_path):
