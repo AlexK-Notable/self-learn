@@ -964,6 +964,7 @@ _EFFECT_DOES = {
     "other": "records your choice; the overseer reads it",
 }
 _VIA_DOES = {
+    "--json": "reads the inbox again to check whether the project files are up to date",
     "run --login": "opens a terminal running claude; type /login there",
     "check-login": "makes one tiny model call to check the login works again",
     "fix": "restarts self-learn's host service (systemctl --user restart)",

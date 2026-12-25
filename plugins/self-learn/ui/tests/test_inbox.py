@@ -629,6 +629,19 @@ def test_run_and_fix_run_their_verbs_and_a_missing_terminal_shows_the_command(tm
     assert "restarted" in fix.text
 
 
+def test_refusal_rechecks_the_inbox_without_submitting_an_answer(tmp_path, monkeypatch):
+    from self_learn import attention
+
+    item = attention._new_item("host.commit-refused", "/example", since=None,
+                               title="Example refused self-learn's commit")
+    client, runner, *_ = make_client(tmp_path, monkeypatch, Reads(_doc(item)))
+    page = client.get(f"/inbox/{item['id']}").text
+    assert 'aria-label="Options"' in page
+    assert 'href="/inbox"' in page.split('aria-label="Options"')[1].split("</div>")[0]
+    assert "Check again" in page and "Confirm answer" not in page
+    assert runner.calls == []
+
+
 def test_open_a_login_terminal_runs_run_login(tmp_path, monkeypatch):
     runner = FakeRunner(RunResult(0, stdout='{"exit": 0, "message": "A terminal is open running '
                                          'claude: type /login there.", "command": null, "brief": null}'))

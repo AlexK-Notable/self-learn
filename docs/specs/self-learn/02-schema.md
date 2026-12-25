@@ -2628,16 +2628,13 @@ PDT: "fix the rest of 3".)*
   in the same run. Only a `skill-md`, `claude-md` or `new-skill` target:
   a reference is append-only history and a hook script is not a document
   target. A move a crash separated from its run's recompile is not
-  remembered; its old target waits for a person's `recompile`. *A host
-  that keeps refusing tells the user once (2026-09-28, follow-up 2):* a
-  target the pass skipped because the host's commit was refused (`host
-  commit refused: …`; a dirty or unsound target is not one) notifies the
-  user through the runners' notification path, once per distinct cause —
-  the target and what git said, request and message ids stripped
-  (`verbs.host_refusal_causes`). Each cause told is journaled
-  (`host-refused-told`, `cause`); a cause any earlier row carries is not
-  told again. A route's own refused host phase is covered by the same
-  pass, which retries it after the run.
+  remembered. An ordinary recompile can revisit the old file only if
+  another resolved record still names it.
+- *A project refused a commit (OS-B9).* A refused write of a managed
+  section goes to the inbox (§3a.11). The runners keep their `recompile`
+  rows and send no notification. A route's own refused host phase is
+  retried by the same pass. A dirty or unsound target alone supplies no
+  evidence of a refused commit.
 - *Overseer phase-A entries (audit finding 9).* An entry of
   `selection.yaml` that is not one string id, carries a key other than
   `id`, names a case outside the week's population or repeats one, and an
@@ -5740,6 +5737,7 @@ kind from it, the overseer classifies its own asks with `needs`/`because`):
 | `broken.host` | needs-you | broken | no | `host@<episode start>` |
 | `broken.stopped` | needs-you | broken | no | intent id |
 | `broken.job` | needs-you | broken | no | `job:<steward\|overseer\|miner\|user-model>@<episode start>` |
+| `host.commit-refused` | needs-you | foreign-history | no | registered project path |
 | `conflict.case-tampered` | needs-you | conflict | no | case id |
 | `ask.<key>` (five) | needs-you | the ask's `because` | no | question id |
 | `approved.pending` | approved | – | no | the ask's (or code item's) subject |
@@ -5750,11 +5748,27 @@ Each code needs-you kind carries code-written options (none written by a
 model): `hold.credentials` *Open a login terminal* and *Check now*;
 `hold.money` *Check now*; `broken.host` *Restart self-learn*;
 `broken.stopped` and `broken.job` *Have an agent look at it* (an `approve`
-option with a code-written plan); `conflict.case-tampered` *keep my edit* /
+option with a code-written plan). `host.commit-refused` offers *Check again*
+(a fresh inbox read). `conflict.case-tampered` offers *keep my edit* /
 *restore it*. `attention.class.<kind-key>` (tier A, `.` → `-`, default
 `table`, values `needs-you|decided|silent|table`) moves any non-ask kind to
 another class; the person's "didn't need me" click sets it (answer 7). An
 ask's class is the overseer's; feedback on one is evidence only.
+
+**Refused commits.** One item per registered repository, including the
+skills root, names the project and counts distinct lessons whose managed
+lines are missing, outdated or still present after removal. It shows the
+latest reason among the files still behind, stripped of request and
+message ids, secret-scanned and limited to one line of 300 characters.
+Under its ledger lock, `recompile` keeps the last refusal for each file in
+`<cache>/attention/host-refusals/` (target, time, reason and changed
+lesson ids). This survives journal rotation. The reader also accepts
+`recompile.skipped` entries beginning with the host commit refusal reason
+and legacy `host-refused-told.cause` rows from either full runner journal.
+Only files with refusal evidence are checked against the current ledger.
+The item clears as soon as the lines agree, whoever wrote them. A later
+`changed` entry for the file also rules out that refusal as the reason
+for any subsequent drift.
 
 **Ids.** `att-` plus the first 12 hex of `sha256(kind + "\0" + subject)`.
 The subject never holds reworded text, so an id survives an ask's new

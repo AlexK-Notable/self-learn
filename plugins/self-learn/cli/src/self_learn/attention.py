@@ -217,6 +217,11 @@ KINDS: dict[str, KindRow] = {
         subject="job:<steward|overseer|miner|user-model>@<episode start>",
         ends="a completed run", options=(_AGENT_OPTION,), plan=PLAN_BROKEN_JOB,
     ),
+    "host.commit-refused": KindRow(
+        "needs-you", "foreign-history", subject="registered project path",
+        ends="the refused changes are in place",
+        options=(_option("opt-check", "Check again", "other", via="--json"),),
+    ),
     "conflict.case-tampered": KindRow(
         "needs-you", "conflict", subject="case id",
         ends="case refreeze ran, or the case was superseded",
@@ -1470,6 +1475,179 @@ def _broken_jobs(home: Path, ctx: "_Ctx") -> list[dict]:
     return out
 
 
+@dataclass(frozen=True)
+class _Refusal:
+    at: str
+    reason: str
+    ids: frozenset[str] | None = None  # older journals did not name the changed lines
+
+
+def _host_refusals(cache: Path) -> dict[Path, _Refusal]:
+    """The latest evidence for each file, including pre-inbox installations.
+    A run about another file says nothing about this one. Scan past the usual
+    tail, decoding only relevant rows, even if a later line was torn."""
+    from . import verbs
+
+    latest: dict[Path, _Refusal] = {}
+    landed: dict[Path, str] = {}
+    for path in (cache / "steward/journal.jsonl", cache / "overseer.journal"):
+        try:
+            with path.open("rb") as journal:
+                for line in journal:
+                    if b'"recompile"' not in line and b'"host-refused-told"' not in line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict) or row.get("dry_run"):
+                        continue
+                    at = str(row.get("ts") or row.get("at") or "")
+                    if row.get("status") == "host-refused-told":
+                        causes = [str(row.get("cause") or "")]
+                    elif row.get("status") == "recompile":
+                        if isinstance(row.get("changed"), list):
+                            for name in row["changed"]:
+                                target = Path(str(name))
+                                landed[target] = max(landed.get(target, ""), at)
+                        skipped = row.get("skipped")
+                        causes = verbs.host_refusal_causes(skipped) if isinstance(skipped, list) else []
+                    else:
+                        continue
+                    for cause in causes:
+                        name, sep, reason = cause.partition(": ")
+                        target = Path(name)
+                        if sep and (target not in latest or latest[target].at <= at):
+                            if row["status"] == "host-refused-told":
+                                reason = verbs.host_refusal_reason(reason)
+                            latest[target] = _Refusal(at, reason)
+        except OSError:
+            continue
+    # The overseer also trims its journal on disk. Recompile keeps one
+    # bounded record per refused target independently of either journal.
+    for path in (cache / "attention/host-refusals").glob("*.json"):
+        try:
+            row = json.loads(path.read_bytes())
+            target = Path(row["target"])
+            at = str(row["at"])
+            ids = frozenset(str(rid) for rid in row["ids"])
+            reason = verbs.host_refusal_reason(str(row["reason"]))
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        current = latest.get(target)
+        if current is None or current.at <= at:
+            latest[target] = _Refusal(at, reason, ids)
+        elif current.reason == reason:
+            # The runner can journal this same failure a second later.
+            latest[target] = _Refusal(current.at, reason, ids)
+    # A later successful write rules this cause out for subsequent drift.
+    return {t: r for t, r in latest.items() if landed.get(t, "") <= r.at}
+
+
+def _owed_lines(
+    home: Path, root: Path, files: dict[Path, _Refusal], *, skills: bool,
+) -> tuple[dict[Path, set[str]], list[Path]]:
+    """Rebuild just the refused entries. A move can leave an old file with
+    no resolved records pointing to it, even though it still holds a line."""
+    from . import compiled, compilers, hosts, ledger_ops, selfcheck, verbs
+    from .ledger import discover_buckets
+    from .records import Record
+
+    actual: dict[Path, dict[str, str]] = {}
+    for target in files:
+        try:
+            if target.exists() and not target.is_file():
+                continue
+            actual[target] = verbs.managed_lines(target.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            actual[target] = {}
+        except (OSError, UnicodeError, compiled.CompiledRecordError):
+            continue  # an unreadable or broken region cannot establish drift
+    records: dict[Path, list[Record]] = {target: [] for target in actual}
+    known = {rid for t in actual for rid in files[t].ids or ()}
+    legacy = any(files[t].ids is None for t in actual)
+    for bucket in discover_buckets(home):
+        # A new-skill record in any bucket can share the skills root's file.
+        if not skills and (
+            bucket.scope != "project" or ledger_ops.bucket_project_path(bucket.path) != root
+        ):
+            continue
+        for path in (bucket.path / "resolved").glob("lrn-*.md"):
+            if not legacy and path.stem not in known:
+                continue
+            try:
+                record = Record.from_path(path)
+                target = selfcheck._target_for(home, bucket, record)
+                if target is not None and target in records:
+                    records[target].append(record)
+            except (*ledger_ops.UNREADABLE_RECORD_ERRORS, hosts.HostsError):
+                # A damaged record cannot prove that its line should go.
+                for lines in actual.values():
+                    lines.pop(path.stem, None)
+    owed: dict[Path, set[str]] = {}
+    moved: list[Path] = []
+    for target, lines in actual.items():
+        wanted = verbs.managed_lines(compilers.compile_managed_text("", records[target]).text)
+        ids = files[target].ids
+        changes = verbs.changed_lines(lines, wanted)
+        if ids is not None:
+            changes.intersection_update(ids)
+        if changes:
+            owed[target] = changes
+            if not records[target] and lines.keys() <= changes:
+                moved.append(target)
+    return owed, moved
+
+
+def _src_host_refusals(home: Path, ctx: "_Ctx") -> list[dict]:
+    from . import hosts
+
+    refusals = _host_refusals(ctx.cache)
+    if not refusals:
+        return []
+    try:
+        registry = hosts.load_hosts(home)
+    except hosts.HostsError:
+        return []
+    roots = set(registry.projects)
+    if registry.skills_root:
+        roots.add(registry.skills_root)
+    grouped: dict[Path, dict[Path, _Refusal]] = {}
+    for target, refusal in refusals.items():
+        root = next((parent for parent in target.parents if parent in roots), None)
+        try:
+            if root is None or not root.is_dir() or not target.resolve().is_relative_to(root):
+                continue
+        except (OSError, RuntimeError, ValueError):
+            continue
+        grouped.setdefault(root, {})[target] = refusal
+
+    items = []
+    for root, files in grouped.items():
+        owed, moved = _owed_lines(home, root, files, skills=root == registry.skills_root)
+        if not owed:
+            continue
+        ids = sorted({rid for changes in owed.values() for rid in changes})
+        latest = max((files[t] for t in owed), key=lambda r: r.at)
+        advice = "Fix what blocked the commit."
+        if len(owed) > len(moved):
+            advice += (" Run self-learn recompile to update the lines now. "
+                       "A later write to the same file also retries them.")
+        for target in moved:
+            old = ", ".join(sorted(owed[target]))
+            advice += (f" No lesson points to {target.relative_to(root)} anymore. "
+                       f"Please remove the old lines marked {old} there and commit the change.")
+        items.append(_new_item(
+            "host.commit-refused", str(root), refs=ids,
+            title=(f"{root.name} refused self-learn's commit. "
+                   f"Changes for {plural(len(ids), 'lesson')} are pending."),
+            since=min(files[t].at for t in owed), updated_at=latest.at,
+            meanwhile=f"The project reported “{latest.reason}”. {advice}",
+            facts=[{"label": "file", "value": str(t)} for t in owed],
+        ))
+    return items
+
+
 def _src_tampered(home: Path, ctx: "_Ctx") -> list[dict]:
     from . import cases
 
@@ -2196,6 +2374,7 @@ def collect(home: Path | str, *, all_items: bool = False) -> list[dict]:
     for name, fn in (
         ("broken", _src_broken), ("asks", _src_asks), ("withdrawn", _src_withdrawn),
         ("tampered", _src_tampered), ("runs", _src_runs), ("grant-uses", _src_grant_uses),
+        ("host-refusals", _src_host_refusals),
         ("registrations", _src_registrations), ("skills", _src_skills),
         ("notices", _src_notices), ("ledger-paths", _src_ledger_paths),
     ):

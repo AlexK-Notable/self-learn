@@ -6,7 +6,7 @@ the orchestrator decided them under that delegation. One test group per
 follow-up:
 
 1. A moved lesson updates both files.
-2. A host that keeps refusing tells the user once.
+2. A refusing host stays in the inbox until its lines land.
 3. A secret hit outside the overseer's pairs costs that file's contents.
 4. An all-dropped run says so.
 5. The steward cannot read the transcript copies.
@@ -21,7 +21,7 @@ import json
 
 import pytest
 
-from self_learn import ledger_ops, steward, verbs
+from self_learn import attention, ledger_ops, steward, verbs
 from support import commit_all, git, make_env
 from test_batch0928_post_run_recompile import _journal_rows, _refusing_hook
 from test_steward import _enable_steward
@@ -137,14 +137,14 @@ def test_the_overseer_also_clears_the_file_a_rehomed_lesson_left(tmp_path, monke
     assert result.recompile_skipped == ()
 
 
-# ------------------------------------------- 2. a refusing host tells once
+# ------------------------------------------- 2. a refusing host in the inbox
 
 
 def _told(sent):
     return [summary for _cue, summary, _ids in sent if "refused self-learn's commit" in summary]
 
 
-def test_a_host_that_keeps_refusing_tells_the_user_once_per_cause(tmp_path, monkeypatch):
+def test_a_host_that_keeps_refusing_has_one_live_item(tmp_path, monkeypatch):
     env = make_env(tmp_path)
     home = env.ledger
     _enable_steward(home)
@@ -164,20 +164,22 @@ def test_a_host_that_keeps_refusing_tells_the_user_once_per_cause(tmp_path, monk
 
     first = one_run("lrn-f2000001")
     assert len(first.recompile_skipped) == 1  # positive control: the pass was refused
-    (told,) = _told(sent)
-    assert str(skill_md) in told and "test-hook: REFUSED the staged changes" in told
-
-    second = one_run("lrn-f2000002")
-    assert len(second.recompile_skipped) == 1  # refused again, same cause
-    assert len(_told(sent)) == 1  # not told again
+    assert str(skill_md) in first.recompile_skipped[0]
+    (item,) = [i for i in attention.collect(home) if i["kind"] == "host.commit-refused"]
+    assert "1 lesson" in item["title"] and "test-hook: REFUSED the staged changes" in item["meanwhile"]
 
     hook = tmp_path / "refusing-hooks" / "pre-commit"
     hook.write_text(hook.read_text().replace("REFUSED the staged changes", "REFUSED: signing key missing"))
-    third = one_run("lrn-f2000003")
-    assert len(third.recompile_skipped) == 1
-    assert len(_told(sent)) == 2 and "signing key missing" in _told(sent)[1]
-    rows = _journal_rows(home, steward.HOST_REFUSED_TOLD)
-    assert [row["run_id"] for row in rows] == [first.run_id, third.run_id]
+    second = one_run("lrn-f2000002")
+    assert len(second.recompile_skipped) == 1
+    (again,) = [i for i in attention.collect(home) if i["kind"] == "host.commit-refused"]
+    assert again["id"] == item["id"] and "2 lessons" in again["title"]
+    assert "signing key missing" in again["meanwhile"]
+    assert len(_journal_rows(home, "recompile")) == 2
+    assert not _journal_rows(home, "host-refused-told")
+    steward.overseer_notify.send(home, "routine", "control", [])
+    assert sent[-1][1] == "control"
+    assert not _told(sent)
 
 
 def test_host_refusal_causes_keep_only_hook_refusals_and_strip_ids():
@@ -191,7 +193,7 @@ def test_host_refusal_causes_keep_only_hook_refusals_and_strip_ids():
     assert verbs.host_refusal_causes(skipped) == ["/h/SKILL.md: hook said no;"]
 
 
-def test_the_overseer_tells_a_host_refusal_once_too(tmp_path, monkeypatch):
+def test_the_overseer_refusal_survives_journal_rotation(tmp_path, monkeypatch):
     from self_learn import cases
     from self_learn.overseer import run as overseer_run
     from test_failstate_overseer import _ok, _phase_a, _phase_b_common
@@ -236,14 +238,17 @@ def test_the_overseer_tells_a_host_refusal_once_too(tmp_path, monkeypatch):
     result = overseer_run.run(home, no_push=True)
 
     assert len(result.recompile_skipped) == 1  # positive control
-    (told,) = _told(sent)
-    assert "test-hook: REFUSED the staged changes" in told
-    rows = [
-        json.loads(line)
-        for line in overseer_run.journal_path(home).read_text().splitlines()
-        if overseer_run.HOST_REFUSED_TOLD in line
-    ]
-    assert [row["run"] for row in rows] == [result.run]
+    journal = overseer_run.journal_path(home)
+    rows = [json.loads(line) for line in journal.read_text().splitlines()]
+    assert any(r.get("status") == "recompile" and r["run"] == result.run for r in rows)
+    assert not any(r.get("status") == "host-refused-told" for r in rows)
+    steward.overseer_notify.send(home, "routine", "control", [])
+    assert sent[-1][1] == "control"
+    assert not _told(sent)
+    overseer_run._journal(home, {"status": "later", "padding": "x" * 999950})
+    assert "later" in journal.read_text() and "recompile" not in journal.read_text()
+    (item,) = [i for i in attention.collect(home) if i["kind"] == "host.commit-refused"]
+    assert "test-hook: REFUSED the staged changes" in item["meanwhile"]
 
 
 # ------------------------- 3. a secret outside the pairs costs that file only

@@ -95,6 +95,7 @@ _TABLE = {
     "broken.host": ("needs-you", "broken", False),
     "broken.stopped": ("needs-you", "broken", False),
     "broken.job": ("needs-you", "broken", False),
+    "host.commit-refused": ("needs-you", "foreign-history", False),
     "conflict.case-tampered": ("needs-you", "conflict", False),
     "ask.system-change": ("needs-you", "system-change", False),
     "ask.foreign-history": ("needs-you", "foreign-history", False),
@@ -144,6 +145,120 @@ def test_every_kind_lands_in_its_class_key_and_flag():
         assert row.options[0]["effect"] == "approve" and row.plan and row.plan["checks"]
     # The settings registry offers a class override for every code kind.
     assert set(settings.ATTENTION_CODE_KINDS) == {k for k in attention.KINDS if not k.startswith("ask.")}
+
+
+def test_refusal_needs_evidence_and_live_lines_per_project(tmp_path, monkeypatch):
+    from self_learn import attention_packet, maintenance, verbs
+    from test_attention_packet import TOKEN
+    from test_batch0928_post_run_recompile import _refusing_hook
+    from test_steward_refusals import _seed
+
+    env = make_env(tmp_path)
+    home = env.ledger
+    _refusing_hook(tmp_path, env.host, times=None)
+    skill, project = env.skill_dir / "SKILL.md", env.host / "CLAUDE.md"
+    one = _seed(home, "lrn-f2000005")
+    two = _seed(home, "lrn-f2000006", scope="project", project_path=env.host)
+    verbs.route(home, one, dest="skill-md", no_push=True)
+    verbs.route(home, two, dest="claude-md", no_push=True)
+    assert skill.read_text() and project.read_text()
+    assert one not in skill.read_text() and two not in project.read_text()
+    assert maintenance.run(home, attention.cache_dir(home)).status == "idle"
+    journal = _steward_journal(home)
+    _journal(journal, [{"ts": _iso(-timedelta(days=91)), "status": "recompile",
+                        "skipped": [f"{skill}: dirty", f"{project}: unsound"]}])
+    with monkeypatch.context() as guard:
+        guard.setattr(attention, "_owed_lines", lambda *a, **kw: pytest.fail("checked a non-refusal"))
+        assert _by_kind(home, "host.commit-refused") == []
+
+    _journal(journal, [
+        {"ts": _iso(-timedelta(days=90)), "status": "host-refused-told", "cause": f"{skill}: old hook"},
+        {"ts": _iso(), "status": "recompile", "skipped": [
+            f"{project}: host commit refused: git commit failed: check signing\nrequest id: req_x "
+            + TOKEN + " " + "x" * 500]},
+        {"ts": _iso(), "status": "recompile", "skipped": [], "padding": "x" * attention._TAIL_BYTES},
+    ])
+    (item,) = _by_kind(home, "host.commit-refused")
+    assert env.host.name in item["title"] and "refused self-learn's commit" in item["title"]
+    assert "2 lessons" in item["title"]
+    detail = item["meanwhile"]
+    assert "check signing" in detail and "[redacted:" in detail and "self-learn recompile" in detail
+    assert TOKEN not in detail and "req_x" not in detail and "\n" not in detail and "x" * 301 not in detail
+    packet = attention_packet.build(home, item["id"])
+    assert "inbox" in packet["options"][0]["does"]
+
+    git(env.host, "config", "--unset", "core.hooksPath")
+    verbs.recompile(home, only_records=[two], no_push=True)
+    assert two in project.read_text()
+    (remaining,) = _by_kind(home, "host.commit-refused")
+    assert remaining["id"] == item["id"]
+    assert "1 lesson" in remaining["title"] and "old hook" in remaining["meanwhile"]
+    verbs.route(home, _seed(home, "lrn-f2000007"), dest="skill-md", no_push=True)
+    assert one in skill.read_text()
+    assert _by_kind(home, "host.commit-refused") == []
+
+
+def test_later_dirty_file_does_not_inherit_a_previous_refusal(tmp_path):
+    from self_learn import verbs
+    from test_steward_refusals import _seed
+
+    env = make_env(tmp_path)
+    home, target = env.ledger, env.skill_dir / "SKILL.md"
+    rid = _seed(home, "lrn-f200000a")
+    verbs.route(home, rid, dest="skill-md", no_push=True)
+    assert rid in target.read_text()
+    _journal(_steward_journal(home), [
+        {"ts": _iso(-timedelta(days=2)), "status": "host-refused-told", "cause": f"{target}: old hook"},
+        {"ts": _iso(-timedelta(days=1)), "status": "recompile", "changed": [str(target)], "skipped": []},
+    ])
+    target.write_text(target.read_text().replace(rid, "edited"))
+    result = verbs.post_run_recompile(home, [rid])
+    assert result["skipped"] == [f"{target}: dirty"]
+    assert _by_kind(home, "host.commit-refused") == []
+
+
+def test_refused_retirement_is_repaired_by_an_ordinary_recompile(tmp_path):
+    from self_learn import verbs
+    from test_batch0928_post_run_recompile import _refusing_hook
+    from test_steward_refusals import _seed
+
+    env = make_env(tmp_path)
+    home, target = env.ledger, env.skill_dir / "SKILL.md"
+    rid = _seed(home, "lrn-f2000009")
+    verbs.route(home, rid, dest="skill-md", no_push=True)
+    _refusing_hook(tmp_path, env.host, times=None)
+    verbs.retire(home, rid, covered_by="claude-md:elsewhere", no_push=True)
+    assert verbs.post_run_recompile(home, [rid])["skipped"] and rid in target.read_text()
+    (item,) = _by_kind(home, "host.commit-refused")
+    assert item["refs"] == [rid] and "self-learn recompile" in item["meanwhile"]
+    git(env.host, "config", "--unset", "core.hooksPath")
+    verbs.recompile(home, no_push=True)
+    assert target.read_text() and rid not in target.read_text()
+    assert _by_kind(home, "host.commit-refused") == []
+
+
+def test_refused_removal_counts_the_line_left_in_the_old_file(tmp_path):
+    from self_learn import verbs
+    from test_batch0928_post_run_recompile import _refusing_hook
+    from test_followups0928 import _stale_line_in_s
+
+    rid = "lrn-f2000008"
+    env, home = _stale_line_in_s(tmp_path, rid)
+    target = env.host / "plugins/s-plugin/skills/s/SKILL.md"
+    verbs.rehome(home, rid, to="skill:t", no_push=True)
+    _refusing_hook(tmp_path, env.host, times=None)
+    moved = [(rid, home / "skills/s")]
+    result = verbs.post_run_recompile(home, [rid], moved)
+    assert result["skipped"] and rid in target.read_text()
+    (item,) = _by_kind(home, "host.commit-refused")
+    assert "1 lesson" in item["title"] and rid in item["refs"]
+    git(env.host, "config", "--unset", "core.hooksPath")
+    verbs.recompile(home, no_push=True)
+    assert rid in target.read_text()  # nothing left points at this target
+    assert "SKILL.md" in item["meanwhile"] and "remove" in item["meanwhile"]
+    verbs.post_run_recompile(home, [rid], moved)
+    assert target.read_text() and rid not in target.read_text()
+    assert _by_kind(home, "host.commit-refused") == []
 
 
 # ------------------------------------------------------------------ 2. ask rows

@@ -13272,25 +13272,67 @@ def post_run_recompile(
 HOST_COMMIT_REFUSED = "host commit refused: "
 
 
+def host_refusal_reason(reason: str) -> str:
+    """One line of what git said, without the command, undo note or request ids.
+    Redact before clipping so a cut cannot hide a secret from the scanner."""
+    from .attention_packet import redact_text
+
+    reason = reason.split(" — ")[0]
+    _command, said, tail = reason.partition(" failed: ")
+    return redact_text(model_failures.strip_ids(tail if said else reason))[:300]
+
+
 def host_refusal_causes(skipped: Iterable[str]) -> list[str]:
-    """The distinct causes behind a post-run recompile's skipped targets
-    that a host commit refused (2026-09-28, follow-up 2): ``"<target>:
-    <reason>"``, the reason cut before the undo note and, when it quotes
-    the failed git command, to what git said after ``failed:``; request and
-    message ids stripped (:func:`model_failures.strip_ids`); at most 300
-    characters. A dirty or unsound target is not a refusal and is left out."""
+    """Distinct refused commits only. Never clip a path used to find the file."""
     causes: list[str] = []
     for line in skipped:
         target, sep, rest = str(line).partition(f": {HOST_COMMIT_REFUSED}")
         if not sep:
             continue
-        reason = rest.split(" — ")[0]
-        _command, said, tail = reason.partition(" failed: ")
-        reason = model_failures.strip_ids(tail if said else reason)
-        cause = f"{target}: {reason}"[:300]
+        cause = f"{target}: {host_refusal_reason(rest)}"
         if cause not in causes:
             causes.append(cause)
     return causes
+
+
+def managed_lines(text: str) -> dict[str, str]:
+    """Only the compiler's region, keyed by each line's final lesson marker."""
+    from .always_budget import entry_lines
+
+    return entry_lines((compiled.region_bytes(text, "managed") or b"").decode())
+
+
+def changed_lines(before: dict[str, str], after: dict[str, str]) -> set[str]:
+    """Lesson ids added, changed or removed between two managed sections."""
+    return {rid for rid in before.keys() | after.keys() if before.get(rid) != after.get(rid)}
+
+
+def _record_host_refusal(
+    home: Path, target: Path, snapshot: _HostSnapshot, rendered: object, error: str,
+) -> None:
+    """Keep the last refused change per file past journal rotation. Called
+    under recompile's ledger lock after rollback. These ids narrow the inbox
+    read to the lines this commit would have changed, never a saved count."""
+    from .serve import cache_dir_readonly
+
+    if isinstance(rendered, NewSkillApplyResult):
+        rendered = rendered.section
+    if not isinstance(rendered, SectionResult):
+        return
+    try:
+        old = snapshot.get(target)
+        before = managed_lines(old[0].decode() if old else "")
+        after = managed_lines(rendered.text)
+        ids = sorted(changed_lines(before, after))
+        row = {"target": str(target), "at": chrono.now_iso(), "ids": ids,
+               "reason": host_refusal_reason(error)}
+        folder = cache_dir_readonly(home) / "attention" / "host-refusals"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (hashlib.sha256(os.fsencode(target)).hexdigest() + ".json")
+        fsops.atomic_write(path, json.dumps(row) + "\n", fsync=False)
+    except (OSError, ValueError, compiled.CompiledRecordError):
+        # The runner still reports the original refusal in its recompile row.
+        pass
 
 
 def _reference_regions_for_adopt(
@@ -14368,6 +14410,7 @@ def recompile(
                                 )
                             except gitops.GitOpsError as exc:
                                 undone = _undo_host_write(spec.host_path, snapshot, host_paths)
+                                _record_host_refusal(home, target, snapshot, rendered, str(exc))
                                 reason = f"{HOST_COMMIT_REFUSED}{exc} — {undone}"
                                 result.entries.append(RecompileEntry(target, False, skipped=reason))
                                 result.warnings.append(f"{target}: {reason}")

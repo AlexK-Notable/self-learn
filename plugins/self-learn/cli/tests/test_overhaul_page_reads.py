@@ -250,6 +250,14 @@ def test_decisions_counts_deduplicate_digest_and_keep_effects(home, monkeypatch)
     assert filtered["matching"] == 1
 
 
+def test_refusal_moved_to_decided_appears_in_history(home, monkeypatch):
+    kind = "host.commit-refused"
+    item = attention._new_item(kind, "/example", title="Project refused the commit", since=attention._iso(attention._now()))
+    monkeypatch.setattr(attention, "_src_host_refusals", lambda *_: [item])
+    monkeypatch.setattr(attention, "_class_overrides", lambda _: {kind: "decided"})
+    assert [row["item_id"] for row in answer(home, "decisions", kind=kind)["rows"]] == [item["id"]]
+
+
 def test_weekly_archive_and_detail_sources(home, monkeypatch):
     folder = home / "overseer"
     folder.mkdir()
