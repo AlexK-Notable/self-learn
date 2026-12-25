@@ -161,7 +161,6 @@ def data(home: Path | str) -> dict[str, Any]:
     gone = sorted((e for e in entries.values() if e["status"] == "LAPSED"),
                   key=lambda e: str(e.get("lapsed_at")), reverse=True)
     guesses = sorted(foresight.rows(home), key=lambda r: str(r.get("at")), reverse=True)
-    missed = [r.get("missed") or "unsorted" for r in guesses if r["verdict"] != "same"]
     cases = challenge.rows(home)
     waiting = challenge.waiting(home, containers, doc, cases=cases)
     current_cases = {r["id"] for r in waiting}
@@ -172,7 +171,7 @@ def data(home: Path | str) -> dict[str, Any]:
         m = known.get(str(r.get("moment")))
         said = _moment(m) if m else {}
         went_by = r.get("from")
-        return {**{k: r.get(k) for k in ("moment", "at", "verdict", "why", "guessed_at", "topic", "missed")},
+        return {**{k: r.get(k) for k in ("moment", "at", "verdict", "why", "guessed_at", "topic")},
                 **{k: voice.guess_part(r, k) for k in voice.PARTS},
                 "quote": said.get("quote"), "picked": said.get("picked"),
                 "from": [{"id": i, "title": entries[i]["title"]} for i in went_by or [] if i in entries],
@@ -199,7 +198,6 @@ def data(home: Path | str) -> dict[str, Any]:
         "foresight": {
             "total": len(guesses), **{v: sum(r["verdict"] == v for r in guesses) for v in foresight.VERDICTS},
             "by_week": foresight.by_week(guesses),
-            "missed": {k: missed.count(k) for k in (*foresight.MISSES, "unsorted")},
             "recent": [guess(r) for r in guesses[:30]], "all": [guess(r) for r in guesses],
         } if guesses else None,
         "discussions": discuss.recent(home),

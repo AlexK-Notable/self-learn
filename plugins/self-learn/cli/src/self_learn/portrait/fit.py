@@ -270,8 +270,7 @@ def _unsorted(guess: dict, _known: dict[str, dict]) -> bool:
 def _to_sort(guess: dict, _known: dict[str, dict]) -> str:
     told = (("being decided", "situation"), ("predicted", "guessed"), ("they did", "did"), ("how it compared", "why"))
     return "\n".join([f"{guess['moment']}  verdict: {guess['verdict']}",
-                      *(f"  {label}: {guess[key]}" for label, key in told if guess.get(key)),
-                      f"  still needs: {' and '.join(voice.lacking(guess))}"])
+                      *(f"  {label}: {guess[key]}" for label, key in told if guess.get(key))])
 
 
 def _keep_sorted(guess: dict, item: dict, _stock: _Stock, done: dict[str, Any]) -> list[str]:
@@ -599,7 +598,7 @@ def describe(done: dict[str, Any]) -> str:
     if done["told"]:
         out.append(f"Told what was going on in {some(done['told'], 'moment')} to you instead of about you.")
     if done["sorted"]:
-        out.append(f"Sorted {some(done['sorted'], 'older prediction')} by how it missed.")
+        out.append(f"Named what was being decided in {some(done['sorted'], 'older prediction')}.")
     if done["retold"]:
         out.append(f"Told {some(done['retold'], 'older prediction')} to you instead of about you.")
     out += [f"Left one moment that does not fit under \"{k['title']}\", because nothing else speaks for it."
@@ -608,7 +607,7 @@ def describe(done: dict[str, Any]) -> str:
     todo = [some(left[key], one) + rest for key, one, rest in (
         ("conclusions", "conclusion", " without these words"), ("moments", "linked moment", " not looked at"),
         ("lines", "conclusion", " that may speak about you"), ("situations", "moment", " told about you"),
-        ("predictions", "prediction", " not sorted"), ("retellings", "prediction", " told about you")) if left.get(key)]
+        ("predictions", "prediction", " without a heading"), ("retellings", "prediction", " told about you")) if left.get(key)]
     if todo:
         out.append(f"Still to do: {', '.join(todo)}. The next run goes on from there.")
     if done.get("given_up"):

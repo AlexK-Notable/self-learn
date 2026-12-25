@@ -514,14 +514,16 @@ def test_a_prediction_comes_with_their_words_and_what_it_went_by(home, monkeypat
     seed(home, 2, start=10, call={"before": "Glue or sew?", "did": "Chose to sew."})
     model(monkeypatch, {"guesses": [{"n": 1, "guess": "Glue", "from": [entry, "um-zzzz"]}, {"n": 2, "guess": "Sew"}]},
           {"verdicts": [{"n": 1, "verdict": "different", "why": "w", "missed": "more", "topic": "a cracked spine"},
-                        {"n": 2, "verdict": "same", "why": "w", "missed": "less"}]})
+                        {"n": 2, "verdict": "same", "why": "w"}]})
     assert foresight.guess(home, limit=5) == 2
     found = page.data(home)["foresight"]
     same, missed = found["recent"]
     assert missed["quote"] == "bind it properly 10" and missed["did"] == "Chose to sew."
     assert missed["from"] == [{"id": entry, "title": "You would rather fix the cause"}]
-    assert (missed["topic"], missed["missed"], same["missed"]) == ("a cracked spine", "more", None)
-    assert found["missed"] == {"more": 1, "less": 0, "other": 0, "unsorted": 0}
+    assert missed["topic"] == "a cracked spine"
+    # A miss is a case to read, never a kind: what the model says of "missed" is not kept (S-264).
+    assert "missed" not in missed and "missed" not in found and "missed" not in foresight.rows(home)[0]
+    assert (found["total"], found["same"], found["partly"], found["different"]) == (2, 1, 0, 1)
 
 
 def lesson(home, record_id, title, *, scope="skill:s", history=()):  # noqa: F811

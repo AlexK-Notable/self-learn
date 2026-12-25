@@ -323,41 +323,39 @@ def by_moment(home):  # noqa: F811
     return {r["moment"]: r for r in foresight.rows(home)}
 
 
-def test_older_predictions_are_sorted_from_what_they_hold(home, monkeypatch):  # noqa: F811
+def test_older_predictions_get_a_heading_from_what_they_hold(home, monkeypatch):  # noqa: F811
     ids = predictions(home, {"verdict": "different"}, {"verdict": "same"}, {"verdict": "partly"})
     before, was = foresight.path(home).read_text(), by_moment(home)
-    assert page.data(home)["foresight"]["missed"] == {"more": 0, "less": 0, "other": 0, "unsorted": 2}
     prompts = model(monkeypatch, {"predictions": [
         {"id": ids[0], "missed": "more", "topic": "a cracked spine"}, {"id": ids[1], "topic": "a loose page."},
-        {"id": ids[2], "missed": "a lot", "topic": "glue"}]}, {"predictions": [{"id": ids[2], "missed": "other", "topic": "glue"}]})
+        {"id": ids[2], "topic": "what they glued"}]}, {"predictions": [{"id": ids[2], "topic": "glue"}]})
     done = job.refresh_words(home)
     assert (done["sorted"], done["calls"], todo(done)) == (3, 2, {}) and "Glue or sew?" in prompts[0]
     found = page.data(home)["foresight"]
-    assert found["total"] == 3 and found["missed"] == {"more": 1, "less": 0, "other": 1, "unsorted": 0}
-    assert [(g["topic"], g["missed"], g["from"], g["from_known"]) for g in found["all"]] == [
-        ("glue", "other", [], False), ("a loose page", None, [], False), ("a cracked spine", "more", [], False)]
+    assert found["total"] == 3 and "missed" not in found and '"missed"' not in prompts[0]
+    assert [(g["topic"], g["from"], g["from_known"]) for g in found["all"]] == [
+        ("glue", [], False), ("a loose page", [], False), ("a cracked spine", [], False)]
+    assert all("missed" not in g for g in found["all"])
     assert foresight.path(home).read_text().startswith(before)
-    new = {ids[0]: ("a cracked spine", "more"), ids[1]: ("a loose page", None), ids[2]: ("glue", "other")}
-    assert by_moment(home) == {i: {**r, "sorted": True, "topic": new[i][0], **({"missed": new[i][1]} if new[i][1] else {})}
-                               for i, r in was.items()}
+    new = {ids[0]: "a cracked spine", ids[1]: "a loose page", ids[2]: "glue"}
+    assert by_moment(home) == {i: {**r, "sorted": True, "topic": new[i]} for i, r in was.items()}
 
 
 def test_sorting_fills_only_what_is_missing(home, monkeypatch):  # noqa: F811
-    ids = predictions(home, {"verdict": "different", "missed": "more"}, {"verdict": "partly", "topic": "a loose page"})
-    prompts = model(monkeypatch, {"predictions": [{"id": ids[0], "missed": "less", "topic": "glue"},
-                                                  {"id": ids[1], "missed": "other", "topic": "something else"}]})
-    assert job.refresh_words(home)["sorted"] == 2 and len(prompts) == 1
-    assert [(r["topic"], r["missed"]) for r in by_moment(home).values()] == [("glue", "more"), ("a loose page", "other")]
+    ids = predictions(home, {"verdict": "different"}, {"verdict": "partly", "topic": "a loose page"})
+    prompts = model(monkeypatch, {"predictions": [{"id": ids[0], "topic": "glue"}, {"id": ids[1], "topic": "something else"}]})
+    assert job.refresh_words(home)["sorted"] == 1 and len(prompts) == 1 and ids[1] not in prompts[0]
+    assert [r["topic"] for r in by_moment(home).values()] == ["glue", "a loose page"]
 
 
 def test_what_a_row_does_not_say_is_left_open_and_not_asked_twice(home, monkeypatch):  # noqa: F811
     nothing = dict.fromkeys(("situation", "guessed", "did", "why", "because"))
     ids = predictions(home, {"verdict": "same", **nothing}, {"verdict": "different", **nothing}, {"verdict": "different"})
-    prompts = model(monkeypatch, {"predictions": [{"id": ids[2], "missed": None, "topic": None}]})
+    prompts = model(monkeypatch, {"predictions": [{"id": ids[2], "topic": None}]})
     done = job.refresh_words(home)
     assert ids[0] not in prompts[0] and ids[1] not in prompts[0] and todo(done) == {} and done["problem"] is None
-    assert all(not r.get("topic") and not r.get("missed") for r in by_moment(home).values())
-    assert page.data(home)["foresight"]["missed"]["unsorted"] == 2 and job.refresh_words(home)["calls"] == 0
+    assert all(not r.get("topic") for r in by_moment(home).values())
+    assert job.refresh_words(home)["calls"] == 0
 
 
 def test_a_prediction_is_told_to_them_and_the_agents_read_the_old_words(home, monkeypatch):  # noqa: F811

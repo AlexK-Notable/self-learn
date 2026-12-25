@@ -66,15 +66,14 @@ Answer with one JSON object and nothing else, with every line you were given:
 
 SORT = f"""\
 self-learn predicted what a person would decide, and a comparison was written of the prediction with what they
-did. Sort each one, from what it says here and nothing else.
+did. Give each one a heading, from what it says here and nothing else.
 
 {foresight.SORTING}
 
-Each prediction says what it still needs; give only that. Where what is here does not tell, answer null for it
-instead of guessing.
+Where what is here does not tell, answer null instead of guessing.
 
 Answer with one JSON object and nothing else, with every prediction you were given:
-{{"predictions": [{{"id": "mo-...", "missed": "more | less | other" or null, "topic": "..." or null}}]}}"""
+{{"predictions": [{{"id": "mo-...", "topic": "..." or null}}]}}"""
 
 RETELL = f"""\
 self-learn predicted what a person would decide. They will read what was being decided ("situation"), what was
@@ -297,9 +296,7 @@ def lacking(guess: dict) -> list[str]:
         return []
     has = {key for key in (*PARTS, "why") if guess.get(key)}
     return [key for key, missing, enough in (
-        ("topic", not guess.get("topic"), has & {"situation", "guessed", "did"}),
-        ("missed", guess["verdict"] != "same" and guess.get("missed") not in foresight.MISSES,
-         "why" in has or {"guessed", "did"} <= has)) if missing and enough]
+        ("topic", not guess.get("topic"), has & {"situation", "guessed", "did"}),) if missing and enough]
 
 
 def sorting(item: dict, guess: dict) -> tuple[dict[str, Any], list[str]]:
@@ -311,12 +308,9 @@ def sorting(item: dict, guess: dict) -> tuple[dict[str, Any], list[str]]:
         value = item.get(key)
         if key in item and value is None:
             continue
-        if key == "topic":
-            value = _line(item, key).rstrip(".")
-            if not value or len(value) > foresight.TOPIC_MAX or about_them(value) or ID.search(value) or secret_scan(value):
-                wrong.append('topic must be a heading of two to eight plain words, with no id and no "they", or null')
-        elif value not in foresight.MISSES:
-            wrong.append('missed must be "more", "less", "other" or null')
+        value = _line(item, key).rstrip(".")
+        if not value or len(value) > foresight.TOPIC_MAX or about_them(value) or ID.search(value) or secret_scan(value):
+            wrong.append('topic must be a heading of two to eight plain words, with no id and no "they", or null')
         found[key] = value
     return found, wrong
 

@@ -22,13 +22,10 @@ from .call import CallFailed, answer, as_json
 
 TIMEOUT = 900.0
 VERDICTS = ("same", "partly", "different")
-#: How a guess that was not the same missed (S-264).
-MISSES = ("more", "less", "other")
 TOPIC_MAX = 120
-#: Also asked of the predictions made before they were sorted (`voice.py`).
+#: Also asked of the predictions made before they had a heading (`voice.py`). A miss is not sorted into
+#: kinds: each one is read as its own case (S-264).
 SORTING = """\
-In "missed", unless the verdict is "same": "more" when they wanted more than the guess, or wanted it sooner;
-"less" when they wanted less; "other" when they chose something the guess had not considered.
 In "topic", name what was being decided in two to eight plain words, as a heading ("speeds on the test plates")."""
 
 GUESS = """\
@@ -50,8 +47,7 @@ Be strict and plain. In "why", say in one sentence what the guess got right or m
 person, speaking to them as "you".
 {SORTING}
 Answer with one JSON object and nothing else:
-{{"verdicts": [{{"n": 1, "verdict": "same | partly | different", "why": "...", "missed": "more | less | other",
-  "topic": "..."}}]}}"""
+{{"verdicts": [{{"n": 1, "verdict": "same | partly | different", "why": "...", "topic": "..."}}]}}"""
 
 
 def path(home: Path) -> Path:
@@ -124,7 +120,6 @@ def guess(home: Path, *, limit: int) -> int:
         went_by = guesses[n].get("from")
         row["from"] = [i for i in went_by if isinstance(i, str) and i in entries] if isinstance(went_by, list) else []
         row["topic"] = user_model.one_line(verdict["topic"])[:TOPIC_MAX] if isinstance(verdict.get("topic"), str) else None
-        row["missed"] = verdict.get("missed") if row["verdict"] != "same" and verdict.get("missed") in MISSES else None
         if not secret_scan(json.dumps(row, ensure_ascii=False)):
             out.append(row)
     if out:
