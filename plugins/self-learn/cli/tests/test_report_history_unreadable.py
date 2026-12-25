@@ -19,7 +19,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     h = make_home(tmp_path)
     (h / "overseer").mkdir(exist_ok=True)
-    (h / "overseer" / f"{DAY}-report.md").write_text(TEXT)
+    (h / "overseer" / f"{DAY}-report.md").write_text(TEXT, encoding="utf-8", newline="\n")
     commit_all(h, "a report")
     return h
 

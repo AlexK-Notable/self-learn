@@ -41,6 +41,8 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
+from _test_platform import remove_tree
 from self_learn import cli, report, verbs, worker
 from self_learn.ledger_ops import bucket_dir_for_scope, create_record, ensure_project_meta
 from self_learn.records import Record
@@ -318,6 +320,7 @@ class TestT2Budget:
         assert all(r["surface"] != "project-claude-md" for r in flagged_rows)
 
     @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses file permissions")
+    @requires.posix_permissions
     def test_t2_4_blindness_unreadable_target(self, env):
         text = _n_words(500)
         _set_user_claude_md(env, text)
@@ -353,7 +356,7 @@ class TestT2Budget:
         # not-registered one.
         import shutil
 
-        shutil.rmtree(env.host)
+        remove_tree(env.host)
         _set_user_claude_md(env, _n_words(5))
 
         budget = report.context_budget(env.ledger, TODAY)["budget"]
@@ -509,8 +512,8 @@ class TestT2Budget:
         # all-blind: every surface unmeasurable.
         import shutil
 
-        shutil.rmtree(env.skills_index)
-        shutil.rmtree(env.host)
+        remove_tree(env.skills_index)
+        remove_tree(env.host)
         budget = report.context_budget(env.ledger, TODAY)["budget"]
         assert budget["surfaces_measured"] == 0
         assert budget["session_baseline_words"] is None
@@ -640,7 +643,7 @@ class TestT3Crowding:
         # it to reach a genuinely unmeasurable crowding signal.
         import shutil
 
-        shutil.rmtree(env.host)
+        remove_tree(env.host)
         crowding = report.context_budget(env.ledger, TODAY)["crowding"]
         assert crowding["surfaces_measured"] == 0
         assert crowding["flagged"] is None
@@ -931,6 +934,7 @@ class TestT4Composition:
         assert "caution" in row["flagged_by"]
 
     @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses file permissions")
+    @requires.posix_permissions
     def test_t4_8_blindness_unreadable_file(self, env):
         _set_user_claude_md(env, _n_words(5))
         os.chmod(env.user_claude_md, 0o000)
@@ -1697,8 +1701,8 @@ class TestRenderTextConsumesContextBudget:
     def test_tri_state_all_blind_says_could_not_measure_not_zero(self, env):
         import shutil
 
-        shutil.rmtree(env.skills_index)
-        shutil.rmtree(env.host)
+        remove_tree(env.skills_index)
+        remove_tree(env.host)
         facts = report.gather(env.ledger, today=TODAY)
         text = report.render_text(facts)
         assert "could not measure" in text

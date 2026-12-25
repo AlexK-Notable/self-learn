@@ -32,6 +32,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_platform import KILLED
 from self_learn import (
     batch,
     cases,
@@ -96,7 +97,7 @@ def seed_pending(home, rid, *, supersedes=None, **kwargs):
 #: and self-SIGKILLing. Every OTHER step is a plain pass-through, so one
 #: script serves every kill point without six near-duplicate files.
 _COLLAPSE_CHILD = r"""
-import os, signal
+import os
 from self_learn import execution_evidence, intents, ledger_ops, records, verbs
 
 KILL_AFTER = os.environ["KILL_AFTER"]
@@ -105,7 +106,7 @@ BARRIER = os.environ["BARRIER"]
 def _die(step):
     with open(BARRIER, "w", encoding="utf-8") as fh:
         fh.write(step)
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), 9)
 
 _orig_write = records.Record.write
 def _write(self, path):
@@ -222,7 +223,7 @@ verbs.route(
 #: makes. The git-mv hook filters on the subcommand so it does not fire
 #: on every OTHER `_git` call the same run makes (staging, committing).
 _REBIND_CHILD = r"""
-import os, signal
+import os
 from self_learn import gitops, hosts, intents
 
 KILL_AFTER = os.environ["KILL_AFTER"]
@@ -231,7 +232,7 @@ BARRIER = os.environ["BARRIER"]
 def _die(step):
     with open(BARRIER, "w", encoding="utf-8") as fh:
         fh.write(step)
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), 9)
 
 _orig_git = gitops._git
 def _git(repo, *args, **kwargs):
@@ -281,7 +282,7 @@ hosts.host_rebind(
 
 
 _U14_BATCH_KILL_CHILD = r"""
-import os, signal
+import os
 from self_learn import batch, verbs
 
 SCENARIO = os.environ["SCENARIO"]
@@ -292,7 +293,7 @@ RID = "lrn-acde1234"
 def die(point):
     with open(os.environ["BARRIER"], "w", encoding="utf-8") as fh:
         fh.write(point)
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), 9)
 
 def sheet():
     if SCENARIO == "reopen-defer":
@@ -476,20 +477,20 @@ print(json.dumps(result.to_json(), sort_keys=True))
 
 
 _U14_RECOMPILE_CHILD = r"""
-import json, os, signal
+import json, os
 from self_learn import verbs
 
 result = verbs.recompile(os.environ["SELF_LEARN_HOME"], no_push=True)
 if os.environ.get("KILL_AFTER") == "after-recompile":
     with open(os.environ["BARRIER"], "w", encoding="utf-8") as fh:
         fh.write("after-recompile")
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), 9)
 print(json.dumps({"warnings": result.warnings}, sort_keys=True))
 """
 
 
 _OVERSEER_CRASH_CHILD = r"""
-import json, os, signal
+import json, os
 from pathlib import Path
 from self_learn import batch, cases, settings, verbs
 from self_learn.overseer import run as overseer_run
@@ -503,7 +504,7 @@ PARKED2 = os.environ["PARKED2"]
 
 def die(point):
     Path(os.environ["BARRIER"]).write_text(point, encoding="utf-8")
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), 9)
 
 real_setting = settings.resolve_setting
 def resolve(home, setting):
@@ -706,7 +707,7 @@ def _run_child(script: str, env_overrides: dict, barrier: Path) -> subprocess.Co
 
 
 def _assert_killed(proc: subprocess.CompletedProcess, barrier: Path, expected_step: str) -> None:
-    assert proc.returncode == -9, (proc.returncode, proc.stdout, proc.stderr)
+    assert proc.returncode == KILLED, (proc.returncode, proc.stdout, proc.stderr)
     assert barrier.is_file(), "the child never reached the intended kill point"
     assert barrier.read_text(encoding="utf-8") == expected_step
 

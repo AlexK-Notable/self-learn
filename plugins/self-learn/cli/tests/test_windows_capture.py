@@ -469,7 +469,7 @@ def test_refusal_profile_precedes_dispatch(tmp_path, monkeypatch, capsys):
         assert cli.main(argv) == 1, argv
         captured = capsys.readouterr()
         assert (captured.out, captured.err) == ("", f"self-learn {verb}: unavailable in Windows capture mode\n"), argv
-    assert cli.main(["mine", "--unknown-option"]) == 2
+    assert cli.main(["mine", "--unknown-option"]) == cli.EXIT_USAGE == 64
     assert "unrecognized" in capsys.readouterr().err
     assert cli.main(["mine", "--help"]) == 0
     assert "usage:" in capsys.readouterr().out

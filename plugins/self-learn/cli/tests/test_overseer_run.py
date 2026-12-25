@@ -13,6 +13,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+
+import _test_platform as requires
 from ruamel.yaml import YAML
 
 from self_learn import batch, cases, execution_evidence, gitops, intents, settings, user_model, verbs, worker
@@ -469,6 +471,7 @@ def test_coverage_precedes_uncapped_parked_intake(tmp_path, monkeypatch):
     assert captured == parked
 
 
+@requires.generated_hook
 def test_failed_activation_hook_line_names_the_record_once(tmp_path, monkeypatch):
     """Observed by hand 2026-09-14: O-2b's failure text already leads with the record id,
     and the runner prefixed it again ("lrn-…: lrn-…: routed … but activation failed").
@@ -520,6 +523,7 @@ def test_phase_b_stopped_at_claude_codes_turn_limit_applies_nothing(tmp_path, mo
 
 
 @pytest.mark.parametrize("gate", [False, True])
+@requires.generated_hook
 def test_hook_route_obeys_current_gate_and_writes_case_receipt(tmp_path, monkeypatch, gate):
     home = make_home(tmp_path)
     rid, parked = _seed_parked_hook(home, tmp_path)

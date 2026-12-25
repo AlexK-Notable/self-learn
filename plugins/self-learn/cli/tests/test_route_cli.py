@@ -15,6 +15,7 @@ import pytest
 
 import _test_platform as requires
 from self_learn import analyst, cli, sentinel
+from self_learn import prompt_platform, prompts_windows
 from self_learn.analyst import ANALYST_ALLOWED_TOOLS, DEFAULT_ANALYST_MODEL
 from self_learn.ledger_ops import create_record, write_proposal
 from self_learn.normalize import sha_anchor
@@ -312,7 +313,13 @@ def test_teach_route_analyst_routes_to_shim_destination(env, sdk_fake_analyst, c
     # charter, `CH1`-`CH13`, not a CLI flag) — `--append-system-prompt`
     # and `--model` DO still appear and are unchanged assertions.
     argv = sdk_fake_analyst["log"].read_text(encoding="utf-8").split("\0")[:-1]
-    assert argv[argv.index("--append-system-prompt") + 1] == DOCTRINE_TEXT
+    if prompt_platform.windows():
+        # Its own text, and in a file: too long for a Windows command line.
+        assert "--append-system-prompt" not in argv
+        sent = Path(argv[argv.index("--append-system-prompt-file") + 1])
+        assert sent.read_bytes() == prompts_windows.routing_doctrine(DOCTRINE_TEXT).encode()
+    else:
+        assert argv[argv.index("--append-system-prompt") + 1] == DOCTRINE_TEXT
     assert argv[argv.index("--model") + 1] == DEFAULT_ANALYST_MODEL
     prompt = sdk_fake_analyst["prompt"].read_text(encoding="utf-8")
     assert "About to edit .storage while HA is running." in prompt

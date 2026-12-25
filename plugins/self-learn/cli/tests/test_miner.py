@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from _test_locks import hold_lock
+from _test_platform import recorded
 from self_learn import cli, intents, miner, serve, telemetry, worker
 from self_learn.ledger_ops import create_record
 from self_learn.records import Record
@@ -103,7 +104,7 @@ def result(tid, text, is_error=False):
 
 def write_transcript(root, name, lines, project="-home-u-proj"):
     path = root / project / f"{name}.jsonl"
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path.write_text("\n".join(recorded(name, lines)) + "\n", encoding="utf-8")
     return path
 
 

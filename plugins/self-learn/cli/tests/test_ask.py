@@ -18,6 +18,7 @@ import time
 
 import pytest
 
+import _test_platform as requires
 from self_learn import (
     ask, attention, cli as cli_mod, intents, miner, model_failures, settings, workspace,
 )
@@ -234,6 +235,7 @@ def test_billing_route_names_each_route_and_passes_a_subscription():
 # ------------------------------------------------------------------- 7
 
 
+@requires.signals
 def test_sigterm_mid_turn_is_exit_7_and_clears_only_this_item_s_sidecar(monkeypatch, home, item):
     """Mutations, each red: sweep with `sweep_orphans("ask")` instead of
     this item's one key -> the sibling's sidecar is cleared; ignore the
@@ -397,6 +399,7 @@ def _tools(home, item_id, **kw):
                         cwd=folder, **kw)
 
 
+@requires.systemd
 def test_probe_runs_only_its_allowlist_as_argv(monkeypatch, home, item):
     """Mutation: allow `systemctl restart` -> red."""
     ran: list[list[str]] = []
@@ -716,6 +719,7 @@ def test_every_attempt_of_a_turn_shares_one_deadline(monkeypatch, home, item):
     assert code == 1 and len(backend.timeouts) == 1
 
 
+@requires.signals
 def test_a_sigterm_after_the_turn_s_deadline_is_not_recorded_as_the_person_s_stop(
         monkeypatch, home, item):
     """Gate r1 MINOR 3: past the deadline a SIGTERM is the UI's watchdog.
@@ -821,6 +825,7 @@ class _Terminated:
     text_session = write_session
 
 
+@requires.signals
 def test_a_sigterm_the_person_did_not_send_is_never_recorded_as_their_stop(
         monkeypatch, home, item):
     """Gate r2 MINOR 1: the UI service's stop or restart, a logout or a

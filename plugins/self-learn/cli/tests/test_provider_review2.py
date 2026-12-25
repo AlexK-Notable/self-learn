@@ -29,7 +29,7 @@ def test_generic_overlap_is_not_task_evidence(query):
 def test_bad_hosts_keeps_user_and_exact_project(home, tmp_path, capsys, contents):
     project = tmp_path / 'project'; init_repo(project)
     put(home, 1); put(home, 2, scope='project', project=project)
-    (home / 'hosts.yaml').write_text(contents)
+    (home / 'hosts.yaml').write_text(contents, encoding="utf-8", newline="\n")
     before = snapshot(tmp_path)
     assert cli.main(['select', '--query', 'Docker container', '--project', str(project), '--no-embed', '--json']) == 0
     result = json.loads(capsys.readouterr().out)
@@ -52,7 +52,7 @@ def test_git_glob_prefix_bounds_inventory(tmp_path, monkeypatch):
 def test_nested_git_inventory(tmp_path, tracked, pattern):
     project = tmp_path / 'project'; init_repo(project)
     nested = project / 'nested'; init_repo(nested)
-    (nested / 'app.py').touch(); (nested / '.gitignore').write_text('ignored.py\n')
+    (nested / 'app.py').touch(); (nested / '.gitignore').write_text('ignored.py\n', encoding="utf-8", newline="\n")
     commit_all(nested, 'synthetic nested repository')
     (nested / 'ignored.py').touch()
     if tracked:
@@ -68,7 +68,7 @@ def test_git_inventory_disables_fsmonitor(tmp_path):
     (project / 'app.py').touch(); commit_all(project, 'synthetic tracked file')
     marker = tmp_path / 'monitor-started'
     hook = tmp_path / 'monitor-hook'
-    hook.write_text('#!/bin/sh\nprintf called > ' + str(marker) + '\nprintf "synthetic\\0"\n')
+    hook.write_text('#!/bin/sh\nprintf called > ' + str(marker) + '\nprintf "synthetic\\0"\n', encoding="utf-8", newline="\n")
     hook.chmod(0o700)
     git(project, 'config', 'core.fsmonitor', str(hook))
     git(project, 'ls-files')

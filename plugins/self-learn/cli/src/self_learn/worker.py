@@ -59,7 +59,7 @@ from typing import Any, cast
 
 from . import _package_data
 from . import prompt_platform
-from . import attribution, cache_gc, domain, intents, invocation, model_failures, provider, sentinel, settings, telemetry
+from . import attribution, cache_gc, domain, intents, invocation, ledger_ops, model_failures, provider, sentinel, settings, telemetry
 from .primitives import chrono, fsops, locks, names, procs, truncate
 from .compilers import BEGIN_MARKER, END_MARKER
 from .corroborate import MISMATCH, NO_EVIDENCE, RunEvidence
@@ -3310,6 +3310,10 @@ def _check_proposal_file(
                 data,
                 record_text=pending_record.to_text(),
                 scope=pending_record.scope,
+                # HW-1 reads the cited file. On Linux this check has never
+                # run here, and this function also judges proposals already
+                # in the ledger, so there it stays as it was.
+                home=home if ledger_ops.WINDOWS else None,
             )
             if is_hook:
                 data["script"] = _generate_hook_script(pending_record, data)

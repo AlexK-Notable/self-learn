@@ -336,6 +336,7 @@ class TestT1KindSchema:
 
 
 class TestT2EmissionFixture:
+    @requires.posix_shell
     def test_t2_1_reference_read_emits_exactly_one_event(self, env, tmp_path):
         skill_refs = (env.host / "plugins" / "s-plugin" / "skills" / "s" / "references")
         skill_refs.mkdir(parents=True)
@@ -991,6 +992,7 @@ class TestT7InstallAndSelfcheck:
         assert "hooks/self-learn-refread.sh" in text
         assert "self-learn-refread.sh" in text
 
+    @requires.posix_shell
     def test_t7_2_script_executable_and_bash_n_clean(self):
         assert os.access(HOOK_SCRIPT, os.X_OK)
         result = subprocess.run(

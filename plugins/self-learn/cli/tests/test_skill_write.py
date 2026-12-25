@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 import test_skill_template as k1a
+from _test_platform import is_folder_link
 from self_learn import (
     cli,
     gitops,
@@ -190,7 +191,7 @@ def test_control_a_valid_draft_writes(env):
     assert result.ok, result.problems
     assert result.ledger_sha and result.host_sha and result.link == "created"
     assert env.snapshot() != before
-    assert env.skill_md().is_file() and env.link().is_symlink()
+    assert env.skill_md().is_file() and is_folder_link(env.link())
 
 
 def test_control_the_template_cases_valid_skill_writes(env):
@@ -395,7 +396,7 @@ def test_a_valid_write_deploys_the_skill(env):
     assert (env.skill_dir() / REF).read_text(encoding="utf-8") == REF_TEXT
 
     # the link (D7)
-    assert env.link().is_symlink()
+    assert is_folder_link(env.link())
     assert env.link().resolve() == env.skill_dir().resolve()
 
     # the registry row, with the hash of what is on disk
@@ -803,7 +804,7 @@ def test_a_crash_between_the_ledger_and_host_commits_is_finished_by_a_rerun(
     # the intent (the registry row) is committed; the skill is not linked
     assert env.count(env.home) == ledger_before + 1
     assert env.row()["status"] == "live"
-    assert not env.link().is_symlink() and not env.link().exists()
+    assert not is_folder_link(env.link()) and not env.link().exists()
     if where == "before-the-files":
         assert not env.plugin_dir().exists()
     else:
@@ -843,7 +844,7 @@ def test_a_failed_skills_root_commit_is_undone_on_both_sides(env, monkeypatch):
     # the undo commit is the overseer's too, by its trailer
     assert "undone" in git(env.home, "log", "-1", "--format=%s").stdout
     assert "By: overseer" in git(env.home, "log", "-1", "--format=%b").stdout
-    assert not env.link().exists() and not env.link().is_symlink()
+    assert not env.link().exists() and not is_folder_link(env.link())
 
 
 # ================================================================ links
@@ -852,7 +853,7 @@ def test_a_failed_skills_root_commit_is_undone_on_both_sides(env, monkeypatch):
 def test_link_skill_refuses_a_missing_folder(env):
     with pytest.raises(skill_writer.SkillLinkError, match="missing folder"):
         skill_writer.link_skill(env.root, "nowhere")
-    assert not env.link("nowhere").is_symlink()
+    assert not is_folder_link(env.link("nowhere"))
 
 
 def test_link_skill_never_replaces_a_real_folder(env):
@@ -861,7 +862,7 @@ def test_link_skill_never_replaces_a_real_folder(env):
     env.link().mkdir()
     with pytest.raises(skill_writer.SkillLinkError, match="real file or folder"):
         skill_writer.link_skill(env.root, NAME)
-    assert env.link().is_dir() and not env.link().is_symlink()
+    assert env.link().is_dir() and not is_folder_link(env.link())
 
 
 def test_link_skill_replaces_a_dangling_link(env):

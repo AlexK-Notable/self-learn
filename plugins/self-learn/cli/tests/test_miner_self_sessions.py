@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_platform import recorded
 from self_learn import miner, steward, steward_prompt, worker
 from self_learn.overseer import discovery as overseer_discovery
 from self_learn.overseer import run as overseer_run
@@ -100,7 +101,7 @@ def assistant_row(text):
 
 def write_session(root, folder, name, lines):
     path = root / folder / f"{name}.jsonl"
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path.write_text("\n".join(recorded(name, lines)) + "\n", encoding="utf-8")
     return path
 
 

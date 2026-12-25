@@ -84,7 +84,7 @@ def _files_with_hits(root: Path, pathspec: str) -> set[str]:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         if _PATTERN.search(text):
-            hits.add(str(path.relative_to(root)))
+            hits.add(path.relative_to(root).as_posix())
     return hits
 
 
@@ -336,7 +336,7 @@ def test_no_second_phrase_set_in_ui_src():
         if path.is_file() and _DISPLAY_PATTERN.search(
             path.read_text(encoding="utf-8", errors="replace")
         ):
-            hits.add(str(path.relative_to(root)))
+            hits.add(path.relative_to(root).as_posix())
     extra = hits - _UI_DISPLAY_ALLOWLIST
     assert not extra, f"a second supersession phrase appeared in the UI: {sorted(extra)}"
 

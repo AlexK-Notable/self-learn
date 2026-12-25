@@ -72,6 +72,8 @@ from self_learn.records import Record
 from support import commit_all, git, last_verb_sha, make_behavior, make_env, proposal_dict
 from test_steward import _configure_steward, _dump_yaml, _stage_dir
 
+pytestmark = pytest.mark.usefixtures("linux_probes")
+
 A = "lrn-f6a00001"
 B = "lrn-f6a00002"
 C = "lrn-f6a00003"

@@ -346,6 +346,7 @@ def broken_everywhere(sw: Sweeper) -> tuple[bool, bool, bool]:
 
 
 class TestWaitingIsNotBroken:
+    @requires.mount_table
     def test_three_mount_absent_sweeps_are_waiting_in_every_reader(self, sandbox):
         sw = sandbox
         for _ in range(3):
@@ -367,6 +368,7 @@ class TestWaitingIsNotBroken:
             sw.sweep()
         assert broken_everywhere(sw) == (True, True, True)
 
+    @requires.mount_table
     def test_thirty_one_days_absent_counts_as_broken(self, sandbox):
         sw = sandbox
         sw.sweep(day=1)
@@ -381,6 +383,7 @@ class TestWaitingIsNotBroken:
         assert broken_everywhere(sw) == (True, True, True)
         assert not [r for r in sw.doctor() if r.name == "waiting-for-filesystem"]
 
+    @requires.mount_table
     def test_absent_since_restarts_after_the_mount_comes_back(self, sandbox):
         sw = sandbox
         sw.sweep(day=1)
@@ -393,6 +396,7 @@ class TestWaitingIsNotBroken:
         sw.sweep(day=3)
         assert sw.rows()[-1]["absent_since"] == sw.rows()[-1]["observed_at"]
 
+    @requires.mount_table
     def test_the_cause_round_trips_through_the_cache_row(self, sandbox):
         sw = sandbox
         sw.sweep()

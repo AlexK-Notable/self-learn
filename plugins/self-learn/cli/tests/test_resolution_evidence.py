@@ -26,6 +26,7 @@ import subprocess
 
 import pytest
 
+import _test_platform as requires
 from self_learn import cli, verbs
 from self_learn.compilers import BEGIN_MARKER, END_MARKER, entry_line
 from self_learn.ledger_ops import create_record, stamp_proposal, write_proposal
@@ -199,6 +200,7 @@ class TestBudgetEnvelopeKey:
         assert "over_cap" not in envelope
 
     @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses file permissions")
+    @requires.posix_permissions
     def test_t11_3_unreadable_whole_file_still_reports_entry_word_counts(
         self, env
     ):

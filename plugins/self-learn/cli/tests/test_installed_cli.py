@@ -46,6 +46,7 @@ from self_learn import provider, settings, steward
 from self_learn.invocation.contract import SessionSpec, containment_for
 from self_learn.invocation_sdk import backend as backend_mod
 
+from _test_script_programs import register
 from support import commit_all, make_home
 
 _ENV_VARS = (
@@ -114,6 +115,7 @@ def _nothing_installed(tmp_path, monkeypatch) -> Path:
     scratch_bin = tmp_path / "scratch-bin"
     scratch_bin.mkdir()
     (scratch_bin / "git").symlink_to(real_git)
+    register(scratch_bin / "git")
     assert shutil.which("claude", path=str(scratch_bin)) is None
     fake_home = tmp_path / "fake-home"
     fake_home.mkdir()

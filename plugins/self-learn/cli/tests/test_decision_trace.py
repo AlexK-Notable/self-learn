@@ -1219,12 +1219,12 @@ def test_glob_matcher_agrees_with_stdlib_glob(tmp_path):
     all_files = []
     for root, _dirs, fnames in os.walk(tree):
         for fn in fnames:
-            all_files.append(str((Path(root) / fn).relative_to(tree)))
+            all_files.append((Path(root) / fn).relative_to(tree).as_posix())
 
     mismatches = []
     for pat in patterns:
         oracle = {
-            p
+            Path(p).as_posix()
             for p in glob_mod.glob(
                 pat, root_dir=tree, recursive=True, include_hidden=True
             )

@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_script_programs import register
 from self_learn import (
     attention,
     attention_answers as answers,
@@ -78,6 +79,7 @@ def shims(tmp_path, monkeypatch) -> Path:
     folder = tmp_path / "shim-bin"
     folder.mkdir()
     (folder / "git").symlink_to(real_git)
+    register(folder / "git")
     for name in ("systemd-run", "systemctl", "alacritty"):
         (folder / name).write_text(_SHIM, encoding="utf-8")
         (folder / name).chmod(0o755)

@@ -480,7 +480,7 @@ def test_pending_no_push_commits_without_publication(home, monkeypatch):
     path, record = sole_record(home)
     assert record.status == "pending"
     assert gitops.head_sha(home) != previous
-    committed = git(home, "show", f"HEAD:{path.relative_to(home)}").stdout
+    committed = git(home, "show", f"HEAD:{path.relative_to(home).as_posix()}").stdout
     assert Record.from_text(committed).id == record.id
     assert calls == []
 

@@ -19,11 +19,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 from pathlib import Path
 
 import pytest
 
+from _test_platform import remove_tree
 from self_learn import report, selfcheck
 from self_learn.hook_compiler import generate_script, script_name
 from self_learn.reachability import (
@@ -645,7 +645,7 @@ def test_cmd_4_local_variant(env, tmp_path, monkeypatch):
 def test_cmd_5_host_missing(env, tmp_path, monkeypatch):
     claude_dir = make_claude_dir(tmp_path, monkeypatch, settings={})
     route_cmd_project(env)
-    shutil.rmtree(env.host)
+    remove_tree(env.host)
     row = _only(reachability_rows(env.ledger, claude_dir))
     assert row.state == "unmeasurable"
     assert row.reason == "host-missing"

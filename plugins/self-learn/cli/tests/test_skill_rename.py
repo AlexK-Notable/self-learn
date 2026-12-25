@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_platform import is_folder_link
 from self_learn import cli, gitops, intents, skill_registry, skill_writer, verbs
 from self_learn.compilers import BEGIN_MARKER, END_MARKER
 from self_learn.ledger_ops import create_record, find_record_path
@@ -122,7 +123,7 @@ def test_the_rename_moves_the_folder_the_entry_the_link_and_the_row(env):
     old_md = env.skill_md().read_text(encoding="utf-8")
     old_row = env.row()
     market_before = env.marketplace.read_text(encoding="utf-8")
-    assert f'"name": "{NAME}"' in market_before and env.link().is_symlink()  # control
+    assert f'"name": "{NAME}"' in market_before and is_folder_link(env.link())  # control
 
     result = _rename(env)
 
@@ -145,7 +146,7 @@ def test_the_rename_moves_the_folder_the_entry_the_link_and_the_row(env):
     ).replace(f'"./plugins/{NAME}"', f'"./plugins/{NEW}"')
 
     # the links
-    assert not env.link(NAME).exists() and not env.link(NAME).is_symlink()
+    assert not env.link(NAME).exists() and not is_folder_link(env.link(NAME))
     assert env.link(NEW).resolve() == env.skill_dir(NEW).resolve()
     assert result.unlinked and result.link == "created"
 
@@ -540,7 +541,7 @@ def test_an_interrupted_rename_is_finished_by_running_it_again(env, monkeypatch,
     registry = skill_registry.load(env.home)
     assert registry.row(NAME) is None and registry.row(NEW)["renamed_from"] == [NAME]
     assert env.link(NEW).resolve() == env.skill_dir(NEW).resolve()
-    assert not env.link(NAME).is_symlink()
+    assert not is_folder_link(env.link(NAME))
     assert env.status(env.home) == "" and env.status(env.root) == ""
 
 

@@ -364,6 +364,12 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # landing's own refusal; the testing and CI pass is anchor-side now.
     "test_invocation.py": Behaviour(
         nodes=73, dump_sha="397e5a2e9ea26505a381161d01a3a8a611bf469e075fcf4f66431dcb52edb6e1",
+        edited={
+            "func:test_m5_doctrine_reaches_sdk_system_prompt_from_the_real_call_site": (
+                "2026-12-25 S-NEXT-op-winfull (03-decisions.md S-198): on Windows the analyst has its own text and it "
+                "goes by file, whole; Linux keeps the same exact comparison."
+            ),
+        },
     ),
     # 2026-08-30, ANCHOR ee62df0: RS8's `edited` exemption was dropped as
     # VACUOUS by this landing's refusal -- U-xdist landed, so the widened
@@ -436,6 +442,12 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # dropped as VACUOUS by this landing's own refusal; S-256 (6) is anchor-side now.
     "test_route_cli.py": Behaviour(
         nodes=60, dump_sha="4488128d6f0c1eb4dd179dcbe87fc42068d8a5c7c6220f4e1f0914b2b1cdb658",
+        edited={
+            "func:test_teach_route_analyst_routes_to_shim_destination": (
+                "2026-12-25 S-NEXT-op-winfull (03-decisions.md S-198): on Windows the analyst has its own text and it "
+                "goes by file, whole; Linux keeps the same exact comparison."
+            ),
+        },
     ),
     # 2026-09-20, ANCHOR 1a0220b (liveness landing): A12's `edited` door (U7's cases block in the
     # batch prompt) was dropped as VACUOUS by this landing's own refusal; U7
@@ -1152,9 +1164,11 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_census_missing,
     ),
     "EXM3.census_edited": Measured(
-        value=0,
+        value=2,
         scope=_SCOPE_ANCHOR_HEAD,
         reason=(
+            "2026-12-25 S-NEXT-op-winfull (03-decisions.md S-198), measured on the lane: 0 -> 2; the analyst's Windows text and transport in one test each of test_invocation.py and test_route_cli.py. "
+            "Previous entry: "
             "2026-12-24, transcribed at ANCHOR a6d7849 from this module's own "
             "STALE refusal (S-257 model family names landing): 2 -> 0; both remaining `edited` doors were dropped as vacuous, the two Unix-only marks of S-256 (6) are anchor-side now. "
             "Previous entry: "

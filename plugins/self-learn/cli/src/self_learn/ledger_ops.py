@@ -37,7 +37,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import cast
 
 from ruamel.yaml import YAML
@@ -2582,6 +2582,33 @@ def _validate_derivation(data: dict, *, scope: str | None = None) -> None:
 #: shape (a managed-section citation, `"SKILL.md rule X"`, ...) is simply
 #: not matched here and neither refusal below can fire on it.
 _CANON_TARGET_RE = re.compile(r"^(?P<path>/.+):(?P<line>\d+)$")
+#: The same, spelled as Windows spells a path. Only Windows judges one: a
+#: ledger is shared, and what Linux answers for a stored proposal must not
+#: change because Windows learned to read it.
+_WINDOWS_CANON_TARGET_RE = re.compile(r"^(?P<path>(?:[A-Za-z]:[\\/]|[\\/]{2}).+):(?P<line>\d+)$")
+#: Whether this machine's own paths are Windows paths.
+WINDOWS = os.name == "nt"
+
+
+def _canon_lines(path: str) -> list[str] | None:
+    """The lines of the file a proposal cites, or ``None`` when it cannot
+    be read or may not be opened. The path comes from a model or from
+    another machine's ledger, so on Windows only a file on this machine's
+    own disks is opened: opening a network path sends the sign-in to the
+    server (docs/windows.md, Premises)."""
+    if WINDOWS:
+        import ntpath
+
+        from . import premises
+
+        path = ntpath.normpath(premises._windows_strip_long(path))  # noqa: SLF001
+        if (premises.windows_drive_path_problem(path) is not None
+                or premises._windows_local_problem(path) is not None):  # noqa: SLF001
+            return None
+    try:
+        return Path(path).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _validate_canon_target(data: dict, *, home: Path | None) -> None:
@@ -2633,12 +2660,18 @@ def _validate_canon_target(data: dict, *, home: Path | None) -> None:
     target = canon.get("target")
     if not isinstance(target, str) or not target:
         return
-    match = _CANON_TARGET_RE.match(target)
+    windows = _WINDOWS_CANON_TARGET_RE.match(target) if WINDOWS else None
+    match = windows or _CANON_TARGET_RE.match(target)
     if match is None:
         return
-    target_path = Path(match.group("path"))
+    if windows:
+        # Windows ignores case, and a dot or space at the end of a name.
+        shelf = any(part.rstrip(". ").casefold() == "references"
+                    for part in PureWindowsPath(match.group("path")).parts)
+    else:
+        shelf = "references" in PurePosixPath(match.group("path")).parts
 
-    if "references" in target_path.parts:
+    if shelf:
         raise ProposalError(
             f"gates.g0.canon.target {target!r} resolves inside a "
             "references/ directory — a references file is captured, NOT "
@@ -2648,9 +2681,8 @@ def _validate_canon_target(data: dict, *, home: Path | None) -> None:
 
     if home is None:
         return
-    try:
-        lines = target_path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
+    lines = _canon_lines(match.group("path"))
+    if lines is None:
         return
 
     line_no = int(match.group("line"))

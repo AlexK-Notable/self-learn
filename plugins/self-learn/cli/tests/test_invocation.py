@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 from self_learn import analyst, config, invocation, miner, worker
+from self_learn import prompt_platform, prompts_windows
 from self_learn.invocation_sdk import SdkBackend
 from self_learn.invocation_sdk import backend as backend_mod
 from support import make_behavior, make_env
@@ -517,12 +518,18 @@ def test_m5_doctrine_reaches_sdk_system_prompt_from_the_real_call_site(analyst_c
     doctrine file's actual bytes are what lands in `system_prompt`."""
     spec = analyst_capture["spec"]
     doctrine_text = analyst.doctrine_path().read_text(encoding="utf-8")
+    if prompt_platform.windows():
+        doctrine_text = prompts_windows.routing_doctrine(doctrine_text)
     assert spec.doctrine == doctrine_text
     assert spec.doctrine  # non-empty -- a blank doctrine would pass the equality above vacuously
     kwargs = backend_mod.options_kwargs(spec)
-    assert kwargs["system_prompt"] == {
-        "type": "preset", "preset": "claude_code", "append": doctrine_text,
-    }
+    if prompt_platform.windows():  # in a file: too long for a Windows command line
+        assert kwargs["system_prompt"] == {"type": "preset", "preset": "claude_code"}
+        assert Path(kwargs["extra_args"]["append-system-prompt-file"]).read_bytes() == doctrine_text.encode()
+    else:
+        assert kwargs["system_prompt"] == {
+            "type": "preset", "preset": "claude_code", "append": doctrine_text,
+        }
 
 
 def test_cn3_analyst_containment_is_deliberately_near_empty():

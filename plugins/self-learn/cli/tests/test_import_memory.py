@@ -91,7 +91,7 @@ def test_origin_is_hash_of_file_content(tmp_path):
     home, memory_dir, project = setup(tmp_path)
     report = _import(home, memory_dir, project)
     for fname in TOPIC_FILES:
-        expected = f"memory/{fname}#{sha_anchor((memory_dir / fname).read_text())}"
+        expected = f"memory/{fname}#{sha_anchor((memory_dir / fname).read_text(encoding="utf-8"))}"
         assert report.origins[id_for(report, fname)] == expected
 
 
@@ -139,7 +139,8 @@ def test_rejected_memory_never_resurrects(tmp_path):
 def test_scan_refused_memory_file_skipped(tmp_path):
     home, memory_dir, project = setup(tmp_path)
     (memory_dir / "creds.md").write_text(
-        "The bridge uses token: abcdefgh12345678 for auth.\n", encoding="utf-8"
+        "The bridge uses token: abcdefgh12345678 for auth.\n", encoding="utf-8",
+        newline="\n",
     )
     report = _import(home, memory_dir, project)
     assert len(report.created) == 3
@@ -236,6 +237,7 @@ def test_prune_leaves_drifted_files_alone(tmp_path):
     target.write_text(
         target.read_text(encoding="utf-8") + "\nEdited after import.\n",
         encoding="utf-8",
+        newline="\n",
     )
 
     prune = prune_memory(home, memory_dir)
@@ -332,7 +334,7 @@ def test_drop_index_line_crash_after_temp_write_leaves_index_intact_no_orphan_te
     memory_dir.mkdir()
     index = memory_dir / "MEMORY.md"
     old_text = "- [A](a.md) — hook\n- [B](b.md) — hook\n"
-    index.write_text(old_text, encoding="utf-8")
+    index.write_text(old_text, encoding="utf-8", newline="\n")
 
     real_replace = os.replace
 
@@ -361,7 +363,7 @@ def test_drop_index_line_symlink_at_index_is_refused_and_untouched(tmp_path):
     real_dir = tmp_path / "elsewhere"
     real_dir.mkdir()
     real_index = real_dir / "MEMORY.md"
-    real_index.write_text("- [a](a.md) — hook\n", encoding="utf-8")
+    real_index.write_text("- [a](a.md) — hook\n", encoding="utf-8", newline="\n")
 
     memory_dir = tmp_path / "memory"
     memory_dir.mkdir()
@@ -387,7 +389,7 @@ def test_drop_index_line_preserves_mode_under_restrictive_umask(tmp_path):
     memory_dir = tmp_path / "memory"
     memory_dir.mkdir()
     index = memory_dir / "MEMORY.md"
-    index.write_text("- [a](a.md) — hook\n- [b](b.md) — hook\n", encoding="utf-8")
+    index.write_text("- [a](a.md) — hook\n- [b](b.md) — hook\n", encoding="utf-8", newline="\n")
     index.chmod(0o640)
 
     old_umask = os.umask(0o077)
@@ -410,7 +412,7 @@ def test_drop_index_line_returns_true_false_exactly_as_before(tmp_path):
     memory_dir = tmp_path / "memory"
     memory_dir.mkdir()
     index = memory_dir / "MEMORY.md"
-    index.write_text("- [a](a.md) — hook\n", encoding="utf-8")
+    index.write_text("- [a](a.md) — hook\n", encoding="utf-8", newline="\n")
 
     assert _drop_index_line(memory_dir, "nonexistent.md") is False
     assert index.read_text(encoding="utf-8") == "- [a](a.md) — hook\n"

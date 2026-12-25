@@ -93,7 +93,7 @@ class TestPositiveControlPerAssetKind:
         ledger_ops.ensure_project_meta(bucket_dir, project_path)
         orphan = bucket_dir / "meta.yaml"
         assert orphan.is_file()
-        rel = str(orphan.relative_to(home))
+        rel = orphan.relative_to(home).as_posix()
 
         result = reconcile_mod.reconcile(home, no_push=True)
 

@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import attribution, cli, gitops, miner, verbs, worker
 from self_learn.ledger_ops import create_record
 from self_learn.records import Record
@@ -847,6 +848,7 @@ class TestNoPushSurvivesSpawns:
     whole branch. It is a parameter now; the env var survives only at the
     process boundary that has no other channel."""
 
+    @requires.procfs
     def test_the_miner_spawn_carries_no_push_to_a_real_child(self, tmp_path):
         """A REAL spawned child, observed through its own ``/proc/<pid>/
         environ`` — ``_spawn_run``'s Popen had no ``env=`` at all, so this
@@ -936,6 +938,7 @@ class TestNoPushSurvivesSpawns:
             f"--no-push (got {seen}) — it publishes the whole branch"
         )
 
+    @requires.procfs
     def test_the_worker_spawn_carries_no_push_to_a_real_child(self, tmp_path):
         """The worker path (the one that WAS fixed) must STAY fixed — the
         same real-child observation, so both spawn paths are covered by

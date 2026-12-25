@@ -10,10 +10,10 @@ bucket's own ``meta.yaml`` path, so `markers` used to report
 
 from __future__ import annotations
 
-import shutil
 
 import pytest
 
+from _test_platform import remove_tree
 from self_learn import hosts as hosts_mod
 from self_learn import selfcheck
 from self_learn.compilers import BEGIN_MARKER, compile_managed_file
@@ -89,7 +89,7 @@ def test_removed_host_bucket_is_skipped_and_named(two_hosts):
     assert len(targets) == 2 and skipped == []
 
     hosts_mod.host_remove(home, host_a)
-    shutil.rmtree(host_a)
+    remove_tree(host_a)
 
     (verdict, reason), targets, skipped = _markers(home)
     assert verdict is Verdict.PASS, reason
@@ -124,7 +124,7 @@ def test_run_selftest_row_carries_the_skip_notice(two_hosts, monkeypatch, capsys
     home, host_a, host_b = two_hosts
     _seed(home, host_a, "lrn-4c75079e", status="superseded", superseded_by="lrn-b0000001")
     hosts_mod.host_remove(home, host_a)
-    shutil.rmtree(host_a)
+    remove_tree(host_a)
     monkeypatch.setenv("SELF_LEARN_HOME", str(home))
     monkeypatch.setenv("SELF_LEARN_CLAUDE_DIR", str(home.parent / "claude-dir"))
     selfcheck.run_selftest(home)
@@ -172,7 +172,7 @@ def skills_root_and_project(tmp_path):
     compile_managed_file(skill_md, [record])
     # project P is deregistered (its clone deleted); the skills root stays
     (env.ledger / "hosts.yaml").write_text(f"skills_root: {root}\n", encoding="utf-8")
-    shutil.rmtree(proj)
+    remove_tree(proj)
     return env.ledger, skill_md
 
 

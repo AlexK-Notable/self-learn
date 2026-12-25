@@ -118,9 +118,9 @@ def _project_host(home: Path, tmp_path: Path, mode: str, seed: str = CLAUDE_MD_S
     hides (see the module docstring)."""
     host = tmp_path / f"{mode}-host"
     init_repo(host)
-    (host / "README.md").write_text("host\n", encoding="utf-8")
+    (host / "README.md").write_text("host\n", encoding="utf-8", newline="\n")
     commit_all(host, "host seed")
-    (host / "CLAUDE.md").write_text(seed, encoding="utf-8")
+    (host / "CLAUDE.md").write_text(seed, encoding="utf-8", newline="\n")
     if mode == "git":
         commit_all(host, "claude seed")
     else:
@@ -356,11 +356,11 @@ def _named_shelf(home: Path, host: Path, mode: str, header: str = NAMED_HEADER) 
     adopt would write is written here directly."""
     named = _shelf(host, "git.md")
     named.parent.mkdir(parents=True, exist_ok=True)
-    named.write_text(header, encoding="utf-8")
+    named.write_text(header, encoding="utf-8", newline="\n")
     if mode == "git":
         commit_all(host, "a named shelf")
     else:
-        region = named.read_bytes()
+        region = named.read_text(encoding="utf-8").encode()
         compiled.adopt_entry(
             home, host_slug(home, host, scope_kind="project"),
             compiled.region_key(host, named, "reference"), region="reference",
@@ -445,7 +445,7 @@ def test_a_default_shelf_holding_a_persons_text_keeps_its_file_and_its_pointer(t
     shelf = _shelf(host)
     shelf.parent.mkdir()
     own = "# Lessons\n\nMy own note about the build.\n"
-    shelf.write_text(own, encoding="utf-8")
+    shelf.write_text(own, encoding="utf-8", newline="\n")
     commit_all(host, "a person's shelf")
     _shelve(home, host, RID)
     claude = host / "CLAUDE.md"
@@ -476,11 +476,11 @@ def test_a_shelf_holding_a_persons_section_is_not_empty(tmp_path, mode):
     host = _project_host(home, tmp_path, mode)
     shelf = _shelf(host)
     shelf.parent.mkdir()
-    shelf.write_text(_LEARNINGS_HEADER + RELEASE_CHECKLIST, encoding="utf-8")
+    shelf.write_text(_LEARNINGS_HEADER + RELEASE_CHECKLIST, encoding="utf-8", newline="\n")
     if mode == "git":
         commit_all(host, "a person's section on the shelf")
     else:
-        region = shelf.read_bytes()
+        region = shelf.read_text(encoding="utf-8").encode()
         compiled.adopt_entry(
             home, host_slug(home, host, scope_kind="project"),
             compiled.region_key(host, shelf, "reference"), region="reference",
@@ -627,7 +627,7 @@ def test_a_fresh_block_after_the_move_keeps_the_ancestry_sentence_in_the_record(
     host = _project_host(home, tmp_path, "git")
     inner = host / "inner"
     inner.mkdir()
-    (inner / "README.md").write_text("inner\n", encoding="utf-8")
+    (inner / "README.md").write_text("inner\n", encoding="utf-8", newline="\n")
     commit_all(host, "a nested project")
     host_add(home, inner, "project", mode="plain")
     named = _named_shelf(home, host, "git")
@@ -670,6 +670,7 @@ def test_a_persons_own_bullet_inside_the_block_keeps_the_block_and_the_shelf(tmp
     claude.write_text(
         claude.read_text(encoding="utf-8").replace(SHELF_LINE, SHELF_LINE + "\n" + PERSONS_BULLET),
         encoding="utf-8",
+        newline="\n",
     )
     if mode == "git":
         commit_all(host, "a person's own line in the block")
@@ -730,7 +731,7 @@ def test_broken_pointer_markers_leave_the_pointer_and_the_shelf_and_say_so(tmp_p
     _shelve(home, host, RID)
     claude = host / "CLAUDE.md"
     claude.write_text(claude.read_text(encoding="utf-8") + "\n" + POINTER_END_MARKER + "\n",
-                      encoding="utf-8")
+                      encoding="utf-8", newline="\n")
     commit_all(host, "a stray end marker")
     before = claude.read_text(encoding="utf-8")
     pointer_before = _entry(home, host, claude, "pointer")
@@ -756,7 +757,7 @@ def test_a_shelf_whose_entry_is_already_gone_is_still_removed_and_committed(tmp_
     host = _project_host(home, tmp_path, "git")
     _shelve(home, host, RID)
     shelf = _shelf(host)
-    shelf.write_text(_LEARNINGS_HEADER, encoding="utf-8")
+    shelf.write_text(_LEARNINGS_HEADER, encoding="utf-8", newline="\n")
     commit_all(host, "entry removed by hand")
     slug = host_slug(home, host, scope_kind="project")
     compiled.delete_entry(home, slug, compiled.region_key(host, shelf, "reference"))
@@ -789,7 +790,7 @@ def test_a_refused_host_commit_puts_the_host_back_and_blocks_no_later_write(tmp_
     claude, shelf = host / "CLAUDE.md", _shelf(host)
     claude_bytes, shelf_bytes = claude.read_bytes(), shelf.read_bytes()
     hook = host / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\necho refused-by-hook >&2\nexit 1\n", encoding="utf-8")
+    hook.write_text("#!/bin/sh\necho refused-by-hook >&2\nexit 1\n", encoding="utf-8", newline="\n")
     hook.chmod(0o755)
 
     result = verbs.retire(home, RID, covered_by="claude-md:CLAUDE.md", no_push=True)
@@ -1015,7 +1016,7 @@ def test_an_emptied_shelf_git_does_not_track_is_deleted_even_when_the_repo_re_ad
     deleted all the same."""
     home = make_env(tmp_path).ledger
     host = _plain_shelved(home, tmp_path, RID)
-    (host / ".gitignore").write_text("!/references/LEARNINGS.md\n", encoding="utf-8")
+    (host / ".gitignore").write_text("!/references/LEARNINGS.md\n", encoding="utf-8", newline="\n")
     _track(host, ".gitignore")
     assert not _ignored(host, "references/LEARNINGS.md")  # control: the repo re-admits it
 
@@ -1157,6 +1158,7 @@ def _refused_commit_hook(host: Path) -> Path:
         '#!/bin/sh\ngrep -q "reference retired" "$1" && { echo refused-by-hook >&2; exit 1; }\n'
         "exit 0\n",
         encoding="utf-8",
+        newline="\n",
     )
     hook.chmod(0o755)
     return hook
@@ -1180,7 +1182,7 @@ def test_a_hand_edited_shelf_is_refused_until_adopted_then_takes_the_next_route(
         host = _plain_shelved(home, tmp_path, RID)
     shelf = _shelf(host)
     shelf.write_text(shelf.read_text(encoding="utf-8") + "\nA note a person added.\n",
-                     encoding="utf-8")
+                     encoding="utf-8", newline="\n")
     if mode == "git":
         commit_all(host, "a person's note on the shelf")
     _lesson(home, host, OTHER)
@@ -1207,7 +1209,7 @@ def test_adopting_a_path_no_lesson_was_routed_to_still_adopts_nothing(tmp_path):
     host = _project_host(home, tmp_path, "git")
     _shelve(home, host, RID)
     stray = host / "references" / "stray.md"
-    stray.write_text("# Stray\n", encoding="utf-8")
+    stray.write_text("# Stray\n", encoding="utf-8", newline="\n")
     commit_all(host, "a stray file")
     before = compiled.load_record(home, host_slug(home, host, scope_kind="project"))
 
@@ -1257,9 +1259,9 @@ def test_a_file_tracked_after_the_prediction_is_repaired_by_the_adopt_it_names(
         git(host, "rm", "-q", "--cached", "references/LEARNINGS.md")  # the cause, fixed
         git(host, "commit", "-q", "-m", "untrack the shelf again")
         text = shelf.read_text(encoding="utf-8")
-        shelf.write_text(compilers._retire_reference_text(text, RID)[0] + "\n", encoding="utf-8")
+        shelf.write_text(compilers._retire_reference_text(text, RID)[0] + "\n", encoding="utf-8", newline="\n")
         claude.write_text(claude.read_text(encoding="utf-8").replace(SHELF_LINE + "\n", ""),
-                          encoding="utf-8")
+                          encoding="utf-8", newline="\n")
         _adopted(home, _after_hand_removal(failed))
         assert _refused(home, host, *regions) == []
         assert f"— {RID}" not in shelf.read_text(encoding="utf-8")
@@ -1312,9 +1314,9 @@ def test_a_file_tracked_before_the_prediction_is_finished_by_hand_as_the_warning
     git(host, "rm", "-q", "--cached", "references/LEARNINGS.md")
     git(host, "commit", "-q", "-m", "untrack the shelf again")
     text = shelf.read_text(encoding="utf-8")
-    shelf.write_text(compilers._retire_reference_text(text, RID)[0] + "\n", encoding="utf-8")
+    shelf.write_text(compilers._retire_reference_text(text, RID)[0] + "\n", encoding="utf-8", newline="\n")
     claude.write_text(claude.read_text(encoding="utf-8").replace(SHELF_LINE + "\n", ""),
-                      encoding="utf-8")
+                      encoding="utf-8", newline="\n")
     assert _refused(home, host, *regions) == [
         "LEARNINGS.md#reference=edited", "CLAUDE.md#pointer=edited",
     ]  # control: the hand edits are what the adopt is for
@@ -1366,9 +1368,9 @@ def test_a_refused_retirement_commit_on_another_shelf_blocks_the_pointer_until_a
     # ... and the hand repair, exactly as the warning words it
     assert f"from {shelf} and its pointer line from {claude} by hand and commit" in failed
     text = shelf.read_text(encoding="utf-8")
-    shelf.write_text(compilers._retire_reference_text(text, RID)[0] + "\n", encoding="utf-8")
+    shelf.write_text(compilers._retire_reference_text(text, RID)[0] + "\n", encoding="utf-8", newline="\n")
     claude.write_text(claude.read_text(encoding="utf-8").replace(SHELF_LINE + "\n", ""),
-                      encoding="utf-8")
+                      encoding="utf-8", newline="\n")
     commit_all(host, "take the retired lesson out by hand")
     _adopted(home, _after_hand_removal(failed))
     assert _refused(home, host, *regions) == []
@@ -1453,7 +1455,7 @@ def test_a_refused_retirement_commit_on_the_same_shelf_blocks_the_shelf_until_ad
     # ... and the hand repair: the shelf keeps entries, so no pointer line goes
     assert f"from {shelf} by hand and commit" in failed
     text = shelf.read_text(encoding="utf-8")
-    shelf.write_text(compilers._retire_reference_text(text, RID)[0] + "\n", encoding="utf-8")
+    shelf.write_text(compilers._retire_reference_text(text, RID)[0] + "\n", encoding="utf-8", newline="\n")
     commit_all(host, "take the retired entry out by hand (one stray blank line)")
     assert _refused(home, host, *regions) == ["LEARNINGS.md#reference=edited"]  # control
     _adopted(home, _after_hand_removal(failed))
@@ -1476,7 +1478,7 @@ def test_a_refused_retirement_commit_is_finished_by_hand_as_the_warning_says(tmp
     _shelve(home, host, RID)
     claude, shelf = host / "CLAUDE.md", _shelf(host)
     hook = host / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\necho refused-by-hook >&2\nexit 1\n", encoding="utf-8")
+    hook.write_text("#!/bin/sh\necho refused-by-hook >&2\nexit 1\n", encoding="utf-8", newline="\n")
     hook.chmod(0o755)
 
     failed = _failure(verbs.retire(home, RID, covered_by="claude-md:CLAUDE.md", no_push=True))
@@ -1491,9 +1493,9 @@ def test_a_refused_retirement_commit_is_finished_by_hand_as_the_warning_says(tmp
     _never_deletes_a_shelf(failed, shelf)
     assert f"from {shelf} and its pointer line from {claude} by hand and commit" in own
     text = shelf.read_text(encoding="utf-8")
-    shelf.write_text(compilers._retire_reference_text(text, RID)[0] + "\n", encoding="utf-8")
+    shelf.write_text(compilers._retire_reference_text(text, RID)[0] + "\n", encoding="utf-8", newline="\n")
     claude.write_text(claude.read_text(encoding="utf-8").replace(SHELF_LINE + "\n", ""),
-                      encoding="utf-8")
+                      encoding="utf-8", newline="\n")
     commit_all(host, "take the retired lesson out by hand")
 
     _adopted(home, _after_hand_removal(failed))
@@ -1545,9 +1547,10 @@ def test_a_shelf_tracked_after_the_pre_flight_is_never_deleted(tmp_path, monkeyp
     shelf.write_text(
         compilers._retire_reference_text(shelf.read_text(encoding="utf-8"), RID)[0] + "\n",
         encoding="utf-8",
+        newline="\n",
     )
     claude.write_text(claude.read_text(encoding="utf-8").replace(SHELF_LINE + "\n", ""),
-                      encoding="utf-8")
+                      encoding="utf-8", newline="\n")
     _adopted(home, _after_hand_removal(failed))
     assert _refused(home, host, *regions) == []
     _route_again(home, host, OTHER)
@@ -1571,13 +1574,13 @@ def test_the_failure_warning_survives_a_compile_record_it_cannot_read(tmp_path):
     shelf = _shelf(host)
     regions = [(shelf, "reference"), (host / "CLAUDE.md", "pointer")]
     path = compiled.compiled_record_path(home, host_slug(home, host, scope_kind="project"))
-    shelf.write_text("edited by hand\n", encoding="utf-8")
+    shelf.write_text("edited by hand\n", encoding="utf-8", newline="\n")
     assert verbs._refused_regions(home, spec, regions) == [
         (shelf, "reference", "edited")
     ]  # control: the record is read when it can be
-    path.write_text("targets: [1, 2]\n", encoding="utf-8")  # the wrong shape
+    path.write_text("targets: [1, 2]\n", encoding="utf-8", newline="\n")  # the wrong shape
     assert verbs._refused_regions(home, spec, regions) == []
-    path.write_text("targets: {unclosed\n", encoding="utf-8")  # not YAML
+    path.write_text("targets: {unclosed\n", encoding="utf-8", newline="\n")  # not YAML
     assert verbs._refused_regions(home, spec, regions) == []
 
 

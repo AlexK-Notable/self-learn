@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .. import ask, attention_packet, gitops, invocation, settings
+from .. import ask, attention_packet, brief_file, gitops, invocation, settings
 from ..invocation import failure_class
 from ..portrait.call import CallFailed, model
 from ..primitives import chrono, fsops, locks
@@ -21,7 +21,7 @@ from .store import cache_dir
 
 __all__ = ["answer", "Answer", "CallFailed"]
 
-DOCTRINE_ARG_MAX = 16_000
+DOCTRINE_ARG_MAX = brief_file.ARG_MAX
 
 
 @dataclass(frozen=True)
@@ -41,17 +41,6 @@ def _journal(home, row):
         fh.write((json.dumps(row) + "\n").encode())
 
 
-def _doctrine_file(work: Path, doctrine: str) -> Path:
-    """One file for the same words, so calls beside each other share it."""
-    path = work / f"doctrine-{hashlib.sha256(doctrine.encode()).hexdigest()[:24]}.md"
-    if not path.exists():
-        for old in work.glob("doctrine-*.md"):
-            if time.time() - old.stat().st_mtime > 86400:
-                old.unlink(missing_ok=True)
-        fsops.private_write(path, doctrine)
-    return path
-
-
 def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_hand: bool = False) -> Answer:
     """*by_hand*: a person started this run, so a key Anthropic refused
     earlier this month may be tried once more."""
@@ -69,7 +58,7 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
     fsops.ensure_private_parent(work)
     # A long one does not fit on a command line (128 KiB for one argument on
     # Linux, less on Windows), which is how the SDK would hand it over.
-    shared = _doctrine_file(work, doctrine) if len(doctrine.encode()) > DOCTRINE_ARG_MAX else None
+    shared = brief_file.write(work, doctrine) if len(doctrine.encode()) > DOCTRINE_ARG_MAX else None
     sidecar = "occasions-" + hashlib.sha256(name.encode()).hexdigest()[:24]
     spec = invocation.SessionSpec(
         surface="ask", prompt=prompt, cwd=work, timeout=timeout,

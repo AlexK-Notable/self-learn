@@ -130,6 +130,7 @@ _STREAMS = ("buf", "fh", "f", "sys", "stderr", "stdout", "out", "handle", "proc"
 #: cannot leave a stale exemption quietly widening the hole.
 NOT_REPO_TRUTH = {
     "answer_delivery.deliver": "per-ledger XDG cache: leased and acknowledged Today notices under a private host lock",
+    "brief_file.write": "XDG cache: <cache>/doctrine/ and <cache>/occasions/, a session's standing instructions as a file; removed after a day",
     "lesson_title_job._journal": "XDG cache: lesson-titles/journal.jsonl, cost and duration for title model calls",
     "lesson_title_job._save_retry_state": "XDG cache: lesson-titles/retry.json, cooldown and refusal records",
     # S-194: the native Windows installer's writers. Each lands in

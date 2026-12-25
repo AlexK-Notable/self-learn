@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_script_programs import register
 import self_learn
 from self_learn import gitops, ledger_ops, verbs
 from self_learn.hosts import host_add, slug_for
@@ -147,6 +148,7 @@ def _failing_rm_shim_for_path(tmp_path: Path, monkeypatch, needle: str) -> None:
     shim = d / "git"
     shim.write_text(_PATH_FAILING_RM_SHIM.format(needle=needle, real=real))
     shim.chmod(0o755)
+    register(shim)
     monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ['PATH']}")
 
 

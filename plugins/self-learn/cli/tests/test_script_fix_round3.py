@@ -16,7 +16,7 @@ NOTICE = 'review transcript no longer present; verified from the ledger review c
 def _native(path, session, verdict):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({'type': 'assistant', 'sessionId': session,
-        'message': {'model': original.OBSERVED_FABLE, 'content': [{'type': 'text', 'text': json.dumps(verdict)}]}}) + '\n')
+        'message': {'model': original.OBSERVED_FABLE, 'content': [{'type': 'text', 'text': json.dumps(verdict)}]}}) + '\n', encoding="utf-8", newline="\n")
 
 
 def _approve(env, monkeypatch):
@@ -54,7 +54,7 @@ def test_native_loss_keeps_active_and_notices_once(env, monkeypatch, missing):
     assert scripts.listed(env.home)[0]['approval_status'] == 'verified'
     assert NOTICE in ' '.join(scripts.audit(env.home))
     assert scripts.get(env.home, row['id'])['state'] == 'active'
-    assert original.line() in env.skill_md().read_text()
+    assert original.line() in env.skill_md().read_text(encoding="utf-8")
     assert NOTICE not in ' '.join(scripts.audit(env.home))
     assert script_proof.verify(env.home, scripts.get(env.home, row['id'])) is None
 
@@ -67,18 +67,18 @@ def test_native_only_forgery_requires_review_commit(env):
     _native(native, review['session'], verdict)
     review['corroboration'] = {'kind': 'native', 'path': str(native),
         'sha256': script_proof.native_digest(native, review['session'], row['version'], verdict, model=review['model'])}
-    (env.home / scripts.INDEX).write_text(json.dumps({'version': 1, 'scripts': [row]}))
+    (env.home / scripts.INDEX).write_text(json.dumps({'version': 1, 'scripts': [row]}), encoding="utf-8", newline="\n")
     assert 'matching self-learn review commit' in script_proof.verify(env.home, row)
     assert scripts.listed(env.home)[0]['state'] == 'unverified'
     scripts.activate(env.home, row['id'])
     scripts.audit(env.home)
-    assert scripts.BEGIN not in env.skill_md().read_text()
+    assert scripts.BEGIN not in env.skill_md().read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize('change', ['model', 'tool', 'verdict', 'version', 'digest', 'malformed'])
 def test_present_contradicting_native_is_unverified(env, monkeypatch, change):
     row, native = _approve(env, monkeypatch)
-    data = json.loads(native.read_text())
+    data = json.loads(native.read_text(encoding="utf-8"))
     message = data['message']
     if change == 'model':
         message['model'] = 'other-model'
@@ -90,11 +90,11 @@ def test_present_contradicting_native_is_unverified(env, monkeypatch, change):
         verdict['changes'] = ['change required']
         message['content'][0]['text'] = json.dumps(verdict)
     # Reformatting the assistant line alone changes its digest.
-    native.write_text('{broken' if change == 'malformed' else json.dumps(data, separators=(',', ':')) + '\n')
+    native.write_text('{broken' if change == 'malformed' else json.dumps(data, separators=(',', ':')) + '\n', encoding="utf-8", newline="\n")
     assert script_proof.verify(env.home, row) is not None
     assert scripts.listed(env.home)[0]['state'] == 'unverified'
     assert 'deactivated' in ' '.join(scripts.audit(env.home))
-    assert scripts.BEGIN not in env.skill_md().read_text()
+    assert scripts.BEGIN not in env.skill_md().read_text(encoding="utf-8")
 
 
 def test_native_lookup_never_reads_other_project(env, monkeypatch):
@@ -123,8 +123,8 @@ def test_changed_projects_directory_keeps_approval_without_reading_either_path(e
     current = script_proof.native_path(env.home, 'fake-session')
     assert current != recorded
     current.parent.mkdir(parents=True)
-    current.write_text('contradictory transcript in the new location')
-    recorded.write_text('contradictory transcript in the old location')
+    current.write_text('contradictory transcript in the new location', encoding="utf-8", newline="\n")
+    recorded.write_text('contradictory transcript in the old location', encoding="utf-8", newline="\n")
     read = Path.read_bytes
     def guarded(path):
         assert path not in (recorded, current), 'changed location must read neither path'
@@ -133,6 +133,6 @@ def test_changed_projects_directory_keeps_approval_without_reading_either_path(e
     assert scripts.listed(env.home)[0]['approval_status'] == 'verified'
     assert NOTICE in ' '.join(scripts.audit(env.home))
     assert scripts.get(env.home, row['id'])['state'] == 'active'
-    assert original.line() in env.skill_md().read_text()
+    assert original.line() in env.skill_md().read_text(encoding="utf-8")
     assert NOTICE not in ' '.join(scripts.audit(env.home))
     assert script_proof.verify(env.home, scripts.get(env.home, row['id'])) is None
