@@ -390,14 +390,17 @@ def _overseer_runs(rows: list[dict]) -> list[_Run]:
             last.end = at
             last.fail(last.reason if last.state == FAILED and last.reason else _reason("overseer", row, None))
             continue
-        if not starts and not called and status not in _OVERSEER_ENDS:
+        if not starts and status not in _OVERSEER_ENDS and not (called and ident):
             continue
-        run = attempts.get(ident)
+        # A due check that failed belongs to no run: each such row stands alone.
+        run = attempts.get(ident) if ident else None
         if starts or run is None:
             run = _Run(UNFINISHED, at if starts else None, id=ident, resumed=bool(row.get("resume")),
                        counts={"calls": 0, "failed_calls": 0} if starts else {})
             out.append(run)
-            attempts[ident] = last = run
+            last = run
+            if ident:
+                attempts[ident] = run
         run.seen = at
         if called:
             if run.start:
@@ -418,8 +421,9 @@ def _add_calls(job: str, runs: list[_Run], rows: list[dict]) -> None:
     """The model calls of the title job and of the You page's learning job,
     counted into the run they were made in. Calls outside every run the host
     saw were made by hand (``title backfill``, ``user-model learn``): they are
-    kept by the day, and how many passes they were is not known. A pass whose
-    every call failed failed, though the host may have seen it return."""
+    kept by the day, and how many passes they were is not known. A title pass
+    whose every call failed failed, though the host saw it return; the learning
+    job can finish well without an answer, so there the host's word stands."""
     spans = _Spans(runs)
     loose: dict[str, _Run] = {}
     wrong: dict[int, str] = {}
@@ -440,7 +444,7 @@ def _add_calls(job: str, runs: list[_Run], rows: list[dict]) -> None:
         run.answered(row)
         if not good:
             wrong[id(run)] = _word(row.get("outcome")) or "failed"
-    for run in runs:
+    for run in runs if job == "titles" else ():
         if run.state == RAN and id(run) in wrong and run.counts["calls"] == run.counts["failed_calls"]:
             run.fail(wrong[id(run)])
 
@@ -540,11 +544,18 @@ def _add_record(job: str, runs: list[_Run], record: dict) -> None:
     run: the journal has each attempt's times and reason, the record how the
     run ended and what it decided, also where the journal is gone. The record
     does not date its model calls, so they are used only where one day is
-    the only one they can belong to."""
+    the only one they can belong to.
+
+    The record's `last_attempt_at` is a start too, the first attempt's own (the
+    steward's: of its latest batch), so by itself it is no sign of a second
+    attempt. One is inferred when it lies after the end the journal shows, or
+    so long after the run began that the host can have tried again."""
+    from . import miner
+
     ident = record["run_id"]
     began = chrono.to_dt(record.get("started_at") or record.get("started"))
     resumed = chrono.to_dt(record.get("last_attempt_at")) or began
-    one_day = _day(began) == _day(resumed)
+    again = bool(began and resumed and resumed - began >= timedelta(seconds=miner.ATTEMPT_COOLDOWN_SECS))
     word = record.get("outcome")
     if job == "steward":
         end = chrono.to_dt(record.get("completed_at"))
@@ -554,16 +565,27 @@ def _add_record(job: str, runs: list[_Run], record: dict) -> None:
         state = {"complete": RAN, "closed": FAILED}.get(str(record.get("status")), UNFINISHED)
         if state == RAN and _nothing_applied(record):
             state, word = FAILED, "refused"
+
+    def opened(run: _Run) -> bool:
+        """Whether the journal's *run* is the attempt that opened the run."""
+        if run.resumed or not began or not run.at:
+            return False
+        if run.start:
+            return _day(began) in (_day(run.start), run.day)
+        # Only its last rows are left: the earlier start is its own, unless
+        # the run was taken up again in between.
+        return run.at - began < _LONGEST and (not again or run.at < resumed)
+
     own = [r for r in runs if r.id == ident]
-    first = next((r for r in own if not r.resumed and _day(began) in (_day(r.start), r.day)), None)
-    if began and first is None and (own or not one_day):
+    first = next(filter(opened, own), None)
+    if began and first is None and (own or again):
         # The journal does not have the attempt that opened the run.
         runs.append(first := _Run(UNFINISHED, began, id=ident))
     run = own[-1] if own else None
-    if run and run is first and run.end and run.day != _day(resumed):
-        run = None  # nor the one that took it up again on a later day
+    if run and run.end and resumed and resumed > run.end:
+        run = None  # nor the one that took it up again after that
     if run is None:
-        runs.append(run := _Run(state, resumed, end, id=ident))
+        runs.append(run := _Run(state, resumed if own or again else began or resumed, end, id=ident))
         if state == UNFINISHED and isinstance(record.get("unfinished"), list):
             run.add("unfinished", len(record["unfinished"]))
     elif state == FAILED or state == RAN and run.state == UNFINISHED:
@@ -577,7 +599,7 @@ def _add_record(job: str, runs: list[_Run], record: dict) -> None:
         if "calls" not in caller.counts:
             caller.add("calls", record.get("model_calls"))
     else:
-        if one_day:
+        if not again or _day(began) == _day(resumed):
             _recorded_calls(run, record, count=not own)
         if end:
             run.decided = _outcomes(record)

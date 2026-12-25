@@ -5,7 +5,7 @@ The miner's, the title job's and the You page's are in their own files."""
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
@@ -203,6 +203,44 @@ def test_a_trimmed_overseer_journal_and_its_record_are_one_run(home):
     record(home, "11111111", actor="overseer", started="2026-10-04T12:00:00Z", status="complete", model_calls=3)
     both = days(home, "2026-10-04", "2026-10-04")[1]["2026-10-04"]["overseer"]
     assert (both["state"], both["runs"], both["calls"], both["models"]) == ("ran", 1, 3, [models])
+
+
+def test_an_attempt_across_midnight_is_one_run_on_the_day_it_finished(home):
+    def at(day, hour, minute):
+        return datetime(2026, 10, day, hour, minute).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    began, ended, day = at(5, 23, 55), at(6, 0, 5), ("2026-10-05", "2026-10-06")
+    record(home, "11111111", actor="overseer", started=began, last_attempt_at=began, status="complete", model_calls=3)
+    record(home, "run-aaaaaaaaaaaa", actor="steward", started_at=began, last_attempt_at=at(6, 0, 1), completed_at=ended,
+           status="complete", outcome="applied", cases={}, packets=[])
+    alone = days(home, *day)[1]  # the records say no more than this without the journals
+    assert alone[day[0]]["steward"] == {"state": "no-record"} and alone[day[1]]["steward"]["secs"] == 600
+    rows = {"overseer.journal": [
+        {"at": began, "run": "11111111", "status": "attempt-start"},
+        {"at": ended, "run": "11111111", "status": "applied"}], "steward/journal.jsonl": [
+        {"ts": began, "run_id": "run-aaaaaaaaaaaa", "status": "attempt-start"},
+        {"ts": ended, "run_id": "run-aaaaaaaaaaaa", "status": "applied", "decided": 1, "unfinished": []}]}
+    for kept, secs in ((slice(None), 600), (slice(1, None), None)):  # whole, then only the closing row left
+        for name, all_rows in rows.items():
+            journal(home, name, *all_rows[kept])
+        first, second = days(home, *day)[1].values()
+        for job in ("overseer", "steward"):
+            assert first[job] == {"state": "no-record"}, (job, kept)
+            assert (second[job]["state"], second[job]["runs"], second[job]["secs"]) == ("ran", 1, secs), (job, kept)
+
+
+def test_each_failed_due_check_keeps_its_own_day(home):
+    journal(home, "overseer.journal", *({"at": f"2026-10-0{n}T12:00:00Z", "status": "due-check-error", "job": "overseer",
+                                         "reason": "OSError: x"} for n in (5, 6)))
+    for asked in ("2026-10-05", "2026-10-06"):
+        assert days(home, asked, asked)[1][asked]["overseer"]["state"] == "held"
+
+
+def test_a_failed_guess_leaves_the_learning_job_as_the_host_saw_it(home):
+    journal(home, "serve.journal.jsonl", finished("user-model", "2026-10-01T12:00:00+00:00", 600, None))
+    journal(home, "portrait/journal.jsonl", {"at": "2026-10-01T12:01:00Z", "name": "guess-1", "ok": False})
+    seen = days(home, "2026-10-01", "2026-10-01")[1]["2026-10-01"]["user-model"]
+    assert (seen["state"], seen["calls"], seen["failed_calls"], seen["failed_runs"]) == ("ran", 1, 1, 0)
 
 
 def test_a_conversation_about_the_model_is_not_the_job_that_learns_it(home):
