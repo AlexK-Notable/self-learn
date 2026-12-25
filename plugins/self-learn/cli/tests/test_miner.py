@@ -901,3 +901,13 @@ def test_watchdog_rechecks_attempt_after_winning_spawn_lock(home, monkeypatch):
     monkeypatch.setattr(miner.locks, "acquire", just_late)
     assert miner.maybe_kick(home) == "cooling"
     assert launches == []
+
+
+def test_broken_hosts_never_starts_first_mine(tmp_path, monkeypatch):
+    home = tmp_path / "broken"
+    home.mkdir()
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    monkeypatch.setenv("SELF_LEARN_MINER_AUTOKICK", "1")
+    monkeypatch.setattr(miner, "_spawn_run", lambda *a, **kw: pytest.fail("spawned a mine"))
+    (home / "hosts.yaml").write_text("projects: [")
+    assert miner.maybe_kick(home) == "disabled"
