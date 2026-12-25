@@ -9,6 +9,7 @@ the distiller reads."""
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -23,6 +24,7 @@ from .call import CallFailed, answer, as_json
 TIMEOUT = 900.0
 VERDICTS = ("same", "partly", "different")
 TOPIC_MAX = 120
+_LINE = re.compile(r"\bum-[0-9a-f]{4}\b")
 #: Also asked of the predictions made before they had a heading (`voice.py`). A miss is not sorted into
 #: kinds: each one is read as its own case (S-264).
 SORTING = """\
@@ -34,7 +36,7 @@ say what you think they decided. Commit to one answer even when you are unsure; 
 would fit anything is worth nothing. You do not know what they did and must not pretend to.
 Answer with one JSON object and nothing else:
 {"guesses": [{"n": 1, "guess": "what they decided, one sentence, specific",
-  "because": "what about them makes you think so, one sentence",
+  "because": "what about them makes you think so, one sentence, without ids",
   "from": ["the um-... ids of the lines you went by, at most three"]}]}"""
 
 COMPARE = f"""\
@@ -56,11 +58,19 @@ def path(home: Path) -> Path:
 
 def rows(home: Path) -> list[dict]:
     """The comparisons, oldest first. A later row about the same decision
-    takes the place of the earlier one."""
+    takes the place of the earlier one. A row that does not say what it went by
+    (``from``) gets the conclusions its reason names, if any."""
     found: dict[Any, dict] = {}
     for n, row in enumerate(moments.jsonl(path(home))):
         if row.get("verdict") in VERDICTS:
             found[str(row["moment"]) if row.get("moment") else n] = row
+    named = {key: ids for key, row in found.items() if not isinstance(row.get("from"), list)
+             and (ids := list(dict.fromkeys(_LINE.findall(str(row.get("because"))))))}
+    if named:
+        held = {e["id"] for entries in user_model.show(home)["containers"].values() for e in entries}
+        for key, ids in named.items():
+            if real := [i for i in ids if i in held]:
+                found[key]["from"] = real
     return list(found.values())
 
 
@@ -82,15 +92,18 @@ def _numbered(items: Any, key: str) -> dict[int, dict]:
             and isinstance(i.get(key), str)} if isinstance(items, list) else {}
 
 
+def unlearned(home: Path) -> list[dict]:
+    """The decisions neither learned from nor guessed yet, oldest first."""
+    learned = str(view.portrait(home).get("learned") or "")
+    done = {r.get("moment") for r in rows(home)}
+    return [m for m in moments.load(home).moments.values()
+            if m.get("call") and str(m["at"]) > learned and m["id"] not in done] if learned else []
+
+
 def guess(home: Path, *, limit: int) -> int:
     """Try the newest *limit* decisions not learned from yet; how many were
     compared. Nothing happens before there are principles to guess from."""
-    learned = str(view.portrait(home).get("learned") or "")
-    if not learned:
-        return 0
-    done = {r.get("moment") for r in rows(home)}
-    due = [m for m in moments.load(home).moments.values()
-           if m.get("call") and str(m["at"]) > learned and m["id"] not in done][-limit:]
+    due = unlearned(home)[-limit:]
     if not due:
         return 0
     stamp = f"{int(time.time()):x}"

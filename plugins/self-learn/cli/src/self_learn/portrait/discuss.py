@@ -28,7 +28,7 @@ from .. import ask as ask_mod
 from .. import user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import fit, foresight, moments, page, view, voice
+from . import fit, foresight, misses, moments, page, view, voice
 from .call import CallFailed, answer, as_json
 from .distil import NOT_THEM, TITLE_MAX, _ids, _text
 
@@ -353,6 +353,8 @@ def _behind(home: Path, about: dict, known: dict[str, dict]) -> tuple[str, set[s
         if row:
             lead = (f"Being decided: {row['situation']}\nThe guess: {row['guessed']} ({row['because']})\n"
                     f"What they did: {row['did']}\nHow it compared: {row['verdict']}. {row['why']}")
+            if came_of := misses.outcome(row, misses.by_id(containers)):
+                lead += f"\nWhat self-learn did about it, on {came_of['at'][:10]}: {came_of['text']}"
             ids = [about["ref"]]
     shown = [known[i] for i in ids if i in known]
     text = lead + ("\n\nTHE MOMENTS BEHIND IT\n" + "\n".join(map(_moment_line, shown)) if shown else "")

@@ -16,7 +16,7 @@ from typing import Any
 from .. import settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import challenge, decided, foresight, moments, view, voice
+from . import challenge, decided, foresight, misses, moments, view, voice
 from .call import answer as model_answer
 from .call import cache_dir
 from .distil import NOT_THEM, TITLE_MAX
@@ -105,10 +105,14 @@ def data(home: Path | str) -> dict[str, Any]:
     used = _used(home, facts)
     paths = decided.where_lessons_are(home) if facts else {}
     told = {case: decided.tell(home, found, paths) for case, found in facts.items()}
+    guesses = sorted(foresight.rows(home), key=lambda r: str(r.get("at")), reverse=True)
+    cases = challenge.rows(home)
     from . import discuss  # it builds on this module
 
     entries = {e["id"]: e for c in containers.values() for e in c}
     holds = discuss.held_entries(home)
+    came_of = misses.Told(entries, doc, cases)
+    changed_by, gone_by = came_of.changed_by(guesses), misses.told_lines(guesses)
 
     def names(ids: list[str] | None) -> list[dict]:
         return [{"id": i, "title": entries[i]["title"]} for i in ids or []
@@ -149,6 +153,8 @@ def data(home: Path | str) -> dict[str, Any]:
             "acted_on": side(e, "moments", "acted_on"), "acted_against": side(e, "against", "acted_against"),
             "against_in_a_row": against_lately,
             "looks_out_of_date": not lapsed and against_lately >= OUT_OF_DATE,
+            "changed_by": changed_by.get(e["id"], []),
+            "predictions": gone_by.get(e["id"], {"right": [], "missed": []}),
             "used": {"count": len(uses), "recent": uses[:5], "decisions": uses},
             "held_since": e.get("held_since"), "lapsed_at": e.get("lapsed_at"),
             "dropped_because": why if lapsed else None,
@@ -160,23 +166,26 @@ def data(home: Path | str) -> dict[str, Any]:
               if (items := [b for b in rest if b["about"] == key])]
     gone = sorted((e for e in entries.values() if e["status"] == "LAPSED"),
                   key=lambda e: str(e.get("lapsed_at")), reverse=True)
-    guesses = sorted(foresight.rows(home), key=lambda r: str(r.get("at")), reverse=True)
-    cases = challenge.rows(home)
     waiting = challenge.waiting(home, containers, doc, cases=cases)
     current_cases = {r["id"] for r in waiting}
     state = _state(home)
     shown_by = doc.get("portrait_from") or {}
+
+    def named(text: str | None) -> str | None:  # the older reasons name conclusions by id
+        return voice.ID.sub(lambda m: f'"{entries[m[0]]["title"].rstrip(".")}"' if m[0] in entries else "a conclusion", text) if text else text
 
     def guess(r: dict) -> dict:
         m = known.get(str(r.get("moment")))
         said = _moment(m) if m else {}
         went_by = r.get("from")
         return {**{k: r.get(k) for k in ("moment", "at", "verdict", "why", "guessed_at", "topic")},
-                **{k: voice.guess_part(r, k) for k in voice.PARTS},
+                **{k: named(voice.guess_part(r, k)) for k in voice.PARTS},
                 "quote": said.get("quote"), "picked": said.get("picked"),
                 "from": [{"id": i, "title": entries[i]["title"]} for i in went_by or [] if i in entries],
-                "from_known": isinstance(went_by, list)}  # older rows do not say
+                "from_known": isinstance(went_by, list),  # older rows do not say
+                "outcome": came_of.outcome(r)}
 
+    told_guesses = [guess(r) for r in guesses]
     return {
         "state": "ok" if store.through or any(held.values()) else "empty",
         "portrait": {"paragraphs": doc["portrait"], "at": doc.get("at"), "parts": [
@@ -198,7 +207,8 @@ def data(home: Path | str) -> dict[str, Any]:
         "foresight": {
             "total": len(guesses), **{v: sum(r["verdict"] == v for r in guesses) for v in foresight.VERDICTS},
             "by_week": foresight.by_week(guesses),
-            "recent": [guess(r) for r in guesses[:30]], "all": [guess(r) for r in guesses],
+            "waiting": sum((g["outcome"] or {}).get("kind") == "waiting" for g in told_guesses),
+            "recent": told_guesses[:30], "all": told_guesses,
         } if guesses else None,
         "discussions": discuss.recent(home),
         "argued": [{k: r.get(k) for k in ("id", "at", "kind", "since", "was", "new", "argument", "for_keeping", "why")}

@@ -1,0 +1,419 @@
+"""What comes of each prediction, right or not (S-264).
+
+What would hurt: a miss nobody answers for, an outcome that claims a change
+that was never made, a change no case asked for, the person's own line moved,
+or a night's calls spent on the same miss for good."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+
+import pytest
+
+from self_learn import cli, user_model
+from self_learn.primitives import chrono
+from self_learn.portrait import call, challenge, discuss, distil, fit, foresight, job, misses, moments, page, view
+from test_portrait import ACTS, home, model, proposal, seed  # noqa: F401  (home is a fixture)
+from test_portrait_challenge import case, later
+from test_portrait_fit import TIMED_OUT, add, held
+
+WHY = "Self-learn believed you would take the quick fix. It was the wait you minded, and the conclusion now says so."
+STAYS = "The conclusion still holds, and this was a toy, which its limits already name."
+
+
+def missed(home, *ids, start=40, went_by=(), n=1, **extra):  # noqa: F811
+    """*n* predictions that were wrong, on days of their own; their ids."""
+    made = seed(home, n, start=start, at="2026-02-01T10:00:00.000Z")
+    moments.append(home, foresight.path(home), [
+        {"at": f"2026-02-01T10:00:{k:02d}.000Z", "guessed_at": "2026-02-02T03:00:00+00:00", "moment": i, "situation": "Glue or sew?",
+         "guessed": "Glue", "because": "It is quick.", "did": "Sewed.", "why": "You wanted it to last.", "verdict": "different",
+         "topic": f"a spine {i[-2:]}", "from": list(went_by), **extra} for k, i in enumerate(made)], subject="seed")
+    return made
+
+
+def ruled(i, kind="kept", why=STAYS, **extra):
+    return {"id": i, "outcome": kind, "conclusions": [], "why": why, **extra}
+
+
+def ruling(*outcomes, changes=(), unsure=(), **extra):
+    """What the session about the cases answers."""
+    return {"changes": list(changes), "misses": list(outcomes), "unsure": list(unsure), **extra}
+
+
+def rethink(*, changes=(), order=(), unsure=()):
+    return {"changes": list(changes), "order": list(order), "portrait": ["You fix things once."], "unsure": list(unsure)}
+
+
+def shown(home, i):  # noqa: F811
+    return next(g for g in page.data(home)["foresight"]["all"] if g["moment"] == i)["outcome"]
+
+
+def lines(home):  # noqa: F811
+    d = page.data(home)
+    return {b["id"]: b for b in [*d["principles"], *(b for g in d["groups"] for b in g["items"]), *d["yours"], *d["dropped"]]}
+
+
+def left(home):  # noqa: F811
+    return [r["moment"] for r in misses.waiting(home)]
+
+
+@pytest.fixture
+def line(home):  # noqa: F811
+    """A conclusion that a guess went by, all its evidence looked at, in a
+    model that has been thought through once."""
+    ids = seed(home)
+    entry = add(home, *ids, title="You glue what is quick to glue", judged=ids, **ACTS)
+    distil._apply(home, rethink(), moments.load(home).moments, "2026-03", "2026-03")
+    return entry
+
+
+NEW = {"do": "belief", "key": "last", "title": "You want a repair to last", "because": "You said so.", "about": "quality", **ACTS}
+
+
+# ------------------------------------------------------------- the three ways
+
+
+def test_a_change_made_for_a_miss_is_told_on_both_sides(home, monkeypatch, line):  # noqa: F811
+    (i,) = missed(home, went_by=[line])
+    assert shown(home, i) == {"kind": "waiting", "at": None, "text": misses.NOT_YET, "conclusions": [], "question": None, "case": None}
+    assert page.data(home)["foresight"]["waiting"] == 1
+    before, doc = foresight.path(home).read_text(), view.portrait(home)
+    prompts = model(monkeypatch, ruling(ruled(i, "changed", WHY, conclusions=["last"]), changes=[{**NEW, "moments": [i], "replaces": [line]}]))
+    done = misses.look(home)
+    assert done == {"calls": 1, "looked_at": 1, "left": 0, "problem": None}
+    case_, lines_ = prompts[0].split("THE CASES")[1].split("THE LINES THESE GUESSES WENT BY, IN FULL")
+    for told in ("Glue or sew?", "guessed: Glue", "they did: Sewed.", "It is quick.", f"went by: {line}", '"bind it properly 40"'):
+        assert told in case_
+    assert all(told in lines_ for told in ("why: So it lasts.", '"bind it properly 4"', "Gone by in 1 prediction: 1 wrong."))
+    assert foresight.path(home).read_text().startswith(before)  # only ever added to
+    new = next(b["id"] for b in lines(home).values() if b["title"] == NEW["title"])
+    got = shown(home, i)
+    assert (got["kind"], got["text"], len(got["at"][:10])) == ("changed", WHY, 10)
+    assert [(c["id"], c["did"], c["standing"]) for c in got["conclusions"]] == [
+        (new, "wrote", "unreviewed"), (line, "replaced", "replaced")]
+    assert got["conclusions"][1]["now"] == {"id": new, "title": NEW["title"], "standing": "unreviewed"}
+    for b, did in ((new, "wrote"), (line, "replaced")):
+        (by,) = lines(home)[b]["changed_by"]
+        assert (by["moment"], by["topic"], by["did"], by["text"]) == (i, "a spine 28", did, WHY)
+    assert view.portrait(home) == doc | {"portrait_from": {}}  # when it was last rethought, and from what, is as it was
+
+    page.answer(home, new, verdict="not-me")  # and what became of it later can still be followed
+    first, second = shown(home, i)["conclusions"]
+    assert (first["standing"], first["dropped_because"], second["now"]["standing"]) == ("dropped", distil.NOT_THEM, "dropped")
+
+
+def test_nothing_changed_and_why_and_the_next_case_is_told(home, monkeypatch, line):  # noqa: F811
+    i, j = missed(home, n=2, went_by=[line])
+    model(monkeypatch, ruling(ruled(i, conclusions=[line]), ruled(j)))
+    assert misses.look(home)["looked_at"] == 2
+    assert (shown(home, i)["kind"], shown(home, i)["text"]) == ("kept", STAYS)
+    assert [(c["id"], c["did"]) for c in shown(home, i)["conclusions"]] == [(line, "kept")] and shown(home, j)["conclusions"] == []
+    assert lines(home)[line]["changed_by"] == []
+    (k,) = missed(home, start=60, went_by=[line], did="Taped.")
+    prompts = model(monkeypatch, ruling(ruled(k)))
+    misses.look(home)
+    assert prompts[0].split("answered for already:")[1].count(STAYS) == 2
+    text = distil._prompt(home, user_model.show(home)["containers"], moments.load(home).moments, None)
+    assert "They did: Taped. You wanted it to last. What came of it: " + STAYS in text
+
+
+def test_a_line_of_theirs_is_asked_about_and_the_question_waits_for_them(home, monkeypatch, line):  # noqa: F811
+    page.answer(home, line, verdict="right")
+    (i,) = missed(home, went_by=[line])
+    question = {"text": "Do you still glue when it is quick?", "beliefs": [line], "moments": [i]}
+    ask = ruled(i, "asked", "Self-learn went by a conclusion you confirmed, so it is asking you about it.", question=1)
+    prompts = model(monkeypatch, ruling({**ask, "question": 2}, unsure=[question]), ruling(ask, unsure=[question]))
+    misses.look(home)
+    assert "this line is theirs" in prompts[0] and 'give "question" or "case"' in prompts[1]
+    got = shown(home, i)
+    assert got["question"] == {"text": question["text"], "answer": None, "state": "open"}
+    assert [(c["id"], c["did"], c["standing"]) for c in got["conclusions"]] == [(line, "asked", "confirmed")]
+
+    prompts = model(monkeypatch, rethink())  # a rethink that forgets it does not take it back
+    distil.distil(home)
+    assert question["text"] in prompts[0].split("ASKED BECAUSE OF A WRONG GUESS")[1]
+    assert [u["text"] for u in page.data(home)["unsure"]] == [question["text"]]
+    (j,) = missed(home, start=60, went_by=[line])
+    model(monkeypatch, ruling({**ask, "id": j}, unsure=[question]))  # nor does a second case ask it twice
+    misses.look(home)
+    assert [u["misses"] for u in view.portrait(home)["unsure"]] == [[i, j]]
+    page.answer(home, line, words="I sew everything now")
+    model(monkeypatch, rethink())
+    distil.distil(home)
+    assert page.data(home)["unsure"] == [] and shown(home, i)["question"]["state"] == "closed"
+    assert shown(home, i)["conclusions"][0]["now"]["standing"] == "yours"
+
+
+@pytest.mark.parametrize("verdict, standing", [("changes", ["replaced", "unreviewed"]), ("stays", ["confirmed"])])
+def test_a_case_says_how_it_ended(home, monkeypatch, line, verdict, standing):  # noqa: F811
+    page.answer(home, line, verdict="right")
+    (i,) = missed(home, went_by=[line], situation="A spine cracked. Glue or sew?")
+    ids = later(home, 6, 50)
+    argued = ruled(i, "asked", "Self-learn went by a conclusion you confirmed, and argued that you have moved on.", case=1)
+    prompts = model(monkeypatch, ruling(argued, cases=[case(line, ids)]), {"verdict": verdict, "why": "Six times since."})
+    assert misses.look(home) == {"calls": 2, "looked_at": 1, "left": 0, "problem": None}
+    assert all(m in prompts[0].split("HOW IT CAN STILL CHANGE")[1].split("THAT MAY BEAR ON " + line)[1] for m in ids)
+    got = shown(home, i)
+    assert (got["case"]["upheld"], got["case"]["why"], got["question"]) == (verdict == "changes", "Six times since.", None)
+    assert [c["standing"] for c in got["conclusions"]] == standing
+    assert bool(lines(home)[line]["changed_by"]) == (verdict == "changes")
+
+
+def test_a_case_nobody_could_hear_leaves_the_miss_in_line(home, monkeypatch, line):  # noqa: F811
+    page.answer(home, line, verdict="right")
+    (i,) = missed(home, went_by=[line])
+    argued = ruled(i, "asked", "Self-learn went by a conclusion you confirmed, and argued it.", case=1)
+    model(monkeypatch, ruling(argued, cases=[case(line, later(home, 6, 50))]), "not json")
+    assert misses.look(home)["looked_at"] == 0 and left(home) == [i]
+
+
+def test_the_nights_cases_are_shared_by_every_job(home, monkeypatch, line):  # noqa: F811
+    page.answer(home, line, verdict="right")
+    later(home, 6, 50)
+    args = home, user_model.show(home)["containers"], moments.load(home).moments
+    assert line in challenge.brief(*args) and challenge.brief(*args, only=set()) == ""
+    heard = {"op": "case", "upheld": False, "target": "x", "moments": [], "why": "w", "at": chrono.now_iso()}
+    moments.append(home, challenge.path(home), [{**heard, "id": f"chal-0000000{n}"} for n in range(challenge.A_NIGHT)], subject="seed")
+    assert challenge.brief(*args) == ""
+    assert any("at most 0 more tonight" in w for w in challenge.faults(home, {"cases": [case(line, [])]}, *args[1:]))
+
+
+def test_principles_keep_their_order_unless_a_case_moves_one(home, monkeypatch, line):  # noqa: F811
+    ids = seed(home)
+
+    def three(containers):
+        return [user_model.fresh_entry(containers, "F", title=t, because="b", moments=ids, judged=ids, **ACTS)["id"] for t in ("You sew", "You glue", "You tape")]
+
+    a, b, c = user_model.revise(home, three, by="distiller", message="seed")
+    distil._apply(home, rethink(order=[a, b, c]), moments.load(home).moments, "2026-03")
+    (i,) = missed(home, went_by=[a])
+    said = ruled(i, "changed", WHY, conclusions=[b])
+    prompts = model(monkeypatch, ruling(said), ruling(said, order=[b, a, c]))
+    misses.look(home)
+    assert f"nothing in your answer changes {b}" in prompts[1]
+    assert [(x["id"], x["did"]) for x in shown(home, i)["conclusions"]] == [(b, "moved")]
+    (j,) = missed(home, start=60, went_by=[a])
+    model(monkeypatch, ruling(ruled(j, "changed", WHY, conclusions=["new", c]), changes=[
+        {**NEW, "do": "principle", "key": "new", "moments": ids, "replaces": [a]}, {"do": "drop", "id": c, "why": "You never tape."}]))
+    misses.look(home)
+    assert [p["title"] for p in page.data(home)["principles"]] == ["You glue", NEW["title"]]
+
+
+# --------------------------------------------------------- what is not believed
+
+
+@pytest.mark.parametrize("bad, fault", [
+    ({"why": ""}, '"why" is needed'),
+    ({"why": "x" * 501}, "longer than 500"),
+    ({"why": "They only glue toys."}, 'says "they"'),
+    ({"why": "The line um-0a0a still holds."}, "names an id"),
+    ({"why": "You ruled on this before."}, "never used"),
+    ({"why": "It believed you were in a hurry."}, 'calls self-learn "it"'),
+    ({"conclusions": ["um-ffff"]}, "no such conclusion um-ffff"),
+    ({"outcome": "noted"}, "must be one of"),
+    ({"outcome": "changed", "why": WHY}, "must name what you changed"),
+    ({"outcome": "changed", "why": "You wanted it to last.", "conclusions": ["LINE"]}, "name self-learn"),
+    ({"outcome": "changed", "why": WHY, "conclusions": ["LINE"]}, "nothing in your answer changes"),
+    ({"outcome": "asked", "why": WHY, "question": 1}, "a line that is theirs"),
+    ({"outcome": "asked", "why": WHY, "question": 1, "case": 1}, "one of them"),
+    (None, "left out"),
+])
+def test_an_answer_that_will_not_do_goes_back_once_and_the_rest_is_kept(home, monkeypatch, line, bad, fault):  # noqa: F811
+    i, j = missed(home, n=2, went_by=[line])
+    items = [ruled(j, "changed", WHY, conclusions=["last"])]
+    if bad is not None:
+        bad = {k: [line if x == "LINE" else x for x in v] if isinstance(v, list) else v for k, v in bad.items()}
+        items.insert(0, ruled(i, bad.pop("outcome", "kept")) | bad)
+    reply = ruling(*items, unsure=[{"text": "Do you glue toys?", "beliefs": [line]}], changes=[{**NEW, "moments": [j]}])
+    prompts = model(monkeypatch, reply, reply)
+    done = misses.look(home)
+    assert f"misses: {i}" in prompts[1] and fault in prompts[1].split("YOUR LAST ANSWER")[1]
+    assert (done["looked_at"], left(home), shown(home, j)["kind"], shown(home, i)["kind"]) == (1, [i], "changed", "waiting")
+    assert "could not be used for 1 prediction" in done["problem"] and view.portrait(home)["unsure"] == []
+
+
+def test_a_change_that_no_case_names_is_not_made(home, monkeypatch, line):  # noqa: F811
+    (i,) = missed(home, went_by=[line])
+    reply = ruling(ruled(i), changes=[{"do": "drop", "id": line, "why": "x"}])
+    prompts = model(monkeypatch, reply, reply)
+    assert misses.look(home)["looked_at"] == 1 and held(home, line)["status"] == "CURRENT"
+    assert f"no case names {line}" in prompts[1]
+
+
+@pytest.mark.parametrize("second", [TIMED_OUT, "not json", ruling(changes=[{"do": "drop", "id": "um-ffff"}])], ids=["timeout", "garbled", "broken"])
+def test_what_was_right_is_not_lost_to_the_second_try(home, monkeypatch, line, second):  # noqa: F811
+    i, j = missed(home, n=2)
+    model(monkeypatch, ruling(ruled(i)), second)
+    assert misses.look(home)["looked_at"] == 1 and left(home) == [j]
+
+
+def test_the_second_try_can_answer_for_the_rest(home, monkeypatch, line):  # noqa: F811
+    i, j = missed(home, n=2)
+    model(monkeypatch, ruling(ruled(i)), ruling(ruled(i), ruled(j)))
+    assert misses.look(home) == {"calls": 2, "looked_at": 2, "left": 0, "problem": None}
+
+
+def test_an_outcome_never_claims_what_the_run_did_not_do(home, monkeypatch, line):  # noqa: F811
+    """The person settles the line while the cases are being looked at."""
+    i, j, k = missed(home, n=3, went_by=[line])
+    reply = ruling(ruled(i, "changed", WHY, conclusions=["last"]), ruled(j, "changed", WHY, conclusions=[line]), ruled(k),
+                   changes=[{**NEW, "moments": [i], "replaces": [line]}])
+    real = distil._apply
+
+    def late(*a):
+        page.answer(home, line, verdict="right")
+        return real(*a)
+
+    monkeypatch.setattr(distil, "_apply", late)
+    model(monkeypatch, reply)
+    assert misses.look(home)["looked_at"] == 1
+    assert left(home) == [i, j] and held(home, line)["status"] == "CURRENT"
+
+
+def test_evidence_that_is_taken_off_again_puts_the_miss_back_in_line(home, monkeypatch, line):  # noqa: F811
+    (i,) = missed(home, went_by=[line])
+    reply = ruling(ruled(i, "changed", WHY, conclusions=[line]), changes=[{"do": "evidence", "id": line, "against": [i]}])
+    model(monkeypatch, reply, {"conclusions": [{"id": line, "neither": [i]}]}, fits=False)
+    misses.look(home)
+    assert shown(home, i)["conclusions"][0]["did"] == "evidence" and lines(home)[line]["changed_by"][0]["moment"] == i
+    assert fit.refresh(home)["taken_off"] == 1
+    assert shown(home, i)["kind"] == "waiting" and left(home) == [i] and lines(home)[line]["changed_by"] == []
+    prompts = model(monkeypatch, reply, ruling(ruled(i)))
+    misses.look(home)
+    assert "was taken off" in prompts[1] and shown(home, i)["kind"] == "kept"
+
+
+# --------------------------------------------------------------------- the line
+
+
+def all_ruled(monkeypatch, *never):
+    """Every case is answered for, but those in *never*; returns what was put."""
+    put = []
+
+    def reply(_home, **kw):
+        put.append(re.findall(r"^CASE (mo-\w+)", kw["prompt"], re.M))
+        return json.dumps(ruling(*(ruled(i) for i in put[-1] if i not in never)))
+
+    monkeypatch.setattr(misses, "answer", reply)
+    return put
+
+
+def test_every_miss_gets_its_turn_and_a_stubborn_one_holds_up_nobody(home, monkeypatch, line, capsys):  # noqa: F811
+    ids = missed(home, n=5)
+    monkeypatch.setattr(misses, "AT_ONCE", 2)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    put = all_ruled(monkeypatch, ids[0])
+    assert misses.look(home, calls=1)["left"] == 4 and put == [ids[:2]]
+    # There was no call left to ask again, so the next night does, and then leaves it for a while.
+    assert misses.look(home, calls=2)["left"] == 3 and put[1:] == [[ids[0], ids[2]]] * 2
+    assert misses.look(home, calls=1)["left"] == 1 and put[3:] == [ids[3:5]]
+    assert cli.main(["user-model", "refresh-words", "--json"]) == 1  # by hand it is asked about again
+    done = json.loads(capsys.readouterr().out)
+    assert put[4:] == [ids[:1]] * 2 and (done["looked"]["looked_at"], done["looked"]["left"]) == (0, 1)
+    assert "1 more still waits" in done["message"] and "could not be used for 1 prediction" in done["message"]
+    assert misses.look(home)["calls"] == 0 and left(home) == ids[:1]
+    now = time.time()
+    monkeypatch.setattr(misses.time, "time", lambda: now + misses.AGAIN + 60)
+    assert misses.look(home)["calls"] == 2  # it never leaves the line
+
+
+def test_misses_of_the_same_line_are_seen_together(home, monkeypatch, line):  # noqa: F811
+    (a,) = missed(home, went_by=[line], at="2026-02-01T00:00:00Z")
+    (b,) = missed(home, start=50, at="2026-02-02T00:00:00Z")
+    (c,) = missed(home, start=60, went_by=[line], at="2026-02-03T00:00:00Z")
+    monkeypatch.setattr(misses, "AT_ONCE", 2)
+    put = all_ruled(monkeypatch)
+    assert misses.look(home)["left"] == 0 and put == [[a, c], [b]]
+
+
+def test_the_night_looks_at_them_with_nothing_else_new_within_its_calls(home, monkeypatch, line):  # noqa: F811
+    monkeypatch.setattr(misses, "AT_ONCE", 1)
+    ids = missed(home, n=5)
+    monkeypatch.setattr(foresight, "unlearned", lambda _home: [])
+    assert not job.worth_distilling(home, time.time())
+    put, shares = all_ruled(monkeypatch), []
+    real = fit.refresh
+    monkeypatch.setattr(fit, "refresh", lambda h, **kw: shares.append(kw["calls"]) or real(h, **kw))
+    assert job.run(home, now=1e9, distilling=False)["looked"] is None and put == []
+    done = job.run(home, now=2e9)
+    assert (done["status"], done["looked"]["left"], done["distilled"], put) == ("ok", 2, None, [[i] for i in ids[:3]])
+    assert shares == [fit.A_NIGHT - misses.A_NIGHT]
+    assert job.run(home, now=3e9)["looked"]["left"] == 0
+
+
+def test_no_login_is_said_and_costs_no_miss_its_place(home, monkeypatch, line):  # noqa: F811
+    (i,) = missed(home)
+
+    def refuse(*_a, **_k):
+        raise call.CallFailed("not logged in", environment=True)
+
+    monkeypatch.setattr(misses, "answer", refuse)
+    assert job.run(home, now=1e9)["reason"] == "not logged in"
+    done = job.refresh_words(home)
+    assert done["problem"] == "not logged in" and done["looked"]["left"] == 1 and misses._tried(home) == {} and left(home) == [i]
+    model(monkeypatch, *[TIMED_OUT] * 2)
+    monkeypatch.setattr(misses, "answer", call.answer)
+    night = job.run(home, now=2e9)
+    assert night["status"] == "failed" and "did not answer" in night["reason"] and list(misses._tried(home)) == [i]
+
+
+def test_a_decision_still_to_be_guessed_is_not_shown(home, monkeypatch):  # noqa: F811
+    ids = seed(home)
+    model(monkeypatch, proposal(ids))
+    distil.distil(home)
+    (new,) = seed(home, 1, start=12, call={"before": "Tape or sew?", "did": "Taped."})
+    (i,) = missed(home, situation="A spine had cracked. Glue or sew?")
+    prompts = model(monkeypatch, ruling(ruled(i)))
+    misses.look(home)
+    assert ids[0] in prompts[0] and new not in prompts[0] and [m["id"] for m in foresight.unlearned(home)] == [new]
+
+
+# ----------------------------------------------------------- what was right too
+
+
+def test_a_right_prediction_counts_for_what_it_went_by(home, monkeypatch, line):  # noqa: F811
+    (r,) = missed(home, verdict="same", went_by=[line])
+    (w,) = missed(home, start=50, verdict="partly", went_by=[line])
+    (nothing,) = missed(home, start=60, verdict="same")
+    (old,) = missed(home, start=70, verdict="same", **{"from": None})
+    found = lines(home)[line]["predictions"]
+    assert [(p["moment"], p["topic"], p["verdict"]) for p in found["right"]] == [(r, "a spine 28", "same")]
+    assert [(p["moment"], p["verdict"]) for p in found["missed"]] == [(w, "partly")]
+    assert "Gone by in 2 predictions: 1 right, 1 a wash." in view.for_agents(home)
+    assert [(shown(home, i)["kind"], shown(home, i)["text"]) for i in (r, nothing, old)] == [
+        ("right", misses.COUNTS), ("right", misses.UNWRITTEN_YET), ("right", misses.NOT_KNOWN)]
+    assert [(c["id"], c["did"]) for c in shown(home, r)["conclusions"]] == [(line, "right")]
+    text = distil._prompt(home, user_model.show(home)["containers"], moments.load(home).moments, None)
+    unwritten = text.split("RIGHT GUESSES THAT WENT BY NO LINE")[1].split("THE MOMENTS")[0]
+    assert nothing in unwritten and r not in unwritten and old not in unwritten
+
+
+def test_an_older_prediction_went_by_what_its_reason_names(home, line):  # noqa: F811
+    (a, b, c) = (missed(home, start=n, because=because, **{"from": None})[0] for n, because in (
+        (40, f"{line} notes that you glue, and um-ffff too."), (50, "um-ffff says so."), (60, "You glue.")))
+    rows = {r["moment"]: r.get("from") for r in foresight.rows(home)}
+    assert rows == {a: [line], b: None, c: None}
+    told = {g["moment"]: g for g in page.data(home)["foresight"]["all"]}
+    assert (told[a]["from_known"], told[b]["from_known"]) == (True, False)
+    assert told[a]["because"] == '"You glue what is quick to glue" notes that you glue, and a conclusion too.'
+    assert [p["moment"] for p in lines(home)[line]["predictions"]["missed"]] == [a]
+
+
+def test_the_agents_read_no_outcome_and_a_talk_about_the_case_does(home, monkeypatch, line):  # noqa: F811
+    (i,) = missed(home)
+    was = view.for_agents(home)
+    model(monkeypatch, ruling(ruled(i)))
+    misses.look(home)
+    assert view.for_agents(home) == was
+    behind, _ids = discuss._behind(home, {"kind": "guess", "ref": i}, {})
+    assert STAYS in behind
+
+
+def test_naming_a_prediction_later_keeps_its_outcome(home, monkeypatch, line):  # noqa: F811
+    (i,) = missed(home, topic=None)
+    model(monkeypatch, ruling(ruled(i)), {"predictions": [{"id": i, "topic": "a cracked spine"}]})
+    misses.look(home)
+    assert fit.refresh(home)["sorted"] == 1
+    assert shown(home, i)["text"] == STAYS and foresight.rows(home)[0]["topic"] == "a cracked spine"

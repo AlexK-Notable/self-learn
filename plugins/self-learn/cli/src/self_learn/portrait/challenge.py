@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -137,10 +137,23 @@ def _stands(home: Path, containers: dict[str, list[dict]]) -> dict[str, dict]:
     return settled(containers, view.portrait(home), hold, busy)
 
 
-def brief(home: Path, containers: dict[str, list[dict]], known: dict[str, dict]) -> str:
+def _left_tonight(home: Path) -> int:
+    """How many cases may still be heard, of the :data:`A_NIGHT` that all jobs share."""
+    day = datetime.now(UTC) - timedelta(hours=20)
+    return max(0, A_NIGHT - sum((at := chrono.to_dt(r.get("at"))) is not None and at > day for r in rows(home)))
+
+
+def arguable(home: Path, containers: dict[str, list[dict]], known: dict[str, dict], only: set[str] | None = None) -> dict[str, dict]:
+    """What they settled and have said enough since for a case, while the
+    night has one left. *only* leaves out what is not in it."""
+    return {k: s for k, s in _stands(home, containers).items()
+            if (only is None or k in only) and _enough(_since(known, s["since"]))} if _left_tonight(home) else {}
+
+
+def brief(home: Path, containers: dict[str, list[dict]], known: dict[str, dict], *, only: set[str] | None = None) -> str:
     """What may be argued against tonight, for the distiller; "" when too
     little has been said since any of it for a case to be possible."""
-    open_ = {k: s for k, s in _stands(home, containers).items() if _enough(_since(known, s["since"]))}
+    open_ = arguable(home, containers, known, only)
     if not open_:
         return ""
     lines = []
@@ -177,8 +190,8 @@ def faults(home: Path, proposed: dict, containers: dict[str, list[dict]], known:
     from .distil import TITLE_MAX, _ids
 
     stands, cases, wrong = _stands(home, containers), _cases(proposed), []
-    if len(cases) > A_NIGHT:
-        wrong.append(f"cases: at most {A_NIGHT} in one night, the strongest")
+    if len(cases) > (most := _left_tonight(home)):
+        wrong.append(f"cases: at most {most} more tonight, the strongest")
     if len({str(c.get("against")) for c in cases}) != len(cases):
         wrong.append("cases: one case against each thing")
     for n, case in enumerate(cases, 1):

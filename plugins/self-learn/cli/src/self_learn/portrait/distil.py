@@ -16,7 +16,7 @@ from typing import Any
 from .. import statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import challenge, fit, foresight, moments, view
+from . import challenge, fit, foresight, misses, moments, view
 from .call import CallFailed, answer, as_json
 
 TIMEOUT = 2400.0
@@ -25,13 +25,16 @@ TIMEOUT = 2400.0
 EVIDENCE_CHARS = 560_000
 TITLE_MAX = 160
 
-DOCTRINE = """\
+_WHAT = """\
 You keep a model of one person: the owner of this machine, whose background agents decide small
 things in their stead. You have moments from their conversations, in their own words. From these you
 write two things. The first is how they decide: a handful of principles that hold together, so that
 an agent meeting something new can work out what they would want. The second is a short portrait of
 them. They will read all of it, about themself, and can correct any of it.
 
+"""
+#: How to think and write about them; also for the session that looks at missed predictions (`misses.py`).
+HOW = """\
 Remember that this is a human being. They get tired, joke, exaggerate, change their mind and act
 against their own principles, like everyone. You are trying to understand them, not to catch them out
 or to legislate for them. What you write should make them feel known, not processed.
@@ -75,30 +78,36 @@ On writing:
 - All of it speaks to them: "You would rather fix the cause once than tend the symptom." A title is one
   such short sentence. A reason says what is behind it, with the situations that show it. Limits are one
   sentence beginning "Except".
+"""
+DOCTRINE = _WHAT + HOW + """\
 - The portrait, in three to six short paragraphs, says what they are after in all this, how they work and decide, what wears them out, what they enjoy. Specific, warm, honest. It
   may say what is hard for them. It must not flatter.
 """
 
 _SUBJECTS = " | ".join(view.SUBJECTS)
-ASK = f"""\
-Answer with one JSON object and nothing else:
+CHANGES = f"""\
 {{"changes": [
    {{"do": "principle", "key": "a short name of your own", "title": "...", "because": "two to four sentences",
      "limits": "Except when ...", "about": "{_SUBJECTS}", "acted_on": "...", "acted_against": "...",
      "moments": ["mo-..."], "against": ["mo-..."], "yields_to": ["um-... or a key"], "replaces": ["um-..."]}},
    {{"do": "belief", ...the same fields, "limits" and "yields_to" may be left out}},
    {{"do": "evidence", "id": "um-...", "moments": ["mo-..."], "against": ["mo-..."]}},
-   {{"do": "drop", "id": "um-...", "why": "what changed, or what showed it was wrong"}}],
- "order": ["every principle that will stand after your changes, um-... or key, most important first"],
- "portrait": ["paragraph", "..."],
- "portrait_from": ["for each paragraph, the mo-... whose words show it best, or null"],
- "unsure": [{{"text": "...", "beliefs": ["um-... or key"], "moments": ["mo-..."]}}]}}
+   {{"do": "drop", "id": "um-...", "why": "what changed, or what showed it was wrong"}}]"""
+CHANGE_RULES = f"""\
 "evidence" adds moments to an entry whose wording still holds. To change an entry's wording, write a new
 one that "replaces" it. Moments are named by id only, never described. Every principle and belief rests on
 at least one moment; a principle on at least three, from more than one conversation. Titles are at most
 {TITLE_MAX} characters. {fit.PHRASE_RULES}
  Each value is a single line. Never use the words "ruled", "ratified", "stated" or
-"contradicted". No ids inside titles, reasons, limits, the portrait or the unsure texts: the person reads
+"contradicted"."""
+ASK = f"""\
+Answer with one JSON object and nothing else:
+{CHANGES},
+ "order": ["every principle that will stand after your changes, um-... or key, most important first"],
+ "portrait": ["paragraph", "..."],
+ "portrait_from": ["for each paragraph, the mo-... whose words show it best, or null"],
+ "unsure": [{{"text": "...", "beliefs": ["um-... or key"], "moments": ["mo-..."]}}]}}
+{CHANGE_RULES} No ids inside titles, reasons, limits, the portrait or the unsure texts: the person reads
 those. The first sentence of each paragraph of the portrait also stands alone, as its heading."""
 
 
@@ -125,38 +134,44 @@ def _evidence(known: dict[str, dict], cited: set[str], upto: str | None) -> tupl
     return "\n".join(line for mid, line in rows if mid in shown), left_out
 
 
+def _off_limits(home: Path, containers: dict[str, list[dict]]) -> list[str]:
+    """What a job may not say, ask or touch, for the prompt."""
+    not_them, replaced = _refused(containers)
+    doc, hold = _pinned(home)
+    parts = []
+    if not_them:
+        parts.append("THE PERSON SAID THIS IS NOT THEM\n" + "\n".join(f"- {t}" for t in sorted(not_them)))
+    if replaced:
+        parts.append("THE PERSON REPLACED THESE WITH THE LINES ABOVE (do not bring them back, in any wording)\n"
+                     + "\n".join(f"- {t}" for t in sorted(replaced)))
+    off = [f"- {e['id']}: {', '.join(ids)}" for entries in containers.values() for e in entries
+           if e["status"] == "CURRENT" and (ids := user_model.taken_off(e))]
+    if off:
+        parts.append("MOMENTS FOUND TO SAY NOTHING ABOUT AN ENTRY (do not add them to it again)\n" + "\n".join(off))
+    if hold:
+        parts.append("THE PERSON IS IN THE MIDDLE OF CHANGING THESE (leave them as they are): " + ", ".join(sorted(hold)))
+    if doc.get("settled"):
+        parts.append("QUESTIONS THEY HAVE ANSWERED (do not ask these again)\n" + "\n".join(
+            f"- {s['text']} They said: {s['answer']}" for s in doc["settled"]))
+    return parts
+
+
 def _prompt(home: Path, containers: dict[str, list[dict]], known: dict[str, dict], upto: str | None) -> str:
     everything = [e for c in containers.values() for e in c]
     cited = {m for e in everything if e["status"] == "CURRENT" for m in (e.get("moments") or []) + (e.get("against") or [])}
     evidence, left_out = _evidence(known, cited & known.keys(), upto)
-    not_them, replaced = _refused(containers)
     said = [f"{str(s.get('at'))[:10]}: {json.dumps(s['verbatim'], ensure_ascii=False)}"
             + (f" (answering: {s['answers']['text']})" if (s.get("answers") or {}).get("text") else "")
             for s in statements.list_statements(home)
             if isinstance(s.get("verbatim"), str) and (not upto or str(s.get("at")) <= upto)]
     from . import discuss  # it builds on this module
 
-    misses = [r for r in foresight.rows(home) if r["verdict"] != "same"][-20:]
-    parts = [ASK, "THE MODEL AS IT STANDS\n" + view.for_agents(home)]
-    if not_them:
-        parts.append("THE PERSON SAID THIS IS NOT THEM\n" + "\n".join(f"- {t}" for t in sorted(not_them)))
-    if replaced:
-        parts.append("THE PERSON REPLACED THESE WITH THE LINES ABOVE (do not bring them back, in any wording)\n"
-                     + "\n".join(f"- {t}" for t in sorted(replaced)))
-    off = [f"- {e['id']}: {', '.join(ids)}" for e in everything
-           if e["status"] == "CURRENT" and (ids := user_model.taken_off(e))]
-    if off:
-        parts.append("MOMENTS FOUND TO SAY NOTHING ABOUT AN ENTRY (do not add them to it again)\n" + "\n".join(off))
-    doc, hold = _pinned(home)
-    if hold:
-        parts.append("THE PERSON IS IN THE MIDDLE OF CHANGING THESE (leave them as they are): " + ", ".join(sorted(hold)))
+    parts = [ASK, "THE MODEL AS IT STANDS\n" + view.for_agents(home), *_off_limits(home, containers)]
+    doc, _hold = _pinned(home)
     pinned = [(title, doc[key]) for title, key in (
         ("PARAGRAPHS THEY AGREED TO (each must appear in the portrait exactly as it is here)", "kept"),
         ("PARAGRAPHS THEY HAD CHANGED OR REMOVED (do not say these again)", "gone")) if doc.get(key)]
     parts += [title + "\n" + "\n".join(f"- {p}" for p in rows) for title, rows in pinned]
-    if doc.get("settled"):
-        parts.append("QUESTIONS THEY HAVE ANSWERED (do not ask these again)\n" + "\n".join(
-            f"- {s['text']} They said: {s['answer']}" for s in doc["settled"]))
     standing = {e["id"] for e in everything if e["status"] == "CURRENT"}
     if chosen := [i for i in doc.get("order_kept") or [] if i in standing]:
         parts.append("THE ORDER THEY CHOSE for these principles, which stays: " + ", ".join(chosen))
@@ -167,9 +182,7 @@ def _prompt(home: Path, containers: dict[str, list[dict]], known: dict[str, dict
         parts.append(cases)
     if said:
         parts.append("THINGS THEY SAID THAT WERE WRITTEN DOWN AT THE TIME\n" + "\n".join(said))
-    if misses:
-        parts.append("WRONG GUESSES MADE FROM THIS MODEL\n" + "\n".join(
-            f"- {r['moment']}: {r['situation']} Guessed: {r['guessed']} They did: {r['did']} {r['why']}" for r in misses))
+    parts += misses.for_distiller(home, containers)
     parts.append("THE MOMENTS (id, day, conversation, project: their words | what was going on | a first reader's "
                  "reading, which may be wrong)\n" + evidence
                  + (f"\n({left_out} older moments are not shown.)" if left_out else ""))
@@ -187,6 +200,15 @@ def _text(item: dict, key: str, cap: int) -> str:
 def _ids(item: dict, key: str) -> list[str]:
     value = item.get(key)
     return list(dict.fromkeys(v for v in value if isinstance(v, str))) if isinstance(value, list) else []
+
+
+def _adds(entry: dict, change: dict, known: dict[str, dict]) -> dict[str, list[str]]:
+    """The moments an "evidence" *change* would really add to each side of
+    *entry*: not one whose side is known, that was taken off, or that goes when
+    another speaks for the entry."""
+    settled = {*(entry.get("judged") or []), str(entry.get("unfit_kept")).partition(" ")[0]}
+    return {key: [m for m in _ids(change, key) if m in known and m not in settled and m not in (entry.get(key) or [])]
+            for key in ("moments", "against")}
 
 
 def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, dict],
@@ -297,15 +319,20 @@ def _unpinned(doc: dict, prose: list[str], order: list[str]) -> list[str]:
     return wrong
 
 
-def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
-           heard: str | None = None, cases: list[dict] | None = None, touched: set[str] | None = None) -> dict[str, Any]:
+def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str | None,
+           heard: str | None = None, cases: list[dict] | None = None, touched: set[str] | None = None,
+           answers: list[dict] | None = None) -> dict[str, Any]:
     """Write a checked proposal in one commit. The person may have acted
     since the model was read (at *heard*), so entries are looked up again here.
-    *touched* collects the entries that were given evidence."""
+    *touched* collects the entries that were given evidence. *answers* say what
+    was done about missed predictions (`misses.py`); each is kept in the same
+    commit, if what it claims was done here. Without *learned* nothing new was
+    learned from: the portrait and everything about the last rethink stay."""
     from . import discuss  # it builds on this module
 
-    counts: dict[str, Any] = {"principles": 0, "beliefs": 0, "dropped": 0, "evidence": 0, "argued": 0}
+    counts: dict[str, Any] = {"principles": 0, "beliefs": 0, "dropped": 0, "evidence": 0, "argued": 0, "misses": 0}
     kept_rows: list[dict] = []
+    answered_for: list[dict] = []
     touched = set() if touched is None else touched
 
     def edit(containers: dict[str, list[dict]]) -> dict[str, Any]:
@@ -314,7 +341,10 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
         touchable = {i: e for i, (c, e) in held.items() if c not in "AE" and not user_model.vouched(e) and i not in hold}
         refused = set().union(*_refused(containers))
         made: dict[str, dict] = {}
-        changes = [c for c in proposed["changes"] if isinstance(c, dict)]
+        applied: dict[str, list[dict]] = {}  # what was really done, by the id or key it was named with
+        doc = view.portrait(home)
+        given = proposed if learned is not None else misses.completed(proposed, containers, doc)
+        changes = [c for c in given["changes"] if isinstance(c, dict)]
         for change in changes:
             if change["do"] not in ("principle", "belief"):
                 continue
@@ -339,9 +369,12 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
             made[change["key"]] = entry
             touched.add(entry["id"])
             counts["principles" if change["do"] == "principle" else "beliefs"] += 1
+            applied[change["key"]] = [{"id": entry["id"], "did": "wrote"}]
             for old in replaced:
                 if old in touchable:
                     user_model.lapsed(touchable.pop(old), f"consolidated-into:{entry['id']}")
+                    applied[change["key"]].append({"id": old, "did": "replaced"})
+                    applied.setdefault(old, []).extend(({"id": old, "did": "replaced"}, {"id": entry["id"], "did": "wrote"}))
 
         def resolve(names: list[str]) -> list[str]:
             ids = [made[n]["id"] if n in made else n for n in names]
@@ -355,13 +388,14 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
             if change["do"] == "drop" and entry["id"] in touchable:
                 user_model.lapsed(touchable.pop(entry["id"]), _text(change, "why", 500))
                 counts["dropped"] += 1
+                applied.setdefault(entry["id"], []).append({"id": entry["id"], "did": "dropped"})
             elif change["do"] == "evidence":
-                # Its side is known, or it was taken off, or it goes when another speaks for the entry.
-                settled = {*(entry.get("judged") or []), str(entry.get("unfit_kept")).partition(" ")[0]}
-                for key in ("moments", "against"):
-                    both = (entry.get(key) or []) + [m for m in _ids(change, key) if m in known and m not in settled]
-                    if both:
-                        entry[key] = list(dict.fromkeys(both))
+                new = _adds(entry, change, known)
+                for key, added in new.items():
+                    if added:
+                        entry[key] = (entry.get(key) or []) + added
+                if added := [m for found in new.values() for m in found]:
+                    applied.setdefault(entry["id"], []).append({"id": entry["id"], "did": "evidence", "moments": added})
                 touched.add(entry["id"])
                 counts["evidence"] += 1
         for change in changes:
@@ -369,22 +403,23 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
                 made[change["key"]]["yields_to"] = resolve(_ids(change, "yields_to"))
         unsure = [{"text": _text(u, "text", 1000), "beliefs": resolve(_ids(u, "beliefs")),
                    "moments": [m for m in _ids(u, "moments") if m in known]}
-                  for u in proposed.get("unsure") or [] if isinstance(u, dict) and _text(u, "text", 1000)]
-        doc = view.portrait(home)
-        order = resolve(_ids(proposed, "order"))
-        if late := _unpinned(pinned, [p for p in proposed["portrait"] if isinstance(p, str)], order):
+                  for u in given.get("unsure") or [] if isinstance(u, dict) and _text(u, "text", 1000)]
+        order = resolve(_ids(given, "order"))
+        if late := _unpinned(pinned, [p for p in given["portrait"] if isinstance(p, str)], order):
             raise CallFailed(f"They settled something while this was being written. {late[0]}")
         answered = {s["text"] for s in doc.get("settled") or []}
-        unsure = [u for u in unsure if u["text"] not in answered]
+        unsure = misses.keep_questions(doc, [u for u in unsure if u["text"] not in answered], containers)
         asked = discuss.in_hand(home)[2] - {u["text"] for u in unsure}
         unsure += [u for u in doc.get("unsure") or [] if u["text"] in asked]
         after = {**{k: doc[k] for k in ("kept", "kept_at", "gone", "settled", "order_kept") if doc.get(k)},
                 "at": chrono.now_iso(), "heard": heard, "learned": learned, "order": order,
-                "portrait": [" ".join(p.split()) for p in proposed["portrait"] if isinstance(p, str) and p.strip()],
+                "portrait": [" ".join(p.split()) for p in given["portrait"] if isinstance(p, str) and p.strip()],
                 "unsure": unsure}
+        if learned is None:
+            after = {**doc, "order": order, "unsure": unsure}
         shown_by = dict(doc.get("portrait_from") or {})
-        given = proposed.get("portrait_from")
-        for p, m in zip(proposed["portrait"], given if isinstance(given, list) else []):
+        shows = given.get("portrait_from")
+        for p, m in zip(given["portrait"], shows if isinstance(shows, list) else []):
             if isinstance(p, str) and m is None:
                 shown_by.pop(" ".join(p.split()), None)
             elif isinstance(p, str) and isinstance(m, str) and m in known:
@@ -393,23 +428,31 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
         kept_rows.extend(challenge.settle(home, containers, after, cases or [], known))
         counts["argued"] = sum(r["upheld"] for r in kept_rows)
         touched.update(r["new"] for r in kept_rows if r["new"])
+        for i in misses.moved(doc.get("order") or [], order):
+            applied.setdefault(i, []).append({"id": i, "did": "moved"})
+        answered_for.extend(misses.settle(home, answers or [], applied, after, kept_rows, containers))
+        counts["misses"] = len(answered_for)
         return after
 
     def also(doc: dict) -> dict[Path, str]:
         files = {view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"}
         if kept_rows:
             files[challenge.path(home)] = moments.with_rows(challenge.path(home), kept_rows)
+        if answered_for:
+            files[foresight.path(home)] = moments.with_rows(foresight.path(home), answered_for)
         return files
 
-    user_model.revise(home, edit, by="distiller", message="self-learn: user-model distil", also=also)
+    user_model.revise(home, edit, by="distiller", also=also,
+                      message="self-learn: user-model " + ("distil" if learned is not None else "missed predictions looked at"))
     return counts
 
 
-def distil(home: Path, *, upto: str | None = None) -> dict[str, Any]:
+def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> dict[str, Any]:
     """Revise the model from the evidence (*upto* a time, for the test that
     hides what came later). A proposal with faults goes back once. The links it
-    adds are then held against what each entry says (`fit.py`); ``fit`` in the
-    result tells how that went, and what it did not get to waits for the job."""
+    adds are then held against what each entry says (`fit.py`), in at most
+    *calls* model calls (a night's share); ``fit`` in the result tells how that
+    went, and what it did not get to waits for the job."""
     known = moments.load(home).moments
     seen = {i: m for i, m in known.items() if not upto or str(m["at"]) <= upto}
     if not seen:
@@ -432,7 +475,7 @@ def distil(home: Path, *, upto: str | None = None) -> dict[str, Any]:
                 cases = challenge.hear(home, proposed, containers, seen, stamp)
                 touched: set[str] = set()
                 counts = _apply(home, proposed, seen, learned, heard, cases, touched)
-                counts["fit"] = fit.refresh(home, only=touched, calls=fit.A_NIGHT)
+                counts["fit"] = fit.refresh(home, only=touched, calls=fit.A_NIGHT if calls is None else calls)
                 return counts
         prompt = (f"{_prompt(home, containers, known, upto)}\n\nYOUR LAST ANSWER\n{text}\n\nIt cannot be used "
                   "yet:\n" + "\n".join(f"- {w}" for w in wrong[:40])
