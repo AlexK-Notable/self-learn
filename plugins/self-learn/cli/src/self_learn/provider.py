@@ -399,6 +399,8 @@ DOCTOR_ROWS = (
     # because of the operating system.
     "git-identity",
     "inactive-here",
+    # S-NEXT-billing: how the nightly reader is paid for.
+    "reader-billing",
     # S-107 amended 2026-10-31: present only when the overseer reads the
     # setting as off although nobody wrote off.
     "overseer.skill_writing",
@@ -1559,6 +1561,7 @@ def preflight(home: Path | str) -> list[Row]:
 
     rows.extend(Row(name=name, verdict=verdict, detail=detail)
                 for verdict, name, detail in os_fit.doctor_rows(home))
+    rows.append(_reader_billing_row(home))
 
     # S-107 amended 2026-10-31 (S-107 part 6): an overseer.skill_writing the
     # overseer reads as off although nobody wrote off -- an unknown value
@@ -1616,6 +1619,20 @@ def _rollout_rows(resolutions: dict[str, ProviderResolution], home: Path | str) 
         return [Row(name="rollout", verdict="SKIP", detail="provider=anthropic — rollout state not applicable")]
     return [Row(name="rollout", verdict="PASS",
                 detail=f"all {len(SURFACES)} surfaces resolve backend=sdk: " + ", ".join(SURFACES))]
+
+
+def _reader_billing_row(home: Path | str) -> Row:
+    """How the nightly reader is paid for, and why it would not run: a
+    warning only while it is switched on."""
+    from datetime import datetime, timezone
+
+    from .occasions import billing
+
+    now = datetime.now(timezone.utc)
+    on = settings.resolve_setting(home, settings.by_name("occasions.reader_enabled"))[0]
+    verdict = "INFO" if not on else "WARN" if billing.status(home, now)["stopped"] else "PASS"
+    detail = billing.sentence(home, now) + ("" if on else " The reader is switched off.")
+    return Row(name="reader-billing", verdict=verdict, detail=detail)
 
 
 def _credentials_row(

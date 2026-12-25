@@ -56,6 +56,4 @@ def provider_env(spec: "SessionSpec") -> dict[str, str]:
     shipped as."""
     home = spec.settings_home
     resolution = provider.resolve(home, spec.surface)
-    if spec.transcript_group == "occasions" and resolution.provider != "anthropic":
-        raise provider.ProviderRefused("Finding occasions cannot use Amazon Bedrock.")
     return provider.session_env(resolution, home=home)

@@ -6478,7 +6478,7 @@ existing rule checks until the reader is enabled.
 | `occasions.reader_enabled` | `false` | Read new pieces of work each night. |
 | `occasions.search_enabled` | `true` | Search weekly for lessons without recent occasions. |
 | `occasions.route` | `subscription` | Use the Claude subscription or explicitly choose `api` for Anthropic credits. Both refuse Bedrock. |
-| `occasions.embed_monthly_usd` | `10.00` | Limit embedding charges per UTC month. Zero disables embeddings. Negative and nonfinite limits are refused. |
+| `occasions.embed_monthly_usd` | `10.00` | Limit embedding charges per UTC month. Zero disables embeddings. An invalid limit or unreadable configuration switches embeddings off. `config set` refuses invalid limits. |
 
 The subscription route refuses a session that would use a key, token or cloud
 account. The API route needs `SELF_LEARN_ANTHROPIC_API_KEY`. It applies only to
@@ -6486,7 +6486,9 @@ the nightly reader and its second check. The weekly search uses the
 subscription. Only the selected sessions receive the key as
 `ANTHROPIC_API_KEY`. Keep credentials out of the ledger and journal. Embeddings
 have their own limit at $0.20 per million tokens. The monthly tally survives
-rebuilding the pieces database. If it cannot be read, embedding stops.
+rebuilding the pieces database. An interrupted write leaves the intended
+monthly totals for the next call to finish. If the totals cannot be verified,
+embedding stops.
 
 The positive tier A settings are `occasions.calls_per_night` (12),
 `occasions.pieces_per_call` (40), `occasions.search_calls` (6 per week),
@@ -6494,6 +6496,50 @@ The positive tier A settings are `occasions.calls_per_night` (12),
 seconds per call). They follow the usual sizing precedence. `models.occasions`
 defaults to `sonnet`, with `SELF_LEARN_OCCASIONS_MODEL` ahead of config like
 the other model choices.
+
+### 3a.18 What the nightly reader may spend *(S-NEXT-billing)*
+
+`occasions.route` (§3a.17) decides who pays for the nightly reader and for the
+agent that re-checks its findings: the plan login (`subscription`, the default)
+or an API key (`api`). Every other model call stays on the plan login whatever
+it says. How the key travels is in 17 §1d.
+
+`occasions.api_monthly_usd` (float, default `200.0`, tier C, no environment or
+process override) is the most the key may be charged in one calendar month in
+UTC, by self-learn's own estimate. Zero allows no calls. `config set` refuses
+negative and nonfinite values. Like the embedding limit, only an omitted limit
+means the default: an invalid value written by hand, or a `config.yaml` that
+cannot be read, counts as zero.
+
+- **The record** is `<cache>/occasions/api-spend.json`, private, one row per
+  month: `api` and `subscription`, each `{usd, calls, input, cache_write_5m,
+  cache_write_1h, cache_read, output}`; `open`, the calls started and not yet
+  settled, each at its worst cost; and `provider_limit`, the day Anthropic
+  refused the key for want of money. Only `api` and `open` count towards the
+  limit. It never holds the key or anything made from it.
+- **Booking.** Before a call starts, the most it may cost is booked under a
+  lock, so parallel calls cannot cross the limit together: every character as
+  one token and 20,000 tokens of Claude Code's own instructions, at the dearest
+  input price, and 60,000 tokens of output. When it ends, the larger of the
+  estimate from its usage and Claude Code's own figure replaces the booking. A
+  call that ends without usage, or never ends, keeps its booking.
+- **Prices** are one table in `occasions/billing.py`, which names its source
+  and date. A model that is not in it may not run on the key.
+- **A record that is missing or cannot be read stops the calls.** It never
+  counts as zero. `api-spend.lock` beside it holds one byte once a record has
+  been written, which is how a missing record is told from a first run.
+- **Anthropic's own refusal** (17 §1d) stops the calls for the rest of the UTC
+  month, or until `config set occasions.api_monthly_usd` is run again, the same
+  figure included. A run started by hand (`answer(by_hand=True)`) may try once.
+- **The journal** (`<cache>/occasions/journal.jsonl`) has a row for every call on
+  either route: `at`, `name`, `job`, `model`, `route`, `ok`, `usage` as the API gave
+  it, `estimated_usd` (what was counted, null when the booking stayed), `cost_usd`
+  (Claude Code's figure) and `duration_secs`. It holds no text and no key.
+
+A `config` row (§3a.10b) carries `now`: one plain line on what a setting comes to
+today, null for every setting but `occasions.route`, where it says the route in use,
+whether there is a key, the month's estimate against the limit and, when the
+reader may not run, why. `doctor settings` and the settings page show the same line.
 
 ## 4. Managed sections (the compile targets' contract)
 

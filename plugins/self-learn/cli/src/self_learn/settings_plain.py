@@ -161,6 +161,8 @@ _TABLE: dict[str, Plain] = {
         "Search a month of work each week for lessons the nightly reader may have missed."),
     "occasions.route": _p("limits", "How the nightly reader is paid for",
         "Use your Claude subscription or pay for the reader and its second checks with Anthropic API credits."),
+    "occasions.api_monthly_usd": _p("limits", "Monthly API limit for the nightly reader",
+        "The most the reader and its second checks may spend on the API key in one calendar month (UTC), by self-learn's own estimate. Zero allows none."),
     "occasions.embed_monthly_usd": _p("limits", "Monthly search embedding limit",
         "How many dollars the weekly search may spend on embeddings each month. Zero turns them off."),
     "occasions.calls_per_night": _p("reading", "Nightly reader calls",

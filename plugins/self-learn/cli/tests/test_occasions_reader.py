@@ -254,7 +254,7 @@ def test_a_long_list_of_lessons_goes_by_file(desk):
     model = desk.model(lambda spec: Text("ok"))
     long = occasions.READER_OPENING + "é" * 70_000
     for name in ("a", "b"):
-        call.answer(desk.home, name=name, doctrine=long, prompt="x")
+        call.answer(desk.home, job="reader", name=name, doctrine=long, prompt="x")
     first, second = (sdk.options_kwargs(spec) for spec in model.specs)
     assert first["extra_args"] == second["extra_args"]
     assert open(first["extra_args"]["append-system-prompt-file"], encoding="utf-8").read() == long
