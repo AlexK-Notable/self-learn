@@ -123,6 +123,10 @@ def test_a_live_sender_transcript_does_not_hold_the_mine(home, root, backend, tm
 
 
 def test_a_lasting_unreadable_source_holds_two_runs_then_is_skipped(home, root, backend, tmp_path, monkeypatch):
+    # a source under the home folder is named with ``~``: keep the home folder
+    # elsewhere, wherever this run's temporary folder happens to be
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path / "person"))
     sid = "s1srcunr-0000"
     write_session(root, sid, session_rows(sid, host(tmp_path)))
     bad = str(tmp_path / "root-owned" / "brief.md")
