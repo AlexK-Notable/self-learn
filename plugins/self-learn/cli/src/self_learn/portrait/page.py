@@ -16,7 +16,7 @@ from typing import Any
 from .. import settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import challenge, decided, foresight, moments, view, voice
+from . import challenge, decided, foresight, misses, moments, outcomes, view, voice
 from .call import answer as model_answer
 from .call import cache_dir
 from .distil import NOT_THEM, TITLE_MAX
@@ -105,10 +105,31 @@ def data(home: Path | str) -> dict[str, Any]:
     used = _used(home, facts)
     paths = decided.where_lessons_are(home) if facts else {}
     told = {case: decided.tell(home, found, paths) for case, found in facts.items()}
+    guesses = sorted(foresight.rows(home), key=lambda r: str(r.get("at")), reverse=True)
+    cases = challenge.rows(home)
     from . import discuss  # it builds on this module
 
     entries = {e["id"]: e for c in containers.values() for e in c}
     holds = discuss.held_entries(home)
+    came_of = misses.Told(entries, doc, cases)
+    decisions = outcomes.decisions(home)
+    reversals = {r["decision"]: r for r in outcomes.with_decisions(home, [], decisions)}
+    seen = outcomes.by_line(home, decisions)
+    answered = [*guesses, *outcomes.answered(home, decisions)]
+    changed_by = came_of.changed_by(sorted(answered, key=lambda r: str(r.get("at")), reverse=True))
+    gone_by = came_of.gone_by(guesses)
+
+    def leaned(entry_id: str) -> dict:
+        """The decisions that leaned on an entry, with what became of each. One
+        whose record is damaged is still listed, as not known."""
+        read = {r["case"]: r for r in seen.get(entry_id, [])}
+        rows = []
+        for row in used.get(entry_id, []):
+            fate = read.get(row["case"]) or {"result": "not known", "events": [], "answer": None}
+            words = told.get(row["case"], {})
+            rows.append({**row, **fate, **words, **{k: came_of.say(words[k]) for k in ("about", "decided") if words.get(k)},
+                         "came_of": came_of.outcome(reversals[row["case"]]) if row["case"] in reversals else None})
+        return outcomes.summary(rows)
 
     def names(ids: list[str] | None) -> list[dict]:
         return [{"id": i, "title": entries[i]["title"]} for i in ids or []
@@ -132,7 +153,8 @@ def data(home: Path | str) -> dict[str, Any]:
         why = e.get("changed_condition")
         if lapsed and into in entries:
             why = f"Became: {entries[into]['title']}"
-        uses = [{**row, **told.get(row["case"], {})} for row in used.get(e["id"], [])]
+        elif lapsed:
+            why = came_of.say(why)
         against_lately = _in_a_row_against(e, known)
         return {
             "id": e["id"], "r": e["r"], "title": e["title"], "because": e.get("because"),
@@ -149,7 +171,9 @@ def data(home: Path | str) -> dict[str, Any]:
             "acted_on": side(e, "moments", "acted_on"), "acted_against": side(e, "against", "acted_against"),
             "against_in_a_row": against_lately,
             "looks_out_of_date": not lapsed and against_lately >= OUT_OF_DATE,
-            "used": {"count": len(uses), "recent": uses[:5], "decisions": uses},
+            "changed_by": changed_by.get(e["id"], []),
+            "predictions": gone_by.get(e["id"], {"right": [], "missed": []}),
+            "used": leaned(e["id"]),
             "held_since": e.get("held_since"), "lapsed_at": e.get("lapsed_at"),
             "dropped_because": why if lapsed else None,
         }
@@ -160,8 +184,6 @@ def data(home: Path | str) -> dict[str, Any]:
               if (items := [b for b in rest if b["about"] == key])]
     gone = sorted((e for e in entries.values() if e["status"] == "LAPSED"),
                   key=lambda e: str(e.get("lapsed_at")), reverse=True)
-    guesses = sorted(foresight.rows(home), key=lambda r: str(r.get("at")), reverse=True)
-    cases = challenge.rows(home)
     waiting = challenge.waiting(home, containers, doc, cases=cases)
     current_cases = {r["id"] for r in waiting}
     state = _state(home)
@@ -170,13 +192,17 @@ def data(home: Path | str) -> dict[str, Any]:
     def guess(r: dict) -> dict:
         m = known.get(str(r.get("moment")))
         said = _moment(m) if m else {}
-        went_by = r.get("from")
-        return {**{k: r.get(k) for k in ("moment", "at", "verdict", "why", "guessed_at", "topic")},
-                **{k: voice.guess_part(r, k) for k in voice.PARTS},
+        went_by = foresight.went_by(r)
+        return {**{k: r.get(k) for k in ("moment", "at", "verdict", "guessed_at")}, "topic": came_of.say(r.get("topic")),
+                **{k: came_of.say(voice.guess_part(r, k)) for k in voice.PARTS},
                 "quote": said.get("quote"), "picked": said.get("picked"),
+                "blind": r.get("blind") is True,  # the older ones were worded by a reader that had seen the answer
                 "from": [{"id": i, "title": entries[i]["title"]} for i in went_by or [] if i in entries],
-                "from_known": isinstance(went_by, list)}  # older rows do not say
+                # Older rows do not say; some name it in their reason.
+                "from_known": isinstance(r.get("from"), list), "from_inferred": bool(r.get("inferred_from")),
+                "outcome": came_of.outcome(r)}
 
+    told_guesses = [guess(r) for r in guesses]
     return {
         "state": "ok" if store.through or any(held.values()) else "empty",
         "portrait": {"paragraphs": doc["portrait"], "at": doc.get("at"), "parts": [
@@ -192,21 +218,26 @@ def data(home: Path | str) -> dict[str, Any]:
         "yours": [belief(e) for e in reversed(held["A"] + held["E"])],
         "dropped": [belief(e) for e in gone[:30]],
         "dropped_total": len(gone),
-        "unsure": [{"text": u.get("text"), "beliefs": names(u.get("beliefs")),
+        "past": came_of.past(changed_by, gone_by, {i: leaned(i) for i in used}),
+        "decisions": {**{k: v for k, v in outcomes.summary(decisions).items() if isinstance(v, int)},
+                      "waiting": sum(misses.outcome(r, entries) is None for r in reversals.values())},
+        "unsure": [{"id": u.get("id"), "text": came_of.say(u.get("text")), "beliefs": names(u.get("beliefs")),
                     "moments": [_moment(known[m]) for m in u.get("moments") or [] if m in known]}
                    for u in doc.get("unsure") or [] if isinstance(u, dict)],
         "foresight": {
             "total": len(guesses), **{v: sum(r["verdict"] == v for r in guesses) for v in foresight.VERDICTS},
             "by_week": foresight.by_week(guesses),
-            "recent": [guess(r) for r in guesses[:30]], "all": [guess(r) for r in guesses],
+            "waiting": sum((g["outcome"] or {}).get("kind") == "waiting" for g in told_guesses),
+            "recent": told_guesses[:30], "all": told_guesses,
         } if guesses else None,
         "discussions": discuss.recent(home),
-        "argued": [{k: r.get(k) for k in ("id", "at", "kind", "since", "was", "new", "argument", "for_keeping", "why")}
+        "argued": [{k: r.get(k) for k in ("id", "at", "kind", "since", "new")}
+                   | {k: came_of.say(r.get(k)) for k in ("was", "argument", "for_keeping", "why")}
                    | {"now": r["now"]["title"] if isinstance(r["now"], dict) else r["now"],
                       "limits": r["now"].get("limits") if isinstance(r["now"], dict) else None,
                       "moments": [_moment(known[m]) for m in r["moments"] if m in known]}
                    for r in waiting],
-        "argued_past": [{k: r.get(k) for k in ("id", "at", "was", "upheld", "answered", "why")}
+        "argued_past": [{k: r.get(k) for k in ("id", "at", "upheld", "answered")} | {k: came_of.say(r.get(k)) for k in ("was", "why")}
                         for r in reversed(cases) if r["id"] not in current_cases],
         "talk": list(reversed(moments.jsonl(_talk_path(home))))[:20],
     }
@@ -257,6 +288,16 @@ def _own_entry(containers: dict[str, list[dict]], text: str, statement: str, bec
                                   ref=statement, recorded_by="human")
 
 
+def _questions_settled(home: Path, containers: dict[str, list[dict]], confirmed: str | None = None) -> dict[Path, str]:
+    """The portrait without the questions that their word on a line just
+    settled, to go into the same commit; nothing when there are none."""
+    doc = view.portrait(home)
+    stay = misses.still_asked(doc.get("unsure") or [], containers, confirmed)
+    if stay == (doc.get("unsure") or []):
+        return {}
+    return {view.portrait_path(home): json.dumps({**doc, "unsure": stay}, ensure_ascii=False, indent=1) + "\n"}
+
+
 def _say(home: Path, text: str, answering: dict | None) -> str:
     """Keep the words as a statement of theirs, whatever becomes of them."""
     return statements.add(
@@ -283,6 +324,7 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
         return _case(home, entry_id, fair=True)
     if (verdict is None) == (words is None):
         raise PageError("Say either that it is right or not you, or put it in your own words.")
+    files: dict[Path, str] = {}
     if words is not None:
         text = _words(words)
         _letter, old = _entry(user_model.show(home)["containers"], entry_id)
@@ -296,9 +338,10 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
                     new[key] = entry[key]
             if entry["status"] == "CURRENT":
                 user_model.lapsed(entry, f"consolidated-into:{new['id']}")
+            files.update(_questions_settled(home, containers))
             return new
 
-        made = user_model.revise(home, replace, by="human", message=f"self-learn: user-model {entry_id} reworded")
+        made = user_model.revise(home, replace, by="human", message=f"self-learn: user-model {entry_id} reworded", also=lambda _e: files)
         return {"entry": made["id"], "standing": "yours", "message": "Changed to your words. They count from now on."}
 
     def mark(containers: dict[str, list[dict]]) -> dict:
@@ -311,9 +354,10 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
                 entry["provisional"] = False
         else:
             user_model.lapsed(entry, NOT_THEM)
+        files.update(_questions_settled(home, containers, entry_id if verdict == "right" else None))
         return entry
 
-    entry = user_model.revise(home, mark, by="human", message=f"self-learn: user-model {entry_id} {verdict}")
+    entry = user_model.revise(home, mark, by="human", message=f"self-learn: user-model {entry_id} {verdict}", also=lambda _e: files)
     if verdict == "right":
         return {"entry": entry["id"], "standing": "yours" if entry.get("source") == "own-words" else "confirmed",
                 "message": "Good to know."}
@@ -380,6 +424,8 @@ def restore(home: Path, entry_id: str) -> dict:
                 entry["provisional"] = False
             entry.pop("lapsed_at", None)
             entry.pop("changed_condition", None)
+            if doc.get("unsure"):
+                doc["unsure"] = misses.still_asked(doc["unsure"], containers)
         return entry
 
     entry = user_model.revise(home, back, by="human", message=f"self-learn: user-model {entry_id} put back",

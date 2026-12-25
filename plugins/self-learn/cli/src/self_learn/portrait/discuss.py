@@ -28,7 +28,7 @@ from .. import ask as ask_mod
 from .. import user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import fit, foresight, moments, page, view, voice
+from . import fit, foresight, misses, moments, page, view, voice
 from .call import CallFailed, answer, as_json
 from .distil import NOT_THEM, TITLE_MAX, _ids, _text
 
@@ -85,7 +85,8 @@ end after the reply.
  "drop": [{{"id": "um-...", "why": "..."}}],
  "order": null, or every principle that would stand, um-... or key, most important first,
  "portrait": [{{"was": "a paragraph exactly as it stands, or null to add one", "now": "its new text, or null to remove it"}}],
- "settled": [{{"text": "a question from NOT SURE, exactly as written", "answer": "what they told you, one sentence"}}]}}
+ "settled": [{{"text": "a question from NOT SURE, or the one they opened this about, exactly as written",
+   "answer": "what they told you, one sentence"}}]}}
 "from" names the lines an entry takes the place of: one to reword it, the same one in several entries to
 split it, several in one entry to merge them, none for something new. Leave out any part that does not
 change. "moments" and "against" may be empty for something that comes from this talk alone. Titles are at
@@ -150,10 +151,11 @@ def _subject(home: Path, kind: str, ref: str | None) -> dict:
         return {"kind": kind, "ref": entry["id"], "text": entry["title"]}
     doc = view.portrait(home)
     if kind in ("portrait", "unsure"):
-        texts = doc.get("portrait") or [] if kind == "portrait" else [u.get("text") for u in doc.get("unsure") or []]
-        if not str(ref).isdigit() or int(str(ref)) >= len(texts):
+        parts = [{"text": p} for p in doc.get("portrait") or []] if kind == "portrait" else doc.get("unsure") or []
+        if not str(ref).isdigit() or int(str(ref)) >= len(parts):
             raise page.PageError("That part of the page has changed. Reload it and open the conversation again.")
-        return {"kind": kind, "ref": str(ref), "text": texts[int(str(ref))]}
+        part = parts[int(str(ref))]
+        return {"kind": kind, "ref": str(ref), "text": part.get("text"), **({"id": part["id"]} if part.get("id") else {})}
     if kind == "guess":
         row = next((r for r in foresight.rows(home) if r.get("moment") == ref), None)
         if row is None:
@@ -235,9 +237,10 @@ def check(draft: Any, home: Path) -> list[str]:
             wrong.append("portrait: 'was' must be a paragraph exactly as it stands")
         if p.get("was") is None and not isinstance(p.get("now"), str):
             wrong.append("portrait: give the paragraph it changes, or the text to add")
-    questions = {u.get("text") for u in doc.get("unsure") or []}
+    questions = {u.get("text"): misses.name_of(u) for u in doc.get("unsure") or []}
     for s in draft.get("settled") or []:
-        if not isinstance(s.get("text"), str) or s["text"] not in questions or not _text(s, "answer", 1000):
+        if (not isinstance(s.get("text"), str) or s["text"] not in questions or not _text(s, "answer", 1000)
+                or s.get("id") not in (None, questions[s["text"]])):
             wrong.append("settled: give a question exactly as it stands and what they answered")
     if secret_scan(json.dumps(draft, ensure_ascii=False)):
         wrong.append("the draft holds something that looks like a secret")
@@ -261,11 +264,15 @@ def _replaced(draft: dict) -> set[str]:
 
 
 def _settled(home: Path, draft: dict) -> dict:
-    """*draft* without an order that would move nothing."""
+    """*draft* without an order that would move nothing, and with the ids of
+    the questions it answers, which the model names by their text."""
     entries = draft.get("entries") or []
     now = [e["id"] for e in view.in_order(user_model.show(home)["containers"]["F"], view.portrait(home).get("order") or [])]
     if _ids(draft, "order") == _order(now, entries, _replaced(draft), {e["key"]: e["key"] for e in entries}):
         draft = {**draft, "order": None}
+    if draft.get("settled"):
+        ids = {u.get("text"): u.get("id") for u in view.portrait(home).get("unsure") or []}
+        draft = {**draft, "settled": [{**s, "id": ids.get(s["text"])} for s in draft["settled"]]}
     return draft
 
 
@@ -346,13 +353,15 @@ def _behind(home: Path, about: dict, known: dict[str, dict]) -> tuple[str, set[s
                 for path in (home / "cases").glob(f"[0-9]*/{row['case']}.md"):
                     lead += f"\n\nA DECISION THAT LEANED ON IT, {row['date']}\n" + path.read_text(encoding="utf-8")[:2500]
     elif about["kind"] == "unsure":
-        unsure = next((u for u in view.portrait(home).get("unsure") or [] if u.get("text") == about["text"]), {})
+        unsure = next((u for u in view.portrait(home).get("unsure") or [] if misses.name_of(u) == misses.name_of(about)), {})
         ids = unsure.get("moments") or []
     elif about["kind"] == "guess":
         row = next((r for r in foresight.rows(home) if r.get("moment") == about["ref"]), None)
         if row:
             lead = (f"Being decided: {row['situation']}\nThe guess: {row['guessed']} ({row['because']})\n"
                     f"What they did: {row['did']}\nHow it compared: {row['verdict']}. {row['why']}")
+            if came_of := misses.outcome(row, misses.by_id(containers)):
+                lead += f"\nWhat self-learn did about it, on {came_of['at'][:10]}: {came_of['text']}"
             ids = [about["ref"]]
     shown = [known[i] for i in ids if i in known]
     text = lead + ("\n\nTHE MOMENTS BEHIND IT\n" + "\n".join(map(_moment_line, shown)) if shown else "")
@@ -637,9 +646,13 @@ def apply(home: Path, disc: str, n: int) -> dict:
                 doc["kept_at"] = {**(doc.get("kept_at") or {}), now: today}
                 doc["gone"] = [g for g in doc.get("gone") or [] if g != now]
         doc.update(portrait=prose, kept=kept)
+        because = {misses.name_of(u): u["misses"] for u in doc.get("unsure") or [] if u.get("misses")}
         for s in draft.get("settled") or []:
-            doc["unsure"] = [u for u in doc.get("unsure") or [] if u.get("text") != s["text"]]
-            doc.setdefault("settled", []).append({"at": today, "text": s["text"], "answer": _text(s, "answer", 1000)})
+            doc["unsure"] = [u for u in doc.get("unsure") or [] if misses.name_of(u) != misses.name_of(s)]
+            doc.setdefault("settled", []).append({"at": today, "text": s["text"], "answer": _text(s, "answer", 1000),
+                                                  **({"id": s["id"]} if s.get("id") else {}),
+                                                  **({"misses": because[misses.name_of(s)]} if misses.name_of(s) in because else {})})
+        doc["unsure"] = misses.still_asked(doc.get("unsure") or [], containers)
         row = {"op": "applied", "at": chrono.now_iso(), "draft": n, "made": list(made.values()), "before": before,
                "after": doc}
         file_after["doc"] = json.dumps(doc, ensure_ascii=False, indent=1) + "\n"
@@ -677,8 +690,8 @@ def _unapplied(now: dict, old: dict, new: dict) -> dict:
         for at, i in enumerate(old.get("order") or []):
             if i not in order:
                 order.insert(at, i)
-    asked = [u.get("text") for u in new.get("unsure") or []] + [u.get("text") for u in now.get("unsure") or []]
-    doc["unsure"] = list(now.get("unsure") or []) + [u for u in old.get("unsure") or [] if u.get("text") not in asked]
+    asked = {misses.name_of(u) for u in [*(new.get("unsure") or []), *(now.get("unsure") or [])]}
+    doc["unsure"] = list(now.get("unsure") or []) + [u for u in old.get("unsure") or [] if misses.name_of(u) not in asked]
     prose, was, became = list(now.get("portrait") or []), old.get("portrait") or [], new.get("portrait") or []
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, became, was, autojunk=False).get_opcodes():
         if tag == "equal":
@@ -812,7 +825,7 @@ def in_hand(home: Path) -> tuple[set[str], list[str], set[str]]:
     drafts = [live["draft"] for live in _holding(home)]
     return ({i for d in drafts for i in _replaced(d)},
             [p["was"] for d in drafts for p in d.get("portrait") or [] if p.get("was")],
-            {s["text"] for d in drafts for s in d.get("settled") or []})
+            {misses.name_of(s) for d in drafts for s in d.get("settled") or []})
 
 
 def on_the_table(home: Path) -> set[str]:
