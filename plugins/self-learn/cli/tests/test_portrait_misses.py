@@ -319,6 +319,23 @@ def test_every_miss_gets_its_turn_and_a_stubborn_one_holds_up_nobody(home, monke
     assert misses.look(home)["calls"] == 2  # it never leaves the line
 
 
+def test_a_look_ends_when_nothing_it_is_told_gets_stored(home, monkeypatch, line):  # noqa: F811
+    """What to ask next must not hang on the last answer having been saved."""
+    ids = missed(home, n=5)
+    monkeypatch.setattr(misses, "AT_ONCE", 2)
+    monkeypatch.setattr(misses, "settle", lambda *_a: [])
+    put, real = [], misses._next
+
+    def bounded(*a):
+        assert len(put) < 5, "the same misses are put again and again"
+        put.append([r["moment"] for r in real(*a)])
+        return real(*a)
+
+    monkeypatch.setattr(misses, "_next", bounded)
+    all_ruled(monkeypatch)
+    assert misses.look(home)["left"] == 5 and put == [ids[:2], ids[2:4], ids[4:], []]
+
+
 def test_misses_of_the_same_line_are_seen_together(home, monkeypatch, line):  # noqa: F811
     (a,) = missed(home, went_by=[line], at="2026-02-01T00:00:00Z")
     (b,) = missed(home, start=50, at="2026-02-02T00:00:00Z")
