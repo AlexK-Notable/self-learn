@@ -38,9 +38,9 @@ def read(home: Path | str) -> Entries:
         except FileNotFoundError:
             from .serve import cache_dir_readonly
 
-            old = cache_dir_readonly(Path(home)) / "hooks" / "pending-placements.json"
+            path = cache_dir_readonly(Path(home)) / "hooks" / "pending-placements.json"
             try:
-                legacy = json.loads(old.read_text(encoding="utf-8"))
+                legacy = json.loads(path.read_text(encoding="utf-8"))
             except FileNotFoundError:
                 return {}
             return {(rid, "", entry.get("script_path", "")): entry
@@ -64,8 +64,26 @@ def read(home: Path | str) -> Entries:
                 raise ValueError("incomplete placement entry")
             entries[key] = entry
         return entries
-    except (ValueError, TypeError, AttributeError) as exc:
-        raise OSError(f"cannot read hook placements at {path}: {exc}") from exc
+    except (ValueError, TypeError, AttributeError, OSError) as exc:
+        raise OSError(
+            f"cannot read hook placements at {path}. Inspect and repair this file. "
+            f"Until then, self-learn recompile can only restore missing scripts ({exc})"
+        ) from exc
+
+
+def problems(home: Path) -> list[str]:
+    """Read-only diagnostics for doctor, including attempts needing attention."""
+    try:
+        entries = read(home)
+    except (OSError, gitops.GitOpsError) as exc:
+        return [str(exc)]
+    issues = []
+    for (rid, _, _), entry in entries.items():
+        detail = str(entry.get("why") or "hook placement unconfirmed")
+        if "--repair-hook" not in detail:
+            detail += f". Inspect the file before running self-learn recompile --repair-hook {rid}"
+        issues.append(f"{rid}: {detail}")
+    return issues
 
 
 def _store(home: Path, data: Entries) -> None:

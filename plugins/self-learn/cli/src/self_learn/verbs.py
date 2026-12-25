@@ -13746,7 +13746,7 @@ def _plan_warn_hook_refresh(home: Path, only_records: Iterable[str] | None = Non
     plan = HookPlan(repair_hook=repair_hook)
     try:
         plan.entries = hook_pending.read(home)
-    except OSError as exc:
+    except (OSError, gitops.GitOpsError) as exc:
         plan.error = str(exc)
         return plan
     wanted = set(only_records) if only_records is not None else None
@@ -14353,9 +14353,15 @@ def recompile(
     guarded = set(result.hooks_regenerated) | set(pending_place)
     # A nightly selection never falls through to a hand recompile's
     # unconditional repair, even if the lesson changed between phases.
-    hook_work = [w for w in hook_work if not plan.error
-                 and w[0].id not in hand_edited_hooks
-                 and (hook_plan is None or w[0].id in guarded)]
+    if plan.error:
+        # A broken journal cannot authorize replacing anything. A full
+        # hand recompile may still restore a missing approved script.
+        hook_work = [w for w in hook_work
+                     if hook_plan is None and only_records is None and recreate_missing_hooks
+                     and _placed_hook_state(w[2], w[1]) is None]
+    else:
+        hook_work = [w for w in hook_work if w[0].id not in hand_edited_hooks
+                     and (hook_plan is None or w[0].id in guarded)]
 
     if only_records is not None:
         # Sweep 2, R2 (2026-09-27): the narrow form steward/overseer crash
@@ -15027,7 +15033,7 @@ def recompile(
         ):
             # Avoid opening a replacement FIFO or following a link in
             # either the snapshot or the drift observer.
-            if record.id in plan.observed and _placed_hook_state(script_abs, host_repo) in (
+            if (plan.error or record.id in plan.observed) and _placed_hook_state(script_abs, host_repo) in (
                 "a link", "unreadable"
             ):
                 result.entries.append(RecompileEntry(
@@ -15086,7 +15092,7 @@ def recompile(
                     )
                 )
                 problem = HOOK_FILE_CHANGED_LATE if changed_after_confirmation else None
-                if protected:
+                if protected or plan.error:
                     problem = _placement_problem(
                         home, plan, record, host_repo, script_abs, rel, script_text
                     )
@@ -15282,22 +15288,24 @@ def recompile(
 def _placement_problem(home: Path, plan: HookPlan, record: Record, host: Path,
                        target: Path, rel: str, script: str) -> str | None:
     """Last check under the host lock. Never acquire the ledger lock here."""
-    key = plan.keys[record.id]
-    entry = plan.entries[key]
     try:
         path = ledger_ops.find_record_path(home, record.id)
         current = Record.from_path(path)
         where = _hook_script_location(home, current, [])
         if not (
-            key == (record.id, str(host), rel)
-            and where is not None and where[1] == target
+            where is not None and where[:3] == (host, target, rel)
             and domain.is_canon_live(current) and current.routing == record.routing
-            and hook_pending.read(home).get(key) == entry
-            and compiled.sha256_hex(script.encode()) == entry["target"]
         ):
             return "the hook record or placement changed during the run"
         if gitops.paths_dirty(home, path):
             return "the hook record has uncommitted changes"
+        if plan.error:
+            return None if _placed_hook_state(target, host) is None else HOOK_FILE_CHANGED_LATE
+        key = plan.keys[record.id]
+        entry = plan.entries[key]
+        if (key != (record.id, str(host), rel) or hook_pending.read(home).get(key) != entry
+                or compiled.sha256_hex(script.encode()) != entry["target"]):
+            return "the pending placement changed during the run"
     except (HostsError, VerbError, LedgerOpsError, gitops.GitOpsError,
             OSError, *ledger_ops.UNREADABLE_RECORD_ERRORS):
         return "cannot verify the hook record or pending placement"

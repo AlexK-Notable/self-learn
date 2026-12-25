@@ -215,8 +215,10 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
         }
         if hooks_left:
             state["hooks_refused"] = hooks_left
+        if plan.error:
+            state.update(status="failed", error=_clip(plan.error))
         _store_state(cache_dir, state)
-        return MaintenanceResult("idle", hooks_refused=hooks_left)
+        return MaintenanceResult(state["status"], hooks_refused=hooks_left, error=state.get("error"))
     ids = list(dict.fromkeys(
         [*(rid for rids in found.values() for rid in rids), *stale, *unplaced]
     ))
@@ -305,6 +307,8 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
         )
     if hooks_left:
         state["hooks_refused"] = hooks_left
+    if plan.error:
+        state.update(status="failed", error=_clip(plan.error))
     _store_state(cache_dir, state)
     if refused:
         # Once a day, because the job runs once a day: left for the host
@@ -316,7 +320,8 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
             file=sys.stderr,
         )
     return MaintenanceResult(
-        "ran", targets=targets, recorded=recorded, refused=refused, recompile=result,
+        state["status"], targets=targets, recorded=recorded, refused=refused, recompile=result,
+        error=state.get("error"),
         hooks_regenerated=regenerated, hooks_refused=hooks_left,
         hooks_pending=pending, hooks_placed=placed,
     )

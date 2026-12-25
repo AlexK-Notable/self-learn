@@ -2718,7 +2718,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     or locks; enforcement belongs to recompile and maintenance.
     A pristine home with no script index still requires no lock — `Doc-c`)."""
     home = resolve_home()
-    from . import skill_scripts
+    from . import hook_pending, skill_scripts
+    for issue in hook_pending.problems(home):
+        print("doctor: FAIL hook-placement: " + issue)
     for notice in skill_scripts.inspect(home):
         print("doctor: FAIL script-integrity: " + notice)
     if args.doctor_command == "settings":

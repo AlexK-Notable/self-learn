@@ -1427,3 +1427,47 @@ def test_obsolete_placement_no_longer_blocks_repair(env, monkeypatch, cache_dir,
     result = verbs.recompile(env.home, no_push=True)
     assert script.is_file() and script.read_bytes() == _current(env).encode()
     assert not result.hooks_refused and not _pending(env)
+
+@pytest.mark.parametrize("kind", ["damaged", "bad_row", "old_cache"])
+def test_bad_journal_reports_failure_and_allows_only_missing_repair(
+        env, monkeypatch, cache_dir, capsys, kind):
+    from self_learn import cli, hook_pending, serve
+
+    script = _route(env, monkeypatch, None, None, old=False)
+    expected = script.read_bytes()
+    script.unlink()
+    _commit_host(env, "missing guard")
+    path = hook_pending.path_for(env.home)
+    if kind == "old_cache":
+        path = serve.cache_dir_readonly(env.home) / "hooks" / "pending-placements.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'[["id","host","path",{}]]' if kind == "bad_row" else b"{")
+    with pytest.raises(OSError, match=path.name):
+        hook_pending.read(env.home)
+    job = maintenance.run(env.home, cache_dir)
+    assert not script.exists()
+    state = maintenance.read_state(cache_dir)
+    assert job.status == state["status"] == "failed" and str(path) in state["error"]
+    monkeypatch.setenv("SELF_LEARN_HOME", str(env.home))
+    capsys.readouterr()
+    cli.main(["doctor", "settings"])
+    assert str(path) in capsys.readouterr().out
+    result = verbs.recompile(env.home, no_push=True)
+    assert any(str(path) in warning for warning in result.warnings)
+    assert script.read_bytes() == expected
+    script.write_bytes(b"owner edit")
+    _commit_host(env, "committed owner replacement")
+    verbs.recompile(env.home, no_push=True)
+    assert script.read_bytes() == b"owner edit" and path.is_file()
+
+
+def test_damaged_journal_manual_missing_guard_repair(env, monkeypatch):
+    from self_learn import hook_pending
+
+    script = _route(env, monkeypatch, None, None, old=False)
+    expected = script.read_bytes()
+    script.unlink()
+    _commit_host(env, "missing guard")
+    hook_pending.path_for(env.home).write_bytes(b"{")
+    verbs.recompile(env.home, no_push=True)
+    assert script.is_file() and script.read_bytes() == expected
