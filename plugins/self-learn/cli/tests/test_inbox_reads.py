@@ -13,12 +13,14 @@ from __future__ import annotations
 import json
 import time
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
 import _test_platform as requires
 from self_learn import attention, attention_packet, cli, inbox_page, reads, settings
 from self_learn import reads_wire as wire
+from self_learn.occasions import states
 from support import make_home
 
 
@@ -326,6 +328,7 @@ def test_the_listener_loads_what_a_packet_imports_before_any_request(monkeypatch
         "self_learn.scan", "self_learn.workspace", "self_learn.attention_answers",
         "self_learn.primitives.fsops", "self_learn.primitives.names",
         "self_learn.primitives.text", "self_learn.settings_plain",
+        "self_learn.occasions.spend", "self_learn.occasions.states", "self_learn.occasions.store",
     ]
     if os.name != "nt":
         wanted += ["self_learn.primitives._fsops_posix", "self_learn.primitives._names_posix",
@@ -654,6 +657,37 @@ def test_no_report_yet_says_so(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     got = reads.answer(home, _request(home, "weekly-report"))["data"]
     assert got == {"text": None, "error": "no weekly report has been written yet", "dates": []}
+
+
+def test_weekly_reader_adds_current_coverage_to_a_dated_report(run_home, monkeypatch):
+    home, _ = run_home
+    sentence = "Read 80 of 100 pieces. Missed 2 of 10 occasions checked."
+    calls = []
+
+    def summary(ledger, *, now=None, events=None):
+        calls.append((ledger, now, events))
+        return SimpleNamespace(coverage={"sentence": sentence, "read": 80})
+
+    monkeypatch.setattr(states, "summary", summary)
+    args = {"date": "2026-10-18", "detail": True}
+    page = reads.answer(home, _request(home, "weekly-report", args))["data"]
+    assert page["text"] == "# the 18th\n"
+    shown = page["occasion_coverage"]
+    assert shown["read"] == 80 and shown["sentence"].endswith("as of now: " + sentence)
+    recent = reads.answer(home, _request(home, "weekly-report"))["data"]
+    assert recent["text"].startswith("# report") and "occasion_coverage" not in recent
+    missing = reads.answer(home, _request(home, "weekly-report", {**args, "date": "2026-10-01"}))["data"]
+    assert missing["error"] == "no such report" and "occasion_coverage" not in missing
+    assert calls == [(home, None, [])]
+
+    def failed(*args, **kwargs):
+        raise RuntimeError("summary unavailable")
+
+    for broken in (failed, lambda *a, **kw: SimpleNamespace(coverage=None)):
+        monkeypatch.setattr(states, "summary", broken)
+        without = reads.answer(home, _request(home, "weekly-report", args))["data"]
+        assert without["text"] == "# the 18th\n"
+        assert "occasion_coverage" not in without
 
 
 def test_host_state_returns_the_schedule_behind_the_sentence(tmp_path, monkeypatch):

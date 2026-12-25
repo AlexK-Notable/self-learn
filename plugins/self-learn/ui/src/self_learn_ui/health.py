@@ -61,6 +61,7 @@ BASIS_WORDS: dict[str, str] = {
     "title-token-overlap": "A transcript used words close to the rule",
     "fire-violated": "A session broke the rule",
     "fire-suspected-violation": "A session may have broken the rule",
+    "hook-silent": "The hook said nothing when it could have",
 }
 
 #: The same kinds in the plural, for a count ("42 skills").

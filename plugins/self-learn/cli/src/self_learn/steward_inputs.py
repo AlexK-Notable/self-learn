@@ -18,7 +18,8 @@ This module builds, for one run:
    collected per record (:func:`suspected_violations`). The user's words
    (2026-09-26 19:32, of the audit's two options): "do both a and b" --
    (b) being that suspected rule violations the miner records go to the
-   steward. The fourth, ``premise-moved`` (S-104, the premise
+   steward. The same kind carries a placed lesson whose occasions say it
+   has to change (:func:`occasion_findings`). The fourth, ``premise-moved`` (S-104, the premise
    check's unit U3), is a ROUTED lesson something the lesson rested on has
    moved for; today the one thing that moves it is a closed follow-up
    (:func:`moved_followups`), and the premise sweep adds its own movers
@@ -71,6 +72,7 @@ from . import refs, telemetry
 from .index import hybrid
 from .index.related import MAX_GROUP, MAX_UNRELATED, Relatedness, group_for_steward
 from .index.store import LessonIndex
+from .occasions import states
 from .primitives import chrono
 from .records import Record
 
@@ -183,7 +185,8 @@ MIN_EXCERPT_CHARS = 400
 PACK_OTHER_SESSION_CAP = 60
 #: The closest existing lessons shown per lesson.
 NEAREST_LIMIT = 5
-#: Fire events shown per suspected-violation input (newest last).
+#: Excerpts per suspected-violation input, for its miner fires and for its
+#: occasions (more when more sessions are behind them). Every event is listed.
 FIRE_EVENTS_SHOWN = 5
 
 #: Extra verdicts beyond :data:`refs.VERDICTS` the pack can report.
@@ -385,7 +388,7 @@ FIRE_SUSPECT_BASES = frozenset({"fire-suspected-violation", "fire-violated"})
 
 
 def suspected_violations(
-    home: Path, find_record: Any
+    home: Path, find_record: Any, all_events: list[dict] | None = None,
 ) -> dict[str, list[dict]]:
     """Every unhandled ``suspected-violation`` fire, by the ROUTED record it
     names, oldest first. ``find_record(home, rid)`` returns the record or
@@ -393,7 +396,8 @@ def suspected_violations(
     ``dismissed_suspects`` names the event's nonce (what ``confirm-
     recurrence`` and ``dismiss-suspect`` write); a record no longer routed
     has nothing a fire can be against. Whether a run already decided an
-    event is the caller's check (the committed run records).
+    event is the caller's check (the committed run records). An occasion is
+    left out: what several say together brings it here (:func:`occasion_findings`).
 
     **One observation, one nonce.** The miner's legacy backfill spooled a
     ``recurrence-suspect`` (its own nonce, basis ``fire-violated``) for each
@@ -404,7 +408,7 @@ def suspected_violations(
     handled; one whose suspect is not yet handled is offered under the
     SUSPECT's nonce (``fire_nonce`` keeps the fire's), so deciding it clears
     the review card too."""
-    all_events = telemetry.read_events(home)
+    all_events = telemetry.read_events(home) if all_events is None else all_events
     siblings: dict[tuple[str, str], list[dict]] = {}
     for event in all_events:
         if event.get("kind") == "recurrence-suspect" and event.get("basis") in FIRE_SUSPECT_BASES:
@@ -414,6 +418,8 @@ def suspected_violations(
     events: dict[str, list[dict]] = {}
     for event in all_events:
         if event.get("kind") != "fire" or event.get("outcome") != "suspected-violation":
+            continue
+        if states.is_occasion(event):
             continue
         rid, nonce = event.get("record"), event.get("nonce")
         if not isinstance(rid, str) or not isinstance(nonce, str):
@@ -450,10 +456,60 @@ def suspected_violations(
     return out
 
 
+#: What each state means and what puts it right, in the brief's own words
+#: (`occasions.states.TO_CHANGE`; the method's section 10 says how to decide).
+OCCASION_MEANING: dict[str, str] = {
+    "misplaced": (
+        "The trouble this lesson warns of happened while the lesson was not in front of the agent. "
+        "Its words were not tested; where it loads is what failed. The fitting remedy is to MOVE it "
+        "to a place that is loaded at such a moment."
+    ),
+    "too-weak": (
+        "The lesson was in front of the agent and was not followed, in more than one session. The "
+        "fitting remedy is to REWORD it so the moment is unmistakable, or, when the mistake is one "
+        "tool call a guard can see, to make it a HOOK."
+    ),
+    "hook-gap": (
+        "The moment this hook is for came up and the hook said nothing, so its pattern misses that "
+        "form. The fitting remedy is to WIDEN the hook's pattern to cover it. The agent may have "
+        "done the right thing by itself; the gap is there all the same."
+    ),
+}
+
+
+def occasion_findings(
+    home: Path, find_record: Any, summary: states.Summary, decided: set[tuple[str, str]],
+) -> dict[str, dict]:
+    """Each ROUTED lesson whose occasions say it has to be changed, with the
+    events behind that which nothing has handled and no run has *decided*
+    (``(record, nonce)``): ``{record: {state, sentence, earlier, events}}``.
+
+    A lesson can be in two such states at once. The first that still has an
+    undecided event is offered, so a decision on one never hides the other.
+    ``earlier`` counts the events behind the state that are settled already."""
+    out: dict[str, dict] = {}
+    for rid in summary.might_change():
+        record = find_record(home, rid)
+        if record is None or record.status != "routed":
+            continue
+        handled = _handled_refs(record)
+        for state, behind in summary.to_change(record):
+            fresh = [event for event in behind if isinstance(event.get("nonce"), str)
+                     and event["nonce"] not in handled and (rid, event["nonce"]) not in decided]
+            if fresh:
+                out[rid] = {"state": state, "sentence": summary.came_up(record),
+                            "earlier": len(behind) - len(fresh), "events": fresh}
+                break
+    return out
+
+
+FIRES_PREFIX = "fires:"
+
+
 def fires_version(events: Iterable[dict]) -> str:
     """The input identity of a suspected-violation input: its events' nonces,
     sorted. A new fire about the same record is a new version."""
-    return "fires:" + ",".join(sorted(str(e.get("nonce")) for e in events))
+    return FIRES_PREFIX + ",".join(sorted(str(e.get("nonce")) for e in events))
 
 
 # ----------------------------------------------- premise-moved (U3, S-104)
@@ -2741,61 +2797,111 @@ def render_pack(items: list[_Item]) -> str:
 # ------------------------------------------------------------- fire packs
 
 
+def render_occasions(found: Mapping[str, Any]) -> str:
+    """Why a placed lesson is here on its occasions: the counts, what they
+    mean and the fitting remedy (:func:`occasion_findings`)."""
+    state, earlier = str(found.get("state")), found.get("earlier")
+    return (
+        f"[why it is here] {state}: {_one_line(found.get('sentence'))} {OCCASION_MEANING.get(state, '')}"
+        + (f" {earlier} earlier moment(s) behind this were settled already and are not listed." if earlier else "")
+    )
+
+
+def _event_line(event: Mapping[str, Any], origin: str) -> str:
+    presence = event.get("presence")
+    there = f"rule presence: {presence if presence in ('present', 'absent') else 'unknown'}"
+    if event.get("result") is None:
+        return (f"  event {event.get('nonce')}: at {event.get('ts')}, outcome {event.get('outcome')}, "
+                f"{there}, pointer {origin or '(none)'}")
+    return (
+        f"  event {event.get('nonce')}: at {event.get('occurred_at')}, "
+        f"result {event['result']} ({'checked by a second reader' if event.get('checked') else 'not checked'}), "
+        f"{there}{', the hook said nothing' if event.get('hook_silent') else ''}, pointer {origin or '(none)'}"
+    )
+
+
+def _one_per_session(events: list[dict]) -> list[dict]:
+    """*events* in the order their excerpts are given: the newest of each
+    session first, then the rest, newest first. What brought the lesson here
+    can rest on one session's only moment."""
+    from .skill_loads import fire_session
+
+    first: dict[str | None, dict] = {}
+    for event in reversed(events):
+        first.setdefault(fire_session(event), event)
+    chosen = list(first.values())
+    rest = [event for event in reversed(events) if event not in chosen]
+    return chosen + rest[:max(0, FIRE_EVENTS_SHOWN - len(chosen))]
+
+
 def fire_pack(events: list[dict], *, roots: Sequence[Path], budget: int) -> tuple[str, dict]:
-    """The suspected-violation events of one routed record: each event's
-    nonce (what a sheet item names as ``event``), its pointer resolved, and
-    an excerpt around it."""
+    """The suspected-violation events and the occasions of one routed record:
+    each event's nonce (what a sheet item names as ``event``) and pointer.
+    Every event is listed, because a decision settles them all; only the
+    excerpts around them are limited."""
     from .miner import _OriginIndex
 
     origin_index = _OriginIndex(roots=roots)
-    shown = events[-FIRE_EVENTS_SHOWN:]
-    lines = [
-        f"[suspected violations] {len(events)} unhandled miner fire(s) with outcome "
-        "suspected-violation name this routed lesson"
-        + (f"; the newest {len(shown)} are shown" if len(shown) < len(events) else "")
-    ]
-    left = budget
+    fires = [e for e in events if e.get("result") is None]
+    occasions = [e for e in events if e.get("result") is not None]
     stats = {"items": len(events), "excerpted": 0, "excerpt_chars": 0, "verdicts": {}}
-    for event in shown:
-        nonce = str(event.get("nonce"))
-        origin = str(event.get("origin") or "")
-        presence = event.get("presence")
-        lines.append(
-            f"  event {nonce}: at {event.get('ts')}, outcome {event.get('outcome')}, "
-            f"rule presence: {presence if presence in ('present', 'absent') else 'unknown'}, "
-            f"pointer {origin or '(none)'}"
-        )
-        if event.get("fire_nonce"):
-            lines.append(
-                f"    (the recurrence-suspect the miner raised for fire {event['fire_nonce']}; "
-                "deciding it also clears the review's card)"
-            )
+
+    def around(event: dict, limit: int) -> tuple[list[str], int]:
+        """The event's resolved line and an excerpt, and the characters used."""
         m = _ORIGIN_RE.match(origin_index.event(event, legacy_only=True).strip())
         if not m:
-            lines.append("    the pointer is not a transcript line; nothing here checks it")
-            continue
+            return ["    the pointer is not a transcript line; nothing here checks it"], 0
         try:
             moment = event.get("moment")
             ref = _resolve_origin(m.group(1), int(m.group(2)), roots,
                                   uuid=moment if isinstance(moment, str) else None)
         except (refs.RefError, OSError, ValueError) as exc:
-            lines.append(f"    the cited transcript could not be read: {_one_line(exc)}")
-            continue
-        lines.append(f"    ref: {_ref_line(ref)}")
-        if left < MIN_EXCERPT_CHARS:
-            lines.append("    excerpt left out: this lesson's pack budget is spent")
-            continue
+            return [f"    the cited transcript could not be read: {_one_line(exc)}"], 0
+        out = [f"    ref: {_ref_line(ref)}"]
+        if limit < MIN_EXCERPT_CHARS:
+            return [*out, "    excerpt left out: this lesson's pack budget is spent"], 0
         try:
-            rows = _excerpt(ref, left, roots)
+            rows = _excerpt(ref, limit, roots)
         except (refs.RefError, OSError) as exc:
-            lines.append(f"    excerpt unavailable: {_one_line(exc)}")
-            continue
+            return [*out, f"    excerpt unavailable: {_one_line(exc)}"], 0
         used = sum(len(t) for _r, t in rows)
-        left -= used
         stats["excerpted"] += 1
         stats["excerpt_chars"] += used
-        lines.append("    excerpt (who spoke on each line; redacted, clipped):")
-        lines += _render_excerpt(rows, ref.line, "      ")
+        return [*out, "    excerpt (who spoke on each line; redacted, clipped):",
+                *_render_excerpt(rows, ref.line, "      ")], used
+
+    # Occasions first, so the miner's fires cannot use up the budget; each
+    # gets an even part of what is left, so the first cannot either.
+    shown: dict[int, list[str]] = {}
+    left = budget // 2 if fires else budget
+    chosen = _one_per_session(occasions)
+    for n, event in enumerate(chosen):
+        part = min(left, max(MIN_EXCERPT_CHARS, left // (len(chosen) - n)))
+        shown[id(event)], used = around(event, part)
+        left -= used
+    left += budget - budget // 2 if fires else 0
+    for event in fires[-FIRE_EVENTS_SHOWN:]:
+        shown[id(event)], used = around(event, left)
+        left -= used
+
+    lines: list[str] = []
+    for group, head in (
+        (fires, f"[suspected violations] {len(fires)} unhandled miner fire(s) with outcome "
+                "suspected-violation name this routed lesson"
+                + ("; each needs its own item, whatever is decided on the occasions below" if occasions else "")),
+        (occasions, f"[occasions] {len(occasions)} moment(s) when this routed lesson's situation "
+                    "came up, found by reading the sessions"),
+    ):
+        if group:
+            lines.append(head)
+        for event in group:
+            lines.append(_event_line(event, str(event.get("origin") or "")))
+            if event.get("fire_nonce"):
+                lines.append(
+                    f"    (the recurrence-suspect the miner raised for fire {event['fire_nonce']}; "
+                    "deciding it also clears the review's card)"
+                )
+            lines += shown.get(id(event), ["    no excerpt here: read the pointer if this one matters"])
     return "\n".join(lines), stats
 
 
@@ -2952,6 +3058,8 @@ def build_briefs(
             # S-104: nothing brought it BACK; it is here to be
             # completed (extract) or re-read (review, S-114).
             parts.append(f"[why it is here] {_one_line(row['reason'])}")
+        elif kind == INPUT_SUSPECTED_VIOLATION and isinstance(row.get("occasions"), dict):
+            parts.append(render_occasions(row["occasions"]))
         parts.append(render_record(
             record, path=rel, head=head, bucket=_bucket_of(home, path),
             closed_followup=kind != INPUT_PREMISE_MOVED and rid in undecided,

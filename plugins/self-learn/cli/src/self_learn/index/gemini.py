@@ -238,6 +238,14 @@ class GeminiEmbedder:
         items = [format_query_text(t) for t in texts]
         return self._embed_all(items, profile=self.interactive)
 
+    def embed_batch(self, texts: list[str], *, query: bool, before_attempt: Callable[[], None]) -> list[list[float]]:
+        """One paced batch, with a spending check before every transmission."""
+        if not 1 <= len(texts) <= MAX_BATCH:
+            raise ValueError("Expected one embedding batch")
+        self._require_nonempty(texts)
+        wrap = format_query_text if query else format_document_text
+        return self._embed_requests([wrap(text) for text in texts], profile=self.bulk, before_attempt=before_attempt)
+
     # -- Internals ----------------------------------------------------------
 
     def _embed_all(self, items: list[str], *, profile: _Profile) -> list[list[float]]:
@@ -304,7 +312,8 @@ class GeminiEmbedder:
         except (TypeError, ValueError):
             return None  # HTTP-date form; fall back to our own backoff
 
-    def _post(self, action: str, body: dict, profile: _Profile) -> dict:
+    def _post(self, action: str, body: dict, profile: _Profile,
+              before_attempt: Callable[[], None] | None = None) -> dict:
         delay = profile.base_delay
         last: Exception | None = None
 
@@ -313,6 +322,8 @@ class GeminiEmbedder:
                 # Pace retries too -- an unpaced retry is another way to hit
                 # the quota wall.
                 self._limiter.wait()
+            if before_attempt is not None:
+                before_attempt()
             with self._stats_lock:
                 self.stats["requests"] += 1
             try:
@@ -405,7 +416,8 @@ class GeminiEmbedder:
                         count, MAX_INPUT_TOKENS,
                     )
 
-    def _embed_requests(self, texts: list[str], *, profile: _Profile) -> list[list[float]]:
+    def _embed_requests(self, texts: list[str], *, profile: _Profile,
+                        before_attempt: Callable[[], None] | None = None) -> list[list[float]]:
         """One request PER TEXT via batchEmbedContents (never multiple parts
         in one content: that aggregates into a single vector). No
         ``taskType`` -- this model ignores it."""
@@ -419,11 +431,12 @@ class GeminiEmbedder:
                 for text in texts
             ]
         }
-        payload = self._post("batchEmbedContents", body, profile)
+        payload = self._post("batchEmbedContents", body, profile, before_attempt)
         embeddings = payload.get("embeddings") or []
+        # A short response can still report a charge.
+        self._account_usage(payload, len(texts))
         if len(embeddings) != len(texts):
             raise GeminiEmbedError(f"asked for {len(texts)} embeddings, got {len(embeddings)}")
-        self._account_usage(payload, len(texts))
 
         out: list[list[float]] = []
         for i, item in enumerate(embeddings):

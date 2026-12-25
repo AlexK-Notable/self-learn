@@ -51,6 +51,7 @@ from ..invocation.contract import (
     SessionSpec,
     ToolReply,
 )
+from ..occasions import billing
 from ..sdksession import policy as sdk_policy
 from ..sdksession import result as sdk_result
 from ..sdksession import session as sdk_session_lib
@@ -213,6 +214,13 @@ class SdkOutcome(Outcome):
     #: ``input_tokens`` when the SDK reports them; ``None`` otherwise.
     usage_first_response: dict[str, int] | None = None
     usage_session: dict[str, int] | None = None
+    #: S-263: every token count of the result message's ``usage``,
+    #: output and the length of each cache write included, from which a call is
+    #: priced. Nothing else of it.
+    usage: dict[str, Any] | None = None
+    #: S-263: the HTTP status of the API error that ended the
+    #: session, when Claude Code gives one.
+    api_status: int | None = None
     #: 2026-09-27 (fail-state audit finding 4): what kind of failure a
     #: failed call was -- ``transient``, ``safeguard``, ``environment``,
     #: ``content`` or ``unclassified`` (`invocation.failure_class`); ``None``
@@ -249,6 +257,19 @@ def _cache_usage(usage: object) -> dict[str, int] | None:
         if isinstance(usage.get(key), int) and not isinstance(usage.get(key), bool)
     }
     return kept or None
+
+
+def _token_counts(usage: object) -> dict[str, Any] | None:
+    """The numbers a call is priced from, and nothing else an SDK ``usage``
+    may carry."""
+    if not isinstance(usage, dict):
+        return None
+    kept: dict[str, Any] = {key: usage[key] for key in (*_USAGE_KEYS, "output_tokens") if type(usage.get(key)) is int}
+    split = usage.get("cache_creation")
+    if isinstance(split, dict):
+        lengths = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+        kept["cache_creation"] = {key: split[key] for key in lengths if type(split.get(key)) is int}
+    return kept
 
 
 # --------------------------------------------------------------- Sync-1
@@ -364,11 +385,21 @@ class CliSessionPolicy:
         # The producer's own variables (`SessionSpec.extra_env`, 2026-09-24:
         # the steward's and the overseer's auto-memory switch), then the
         # provider's, which win on a clash. `provider_env` is still called
-        # exactly once (`OP16`).
-        return {**dict(self._spec.extra_env), **provider_env(self._spec)}
+        # at most once (`OP16`): not for a call `billing` let through, which
+        # settled the provider then. Last, who pays (S-263): no API
+        # key reaches a session that was not booked for it.
+        token = self._spec.billing_token
+        return {**dict(self._spec.extra_env), **({} if token else provider_env(self._spec)),
+                **billing.child_env(self._spec.settings_home, token)}
 
     def cache_dir(self) -> Path:
         return worker.cache_dir()
+
+
+def _paid(spec: SessionSpec) -> bool:
+    """S-263: whether the API key pays for this session. What Claude
+    Code prints or keeps of it could repeat the key."""
+    return getattr(spec.billing_token, "route", None) == "api"
 
 
 def options_kwargs(spec: SessionSpec, events: EventLog | None = None) -> dict[str, object]:
@@ -487,6 +518,9 @@ def options_kwargs(spec: SessionSpec, events: EventLog | None = None) -> dict[st
         **policy.option_floor(),
     }
 
+    if _paid(spec):
+        kwargs["stderr"] = lambda _line: None  # it would go to this process's own, a log
+
     if extra_args:
         if "extra_args" not in supported:
             # Fail closed: a steward session without its shared brief would
@@ -555,6 +589,11 @@ def options_kwargs(spec: SessionSpec, events: EventLog | None = None) -> dict[st
         # miner-sdk-tools report 2026-09-26, b).
         kwargs["tools"] = []
         kwargs["mcp_servers"] = {toolset.server: _build_mcp_server(toolset)}
+
+    if spec.transcript_group == "occasions":
+        if "tools" not in supported or toolset is not None:
+            raise ValueError("Cannot run without tools.")
+        kwargs["tools"] = []
 
     if isinstance(spec, TextOnlySpec):
         if spec.resume_session_id is not None or spec.mcp_toolset is not None:
@@ -723,6 +762,8 @@ def _outcome(
     exc: BaseException | None = None,
     result_subtype: str | None = None,
     usage_session: dict[str, int] | None = None,
+    usage: dict[str, Any] | None = None,
+    api_status: int | None = None,
 ) -> SdkOutcome:
     return SdkOutcome(
         failure_class=_failure_class.classify(failure, detail, result_subtype),
@@ -740,6 +781,8 @@ def _outcome(
         result_subtype=result_subtype,
         usage_first_response=events.first_usage,
         usage_session=usage_session,
+        usage=usage,
+        api_status=api_status,
     )
 
 
@@ -756,7 +799,8 @@ def _map_result_message(
     turns = turns if isinstance(turns, int) else None
     session_id = session_id if isinstance(session_id, str) else None
     cost_usd = cost_usd if isinstance(cost_usd, (int, float)) else None
-    usage_session = _cache_usage(getattr(result_message, "usage", None))
+    usage = _token_counts(getattr(result_message, "usage", None))
+    usage_session = _cache_usage(usage)
 
     permission_denials = getattr(result_message, "permission_denials", None)
     if permission_denials:
@@ -787,6 +831,8 @@ def _map_result_message(
             session_id=session_id,
             result_subtype=subtype if isinstance(subtype, str) else None,
             usage_session=usage_session,
+            usage=usage,
+            api_status=getattr(result_message, "api_error_status", None),
         )
 
     return _outcome(
@@ -800,6 +846,7 @@ def _map_result_message(
         turns=turns,
         session_id=session_id,
         usage_session=usage_session,
+        usage=usage,
     )
 
 
@@ -1156,7 +1203,7 @@ async def _drive(spec: SessionSpec) -> SdkOutcome:
         # 2026-09-28: the child has exited, so Claude Code's transcript is
         # complete -- keep a copy in the cache. Never raises (a failure is
         # a record with an `error`), so it cannot mask the outcome above.
-        transcript = session_copies.capture(
+        transcript = None if _paid(spec) else session_copies.capture(
             home=spec.settings_home,
             surface=surface,
             session_id=(

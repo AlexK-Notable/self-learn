@@ -1521,7 +1521,7 @@ window: the overseer leaves a settling skill's description alone and reports the
 window ends, and treats a skill whose rewritten text had a full window and still reached no
 session as one a further rewrite will not fix. **`fired-lines-skill-loads`**:
 for each always-loaded line with a qualifying `fire` (11 §4.3) in the last 30 days (a replaced lesson's fires count
-for its successor, as in `no-fire-always-loaded`), `fired_sessions`, `observed_sessions` (those
+for its successor), `fired_sessions`, `observed_sessions` (those
 whose transcript a sweep read or that have a load on file), `not_observed`,
 `sessions_with_no_skill_load`, and `skills`: `[{skill, sessions}]` for every skill loaded in at
 least one of the observed sessions, most first, at most eight (`more_skills` counts the rest).
@@ -1534,6 +1534,28 @@ session loads, it rewrites the description of a skill self-learn owns or has reg
 a notice for the project of a skill it does not own (or names it in the report), and weighs
 another surface for the lessons; the join is the evidence its skill dispositions asked for
 before moving an always-loaded line into a skill. Neither row moves anything by itself.
+*(Amended, S-263.)* A skill no session loaded is no fault by itself. Each `skill-not-loaded`
+entry carries `came_up_without_it`, the lessons in the skill whose state is `misplaced`: the trouble
+happened, checked, while the agent did not have them (null when that is not known). The overseer
+rewrites a description, writes a project notice or weighs another surface only for a skill with
+lessons there. A lesson that came up without its skill and went fine, or unclear, is not named.
+
+*(Added, S-263.)* **What the lessons' occasions show.** Five rows in `catalogue_health`
+replace `no-fire-always-loaded`, which listed always-loaded lines with no fire in 30 days and so
+read silence as a fault. They are built from the states of `rule-use` over every placed lesson.
+**`occasions-fine-without-it`**: `[{lesson, came_up, sessions, followed, sentence}]`, the lessons whose
+moment came up often with no agent having them and no trouble; the overseer weighs retiring each.
+**`occasions-not-needed`**: the ids and `count` of lessons looked for that did not come up.
+**`occasions-not-looked-enough`**: `count`, and `value` with how many per `reason`. Neither is ever a
+reason to act. **`occasions-coverage`**: the sentence of `occasion_coverage`; `state: not-observed`
+when nothing was recorded. **`occasions-acted-on`**: `[{lesson, case, done, because, new_lesson?}]`, the
+lessons the steward moved, reworded or retired on an input their occasions raised, in runs completed
+since the overseer's last completed run. `done` comes from the lesson's own applied lines, never from
+the case's outcome. The row is `state: incomplete` when a run record could not be read, or when a case
+fails its freeze check; such cases are listed in `unverified` and their lessons left out. A row that cannot be read says `state: unavailable`. The
+phase-B prompt (`health.OCCASION_FACTS_DOCTRINE`) asks for one sentence per lesson moved, reworded,
+retired or proposed for retirement because of occasions, and one line on how much was read. The owner
+is never asked about an occasion.
 
 *(Added 2026-10-31, S-105.)* **Phase B's premise-check facts and the hand-step
 census.** Phase B's `health.yaml` `catalogue_health` list (`overseer/health.py`
@@ -3691,7 +3713,7 @@ S-114: `premise-review`, §3a.10.4 and §3a.10.7)*:
 |---|---|---|
 | `lesson` | a queued record (pending, not deferred) whose version no committed run has decided — **with or without an analyst proposal** | the record file's committed blob; `legacy_version` carries the proposal file's blob when there is one |
 | `reconsider` | a record a later observation brought back (unchanged) | `observation:<obs-id>` |
-| `suspected-violation` | a ROUTED record that unhandled `fire` events with outcome `suspected-violation` name (a legacy `violated` reads as it, §4.3 of `11-telemetry-and-lifecycle.md`); the row carries the events (`nonce`, `ts`, `outcome`, `origin`, optional `presence`, optional `moment`, optional `line_format`) | `fires:<nonce>,<nonce>…`, sorted |
+| `suspected-violation` | a ROUTED record that unhandled `fire` events with outcome `suspected-violation` name (a legacy `violated` reads as it, §4.3 of `11-telemetry-and-lifecycle.md`); the row carries the events (`nonce`, `ts`, `outcome`, `origin`, optional `presence`, optional `moment`, optional `line_format`). Also a ROUTED record whose occasions say it has to change (S-263, below) | `fires:<nonce>,<nonce>…`, sorted |
 
 For `fire` and `recurrence-suspect` event payloads, `moment` is the cited
 entry UUID, emitted by session landing when available. `line_format:
@@ -3734,6 +3756,16 @@ an input's events (applied, parked, refused, abandoned) is never offered
 them again. A record is in at most one input per run (reconsider first, then lesson, then suspected violation;
 since S-104, then premise-moved, then premise-extract, §3a.10.7; since
 S-114, then premise-review).
+
+**Occasions** *(S-263)*. A `fire` carrying `result` is an occasion (11 §4.3), and one alone brings
+nothing here, whatever its outcome. A lesson is offered, under the same kind, when its occasions together put it in
+one of the states `misplaced`, `too-weak` or `hook-gap` (§ `rule-use`). The row then carries the events behind that
+state and `occasions` (`state`, `sentence`, and `earlier`, how many behind the state are settled already). An event is
+settled when a record entry names its nonce or a committed run decided any input that listed it: occasions leave the
+30-day window one by one, so the set of them would otherwise be a new version with nothing new in it. A lesson can be in
+two of these states; the first with an unsettled event is offered, so deciding one never hides the other. When the
+lesson also has unhandled fires without `result`, both kinds share the row, and the row `settles` the version those
+fires would have alone; without occasions their selection is as it was.
 
 **A lesson the overseer holds** *(2026-10-08, S-81)* is no input of any kind. A lesson is held while a parked
 case for the overseer that has not been superseded names it, whoever parked it: an intact one
@@ -3863,7 +3895,15 @@ byte-identical across a run's packets). Under `### brief: <id>`:
    event's nonce (what a sheet item names as `event`), time, outcome,
    pointer resolved, and an excerpt. The pack also shows the event's
    `presence` (`present`, `absent` or `unknown`, defaulting to `unknown`)
-   without removing any suspected violation.
+   without removing any suspected violation. *(S-263.)* For a lesson
+   its occasions brought, `[why it is here]` comes before the lesson: the
+   state, the counts, what the state means and the fitting remedy (move it;
+   reword it or make it a hook; widen the hook's pattern). Its events follow
+   under `[occasions]` with their own time, `result`, whether a second reader
+   checked it, `presence`, and whether the hook said nothing. Every event a
+   decision would settle is listed with its nonce and pointer. Only excerpts
+   are limited: for occasions the newest of each session comes first, in even
+   parts of the budget; for the miner's fires the newest five have one.
 4. `[closest existing lessons]` — §3a.7 `nearest`, 5 lessons, any status,
    each with status, destination when routed, bucket, headline and score,
    and whether the ranking used meaning or word search only.
@@ -3910,7 +3950,13 @@ null when the backend reported no tool events.
 `why`) take the nonce of a `fire` event whose outcome is
 `suspected-violation` as well as a `recurrence-suspect`'s, in the verb and
 in `batch --dry-run` alike; a dismissal of a fire records `basis:
-fire-suspected-violation`. Nothing spools a `recurrence-suspect` for a fire
+fire-suspected-violation`. *(S-263.)* An occasion with `hook_silent`
+is taken by `dismiss-suspect` whatever its outcome (`basis: hook-silent`), and
+refused by `confirm-recurrence` unless its outcome is `suspected-violation`:
+an agent that did the right thing beside a silent hook broke nothing. A case
+that changes the lesson settles every occasion its input listed; a miner's
+fire in the same input still takes its own item.
+Nothing spools a `recurrence-suspect` for a fire
 (the miner's crossover stays removed). Reconsidering the wording or
 placement is a `kind: reconsider` case whose `supersedes` names the case
 that routed the lesson; with no such case the steward parks. *(Amended
@@ -5266,9 +5312,50 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   consult the session inventory for the original id before following any
   replacement. A missing hook or reference id leaves presence unknown
   (11 §4.3). Even a credited check cannot prove compliance.
-  In `came_back`, `open` counts undecided `recurrence-suspect`
+  In `came_back`, a dismissal with basis `hook-silent` is left out: nobody
+  said the problem came back. `open` counts undecided `recurrence-suspect`
   nonces of any age. All other fields use the original report time within the
   window, with `reported = accepted + dismissed + open_in_window`.
+  *(S-263.)* `occasions` says what the lesson's occasions show: the
+  moments its situation came up, from `fire` events carrying `result` (11
+  §4.3), which `judged` leaves out. It holds `state`, the counts `came_up`,
+  `sessions`, `present`, `absent`, `unknown`, `hook_silent`, `followed`,
+  `ignored`, `problem`, `unclear`, `present_followed` and `checked`, then
+  `last_at`, `searched_at` (the last search in the lesson's present wording),
+  `reason` and `sentence`, one plain line for the owner. Only occasions inside
+  the window, by `occurred_at`, and since the current placement count, and one
+  set aside with `dismiss-suspect` does not. The first state that holds is
+  given (`occasions/states.py`):
+
+  | `state` | When |
+  |---|---|
+  | `misplaced` | the lesson was absent and the trouble happened, checked, once or more |
+  | `too-weak` | the lesson was present and was ignored or the trouble happened, checked, in two or more sessions |
+  | `hook-gap` | the lesson's hook said nothing, once or more |
+  | `fine-without-it` | five or more in three or more sessions, always absent, no trouble |
+  | `working` | present and followed, once or more |
+  | `came-up` | it came up, and nothing above holds |
+  | `not-needed` | it did not come up, and we looked: at least 80% of the pieces due were read, a search in the present wording finished in the last 30 days, and the lesson has been in place 30 days |
+  | `not-looked-enough` | nothing is counted, and we cannot say more; `reason` says why |
+
+  `reason` is the first of these that holds: `no-placement-date` (no usable
+  placement date, so nothing can be counted), `came-up-earlier` (a shorter
+  window was asked for, and it came up earlier in the last 30 days),
+  `found-not-counted` (the last search found a moment and none is counted, which
+  stands until the next search), `nothing-recorded`, `reader-off`,
+  `too-little-read`, `files-held` (some transcripts could not be read yet, so
+  the share is unknown), `too-new` and `not-searched`. Whether a lesson did not
+  come up is always judged on 30 days, whatever `days` is. A search dated in
+  the future is ignored, and so is an occasion with no usable `occurred_at`.
+
+  The thresholds are starting choices, not measurements. Silence is never a
+  reason to move, reword or retire a lesson. `occasion_coverage`, beside
+  `rows`, says how much was read: the counts of pieces (`due`, `read`,
+  `waiting`, `failed`, `expired`, `skipped`, `held`, `share`, `since`,
+  `reader_checked`, `reader_missed`), `reader_enabled`, `search_enabled`,
+  `embedding` (this month's embedding spend) and a `sentence`. It covers at
+  most 30 days, because older work is not kept. It is null when
+  nothing was ever recorded or the cache cannot be read.
   Only judgements follow replacements. `still_holding.last_at` gives the
   latest manual mark regardless of window (only its date survives).
   `reach_by_configuration` gives the current static verdict and reason
@@ -5381,8 +5468,11 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     --include-deferred --surface-fill-id <id>` with `next_id`, the next
     lesson to review (below), or that command's error when the ledger
     folder is missing or not a repository. No merge clusters: a lesson
-    page shows none. A lesson file that does not read (an I/O error,
-    bytes that are not UTF-8, a header or body the parser refuses):
+    page shows none. *(S-263)* A lesson in use also has an optional
+    `occasions` row from the CLI's current 30-day summary. The page
+    displays its `sentence` as plain text and leaves it out if the
+    summary is missing or fails. A lesson file that does not read (an I/O
+    error, bytes that are not UTF-8, a header or body the parser refuses):
     `record` is null and `salvage` is `{record_id, path, frontmatter,
     raw_body}`, with `frontmatter` only when the header parses to a
     mapping (a repeated key keeps its last value, as the record parser
@@ -5453,7 +5543,12 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     words (its exit 1), or `command-only`.
   - `weekly-report` (`date`, default the latest): `{text, error, dates}`;
     a `date` that is not `YYYY-MM-DD` is "no such report", never a path;
-    `dates` are the dated reports, newest first.
+    `dates` are the dated reports, newest first. *(S-263)* A
+    successful detail read (`detail: true`) may also return
+    `occasion_coverage`, the CLI's current 30-day coverage summary. Its
+    `sentence` says that the figures are as of now and the
+    page displays it outside the publication's own facts. A missing or
+    failing summary leaves the field and line out.
   - `host-state`: `{sentinel_mtime, next_job, next}`: the autosync-pause
     sentinel's modification time (one per machine, under the cache root)
     and the heartbeat's `next_job`, only while the heartbeat is no older
@@ -5618,7 +5713,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   - `job-days` (`from`, `to`, at most 366 dates, default the last 21):
     `{from, to, earliest, days: [{date, jobs}], unreadable_runs}`, each day
     with one entry for each of `mine`, `worker`, `hosts`, `premises`,
-    `maintenance`, `user-model`, `steward`, `overseer` and `titles`:
+    `maintenance`, `user-model`, `occasions`, `steward`, `overseer` and
+    `titles`:
     `{state, runs, failed_runs, started_at, finished_at, secs, reason}`. A
     run belongs to the day it finished, or, never finished, the day it
     began; one started by hand counts, a dry run or a preview does not.
@@ -5640,7 +5736,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     failed call or a transcript said.
     Counts are there only when a source holds them: `sessions`,
     `new_lessons`, `seen_again` (mine); `proposals` (worker); `calls`,
-    `failed_calls` (steward, overseer, titles, user-model, whose
+    `failed_calls` (steward, overseer, titles, occasions, user-model, whose
     conversations with the person are not the job's); `unfinished`,
     the lessons still open, and `decided`, the cases of the runs completed
     that day by outcome group as `nightly-week` names them (steward). A run
@@ -5739,7 +5835,7 @@ kind from it, the overseer classifies its own asks with `needs`/`because`):
 | `hold.money` | needs-you | money | no | `money@<episode start>` |
 | `broken.host` | needs-you | broken | no | `host@<episode start>` |
 | `broken.stopped` | needs-you | broken | no | intent id |
-| `broken.job` | needs-you | broken | no | `job:<steward\|overseer\|miner\|user-model>@<episode start>` |
+| `broken.job` | needs-you | broken | no | `job:<steward\|overseer\|miner\|user-model\|occasions>@<episode start>` |
 | `host.commit-refused` | needs-you | foreign-history | no | registered project path |
 | `conflict.case-tampered` | needs-you | conflict | no | case id |
 | `ask.<key>` (five) | needs-you | the ask's `because` | no | question id |
@@ -5843,7 +5939,8 @@ row, or held for a cause that is neither login nor credit, is a failure; a
 failed phase S is not. A rehearsal's rows all carry `dry_run: true` and are
 not read.
 *Miner:* `ok`, or `idle` with no file deferred, is a completed run. *The You
-page's reading* (`user-model`): the host's `job-finished` row, completed when
+page's reading* (`user-model`) and *finding when lessons applied*
+(`occasions`): the host's `job-finished` row, completed when
 its `result` is `ok`, a failure when it is `failed`; any other result, such as
 a night skipped because another reading was going on, says nothing. A
 `crashed` row in the job's own journal or in `serve.journal.jsonl` is a
@@ -6463,6 +6560,91 @@ this. An open draft's lines are also protected while its 14-day hold lasts
 - `user-model discuss start | say | outcomes | clear | apply | undo`; all but
   `outcomes` refuse an agent's shell. **Read:** `user-discussion`; the
   `user-model` read lists recent ones.
+
+### 3a.17 Finding occasions when a lesson applied *(S-263)*
+
+The nightly reader and the weekly search have separate switches. The following
+four settings are tier C, with no environment or process override. Change them
+in the ledger configuration. The reader ships off, so the miner keeps its
+existing rule checks until the reader is enabled.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `occasions.reader_enabled` | `false` | Read new pieces of work each night. |
+| `occasions.search_enabled` | `true` | Search weekly for lessons without recent occasions. |
+| `occasions.route` | `subscription` | Use the Claude subscription or explicitly choose `api` for Anthropic credits. Both refuse Bedrock. |
+| `occasions.embed_monthly_usd` | `10.00` | Limit embedding charges per UTC month. Zero disables embeddings. An invalid limit or unreadable configuration switches embeddings off. `config set` refuses invalid limits. |
+
+The subscription route refuses a session that would use a key, token or cloud
+account. The API route needs `SELF_LEARN_ANTHROPIC_API_KEY`. It applies only to
+the nightly reader and its second check. The weekly search uses the
+subscription. Only the selected sessions receive the key as
+`ANTHROPIC_API_KEY`. Keep credentials out of the ledger and journal. Embeddings
+have their own limit at $0.20 per million tokens. The monthly tally survives
+rebuilding the pieces database. An interrupted write leaves the intended
+monthly totals for the next call to finish. If the totals cannot be verified,
+embedding stops.
+
+The positive tier A settings are `occasions.calls_per_night` (12, for the
+reader, and at most as many again for the second look),
+`occasions.pieces_per_call` (40), `occasions.search_calls` (6 per week),
+`occasions.parallel` (4, used within 1–8) and `occasions.timeout_secs` (900
+seconds per call). They follow the usual sizing precedence. `models.occasions`
+defaults to `sonnet`, with `SELF_LEARN_OCCASIONS_MODEL` ahead of config like
+the other model choices.
+
+### 3a.18 What the nightly reader may spend *(S-263)*
+
+`occasions.route` (§3a.17) decides who pays for the nightly reader and for the
+agent that re-checks its findings: the plan login (`subscription`, the default)
+or an API key (`api`). Every other model call stays on the plan login whatever
+it says. How the key travels is in 17 §1d.
+
+`occasions.api_monthly_usd` (float, default `200.0`, tier C, no environment or
+process override) is the most the key may be charged in one calendar month in
+UTC, by self-learn's own estimate. Zero allows no calls. `config set` refuses
+negative and nonfinite values. Like the embedding limit, only an omitted limit
+means the default: an invalid value written by hand, or a `config.yaml` that
+cannot be read, counts as zero.
+
+- **The record** is `<cache>/occasions/api-spend.json`, private, one row per
+  month: `api` and `subscription`, each `{usd, calls, input, cache_write_5m,
+  cache_write_1h, cache_read, output}`; `open`, the calls started and not yet
+  settled, each at its worst cost; and `provider_limit`, the day Anthropic
+  refused the key for want of money. Only `api` and `open` count towards the
+  limit. It never holds the key or anything made from it. It belongs to one
+  spelling of the ledger folder's path: the same ledger reached through a link
+  counts apart, and only Anthropic's own limit covers both.
+- **Booking.** Before a call starts, the most it may cost is booked under a
+  lock, so parallel calls cannot cross the limit together: every character as
+  one token and 20,000 tokens of Claude Code's own instructions, at the dearest
+  input price, and 60,000 tokens of output. When it is answered, the larger of
+  the estimate from its usage and Claude Code's own figure replaces the booking.
+  The booking is given back when no session started or the API answered with a
+  refusal (a 4xx). Any other failure keeps it: zeros in the usage of a reply
+  that got lost prove nothing. When a limit cannot hold even the smallest
+  call, that is said before one is tried.
+- **Prices** are one table in `occasions/billing.py`, which names its source
+  and date. A model that is not in it may not run on the key.
+- **A record that is missing, empty, damaged or cannot be saved stops the
+  calls.** It never counts as zero. `api-spend.lock` beside it holds one byte once a record has
+  been written, which is how a missing record is told from a first run.
+- **Anthropic's own refusal** (17 §1d) stops the calls for the rest of the UTC
+  month in which it was seen, or until `config set occasions.api_monthly_usd` is
+  run again, the same figure included. A run started by hand
+  (`answer(by_hand=True)`) may try once. The stop is saved in the same write that
+  gives the booking back. If that write fails, the booking stays, the message
+  says so, and no call starts while the record cannot be written.
+- **The journal** (`<cache>/occasions/journal.jsonl`) has a row for every call on
+  either route: `at`, `name`, `job`, `model`, `route`, `ok`, `usage` (its token
+  counts and nothing else), `estimated_usd` (what was counted, null when the
+  booking stayed or Anthropic refused for want of money), `cost_usd` (Claude
+  Code's figure) and `duration_secs`. It holds no text and no key.
+
+A `config` row (§3a.10b) carries `now`: one plain line on what a setting comes to
+today, null for every setting but `occasions.route`, where it says the route in use,
+whether there is a key, the month's estimate against the limit and, when the
+reader may not run, why. `doctor settings` and the settings page show the same line.
 
 ## 4. Managed sections (the compile targets' contract)
 

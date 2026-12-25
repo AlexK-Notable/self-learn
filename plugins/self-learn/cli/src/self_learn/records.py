@@ -1365,6 +1365,11 @@ def _validate_recurrence(entry: object) -> None:
             raise ValidationError(f"recurrence needs {key} (11 §2.2), got {entry!r}")
 
 
+#: The ``basis`` of a dismissed occasion that a hook said nothing about. No one
+#: ever claimed the problem came back, so counts of recurrences leave it out.
+HOOK_SILENT_BASIS = "hook-silent"
+
+
 def _validate_dismissal(entry: object) -> None:
     """One dismissed recurrence suspect (11 §2.2, U-dismiss §4.3): ``ref``
     + ``ts`` + ``why`` are the minimal facts. Unlike

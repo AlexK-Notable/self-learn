@@ -48,12 +48,14 @@ from . import (
     statements,
     steward_inputs,
     steward_prompt,
+    telemetry,
     user_model,
     verbs,
     worker,
 )
 from .ledger import discover_buckets
 from .invocation import failure_class
+from .occasions import states as occasion_states
 from .overseer import notify as overseer_notify
 from .records import Record, RecordError
 from .primitives import chrono, fsops, locks
@@ -1603,6 +1605,12 @@ def _find_record(home: Path, record_id: str) -> Record | None:
         return None
 
 
+#: What every row carries; ``moment`` and ``line_format`` find its line again.
+_FIRE_KEYS = ("nonce", "ts", "outcome", "origin", "record", "presence", "moment", "line_format")
+#: What an occasion's row carries beside that: the second reader's view of it.
+_OCCASION_KEYS = ("result", "found_by", "checked", "hook_silent", "occurred_at")
+
+
 def _suspected_violation_inputs(home: Path, exclude: set[str] | None = None) -> list[dict]:
     """U3a (2026-09-27; the user's (b), 2026-09-26 19:32): one input per
     ROUTED record that unhandled `suspected-violation` fires name. Its
@@ -1612,19 +1620,40 @@ def _suspected_violation_inputs(home: Path, exclude: set[str] | None = None) -> 
     new version. An event a record entry already handled
     (`confirm-recurrence` / `dismiss-suspect` wrote its nonce) is dropped
     before the version is taken. A lesson the overseer holds is not
-    offered (S-81)."""
-    found = steward_inputs.suspected_violations(home, _find_record)
-    if not found:
+    offered (S-81).
+
+    A lesson's occasions join the same input when together they say the
+    lesson has to change (:func:`steward_inputs.occasion_findings`). They
+    leave the 30-day window one by one, which would make the set of them a
+    new version, so each is asked about by its own nonce: one a run decided
+    never brings the lesson back. The row ``settles`` the version its other
+    fires would have alone, so those are not offered twice either."""
+    events_read = telemetry.read_events(home)
+    found = steward_inputs.suspected_violations(home, _find_record, events_read)
+    occasions = occasion_states.summary(home, events=events_read)
+    if not found and not occasions.might_change():
         return []
     terminal = _terminal_versions(home)
+    decided = {
+        (rid, nonce) for rid, version in terminal
+        if version.startswith(steward_inputs.FIRES_PREFIX)
+        for nonce in version[len(steward_inputs.FIRES_PREFIX):].split(",")
+    }
+    changes = steward_inputs.occasion_findings(home, _find_record, occasions, decided)
+    if not found and not changes:
+        return []
     held = cases.held_lessons(home)
     out: list[dict] = []
-    for rid, events in found.items():
+    for rid in sorted({*found, *changes}):
         if (exclude and rid in exclude) or rid in held:
             continue
-        version = steward_inputs.fires_version(events)
-        if (rid, version) in terminal:
+        fires, change = found.get(rid, []), changes.get(rid)
+        if fires and (rid, steward_inputs.fires_version(fires)) in terminal:
+            fires = []
+        events = [*fires, *(change["events"] if change else ())]
+        if not events:
             continue
+        version = steward_inputs.fires_version(events)
         out.append({
             "path": f"telemetry:fire/{rid}",
             "blob": version,
@@ -1633,10 +1662,13 @@ def _suspected_violation_inputs(home: Path, exclude: set[str] | None = None) -> 
             "kind": steward_inputs.INPUT_SUSPECTED_VIOLATION,
             "record_status": "routed",
             "events": [
-                {key: event.get(key) for key in ("nonce", "ts", "outcome", "origin", "record", "presence")
-                 if key in event} | ({"fire_nonce": event["fire_nonce"]} if event.get("fire_nonce") else {})
+                {key: event.get(key) for key in (
+                    *_FIRE_KEYS, *(_OCCASION_KEYS if occasion_states.is_occasion(event) else ()),
+                ) if key in event} | ({"fire_nonce": event["fire_nonce"]} if event.get("fire_nonce") else {})
                 for event in events
             ],
+            **({"occasions": {key: change[key] for key in ("state", "sentence", "earlier")}} if change else {}),
+            **({"settles": [steward_inputs.fires_version(fires)]} if change and fires else {}),
         })
     return out
 
@@ -2642,7 +2674,8 @@ def _brief_input(row: dict) -> dict:
     # `moved` and `predecessor`: a `premise-moved` input's facts and the case
     # whose own "what would change this" the brief quotes.
     # `review`: a `premise-review` input's facts (S-114).
-    for key in ("reason", "events", "moved", "predecessor", "review"):
+    # `occasions`: what the lesson's occasions say has to change, and why.
+    for key in ("reason", "events", "occasions", "moved", "predecessor", "review"):
         if row.get(key):
             out[key] = row[key]
     return out

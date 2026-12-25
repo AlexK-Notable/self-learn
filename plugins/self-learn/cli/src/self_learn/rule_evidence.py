@@ -36,6 +36,20 @@ def _texts(content: object) -> list[str]:
     return [block["text"] for block in content if block.get("type") == "text"]
 
 
+# Way, sweep second, exact delivery time, and optional tool ID hash
+# (replaced by the call time when saved). Older traces have only two fields.
+_Trace = tuple[str, str, str | None, str | None]
+_HOOKS = ("warned", "blocked")
+# Old traces lack a tool ID. The longest measured delay was 1,193 seconds.
+_UNLINKED_DELAY = timedelta(minutes=20)
+
+
+def _tool_key(value: object) -> str | None:
+    if isinstance(value, str) and value:
+        return hashlib.sha256(value.encode()).hexdigest()
+    return None
+
+
 @dataclass
 class Scan:
     """New complete rows from one file. Unknown shapes never supply a zero."""
@@ -50,12 +64,15 @@ class Scan:
     last_at: str | None = None
     bad_rows: int = 0
     guard_errors: int = 0
-    hits: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    hits: dict[str, list[_Trace]] = field(default_factory=dict)
+    calls: dict[str, str] = field(default_factory=dict)
+    results: set[str] = field(default_factory=set)
+    _at: str | None = None
 
-    def _hit(self, lesson: str, how: str, stamp: str | None) -> None:
+    def _hit(self, lesson: str, how: str, stamp: str | None, tool=None) -> None:
         if not stamp:
             raise ValueError
-        self.hits.setdefault(lesson, []).append((how, stamp))
+        self.hits.setdefault(lesson, []).append((how, stamp, self._at, _tool_key(tool)))
 
     def _lines(self, text: str, how: str, stamp: str | None) -> None:
         for suffix in set(_LINE.findall(text)):
@@ -68,7 +85,15 @@ class Scan:
             self.last_at = stamp
         if not isinstance(row["type"], str):
             raise ValueError
-        if row["type"] == "attachment":
+        self._at = row.get("timestamp") if stamp else None
+        if row["type"] == "assistant" and self._at:
+            content = (row.get("message") or {}).get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_use":
+                        if key := _tool_key(block.get("id")):
+                            self.calls[key] = self._at
+        elif row["type"] == "attachment":
             item = row["attachment"]
             kind = item["type"]
             if not isinstance(kind, str):
@@ -89,7 +114,7 @@ class Scan:
                 content = item["content"]
                 for text in content if isinstance(content, list) else [content]:
                     if match := _WARNING.match(text):
-                        self._hit(match[1], "warned", stamp)
+                        self._hit(match[1], "warned", stamp, item.get("toolUseID"))
         elif row["type"] == "user":
             content = row["message"]["content"]
             if not isinstance(content, (list, str)):
@@ -98,13 +123,17 @@ class Scan:
                 self._lines("\n".join(_texts(content)), "skill", stamp)
             if isinstance(content, list):
                 for block in content:
-                    if block.get("type") == "tool_result" and block.get("is_error") is True:
+                    if block.get("type") != "tool_result":
+                        continue
+                    if key := _tool_key(block.get("tool_use_id")):
+                        self.results.add(key)
+                    if block.get("is_error") is True:
                         message = " ".join(_texts(block["content"])).rstrip()
                         if match := _BLOCK.match(message):
                             if message.endswith("failing closed"):
                                 self.guard_errors += 1
                             else:
-                                self._hit(match[1], "blocked", stamp)
+                                self._hit(match[1], "blocked", stamp, block.get("tool_use_id"))
 
 
 def _path(cache: Path) -> Path:
@@ -133,14 +162,14 @@ def _discard_broken(cache: Path) -> None:
     _path(cache).unlink(missing_ok=True)
 
 
-def _broken(path: Path) -> bool:
+def _broken(path: Path, required=frozenset({"rules", "files"})) -> bool:
     """Rebuild only on confirmed damage. Busy, permissions and I/O errors
     must propagate to the sweep's unavailable-cache branch."""
     try:
         with closing(sqlite3.connect(path, timeout=1)) as db:
             db.execute("BEGIN IMMEDIATE")
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            return not {"rules", "files"} <= tables or db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",)
+            return not required <= tables or db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",)
     except sqlite3.DatabaseError as exc:
         if getattr(exc, "sqlite_errorcode", 0) & 255 in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
             return True
@@ -163,7 +192,10 @@ def prepare(cache: Path, candidates: dict[str, tuple[str, int, int]]) -> tuple[d
             source TEXT PRIMARY KEY, session TEXT, position INTEGER,
             first_load TEXT, last_at TEXT, bad_rows INTEGER,
             history_at INTEGER DEFAULT 0, history_end INTEGER)""")
-        if "history_at" not in {row[1] for row in db.execute("PRAGMA table_info(files)")}:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(files)")}
+        if "open_tools" not in columns:
+            db.execute("ALTER TABLE files ADD COLUMN open_tools TEXT DEFAULT '{}'")
+        if "history_at" not in columns:
             db.execute("ALTER TABLE files ADD COLUMN history_at INTEGER DEFAULT 0")
             db.execute("ALTER TABLE files ADD COLUMN history_end INTEGER")
         db.execute("CREATE INDEX IF NOT EXISTS by_session ON files(session)")
@@ -198,20 +230,29 @@ def _save_session(db: sqlite3.Connection, session: str, scans: dict[str, Scan]) 
     """Merge the main file and every changed subagent before writing a
     lesson. A rescan replaces only the corresponding file's deliveries."""
     reset = {source for source, scan in scans.items() if scan.reset}
-    updates: dict[str, dict[str, list[tuple[str, str]]]] = {}
+    updates: dict[str, dict[str, list[_Trace]]] = {}
     for source, scan in scans.items():
         if source in reset:
             db.execute("DELETE FROM files WHERE source=?", (source,))
-        db.execute("""INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        # Join a PreToolUse answer to its exact call across incremental sweeps.
+        # Only unanswered calls survive the transaction, keyed by hashed tool ID.
+        old = db.execute("SELECT open_tools FROM files WHERE source=?", (source,)).fetchone()
+        calls = json.loads(old[0]) if old else {}
+        calls.update(scan.calls)
+        for lesson, hits in scan.hits.items():
+            updates.setdefault(lesson, {})[source] = [
+                (way, at, exact, calls.get(key)) for way, at, exact, key in hits]
+        for key in scan.results:
+            calls.pop(key, None)
+        db.execute("""INSERT INTO files(source,session,position,first_load,last_at,bad_rows,
+            history_at,history_end,open_tools) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(source) DO UPDATE SET position=excluded.position,
-            history_at=excluded.history_at, history_end=excluded.history_end,
+            history_at=excluded.history_at, history_end=excluded.history_end, open_tools=excluded.open_tools,
             first_load=coalesce(min(files.first_load, excluded.first_load), files.first_load, excluded.first_load),
             last_at=max(coalesce(files.last_at,''), coalesce(excluded.last_at,'')),
             bad_rows=files.bad_rows + excluded.bad_rows""",
             (source, session, scan.position, scan.first_load, scan.last_at, scan.bad_rows,
-             scan.history_at, scan.history_end))
-        for lesson, hits in scan.hits.items():
-            updates.setdefault(lesson, {})[source] = hits
+             scan.history_at, scan.history_end, json.dumps(calls)))
 
     if not updates and not reset:
         return 0
@@ -265,6 +306,51 @@ def presence(home: Path | str, session: str) -> set[str] | None:
                 LEFT JOIN rules USING(session) WHERE session=? AND {_KNOWN}""", (session,)).fetchall()
             return {lesson for (lesson,) in rows if lesson} if rows else None
     except (sqlite3.Error, OSError):
+        return None
+
+
+def delivered(home: Path | str, source: str, session: str, lesson: str, before) -> bool | None:
+    """A positive trace speaks for itself. Absence needs this file's complete
+    inventory, already loaded at the cited moment. The sweep records seconds."""
+    limit = chrono.to_dt(before)
+    if limit is None:
+        return None
+    try:
+        with closing(_reader(names.home_cache(home))) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute("""SELECT files.*, traces FROM files
+                LEFT JOIN rules ON rules.session=files.session AND rules.lesson=?
+                WHERE files.session=? AND source=?""", (lesson, session, source)).fetchone()
+        if row is None:
+            return None
+        second = limit.replace(microsecond=0)
+        uncertain = False
+        for way, at, *detail in json.loads(row["traces"] or "{}").get(source, []):
+            stamp = chrono.to_dt(at)
+            if stamp is None:
+                return None
+            exact = chrono.to_dt(detail[0]) if detail else None
+            if way in _HOOKS:
+                call = chrono.to_dt(detail[1]) if len(detail) > 1 else None
+                if (exact or stamp) <= limit or call == limit:
+                    return True
+                if call is None and stamp - limit <= _UNLINKED_DELAY:
+                    uncertain = True
+            elif exact is not None:
+                if exact < limit:
+                    return True
+            elif stamp < second:
+                return True
+            elif stamp == second:
+                uncertain = True
+        if "open_tools" in row.keys():
+            if any(chrono.to_dt(at) == limit for at in json.loads(row["open_tools"]).values()):
+                return None
+        start, end = chrono.to_dt(row["first_load"]), chrono.to_dt(row["last_at"])
+        if uncertain or row["bad_rows"] != 0 or row["history_end"] is not None:
+            return None
+        return False if start and end and start <= second <= end else None
+    except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
         return None
 
 
@@ -334,7 +420,7 @@ def window(home: Path | str, *, days: int = 30, now: datetime | None = None) -> 
                 SELECT lesson, traces FROM ({_COVERAGE}) JOIN rules USING(session)
                 WHERE last_at >= ?""", (start,)):
                 hits = [(way, at) for source in json.loads(raw).values()
-                        for way, at in source if start <= at <= end]
+                        for way, at, *_ in source if start <= at <= end]
                 if not hits:
                     continue
                 counts = result.lessons.setdefault(lesson, Counts())
@@ -343,7 +429,7 @@ def window(home: Path | str, *, days: int = 30, now: datetime | None = None) -> 
                 for way, at in hits:
                     counts.last_by_way[way] = max(counts.last_by_way.get(way, ""), at)
                 counts.last_at = max(counts.last_by_way.values())
-                hooks = [(way, at) for way, at in hits if way in ("warned", "blocked")]
+                hooks = [(way, at) for way, at in hits if way in _HOOKS]
                 if hooks:
                     counts.hook_sessions += 1
                     counts.last_hook_at = max(counts.last_hook_at or "", max(at for _, at in hooks))

@@ -1,0 +1,264 @@
+"""Cut settled, redacted work once, keeping physical transcript positions."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import stat as filemode
+from dataclasses import astuple, dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from .. import miner, provenance, refs, rule_evidence, skill_loads, transcript_lines
+from ..mining import discovery, sources, spine, tools
+from ..primitives import chrono, names
+
+_SETTLE_SECONDS = 15 * 60
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
+#: What Claude Code writes. Anything else in its place could be anybody's words.
+_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+
+@dataclass(frozen=True)
+class Piece:
+    id: str
+    source: str
+    path: str
+    session: str
+    agent: str | None
+    kind: str
+    start: int
+    end: int
+    at: str
+    cwd: str | None
+    text: str
+    #: JSON, each line to its entry's own time and uuid (or null) as they were
+    #: when it was cut: the file can change or go afterwards.
+    moments: str = "{}"
+
+    def moment(self, line: int) -> tuple[str, str | None] | None:
+        found = json.loads(self.moments).get(str(line))
+        return None if found is None else (found[0], found[1])
+
+
+def _text(entry, typed):
+    if entry["type"] == "attachment":
+        words = tools.raw(entry).strip()
+        return "USER " + tools.clip(words, 900) if typed and words else ""
+    parts = []
+    for block in tools.blocks(entry):
+        kind = block.get("type")
+        if kind == "tool_use":
+            text = " ".join(tools.strings(block.get("input")))
+            parts.append(tools.clip(f"TOOL {block.get('name')} {text}", 700))
+        elif kind == "tool_result":
+            text = refs._result_text(block)
+            parts.append("FAILED " + tools.clip(text, 500) if block.get("is_error")
+                         else "RESULT " + tools.edges(text, 150))
+        elif kind == "text":
+            label = "AGENT" if entry["type"] == "assistant" else "USER" if typed else "BRIEF"
+            parts.append(label + " " + tools.clip(str(block.get("text", "")), 900))
+    return tools.clip(" ".join(parts), 1000)
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+
+
+def _read(path):
+    """The rows and the stat they were read at, tried once more when the file
+    grew meanwhile; no rows when it grew again."""
+    stat = path.stat()
+    for _ in range(2):
+        with path.open("rb") as stream:
+            lines = transcript_lines.split(stream.read().decode("utf-8", "replace"), complete=True)
+        after = path.stat()
+        if provenance._stat_fingerprint(after) == provenance._stat_fingerprint(stat):
+            return lines, stat
+        stat = after
+    return None, stat
+
+
+def _cut(db, path, session, agent, source, entries, sent, settled, now):
+    cutoff, until = (now - timedelta(days=30)).timestamp(), now.timestamp()
+    # Who sent what was written after this run began may not be known yet.
+    entries = [None if e and (spine.epoch(e.get("timestamp")) or 0) > until else e for e in entries]
+    kind = "subagent"
+    if agent is None:
+        if not sent.complete and any(e and refs.needs_sender_retry(e, sent) for e in entries):
+            return None
+        log = spine.Session(path, session, path.parent.name, (), tuple(entries))
+        reason = spine.skip_reason(log, 1, len(entries), sent=sent)
+        kind = "worker" if reason in ("no-marker", "no-typed-turns") else "typed"
+        # A human queued_command carries its marker inside the attachment.
+        if kind == "worker" and any(
+            e and e.get("type") == "attachment" and refs.role_of(e, sent=sent) == "user" and tools.raw(e).strip()
+            for e in entries
+        ):
+            kind = "typed"
+        if kind == "typed":
+            # A first human turn on resume brings earlier skipped work due.
+            db.execute("""UPDATE pieces SET kind='typed', state=CASE WHEN state='skipped' THEN 'new' ELSE state END
+                WHERE source=? AND kind='worker'""", (source,))
+
+    # A fork can end halfway through an old piece. Split on the boundary
+    # between copied and fresh rows, even when neither fills a whole piece.
+    lines, keys, moments = [], [], {}
+    copied = False
+    size = added = 0
+    cwd = None
+
+    def flush():
+        nonlocal added, size
+        if not lines:
+            return
+        key = _digest([source, keys])
+        piece = Piece(key, source, str(path), session, agent, kind, start, end, last, place, "\n".join(lines),
+                      json.dumps(moments))
+        db.execute("INSERT INTO pieces VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (*astuple(piece), "duplicate" if copied else "new", chrono.now_iso(now)))
+        db.executemany("INSERT INTO moments VALUES (?,?,?)", ((uid, source, key) for uid in keys))
+        added += int(not copied)
+        lines.clear()
+        keys.clear()
+        moments.clear()
+        size = 0
+
+    for n, entry in enumerate(entries, 1):
+        if not entry:
+            continue
+        if isinstance(entry.get("cwd"), str):
+            cwd = _SURROGATE.sub("�", entry["cwd"])
+        if entry.get("type") != "attachment" and (
+            entry.get("type") not in ("user", "assistant") or entry.get("isMeta")
+        ):
+            continue
+        stamp = entry.get("timestamp")
+        when = spine.epoch(stamp)
+        if when is None or when < cutoff:
+            continue
+        typed = refs.role_of(entry, in_subagent_file=bool(agent), sent=sent) == "user"
+        if entry["type"] == "attachment" and not typed:
+            continue
+        uid = miner._ref_uuid(entry) or _digest([source, n, entry])
+        if _SURROGATE.search(uid):
+            uid = _digest(uid)  # Distinct broken UUIDs must not collapse to one replacement character.
+        seen = {r[0] for r in db.execute("SELECT source FROM moments WHERE uuid=?", (uid,))}
+        if source in seen or uid in keys:
+            flush()
+            continue
+        text = _SURROGATE.sub("�", _text(entry, typed))
+        if not text:
+            continue
+        line = f"L{n} {text}"
+        if lines and (typed or copied != bool(seen) or size >= 1800 or size + len(line) > 2500):
+            flush()
+        if not lines:
+            start, copied = n, bool(seen)
+        lines.append(line)
+        keys.append(uid)
+        moments[n] = (datetime.fromtimestamp(when, timezone.utc).isoformat(), uid if _UUID.fullmatch(uid) else None)
+        size += len(line) + 1
+        end, last, place = n, stamp, cwd
+    if settled:
+        flush()
+    return added
+
+
+def _exclude(db, session):
+    # A new skip entry also applies to yesterday's queued work.
+    ids = "SELECT id FROM pieces WHERE session=?"
+    for table, column in (("moments", "piece_id"), ("search_hits", "piece_id"), ("vectors", "id")):
+        db.execute(f"DELETE FROM {table} WHERE {column} IN ({ids})", (session,))
+    db.execute("DELETE FROM occasions WHERE session=?", (session,))
+    db.execute("DELETE FROM pieces WHERE session=?", (session,))
+    db.execute("DELETE FROM files WHERE session=?", (session,))
+
+
+def refresh(home, store, now) -> int:
+    """Return newly due pieces. Only changed files and newly quiet tails
+    need parsing. Keep cut work if its source disappears or shrinks."""
+    root = miner.transcripts_root(home)
+    db = store.db
+    files = {s: (stamp, settled, own) for s, stamp, settled, own in
+             db.execute("SELECT source,stamp,settled,own FROM files")}
+    own_sessions = {s for (s,) in db.execute("SELECT session FROM files WHERE own")}
+    skipped = set(miner.skip_sessions(home))
+    headers = miner._headers_fingerprint()
+
+    def stamped(stat):
+        """Its stamp, and whether nobody has written to it for a while."""
+        return str((headers, provenance._stat_fingerprint(stat))), now.timestamp() - stat.st_mtime >= _SETTLE_SECONDS
+
+    tolerated = sources.tolerated(names.home_cache(home) / "miner")
+    held = 0
+    changed = []
+    with db:
+        for session in skipped:
+            _exclude(db, session)
+        for path, session, sub in skill_loads._transcript_files(root):
+            if session in skipped or (sub and session in own_sessions) or not skill_loads._SESSION_RE.fullmatch(session):
+                continue
+            if not discovery.ordinary_below(root, path):
+                continue
+            source = rule_evidence.source_key(path)
+            try:
+                stat = path.stat()
+                if not filemode.S_ISREG(stat.st_mode):
+                    continue
+                stamp, settled = stamped(stat)
+                old = files.get(source)
+                if old and old[0] == stamp and (old[1] or not settled):
+                    if old[2]:
+                        skipped.add(session)
+                    continue
+                if not sub and skill_loads._is_self_session(path):
+                    skipped.add(session)
+                    _exclude(db, session)
+                    db.execute("INSERT INTO files VALUES (?,?,?,?,1)", (source, session, stamp, True))
+                    continue
+                agent = Path(*path.relative_to(root).parts[2:]).as_posix() if sub else None
+                changed.append((path, session, agent, source))
+            except FileNotFoundError:
+                continue
+            except OSError:
+                held += int(str(path) not in tolerated)
+    if not changed:
+        if held or store.meta("held_files") not in (None, "0"):
+            store.set_meta("held_files", str(held))
+        return 0
+    with provenance.saving():
+        sent = refs.sent_index([root])
+    sent.tolerate(tolerated)
+    added = 0
+    with db:
+        for path, session, agent, source in changed:
+            if session in skipped:
+                continue
+            try:
+                lines, stat = _read(path)
+                stamp, settled = stamped(stat)
+                if lines is None:
+                    # One still being written waits, like any unfinished tail.
+                    held += int(settled and str(path) not in tolerated)
+                    continue
+                if os.name == "nt" and not discovery.proof(lines, session)[0]:
+                    continue
+                entries = [refs._entry(line) for line in lines]
+                count = _cut(db, path, session, agent, source, entries, sent, settled, now)
+            except FileNotFoundError:
+                continue
+            except (OSError, RecursionError):
+                held += int(str(path) not in tolerated)
+                continue
+            if count is None:
+                # Sender evidence is missing elsewhere. The held session
+                # can itself be a previously tolerated, now readable file.
+                held += 1
+            else:
+                db.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?,0)", (source, session, stamp, settled))
+                added += count
+        db.execute("INSERT OR REPLACE INTO meta VALUES ('held_files', ?)", (str(held),))
+    return added

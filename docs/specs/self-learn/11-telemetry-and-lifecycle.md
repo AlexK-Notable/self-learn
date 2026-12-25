@@ -108,7 +108,7 @@ A new capture that matches an **already-routed** lesson is a
   `teach --supersedes` starts at zero fires under its new id, so without
   this a rewritten line would draw a false "never fired" nudge and invite a
   wrong retirement. Each surface first applies its own window (the nudge:
-  since the overseer's last run; the catalogue-health row: 30 days), then a
+  since the overseer's last run; the overseer's catalogue: 30 days), then a
   qualifying fire (§4.3) on any lesson credits every lesson after it, following the old
   record's `superseded_by` forward when it names a record id. A retirement
   (`covered_by:<kind>:<name>`, or the legacy `canon`) names a surface, not
@@ -306,7 +306,7 @@ plane, fixes the mechanism.
 | `offer-made` / `offer-declined` | the model, via `telemetry note` (spool-only, cache write — permitted per-session) | decline reason: **closed enum** `not-durable \| wrong \| duplicate \| private \| later \| other` — **no free text** (audit v2) |
 | `capture` | teach/import (CLI) | source, bucket |
 | `card-shown` / `card-decided` | CLI/TUI code paths; tolerated-absent in the slash-review era (prompt-driven surface) | recommendation, decision, overridden: bool, dest-delta |
-| `fire` | worker harness (CLI) from miner candidates; read by the steward as evidence, never auto-decided — since 2026-09-27 (U3a, `02-schema.md` §3a.8) an unhandled `suspected-violation` fire (legacy `violated`) is a steward INPUT about the routed record it names, decided with `confirm-recurrence` / `dismiss-suspect` on its nonce; before that nothing read it (the 2026-09-26 audit) | **non-textual anchor only: (transcript-id, line-number) or content-hash — never a phrase or span** (audit v2; transcript text is the least-trusted text in the system), confidence, `outcome: suspected-compliance \| suspected-violation \| cannot-tell` (new field, v2 of this kind; `outcome` is the miner's categorical reading, per `12-transcript-miner.md` §1 and §7 — `confidence` is unchanged and continues to carry whatever numeric signal it always did) |
+| `fire` | CLI from miner candidates or occasions (S-263); read by the steward as evidence, never auto-decided — since 2026-09-27 (U3a, `02-schema.md` §3a.8) an unhandled `suspected-violation` fire (legacy `violated`) is a steward INPUT about the routed record it names, decided with `confirm-recurrence` / `dismiss-suspect` on its nonce; before that nothing read it (the 2026-09-26 audit) | **non-textual anchor only: (transcript-id, line-number) or content-hash — never a phrase or span** (audit v2; transcript text is the least-trusted text in the system), confidence, `outcome: suspected-compliance \| suspected-violation \| cannot-tell` (new field, v2 of this kind; `outcome` is the miner's categorical reading, per `12-transcript-miner.md` §1 and §7 — `confidence` is unchanged and continues to carry whatever numeric signal it always did) |
 | `recurrence-suspect` | worker harness (CLI) | matched record id, origin id, similarity basis label, optional `moment` (entry UUID), `line_format: newline-v1` on new miner events |
 | `staleness-flag` | env sweep (CLI) | component, from-version, to-version |
 | `surface-budget` | compilers (CLI, inside verb flow) | target, words, cap, overflow: bool |
@@ -388,7 +388,32 @@ finished look-back and at least one session with complete coverage in the
 window. Otherwise the count is null. A session with unread history cannot
 establish absence.
 
-**Presence at a rule check.** A new `fire` carries `presence` from the
+**Occasions (S-263, schema version 6).** The CLI writes one `fire`
+per routed lesson and situation. An existing spooled or tracked fire for the
+same `record` and either the same `origin` or the same `moment` counts,
+including a miner fire. A retry after a crash uses the same test. The origin
+names the parent session and physical line, including the relative subagent
+filename for a subagent. The event carries `line_format: newline-v1`, the
+entry UUID as `moment` when available, and the line's own time as
+`occurred_at`. The envelope's `ts` is the time of filing.
+
+`found_by` is `reader` or `search`. `checked` says whether a second reader
+checked the finding. The `result` of `followed` gives an `outcome` of
+`suspected-compliance`, `ignored` and `problem` give `suspected-violation`,
+and `unclear` gives `cannot-tell`. Older and miner events may lack these
+occasion fields. The reader's description and the piece stay in the cache.
+
+For an occasion, `presence` concerns only the cited file through that moment.
+A prior delivery gives `present`. A warning or block answering the cited
+tool call also counts, even when recorded later. For a warning or block
+without a known call time, a delivery up to 20 minutes later leaves the
+answer unknown. Absence requires a sweep through the cited second.
+Incomplete evidence or an unseen
+reference gives `unknown`. With a known inventory, a silent hook gives
+`unknown` and `hook_silent: true` (omit the field otherwise). Any other
+lesson missing from a known inventory gives `absent`.
+
+**Presence at a miner rule check.** A miner `fire` carries `presence` from the
 situation's parent session when the event is spooled. In a known inventory
 a recorded id gives `present`. A missing id gives `unknown` for a hook or
 reference and `absent` otherwise. Missing or incomplete coverage also
@@ -397,10 +422,21 @@ can occur after the action. The reader's outcome remains a separate opinion.
 The `rule-use` read credits only present checks (02, `rule-use`).
 
 **Credit in unattended decisions.** The always-loaded word budget, catalogue,
-no-fire health row, zero-fire nudges and skill-load join exclude only fires
+zero-fire nudges and skill-load join exclude only fires
 with a stored `presence` of `absent`, before any replacement credit.
 Unknown presence and older events without the field still count. The
 steward can review suspected violations regardless of presence.
+
+**What reads an occasion** *(S-263)*. An occasion is a `fire` with a
+`result`. The four readers above count it like any other fire, so a lesson
+the miner never judged can now count as met, with `ts` the time the event was
+filed. `judged` in `rule-use` leaves occasions out, and the `occasions` block
+counts nothing else. The miner never writes a second fire for a moment that
+has one. The steward gets occasions only through the state they add up to (02
+§3a.8), never one by one. A lesson that did not come up is never moved,
+reworded or retired for that. The word budget is the one reader that still
+ranks by how often a line was met, and only to choose among lines once the
+file is over its budget (S-147).
 
 **Transcript event positions (2026-10-24).** The `fire` payload also carries
 optional `moment` (entry UUID) and `line_format: newline-v1`. Session landing

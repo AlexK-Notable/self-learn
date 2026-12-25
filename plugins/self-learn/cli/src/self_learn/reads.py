@@ -444,7 +444,8 @@ def _read_inbox_item(home: Path, args: dict) -> Any:
 def _read_weekly_report(home: Path, args: dict) -> Any:
     """The overseer's weekly report (``date``, default the latest):
     ``{text, error, dates}``, ``dates`` the dated reports present, newest
-    first."""
+    first. A successful detail read can include current
+    ``occasion_coverage``."""
     _only(args, "date", "detail", "edition")
     date = _text(args, "date")
     from . import inbox_page
@@ -457,7 +458,21 @@ def _read_weekly_report(home: Path, args: dict) -> Any:
         base = inbox_page.weekly_report(home, date)
     base = {**base, "dates": inbox_page.report_dates(home)}
     if detail:
-        return inbox_page.weekly_detail(home, date, base)
+        page = inbox_page.weekly_detail(home, date, base)
+        if base.get("text") is not None:
+            try:
+                from .occasions import states
+
+                # Coverage comes from the store, independently of lesson fires.
+                coverage = states.summary(home, events=[]).coverage
+                sentence = coverage.get("sentence") if coverage else None
+                if coverage and isinstance(sentence, str) and sentence.strip():
+                    page["occasion_coverage"] = {**coverage, "sentence": (
+                        "How far your agents' work has been searched for moments when a lesson applied, "
+                        "as of now: " + sentence)}
+            except Exception:  # noqa: BLE001 - optional coverage cannot hide the report
+                pass
+        return page
     if base.get("text"):
         from . import report_titles, weekly_facts
         heading = weekly_facts.parse_heading(base["text"]) or {}
@@ -1167,6 +1182,7 @@ def _load_readers() -> None:
         report_answers,
         scan, sentinel, series, serve, settings, settings_plain, statements, telemetry, transcript_lines, workspace,
     )
+    from .occasions import spend, states, store  # noqa: F401
     from .overseer import conversation  # noqa: F401
     from .portrait import discuss  # noqa: F401
     from .primitives import fsops, locks, names, procs, text  # noqa: F401

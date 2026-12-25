@@ -24,6 +24,10 @@ folder (`<cache>/premises/`) and, for a premise marked `on_change: refresh`, one
 ledger commit under the commit lock (the job commits its own writes, as the
 others do); it never calls a model.
 
+An OCCASIONS job (S-263, `occasions/job.py`) runs after the mine and
+before the steward, nightly while the reader is on and otherwise when the weekly
+search is due: it finds when lessons applied and commits telemetry only.
+
 Self-maintenance (L6, 2026-10-31; 13 §5). Between ticks, never during a
 job, ``serve`` compares a hash of the package's source files with the one
 it started on; once a changed hash has read the same on two ticks and the
@@ -80,6 +84,7 @@ from . import (
 from . import hosts as hosts_mod
 from .overseer import notify as overseer_notify
 from .overseer import run as overseer_run
+from .occasions import billing, job as occasions_job
 from .portrait import job as user_model_job
 from .primitives import chrono, fsops, names, procs
 from .ledger import resolve_home
@@ -250,6 +255,10 @@ def write_heartbeat(
         "next": next_runs or [],
         "tick_secs": tick_secs if tick_secs is not None else DEFAULT_TICK_SECS,
     }
+    if billing.key_present():
+        # S-263: only that there is one, for `doctor` and the
+        # settings page, which run in processes that do not have it.
+        body["api_key"] = True
     if running is not None:
         # 2026-09-26: the job running right now and since when (epoch
         # seconds). Absent between jobs; every existing key is unchanged.
@@ -887,7 +896,7 @@ def _due_or_hold(
 def _active_holds(cache_dir: Path, now: float) -> dict[str, str]:
     return {
         job: cause
-        for job in ("mine", "worker", "hosts", "premises", "maintenance", "user-model", "steward", "overseer", "titles")
+        for job in ("mine", "worker", "hosts", "premises", "maintenance", "user-model", "occasions", "steward", "overseer", "titles")
         if (cause := _held_cause(cache_dir, job, now)) is not None
     }
 
@@ -2162,6 +2171,15 @@ def _run_user_model_job(home: Path, now: float) -> dict[str, Any] | None:
     return result
 
 
+def _run_occasions_job(home: Path, now: float, slot: float) -> dict[str, Any]:
+    """One night of :mod:`occasions`, found due at *slot*; its reason is always
+    a sentence that self-learn's own code wrote."""
+    try:
+        return occasions_job.run(home, now, slot=slot)
+    except occasions_job.Busy:
+        return {"status": "busy"}
+
+
 def _run_steward_job(home: Path) -> "steward.RunResult":
     # Asked here, at the job's start, with the same clock the due check
     # used moments before: whether new lessons are due beside a run that
@@ -2429,6 +2447,14 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
         if _due_or_hold("user-model", home, cache_dir, now, lambda: user_model_job.is_due(home, now)):
             ran.append(run_one_job(
                 cache_dir, Job("user-model", "ask", lambda: _run_user_model_job(home, now)),
+                pid=pid, tick_secs=tick_secs, home=home,
+            ))
+        # When lessons applied: after the mine, whose sweep says what each
+        # agent had been shown, and before the steward, which acts on it. By
+        # the clock now: work done while the mine ran is not in the future.
+        if _due_or_hold("occasions", home, cache_dir, now, lambda: occasions_job.is_due(home, now)):
+            ran.append(run_one_job(
+                cache_dir, Job("occasions", "ask", lambda: _run_occasions_job(home, time.time(), now)),
                 pid=pid, tick_secs=tick_secs, home=home,
             ))
         if _due_or_hold(
@@ -2960,6 +2986,7 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     env = dict(os.environ)
     env.pop(_RESTART_ID_ENV, None)
     env[_STARTED_AT_ENV] = repr(watch.started_at)
+    billing.give_key(env)
     # S-207: a usage filing the read listener started is a child of this
     # process; let it finish (it is stopped after two minutes at most)
     # before this image is replaced, so no flush is left behind unreaped.

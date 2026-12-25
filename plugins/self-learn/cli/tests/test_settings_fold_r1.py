@@ -166,12 +166,17 @@ _LITERAL_ENV_FIRST_NAMES = frozenset(
         "models.overseer",  # U8
         "models.ask",  # attention round 2026-10-31c (design r2 §4.11), ask-agent lane
         "models.title",
+        "models.occasions",
         "models.summary",  # humane UI lane 5 (2026-11-01), "Summarise this"
     ]
 )
 
 _LITERAL_CONFIG_FIRST_NAMES = frozenset(
     [
+        "occasions.reader_enabled", "occasions.search_enabled", "occasions.route",
+        "occasions.embed_monthly_usd", "occasions.api_monthly_usd",
+        "occasions.calls_per_night", "occasions.pieces_per_call",
+        "occasions.search_calls", "occasions.parallel", "occasions.timeout_secs",
         "user_model.enabled",  # S-253
         "models.user_reader",
         "models.user_distiller",

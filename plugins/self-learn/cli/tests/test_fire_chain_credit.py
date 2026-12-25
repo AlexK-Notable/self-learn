@@ -1,10 +1,10 @@
 """A replaced lesson keeps its fire credit.
 
 The overseer's zero-fire nudge (``population._always_loaded_zero_fire_nudges``)
-and its no-fire health row (``health.gather``) counted fires by record id. A
-lesson replaced by ``supersede`` or by ``teach --supersedes`` starts at zero
-fires under its new id, so the week after a shortening it drew a "never fired"
-nudge and the health row listed it as quiet. That invites a wrong retirement.
+counted fires by record id. A lesson replaced by ``supersede`` or by
+``teach --supersedes`` starts at zero fires under its new id, so the week after
+a shortening it drew a "never fired" nudge. That invites a wrong retirement.
+(The no-fire health row these tests also read gave way to the occasion rows.)
 
 The fix: a fire on any lesson in a replacement chain counts toward the live
 lesson at the end of the chain. The chain is followed forward through the OLD
@@ -129,13 +129,6 @@ def _write_fire(home: Path, record_id: str, *, days: int) -> None:
         fh.write(line + "\n")
 
 
-def _health_value(home: Path) -> list[str]:
-    """The ids on the no-fire health row (30-day window), exactly one row."""
-    rows = [r for r in health.gather(home) if r.get("kind") == "no-fire-always-loaded"]
-    assert len(rows) == 1, f"expected exactly one no-fire row, got {rows!r}"
-    return rows[0]["value"]
-
-
 def _nudged(home: Path, week: str = _OLD_WEEK) -> list[str]:
     """Ids carrying an ``always-loaded-zero-fire`` nudge, through the public
     ``population.nudges`` entry point the overseer's runner calls."""
@@ -177,38 +170,13 @@ def test_fire_on_replaced_lesson_clears_the_successors_zero_fire_nudge(
     assert "lrn-0000a001" not in ids and "lrn-0000a002" not in ids
 
 
-# ---------------------------------------------------- one step: the health row
-
-
-def test_fire_on_replaced_lesson_clears_the_successor_on_the_health_row(
-    tmp_path: Path,
-) -> None:
-    home = make_home(tmp_path)
-    _replaced(home, "lrn-0000a001", "lrn-0000b001")
-    _write_lesson(home, "lrn-0000b001")
-    _write_fire(home, "lrn-0000a001", days=10)  # inside the 30-day window
-    _replaced(home, "lrn-0000a002", "lrn-0000b002")
-    _write_lesson(home, "lrn-0000b002")  # control: no fire anywhere in its chain
-    _write_lesson(home, "lrn-0000c001")  # control: unrelated, never fired
-
-    listed = _health_value(home)
-
-    assert "lrn-0000b002" in listed and "lrn-0000c001" in listed, (
-        "positive control: live lessons with no fire must be on the row"
-    )
-    assert "lrn-0000b001" not in listed, (
-        "a fire on the replaced lesson was not credited to its successor"
-    )
-    assert listed == ["lrn-0000b002", "lrn-0000c001"]
-
-
 # ------------------------------------------------------------ a two-step chain
 
 
 @pytest.mark.parametrize("fired", ["lrn-0000a001", "lrn-0000b001"])
 def test_two_step_chain_credits_the_live_end(tmp_path: Path, fired: str) -> None:
-    """A -> B -> C, only C live. A fire on A, or on the middle B, reaches C on
-    both surfaces. C is a rewrite of a rewrite."""
+    """A -> B -> C, only C live. A fire on A, or on the middle B, reaches C.
+    C is a rewrite of a rewrite."""
     home = make_home(tmp_path)
     _replaced(home, "lrn-0000a001", "lrn-0000b001")
     _replaced(home, "lrn-0000b001", "lrn-0000c001")
@@ -217,13 +185,11 @@ def test_two_step_chain_credits_the_live_end(tmp_path: Path, fired: str) -> None
     _write_fire(home, fired, days=2)
 
     nudged = _nudged(home, week=days_ago(7))
-    listed = _health_value(home)
 
-    assert "lrn-0000d001" in nudged and "lrn-0000d001" in listed, (
+    assert "lrn-0000d001" in nudged, (
         "positive control: the unrelated live lesson is still reported"
     )
     assert nudged == ["lrn-0000d001"], f"chain end still nudged after a fire on {fired}"
-    assert listed == ["lrn-0000d001"], f"chain end still on the row after a fire on {fired}"
 
 
 def test_a_fire_on_the_end_of_the_chain_still_counts_and_credit_stays_in_its_chain(
@@ -243,33 +209,30 @@ def test_a_fire_on_the_end_of_the_chain_still_counts_and_credit_stays_in_its_cha
     # chain 3 never fired: its successor must stay reported (positive control)
 
     assert _nudged(home, week=days_ago(7)) == ["lrn-0000b003"]
-    assert _health_value(home) == ["lrn-0000b003"]
 
 
 # ----------------------------------------------------------------- the windows
 
 
-def test_credit_keeps_each_surfaces_own_window(tmp_path: Path) -> None:
-    """Credit is applied to the fires each surface already counts. A fire on
+def test_credit_keeps_the_nudges_window(tmp_path: Path) -> None:
+    """Credit is applied to the fires the nudge already counts. A fire on
     the old id that is outside the window credits nothing."""
     home = make_home(tmp_path)
     # In-window chain (control; master does not credit it).
     _replaced(home, "lrn-0000a001", "lrn-0000b001")
     _write_lesson(home, "lrn-0000b001")
     _write_fire(home, "lrn-0000a001", days=3)
-    # Out-of-window chain: the old id fired 40 days ago, before both windows.
+    # Out-of-window chain: the old id fired 40 days ago, before the window.
     _replaced(home, "lrn-0000a002", "lrn-0000b002")
     _write_lesson(home, "lrn-0000b002")
     _write_fire(home, "lrn-0000a002", days=40)
 
     nudged = _nudged(home, week=days_ago(7))
-    listed = _health_value(home)
 
-    assert "lrn-0000b001" not in nudged and "lrn-0000b001" not in listed, (
+    assert "lrn-0000b001" not in nudged, (
         "the in-window fire on the old id was not credited"
     )
     assert nudged == ["lrn-0000b002"], "a fire before the week credited its successor"
-    assert listed == ["lrn-0000b002"], "a fire before the 30-day window credited its successor"
 
 
 # ------------------------------------------------------ a retirement is no chain
@@ -313,14 +276,12 @@ def test_a_retirement_earns_no_credit(tmp_path: Path) -> None:
     _write_fire(home, "lrn-0000a004", days=2)
 
     nudged = _nudged(home, week=days_ago(7))
-    listed = _health_value(home)
 
     # Positive control: the replacement credited, and the live lessons below
-    # it are present on both surfaces, so the absences are about retirements.
-    assert "lrn-0000b001" not in nudged and "lrn-0000b001" not in listed
+    # it are still nudged, so the absences are about retirements.
+    assert "lrn-0000b001" not in nudged
     expected = ["lrn-0000c001", "lrn-0000d001", "lrn-0000e001"]
     assert nudged == expected, "a retirement's fire was credited to a live lesson"
-    assert listed == expected, "a retirement's fire was credited to a live lesson"
 
 
 # ------------------------------------------------------- cycles and dangling ids
@@ -348,10 +309,8 @@ def test_cycles_do_not_loop_or_crash(tmp_path: Path) -> None:
     _write_lesson(home, "lrn-0000c001")
 
     nudged = _nudged(home, week=days_ago(7))
-    listed = _health_value(home)
 
     assert nudged == ["lrn-0000c001"], f"nudge list after cycles: {nudged!r}"
-    assert listed == ["lrn-0000c001"], f"health row after cycles: {listed!r}"
 
 
 def test_a_dangling_successor_id_does_not_crash(tmp_path: Path) -> None:
@@ -371,10 +330,8 @@ def test_a_dangling_successor_id_does_not_crash(tmp_path: Path) -> None:
     _write_lesson(home, "lrn-0000c001")
 
     nudged = _nudged(home, week=days_ago(7))
-    listed = _health_value(home)
 
     assert nudged == ["lrn-0000c001"], f"nudge list with dangling ids: {nudged!r}"
-    assert listed == ["lrn-0000c001"], f"health row with dangling ids: {listed!r}"
 
 
 def test_an_unreadable_record_file_does_not_stop_the_credit(tmp_path: Path) -> None:
@@ -388,7 +345,6 @@ def test_an_unreadable_record_file_does_not_stop_the_credit(tmp_path: Path) -> N
     )
 
     assert _nudged(home, week=days_ago(7)) == ["lrn-0000c001"]
-    assert _health_value(home) == ["lrn-0000c001"]
 
 
 # --------------------------------------------------------------------- buckets
@@ -404,7 +360,6 @@ def test_the_old_lesson_may_sit_in_another_bucket(tmp_path: Path) -> None:
     _write_fire(home, "lrn-0000a001", days=2)
 
     assert _nudged(home, week=days_ago(7)) == ["lrn-0000c001"]
-    assert _health_value(home) == ["lrn-0000c001"]
 
 
 # -------------------------------------------------------------------- merges
@@ -425,13 +380,11 @@ def test_a_merge_credits_the_successor_from_either_predecessor(
     _write_fire(home, fired, days=2)
 
     nudged = _nudged(home, week=days_ago(7))
-    listed = _health_value(home)
 
-    assert "lrn-0000c001" in nudged and "lrn-0000c001" in listed, (
+    assert "lrn-0000c001" in nudged, (
         "positive control: the unrelated live lesson is still reported"
     )
     assert nudged == ["lrn-0000c001"], f"merge successor nudged after a fire on {fired}"
-    assert listed == ["lrn-0000c001"], f"merge successor on the row after a fire on {fired}"
 
 
 # ------------------------------------------------- files that do not read back
@@ -450,12 +403,8 @@ def test_non_utf8_record_files_do_not_stop_the_credit_on_the_nudge(
     bucket, is skipped by the chain walk; the chain beside it is still
     credited.
 
-    Not covered here: ``health.gather``. It raises on such a file BEFORE the
-    credit runs, in ``report.gather`` -> ``ledger_ops.open_followups``
-    (``Record.from_path`` with no ``UnicodeDecodeError`` catch). That is
-    existing behaviour outside this change, and a test would pin a defect. The
-    health row's own share of the work, ``health.credit_replacement_chains``,
-    is checked directly in the next test."""
+    The walk itself, ``health.credit_replacement_chains``, is checked directly
+    in the next test."""
     home = make_home(tmp_path)
     _replaced(home, "lrn-0000a001", "lrn-0000b001")
     _write_lesson(home, "lrn-0000b001")
@@ -476,9 +425,6 @@ def test_non_utf8_record_files_do_not_stop_the_credit_on_the_nudge(
 
 
 def test_non_utf8_record_files_do_not_stop_the_health_helper(tmp_path: Path) -> None:
-    """The health row's part of the credit, called directly because
-    ``health.gather`` cannot get past a non-UTF-8 file for an unrelated reason
-    (see the test above)."""
     home = make_home(tmp_path)
     _replaced(home, "lrn-0000a001", "lrn-0000b001")
     _replaced(home, "lrn-0000b001", "lrn-0000c001")
@@ -492,51 +438,3 @@ def test_non_utf8_record_files_do_not_stop_the_health_helper(tmp_path: Path) -> 
     # Positive control that the result is not simply "everything": with no
     # fire there is nothing to credit.
     assert health.credit_replacement_chains(home, set()) == set()
-
-
-# ------------------------------------------------- the two windows differ in width
-
-
-def test_a_fire_between_the_two_windows_credits_the_row_but_not_the_nudge(
-    tmp_path: Path,
-) -> None:
-    """The health row looks back 30 days; the nudge looks back to the start of
-    the week. A predecessor fire 15 days ago is inside the first and outside
-    the second, so the same fire clears the successor on the row and leaves the
-    nudge standing."""
-    home = make_home(tmp_path)
-    _replaced(home, "lrn-0000a001", "lrn-0000b001")
-    _write_lesson(home, "lrn-0000b001")
-    _write_fire(home, "lrn-0000a001", days=15)
-    # Control: a predecessor fire inside BOTH windows clears both surfaces.
-    _replaced(home, "lrn-0000a002", "lrn-0000b002")
-    _write_lesson(home, "lrn-0000b002")
-    _write_fire(home, "lrn-0000a002", days=3)
-    _write_lesson(home, "lrn-0000c001")  # control: unrelated, never fired
-
-    nudged = _nudged(home, week=days_ago(7))
-    listed = _health_value(home)
-
-    assert "lrn-0000c001" in nudged and "lrn-0000c001" in listed
-    assert "lrn-0000b002" not in nudged and "lrn-0000b002" not in listed, (
-        "a fire inside both windows was not credited"
-    )
-    assert nudged == ["lrn-0000b001", "lrn-0000c001"], (
-        "the nudge credited a fire from before the week"
-    )
-    assert listed == ["lrn-0000c001"], "the 30-day row did not credit a 15-day-old fire"
-
-
-# ----------------------------------------------------------------------- label
-
-
-def test_the_row_label_says_a_replaced_lessons_fires_count(tmp_path: Path) -> None:
-    home = make_home(tmp_path)
-    _write_lesson(home, "lrn-0000c001")  # a populated row, not an absent one
-
-    rows = [r for r in health.gather(home) if r.get("kind") == "no-fire-always-loaded"]
-
-    assert len(rows) == 1 and rows[0]["value"] == ["lrn-0000c001"]
-    label = str(rows[0]["label"])
-    assert "30 days" in label
-    assert "replaced lesson's fires count" in label

@@ -409,6 +409,91 @@ files. Its prompt opens `self-learn summary session for <kind>:<ref>.`, a
 `miner.SELF_PROMPT_HEADERS` entry. With a summary saved for the report's exact
 text (02 §3a.13) and no `--again`, it makes no session at all.
 
+### 1d. Who pays: the API key for the nightly reader *(S-263)*
+
+Every session runs on the plan login except, when `occasions.route` is `api`, the
+nightly reader's and its re-checker's. `billing.reserve` runs before every
+occasions call (`reader`, `checker` or `search`) and decides once: the route, the
+model and the booking. The token it returns goes into `SessionSpec.billing_token`,
+and the session is started from it with no setting read again, so a setting
+changed in between applies to the next call. Only a token of the first two jobs
+that this process booked and has not settled is given the key. The spec never
+holds the key: the seam adds it as it builds the child's environment.
+
+`reserve` refuses, with a plain sentence, any call that would be paid for otherwise
+than `occasions.route` says: on the plan login a key or token that Claude Code would
+bill first, and on either route Bedrock, Vertex AI, Foundry, another base URL or an
+`x-api-key` or `authorization` line in `ANTHROPIC_CUSTOM_HEADERS`.
+
+**The variable.** The key is read from `SELF_LEARN_ANTHROPIC_API_KEY` in the
+environment of the process that runs the reader, normally the host service, and
+from nowhere else. It has its own name because Claude Code prefers an exported
+`ANTHROPIC_API_KEY` to the login, so the standard name would move every job to
+the key. An `ANTHROPIC_API_KEY` found there is never taken as the reader's.
+
+**What each child gets** (`billing.child_env`, laid last over the options' `env`
+in `CliSessionPolicy.env`, and by the web UI's pane engine):
+
+| Session | `ANTHROPIC_API_KEY` |
+|---|---|
+| reader or re-checker, route `api` | the key; a second token or login in the environment is emptied |
+| the same with no key set, or not booked | no session starts: `ProviderRefused`, an environment failure. It never falls back to the login |
+| any other, with the reader's key set or route `api` | emptied if the environment has one |
+| any other, with neither | left as it is, so a person who signs in to Claude Code with an exported key keeps working |
+
+The Agent SDK lays `env` over the whole inherited environment, so a variable can
+be emptied there but not removed. Emptying is enough: Claude Code 2.1.358 with
+`ANTHROPIC_API_KEY` empty sent the login's token and no `x-api-key`, the same as with
+the variable absent, and with a value sent the key instead of the login (measured
+2026-12-24 against a local stand-in for the API).
+
+**What a session on the key also gets** (`billing._PAID_CHILD`): the full name of
+the priced model, so an alias setting of Claude Code cannot change it;
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS` at the booked 60,000 (the longest answer measured
+was 5,942); no retries and no other model, so a pace limit or an overload comes
+back as a passing failure and a spent limit ends after one request to the model;
+and `CLAUDE_CODE_SKIP_PROMPT_HISTORY`, so Claude Code writes no transcript. The seam
+keeps no copy of such a session and drops what the child prints to stderr.
+Measured 2026-12-24 with Claude Code 2.1.358 and a closed-off stand-in at the API's
+own address: one request to the model for each refusal, overload and lost reply.
+One case is still open: an answer cut off at 60,000 tokens is asked for up to three
+more times inside Claude Code, which has no switch for that.
+
+**Everything else a process starts** (git, hook tests, a detached run, the Agent
+SDK's version check, which gets no `env`) inherits the plain environment. So each
+`self-learn` command, the host, the web UI's server and the session hook take the
+key out of their own environment as they start and keep it in memory
+(`billing.hold_key`). An `ANTHROPIC_API_KEY` goes too when there is a key of ours or
+the route is `api`. The host puts the key back only for its own restart.
+
+**When Anthropic refuses the key for want of money**, the failure is `environment`,
+so nothing retries it, and `failure_class.is_spend_refusal` tells it from the rest.
+Claude Code's words for each (measured the same way, from the errors Anthropic
+documents):
+
+| Cause | Claude Code says |
+|---|---|
+| a spend limit a person set, for the account or a workspace (400) | `API Error: 400 You have reached your specified API usage limits. You will regain access on ...` |
+| the account tier's monthly cap (429) | `API Error: Request rejected (429) · You have reached your API usage limits: ...` |
+| no credit left (400) | `Credit balance is too low` |
+| a billing problem (402) | `API Error: 402 ...` |
+
+An ordinary rate limit is also a 429 and stays `transient`.
+
+Anthropic does not document what it says when a limit on one key is reached. So on
+the key, any other 4xx (`failure_class.is_refused_call`, from the result's
+`api_error_status` or the status in its text) ends that run too, unless the work sent
+was too long or the call was a matter of pace. The sentence quotes what Anthropic
+said, clipped and with every run of five or more characters of the key taken out. It does not stop the month: the next night
+tries again.
+
+**Seeing it.** `self-learn doctor` has a `reader-billing` row: the route, whether there
+is a key (yes or no), the month's estimate against the limit, and why the reader
+would not run. It is a WARN only while the reader is switched on. A shell usually
+has no key, so the running host says in its heartbeat (`api_key: true`) that it has
+one, and `doctor` reads that. It cannot see the host's other variables: a base URL
+set there is found only when the run refuses. The limit and its record are in 02 §3a.18.
+
 ## 2. The `[sdk]` extra is no longer optional
 
 *Rewritten 2026-08-25 (U-cleanup, `S-49`, which amends `S-43`).
