@@ -248,9 +248,10 @@ Nothing below is known to be broken; it is simply unseen.
   `self-learn report --json` lists them (`inactive_here`), and the web UI's
   Health page shows the list. A guard that was switched off, or activated
   only on another machine of the same system, is listed there too. The
-  ledger can tell another system's or machine's activation from one this
-  machine lost only since the entries record them; an older guard with
-  nothing registered here still fails (S-203).
+  ledger can tell another system's or machine's entry from this machine's
+  only since the entries record them; a guard with older entries and nothing
+  registered here still fails (S-203), and `self-learn hook deactivate`
+  settles one that was switched off.
 - **`git-file` probes and the ask agent's `probe`** were run on GitHub's
   Windows runner against scratch repositories, a scratch Task Scheduler task
   and a stand-in log; a real ledger's host, web UI and tray tasks, and their

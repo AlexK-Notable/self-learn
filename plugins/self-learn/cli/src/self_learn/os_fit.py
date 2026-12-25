@@ -15,8 +15,8 @@ here. This module is the one place that decides it and the one list of it:
   with one keeps the verdict it had before (the ledger cannot tell "belongs
   to the other machine" from "switched off here");
 - a guard activated on another machine of this system and never here (told
-  by the ``machine`` each entry records since W-453, telemetry's own machine
-  name), and a guard that was switched off (:func:`guard_history_reason`);
+  by the ``installation`` each entry records since W-453), and a guard that
+  was switched off (:func:`guard_history_reason`);
 - a guard whose skills root in ``hosts.yaml`` is a path spelled for the other
   system (a registry written there): its script cannot be found here;
 - any other placed lesson (SKILL.md, CLAUDE.md, a new skill, a reference)
@@ -38,6 +38,7 @@ Read-only; nothing here raises for a record it cannot read (it is skipped).
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 from dataclasses import asdict, dataclass
@@ -46,8 +47,14 @@ from pathlib import Path
 #: The history payload key recording which system wrote a hook-activated /
 #: hook-deactivated entry; its values are :func:`this_platform`'s.
 PLATFORM_KEY = "platform"
-#: Beside it, the machine that wrote the entry (``telemetry.actor()``).
+#: Beside it, the machine's name when it wrote the entry
+#: (``telemetry.actor()``), for a person to read. A name can change.
 MACHINE_KEY = "machine"
+#: And what tells one machine from another: :func:`this_installation`.
+INSTALLATION_KEY = "installation"
+
+#: Where Linux keeps the identifier it gives each installation (machine-id(5)).
+MACHINE_ID_FILES = ("/etc/machine-id", "/var/lib/dbus/machine-id")
 
 KIND_GUARD = "guard"
 KIND_PREMISE = "premise probe"
@@ -79,6 +86,44 @@ def system_name(platform: str | None = None) -> str:
     return "Windows" if platform == "windows" else "Linux"
 
 
+def _system_machine_id() -> str:
+    """The operating system's own identifier of this installation, or an
+    empty string."""
+    if sys.platform == "win32":
+        import winreg
+
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0,
+                winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+            ) as key:
+                return str(winreg.QueryValueEx(key, "MachineGuid")[0]).strip()
+        except OSError:
+            return ""
+    for path in MACHINE_ID_FILES:
+        try:
+            found = Path(path).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if found:
+            return found
+    return ""
+
+
+def this_installation() -> str | None:
+    """What tells this machine's hook entries from another's in a shared
+    ledger: a digest of the system's own identifier and the user, whose
+    Claude settings hold the registrations. It outlives a new host name or a
+    new ``ledger.actor``. A digest, because the ledger may be shared. ``None``
+    when the system has none (macOS): then no entry is known to be this
+    machine's or another's, and nothing is excused on that ground."""
+    found = _system_machine_id()
+    if not found:
+        return None
+    user = os.getuid() if sys.platform != "win32" else ""
+    return hashlib.sha256(f"self-learn:{found}:{user}".encode()).hexdigest()[:16]
+
+
 def _family(platform: str) -> str:
     return "windows" if platform == "windows" else "posix"
 
@@ -107,39 +152,58 @@ def guard_other_system(record) -> str | None:
     return system_name(str(last[PLATFORM_KEY]))
 
 
-def _written_here(entry: dict) -> bool:
-    """Whether a hook-activated/-deactivated *entry* may be this machine's:
-    one that names no system or no machine (an older one) may be."""
-    from . import telemetry  # late: keeps this module light
+def _known_here(entry: dict) -> bool:
+    """Whether a hook-activated/-deactivated *entry* is certainly this
+    machine's."""
+    written = entry.get(INSTALLATION_KEY)
+    return isinstance(written, str) and bool(written) and written == this_installation()
 
-    platform, machine = entry.get(PLATFORM_KEY), entry.get(MACHINE_KEY)
+
+def _known_elsewhere(entry: dict) -> bool:
+    """Whether *entry* is certainly another machine's: it names the other
+    system, or another installation. An older entry, which says neither, is
+    not known to be anyone's."""
+    platform, written = entry.get(PLATFORM_KEY), entry.get(INSTALLATION_KEY)
     if isinstance(platform, str) and platform and _family(platform) != _family(this_platform()):
-        return False
-    return not (isinstance(machine, str) and machine) or machine == telemetry.actor()
+        return True
+    here = this_installation()
+    return isinstance(written, str) and bool(written) and here is not None and written != here
 
 
 def guard_history_reason(record) -> str | None:
     """Why the guard of *record* has nothing registered here, when its own
-    history says that is as it should be (W-453): the last entry this
-    machine may have written switched it off, or no entry is this machine's
-    and the last one switched it off or activated it elsewhere. ``None``
-    when this machine activated it (its registration was lost), when an
-    older entry cannot be attributed, when nobody ever activated it, and
-    when it was placed again after being switched off."""
+    history shows that is as it should be (W-453), else ``None``: a guard
+    this machine activated and lost must not pass for one it never had.
+
+    An activation that may be this machine's -- any that is not known to be
+    another's -- is answered only by a later deactivation KNOWN to be this
+    machine's: a deactivation that does not say where it was written may be
+    another machine switching its own copy off. (Such a guard is settled by
+    running ``self-learn hook deactivate`` here again, which signs its
+    entry.) With no such activation open, the guard is off here, or was only
+    ever activated elsewhere. Also ``None`` when nobody ever activated it,
+    and when it was placed again after being switched off."""
     history = [h for h in (getattr(record, "history", None) or []) if isinstance(h, dict)]
     entries = [h for h in history if h.get("event") in _HOOK_EVENTS]
     if not entries:
         return None
-    ours = [h for h in entries if _written_here(h)]
-    last = (ours or entries)[-1]
+    off_here = None
+    open_here = False
+    for entry in entries:
+        if entry["event"] == "hook-deactivated":
+            if _known_here(entry):
+                off_here, open_here = entry, False
+        elif not _known_elsewhere(entry):
+            open_here = True
+    if open_here:
+        return None
+    last = off_here if off_here is not None else entries[-1]
     if last.get("event") == "hook-deactivated":
         after = history[history.index(last) + 1:]
         if any(h.get("event") in ("routing", "resolution") for h in after):
             return None
         return (f"switched off on {str(last.get('at'))[:10]}; "
                 f"`self-learn hook activate {record.id}` turns it on")
-    if ours:
-        return None
     other = guard_other_system(record)
     if other is not None:
         return other_system_reason(other)

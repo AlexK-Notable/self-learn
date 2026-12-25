@@ -3562,9 +3562,11 @@ def _hook_commit_or_undo(
         # (`os_fit.guard_history_reason`).
         from . import os_fit
 
+        installation = os_fit.this_installation()
         record.append_history(event, {
             "note": result.backup_note, os_fit.PLATFORM_KEY: os_fit.this_platform(),
             os_fit.MACHINE_KEY: telemetry.actor(),
+            **({os_fit.INSTALLATION_KEY: installation} if installation is not None else {}),
         })
         record.write(path)
         return _commit_ledger(home, [path], message, commit_body)

@@ -406,8 +406,10 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   removed registration (its matcher and command) and the symlink path,
   or the same truthful "already absent"/"left untouched" string when
   nothing changed. Each entry also records where it was written: `platform`
-  (`linux` or `windows`, S-203) and `machine` (telemetry's machine name,
-  S-NEXT-op-cli); an older entry lacks them. `reconsidered` is the
+  (`linux` or `windows`, S-203), `machine` (telemetry's machine name, to
+  read) and `installation` (a digest of the system's own identifier and the
+  user, which tells two machines apart, S-NEXT-op-cli); an older entry lacks
+  them. `reconsidered` is the
   successor-case pointer a dependency-moved observation queues
   (`02-schema.md` §3a.2) — a decision, made once, here. *(S-109.)*
    A `reconsidered` entry also carries `by`, who decided the
@@ -5556,7 +5558,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   - `host-state`: `{sentinel_mtime, next_job, next}`: the autosync-pause
     sentinel's modification time (one per machine, under the cache root)
     and the heartbeat's `next_job`, only while the heartbeat is no older
-    than one tick, or two while the host's process exists (a service that
+    than one tick, or two while the host's own process exists (a service that
     stopped leaves its last heartbeat behind). `next` lists `{job, at, why, held}` for mine, steward and
     overseer in that order, or `[]` without a fresh schedule. `at` is the
     same local ISO time as in the sentence, or null if the preview failed.

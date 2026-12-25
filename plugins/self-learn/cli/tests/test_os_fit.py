@@ -114,8 +114,9 @@ def _off(**where):
     return {"event": "hook-deactivated", "note": "n", **where}
 
 
-HERE = {"platform": "linux", "machine": "this-pc"}
-OTHER_PC = {"platform": "linux", "machine": "other-pc"}
+HERE = {"platform": "linux", "machine": "this-pc", "installation": "aaaa"}
+OTHER_PC = {"platform": "linux", "machine": "other-pc", "installation": "bbbb"}
+UNSIGNED = {"platform": "linux"}  # from before an entry said where it was written
 WINDOWS = {"platform": "windows"}
 REROUTED = {"event": "routing", "routing": {"destination": "hook"}}
 
@@ -123,20 +124,21 @@ REROUTED = {"event": "routing", "routing": {"destination": "hook"}}
 @pytest.mark.parametrize(
     "entries, words",
     [
-        ([_on(platform="linux"), _off(platform="linux")], "switched off on "),
-        ([_on(), _off()], "switched off on "),  # from before the system was recorded
-        ([_on(**WINDOWS), _off(platform="linux")], "switched off on "),
+        ([_on(**HERE), _off(**HERE)], "switched off on "),
+        ([_on(**UNSIGNED), _off(**HERE)], "switched off on "),
+        ([_on(), _off(**UNSIGNED), _off(**HERE)], "switched off on "),
+        ([_on(**WINDOWS), _off(**UNSIGNED)], "switched off on "),
         ([_on(**WINDOWS), _off(**WINDOWS)], "switched off on "),
         ([_on(**HERE), _off(**HERE), _on(**OTHER_PC)], "switched off on "),
         ([_on(**OTHER_PC)], "activated on another machine (other-pc)"),
     ],
-    ids=["off-here", "off-unattributed", "windows-then-off-here", "off-on-windows",
+    ids=["off-here", "unsigned-then-off-here", "off-again-here", "windows-then-off", "off-on-windows",
          "off-here-on-elsewhere", "on-at-another-linux-machine"],
 )
 def test_a_guard_switched_off_or_another_machines_is_no_failure(env, monkeypatch, entries, words):
     """W-453: the hooks row passed these guards and the surface row failed
     the whole health check for them."""
-    monkeypatch.setenv("SELF_LEARN_ACTOR", "this-pc")
+    monkeypatch.setattr(os_fit, "this_installation", lambda: "aaaa", raising=False)
     path = _route(env)
     assert _surface(env)[0] is selfcheck.Verdict.FAIL  # positive control: never activated
     _with_history(env, path, entries)
@@ -163,18 +165,61 @@ def test_a_guard_switched_off_or_another_machines_is_no_failure(env, monkeypatch
         [_on(**HERE), _off(**OTHER_PC)],
         # switched off, then placed as a guard again and not switched on yet
         [_on(**HERE), _off(**HERE), REROUTED],
+        # switched off by an entry that does not say where: this machine may
+        # have activated it, and another may have switched its own copy off
+        [_on(**UNSIGNED), _off(**UNSIGNED)],
+        [_on(), _off()],
+        [_on(**HERE), _off(**UNSIGNED)],
+        [_on(**UNSIGNED), _off(**OTHER_PC)],
+        [_on(**HERE), _off(**UNSIGNED), _on(**OTHER_PC), _off(**OTHER_PC)],
     ],
     ids=["unattributed", "lost", "off-then-lost", "lost-here-off-on-windows",
-         "lost-here-off-elsewhere", "placed-again"],
+         "lost-here-off-elsewhere", "placed-again", "two-old-entries", "two-oldest-entries",
+         "off-somewhere", "old-on-off-elsewhere", "off-somewhere-then-elsewhere"],
 )
 def test_a_guard_that_should_run_here_and_does_not_still_fails(env, monkeypatch, entries):
-    monkeypatch.setenv("SELF_LEARN_ACTOR", "this-pc")
+    monkeypatch.setattr(os_fit, "this_installation", lambda: "aaaa", raising=False)
     path = _route(env)
     _with_history(env, path, entries)
     (row,) = reachability_rows(env.home, env.claude)
     assert (row.state, row.reason) == ("unreachable", "not-registered")
     assert _surface(env)[0] is selfcheck.Verdict.FAIL
     assert os_fit.inactive_here(env.home) == []
+
+
+def test_a_machine_that_cannot_be_told_apart_excuses_nothing(env, monkeypatch):
+    """Without an identifier of its own, no entry is known to be another
+    machine's, so a guard switched on somewhere is still asked for here."""
+    path = _route(env)
+    _with_history(env, path, [_on(**OTHER_PC)])
+    monkeypatch.setattr(os_fit, "this_installation", lambda: "aaaa", raising=False)
+    assert _surface(env)[0] is selfcheck.Verdict.PASS  # control
+    monkeypatch.setattr(os_fit, "this_installation", lambda: None)
+    assert _surface(env)[0] is selfcheck.Verdict.FAIL
+
+
+@pytest.mark.parametrize("how", ["renamed", "setting"])
+def test_a_new_machine_name_does_not_hide_a_lost_guard(env, monkeypatch, how):
+    """Review finding 1: the entry named the machine by telemetry's actor, so
+    renaming it made its own guard another machine's, and the guard's lost
+    registration passed the health check."""
+    monkeypatch.delenv("SELF_LEARN_ACTOR", raising=False)
+    monkeypatch.setattr("socket.gethostname", lambda: "old-name")
+    _route(env)
+    assert cli.main(["hook", "activate", RID, "--no-push"]) == 0
+    assert _surface(env)[0] is selfcheck.Verdict.PASS
+    (env.claude / "settings.json").write_text("{}\n", encoding="utf-8")  # the registration is lost
+    if how == "renamed":
+        monkeypatch.setattr("socket.gethostname", lambda: "new-name")
+    else:
+        monkeypatch.setenv("SELF_LEARN_ACTOR", "new-name")
+    from self_learn import telemetry
+
+    if telemetry.actor() != "new-name":  # the default was read at import
+        monkeypatch.setattr(telemetry, "actor", lambda: "new-name")
+    (row,) = reachability_rows(env.home, env.claude)
+    assert (row.state, row.reason) == ("unreachable", "not-registered")
+    assert _surface(env)[0] is selfcheck.Verdict.FAIL
 
 
 def test_switching_a_guard_off_and_on_through_the_command(env, monkeypatch):
@@ -192,8 +237,17 @@ def test_switching_a_guard_off_and_on_through_the_command(env, monkeypatch):
     verdict, message = _surface(env)
     assert verdict is selfcheck.Verdict.PASS, message
     assert f"`self-learn hook activate {RID}` turns it on" in message
-    assert [h["machine"] for h in Record.from_path(path).history if h["event"].startswith("hook-")] == [
-        "this-pc", "this-pc"]
+    entries = [h for h in Record.from_path(path).history if h["event"].startswith("hook-")]
+    assert [h["machine"] for h in entries] == ["this-pc", "this-pc"]
+    assert [h["installation"] for h in entries] == [os_fit.this_installation()] * 2
+
+
+def test_switching_off_again_settles_entries_that_do_not_say_where(env):
+    path = _route(env)
+    _with_history(env, path, [_on(**UNSIGNED), _off(**UNSIGNED)])
+    assert _surface(env)[0] is selfcheck.Verdict.FAIL
+    assert cli.main(["hook", "deactivate", RID, "--no-push"]) == 0
+    assert _surface(env)[0] is selfcheck.Verdict.PASS
 
 
 def test_a_guard_registered_here_is_reachable_whatever_its_history_says(env):
@@ -266,6 +320,21 @@ def test_a_premise_probe_for_windows_is_listed_with_its_kind(env):
     items = [i for i in os_fit.inactive_here(env.home) if i.kind == "premise probe"]
     assert [i.id for i in items] == [f"{RID}/p1"]
     assert "cannot run on Linux (a path on Windows)" in items[0].reason
+
+
+def test_the_installation_is_named_without_giving_the_machine_away(monkeypatch, tmp_path):
+    """The ledger may be shared, so it holds a digest, never the system's own
+    identifier; and an empty or missing one names nothing."""
+    machine_id = tmp_path / "machine-id"
+    monkeypatch.setattr(os_fit, "MACHINE_ID_FILES", (str(machine_id),))
+    assert os_fit.this_installation() is None
+    machine_id.write_text("\n", encoding="utf-8")
+    assert os_fit.this_installation() is None
+    machine_id.write_text("0123456789abcdef0123456789abcdef\n", encoding="utf-8")
+    first = os_fit.this_installation()
+    assert first and "0123456789" not in first and first == os_fit.this_installation()
+    machine_id.write_text("ffffffffffffffffffffffffffffffff\n", encoding="utf-8")
+    assert os_fit.this_installation() not in (None, first)
 
 
 def test_one_wording_for_every_surface():
