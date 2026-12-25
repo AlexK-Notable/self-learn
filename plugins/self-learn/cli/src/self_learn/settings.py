@@ -560,7 +560,11 @@ def _try_override(home: Path | str, setting: Setting) -> tuple[SettingValue, str
     return None
 
 
-def _embedding_cap(home: Path | str, setting: Setting) -> tuple[SettingValue, str] | None:
+#: Limits on real money (`_spending_limit`).
+_SPENDING_LIMITS = frozenset({"occasions.embed_monthly_usd", "occasions.api_monthly_usd"})
+
+
+def _spending_limit(home: Path | str, setting: Setting) -> tuple[SettingValue, str] | None:
     """Only an omitted spending limit may authorize the default amount."""
     from ruamel.yaml import YAMLError
 
@@ -570,11 +574,11 @@ def _embedding_cap(home: Path | str, setting: Setting) -> tuple[SettingValue, st
         data = yamlio.load_text(config.config_path(home).read_text(encoding="utf-8"))
         if data is None:
             return None
-        section = data.get("occasions", {}) if isinstance(data, dict) else None
+        section = data.get(setting.config_section, {}) if isinstance(data, dict) else None
         if isinstance(section, dict):
-            if "embed_monthly_usd" not in section:
+            if setting.config_key not in section:
                 return None
-            value = _parse_config_value(section["embed_monthly_usd"], setting.kind)
+            value = _parse_config_value(section[setting.config_key], setting.kind)
             if value is not None:
                 cap, _ = _apply_validate(value, setting.validate)
                 if cap is not None:
@@ -583,7 +587,7 @@ def _embedding_cap(home: Path | str, setting: Setting) -> tuple[SettingValue, st
         return None
     except (YAMLError, OSError, ValueError, OverflowError, RecursionError):
         pass
-    _warn(f"Cannot read a valid {setting.name} from config.yaml. Search embeddings are switched off.")
+    _warn(f"Cannot read a valid {setting.name} from config.yaml. It counts as 0, so nothing may be spent.")
     return 0.0, f"config:{setting.name}"
 
 
@@ -598,8 +602,8 @@ def _try_config(
     if setting.config_section is None:
         return None
     assert setting.config_key is not None  # invariant: paired at registration
-    if setting.name == "occasions.embed_monthly_usd":
-        return _embedding_cap(home, setting)
+    if setting.name in _SPENDING_LIMITS:
+        return _spending_limit(home, setting)
     found = config.settings_leaf(home, setting.config_section, setting.config_key)
     if found is not None and setting.kind == "str" and found[1] == "":
         # M-4 fold (review 2026-09-01): an empty config.yaml string is
@@ -1241,7 +1245,14 @@ REGISTRY: tuple[Setting, ...] = (
         validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
         validate_hint="must be finite and at least zero", tier="C", override_channel=False,
     ),
-    sizing_knob("occasions.calls_per_night", default=12, description="reader calls per night"),
+    # S-NEXT-billing. Real money: what the nightly reader may spend on the API key.
+    Setting(
+        "occasions.api_monthly_usd", None, "occasions", "api_monthly_usd", "float", 200.0,
+        "monthly limit in US dollars for the nightly reader on the API key (0 allows no calls)",
+        validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
+        validate_hint="must be finite and at least zero", tier="C", override_channel=False,
+    ),
+    sizing_knob("occasions.calls_per_night", default=12, description="reader calls per night, and at most as many again for the second look"),
     sizing_knob("occasions.pieces_per_call", default=40, description="pieces of work per reader call"),
     sizing_knob("occasions.search_calls", default=6, description="calls per weekly lesson search"),
     sizing_knob("occasions.parallel", default=4, description="simultaneous calls to find occasions (up to 8)"),
@@ -2505,6 +2516,18 @@ def _fold_note(home: Path | str, setting: Setting, source: str) -> str | None:
     return f"{parsed!r} folded to {final!r}"
 
 
+def _now_line(home: Path | str, setting: Setting) -> str | None:
+    """What a setting comes to right now, where its value alone does not say:
+    for `occasions.route`, the route in use and this month's estimate."""
+    if setting.name != "occasions.route":
+        return None
+    from datetime import datetime, timezone
+
+    from .occasions import billing  # deferred: it imports this module
+
+    return billing.sentence(home, datetime.now(timezone.utc))
+
+
 def preflight(home: Path | str) -> list[SettingRow]:
     """`doctor settings`'s single source of truth (mirrors `provider.
     preflight`'s `Doc-0`: computes every row, prints nothing).
@@ -2565,7 +2588,8 @@ def preflight(home: Path | str) -> list[SettingRow]:
                 SettingRow(
                     name=setting.name,
                     verdict="INFO",
-                    detail=f"{setting.name} = {value!r} ({source}){note_suffix}",
+                    detail=f"{setting.name} = {value!r} ({source}){note_suffix}"
+                    + (f" -- {now}" if (now := _now_line(home, setting)) else ""),
                 )
             )
     for key in unknown_keys(home):
@@ -2908,6 +2932,8 @@ def setting_row(home: Path | str, setting: Setting) -> dict[str, object]:
         # (not hedged as "e.g.") -- `None` unless the answering rung's
         # raw value was actually folded by `validate`, or read as off (above).
         "note": note,
+        # S-NEXT-billing: one plain line on the setting's state today, or null.
+        "now": _now_line(home, setting),
         # What config.yaml holds for this key, as written: null when it holds
         # none. An environment variable, an override or an inactive setting
         # can leave it without effect.

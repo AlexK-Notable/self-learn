@@ -69,7 +69,7 @@ class TestConfigGet:
         assert set(row) == {
             # M-S (S-58, r5-m1(c)): `note` -- the fold detail, `None`
             # here since nothing folded anything for this entry.
-            "name", "value", "source", "kind", "default", "description", "tier", "warn", "note",
+            "name", "value", "source", "kind", "default", "description", "tier", "warn", "note", "now",
             # S-135 (w33-humane lane 0): the settings page's group
             # and plain words, from `settings_plain`.
             "group", "label", "plain",
@@ -89,6 +89,7 @@ class TestConfigGet:
             "tier": "A",
             "warn": None,
             "note": None,
+            "now": None,
             "configured": None,
             "active": True,
             "env_var": settings.by_name("sdk.event_logs").env_var,
@@ -117,6 +118,7 @@ class TestConfigGet:
                 "tier": "A",
                 "warn": None,
                 "note": None,
+                "now": None,
                 "configured": None,
                 "active": True,
                 "env_var": settings.by_name("sdk.max_budget_usd").env_var,
@@ -163,7 +165,7 @@ class TestConfigGet:
             "miner.autokick",
             "titles.enabled",  # Owner-controlled automatic title job.
             "occasions.reader_enabled", "occasions.search_enabled",
-            "occasions.route", "occasions.embed_monthly_usd",
+            "occasions.route", "occasions.embed_monthly_usd", "occasions.api_monthly_usd",
             "user_model.enabled",  # S-253: reading the person's conversations.
             "steward.enabled",
             "provider.name",

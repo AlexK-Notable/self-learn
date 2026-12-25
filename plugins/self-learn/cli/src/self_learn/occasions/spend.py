@@ -9,6 +9,9 @@ from ..primitives import fsops, locks
 from .store import cache_dir
 
 _USD_PER_MILLION = 0.20
+#: What the lock file holds once a charge is finished. An empty one was only
+#: just made: no charge has been recorded yet, so no record is missing.
+_DONE = b"1"
 
 
 def _month(now):
@@ -27,14 +30,19 @@ def _decode(raw):
 
 def _finish(path, fh, data):
     fsops.private_write(path, json.dumps(data))
+    fh.seek(0)
     fh.truncate(0)
+    fh.write(_DONE)
     fsops.flush_file(fh.fileno())
 
 
-def _read(path, fh=None, *, first=False):
+def _read(path, fh=None):
     if path.is_symlink():
         raise ValueError("Cannot verify the last embedding charge.")
-    pending = fh.read() if fh else None
+    pending = fh.read() if fh else b""
+    first = not pending
+    if pending == _DONE:
+        pending = b""
     try:
         data = _decode(path.read_bytes())
     except FileNotFoundError:
@@ -52,18 +60,24 @@ def _read(path, fh=None, *, first=False):
     return data
 
 
-def record(home, tokens, now):
+def record(home, tokens, now, *, replacing=0):
     """Serialize updates, completing an interrupted charge first."""
-    if type(tokens) is not int or tokens < 0:
+    if any(type(n) is not int or n < 0 for n in (tokens, replacing)):
         raise ValueError("Token counts must be nonnegative integers.")
     path = cache_dir(home) / "embedding-spend.json"
     fsops.ensure_private_parent(path.parent)
     lock = path.with_suffix(".lock")
-    first = not lock.exists()
     with locks.open_lock(lock, purpose="private") as fh, locks.acquire(fh.fileno(), path=lock, wait=5):
-        data = _read(path, fh, first=first)
+        data = _read(path, fh)
         month = _month(now)
-        data[month] = data.get(month, 0) + tokens
+        if replacing > data.get(month, 0):
+            raise ValueError("No such embedding charge.")
+        data[month] = data.get(month, 0) + tokens - replacing
+        if tokens < replacing:
+            # A refund is safe on either side of the atomic replace. A crash
+            # before it leaves the full estimate on the books.
+            _finish(path, fh, data)
+            return
         # Never mistake yesterday's valid total for a successful update.
         raw = json.dumps(data).encode()
         fh.seek(0)
@@ -84,7 +98,7 @@ def status(home, now) -> dict:
             with locks.open_lock(lock, purpose="private") as fh, locks.acquire(fh.fileno(), path=lock, wait=5):
                 data = _read(path, fh)
         else:
-            data = _read(path, first=True)
+            data = _read(path)
         tokens = data.get(month, 0)
         usd = tokens * _USD_PER_MILLION / 1_000_000
         if cap == 0:

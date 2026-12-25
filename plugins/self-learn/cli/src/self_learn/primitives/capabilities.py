@@ -40,7 +40,7 @@ REQUIRES = {
     **dict.fromkeys("init host teach show list".split(), frozenset()),
     **dict.fromkeys((
         "bucket canary case config confirm-held confirm-recurrence defer "
-        "dismiss-suspect followup grant index link note notice proposal provenance push "
+        "dismiss-suspect followup grant index link note notice occasions proposal provenance push "
         "read reclassify reconcile reconsider rehome reject reopen report rescope "
         "revise select sentinel statement status supersede telemetry title undefer user-model"
     ).split(), _L),
@@ -113,6 +113,9 @@ REQUIRES = {
                      "user-model tell", "user-model answer", "user-model restore"), _L),
     # Both are model calls on the person's own conversations (S-253).
     **dict.fromkeys(("user-model learn", "user-model ask", "user-model discuss"), frozenset({"ledger", "sdk"})),
+    "occasions status": _L,
+    # Both read past sessions with a model.
+    **dict.fromkeys(("occasions read", "occasions search"), frozenset({"ledger", "sdk"})),
     "doctor settings": _L,
     **dict.fromkeys(("doctor invocation", "doctor miner", "doctor premises"), frozenset({"sdk"})),
     **dict.fromkeys(("config get", "config set", "config unset"), _L),

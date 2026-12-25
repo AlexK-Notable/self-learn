@@ -317,7 +317,7 @@ def test_malformed_config_warns_and_falls_back(name, tmp_path, capsys):
     setting = settings.by_name(name)
     _write_config(home, setting.config_section, setting.config_key, "not-a-real-value")
     value, source = settings.resolve_setting(home, setting)
-    if name == "occasions.embed_monthly_usd":
+    if name in ("occasions.embed_monthly_usd", "occasions.api_monthly_usd"):
         assert (value, source) == (0.0, f"config:{name}")
     else:
         assert value == _default_value(setting)

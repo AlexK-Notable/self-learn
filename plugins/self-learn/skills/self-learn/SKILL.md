@@ -110,6 +110,7 @@ agent`, `statement add --recorded-by agent` (an agent's shell may not pass
 | `doctor invocation` / `doctor settings` | Read-only health views |
 | `recompile` / `reconcile` | Re-derive every compiled target from the ledger / inspect or clear a transaction intent (`--clear-intent <id>` after inspecting) |
 | `case …` / `statement add\|list` / `user-model …` | The decision-case store, the user-statement store and the model of the user (02 §3a) |
+| `occasions status` / `occasions read\|search [--calls N]` | When lessons applied: how much work was read, what waits, the last runs and their cost / read or search now, by hand (real model calls) |
 | `host add\|remove\|rebind\|set-mode` / `config get\|set\|unset` | Registered projects / settings (tier-C writes are person-only; an agent under the grant with `--note`) |
 | `worker kick` / `worker run [--coalesce]` | Background pre-analysis: teach/import kick a coalescing window (flock + pidfile; no scheduler); the run writes proposals via a write-restricted `claude -p` (no Bash/Edit), validates + stamps them and logs a `proposals` event. It sends no popup |
 | `mine run [--trigger …] [--since YYYY-MM-DD]` | Transcript miner (doc 12): read unread session transcripts one session per model call → land `source: session` candidates in pending (use-scaled cap, secret-scanned, origin-deduped; NEVER routes). The host process's nightly mine job (`self-learn serve`), the >24 h verb watchdog and a manual force all call this |

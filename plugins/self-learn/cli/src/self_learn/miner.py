@@ -54,7 +54,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
-from . import attribution, gitops, intents, invocation, job_days, provenance, provider, refs, sentinel, settings, steward_prompt, telemetry, worker
+from . import attribution, gitops, intents, invocation, job_days, occasions, provenance, provider, refs, sentinel, settings, steward_prompt, telemetry, worker
 from .primitives import chrono, fsops, locks, procs
 from . import transcript_lines
 from . import reconcile as reconcile_mod
@@ -183,6 +183,12 @@ SELF_PROMPT_HEADERS = (
     # `summarise.SESSION_OPENING` is this text, and its one prompt opens
     # `self-learn summary session for <kind>:<ref>.`
     "self-learn summary session for ",
+    # `portrait.call.SESSION_OPENING` and `lesson_title_job.SESSION_OPENING`
+    # are these texts.
+    "self-learn session for the You page.",
+    "self-learn session for a title.",
+    # The nightly reader, its second look, and the weekly search.
+    *occasions.SESSION_OPENINGS,
 )
 #: Self-learn command spans inside otherwise-minable sessions (M-5).
 _COMMAND_SPAN_RE = re.compile(r"<command-name>/?self-learn:")

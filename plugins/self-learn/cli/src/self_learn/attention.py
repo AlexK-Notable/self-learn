@@ -214,7 +214,7 @@ KINDS: dict[str, KindRow] = {
     ),
     "broken.job": KindRow(
         "needs-you", "broken",
-        subject="job:<steward|overseer|miner|user-model>@<episode start>",
+        subject="job:<steward|overseer|miner|user-model|occasions>@<episode start>",
         ends="a completed run", options=(_AGENT_OPTION,), plan=PLAN_BROKEN_JOB,
     ),
     "host.commit-refused": KindRow(
@@ -1356,12 +1356,13 @@ _JOB_FAILURES = frozenset({
 #: The job names of the host's own journal, as the inbox names them.
 _HOST_JOURNAL_JOBS = {
     "mine": "miner", "steward": "steward", "overseer": "overseer", "user-model": "user-model",
+    "occasions": "occasions",
 }
 
 
 def _job_title(job: str) -> str:
-    return ("The nightly reading for the You page keeps failing" if job == "user-model"
-            else f"The {job} job keeps failing")
+    return {"user-model": "The nightly reading for the You page keeps failing",
+            "occasions": "Finding when lessons applied keeps failing"}.get(job, f"The {job} job keeps failing")
 
 
 @dataclass(frozen=True)
@@ -1433,7 +1434,7 @@ def _job_rows(home: Path, cache: Path) -> dict[str, list[_JobRow]]:
         at, status = str(row.get("at") or ""), row.get("status")
         if status == "crashed":
             rows[job].append(_JobRow(at, str(row.get("error") or status), path))
-        elif job == "user-model" and status == "job-finished" and row.get("ok"):
+        elif job in ("user-model", "occasions") and status == "job-finished" and row.get("ok"):
             # Any other result says nothing: a night skipped because another
             # reading was going on, or one from before the job said `ok`.
             if row.get("result") == "ok":
@@ -1464,6 +1465,9 @@ def _broken_jobs(home: Path, ctx: "_Ctx") -> list[dict]:
             since=first, updated_at=last.at or first,
             meanwhile=("It tries again every night; until then the You page stays as it is, and "
                        "nothing is lost." if job == "user-model" else
+                       "It tries again every night. Until then no new moments when a lesson applied are "
+                       "found, and work not read within a week counts as unread."
+                       if job == "occasions" else
                        "It retries on its schedule; lessons wait meanwhile, nothing is lost."),
             why=_first_line(last.failure, 400), plan=_plan_for(PLAN_BROKEN_JOB, subject),
             facts=[{"label": "last completed run", "value": last_done},

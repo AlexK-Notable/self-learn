@@ -5713,7 +5713,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   - `job-days` (`from`, `to`, at most 366 dates, default the last 21):
     `{from, to, earliest, days: [{date, jobs}], unreadable_runs}`, each day
     with one entry for each of `mine`, `worker`, `hosts`, `premises`,
-    `maintenance`, `user-model`, `steward`, `overseer` and `titles`:
+    `maintenance`, `user-model`, `occasions`, `steward`, `overseer` and
+    `titles`:
     `{state, runs, failed_runs, started_at, finished_at, secs, reason}`. A
     run belongs to the day it finished, or, never finished, the day it
     began; one started by hand counts, a dry run or a preview does not.
@@ -5735,7 +5736,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     failed call or a transcript said.
     Counts are there only when a source holds them: `sessions`,
     `new_lessons`, `seen_again` (mine); `proposals` (worker); `calls`,
-    `failed_calls` (steward, overseer, titles, user-model, whose
+    `failed_calls` (steward, overseer, titles, occasions, user-model, whose
     conversations with the person are not the job's); `unfinished`,
     the lessons still open, and `decided`, the cases of the runs completed
     that day by outcome group as `nightly-week` names them (steward). A run
@@ -5834,7 +5835,7 @@ kind from it, the overseer classifies its own asks with `needs`/`because`):
 | `hold.money` | needs-you | money | no | `money@<episode start>` |
 | `broken.host` | needs-you | broken | no | `host@<episode start>` |
 | `broken.stopped` | needs-you | broken | no | intent id |
-| `broken.job` | needs-you | broken | no | `job:<steward\|overseer\|miner\|user-model>@<episode start>` |
+| `broken.job` | needs-you | broken | no | `job:<steward\|overseer\|miner\|user-model\|occasions>@<episode start>` |
 | `host.commit-refused` | needs-you | foreign-history | no | registered project path |
 | `conflict.case-tampered` | needs-you | conflict | no | case id |
 | `ask.<key>` (five) | needs-you | the ask's `because` | no | question id |
@@ -5938,7 +5939,8 @@ row, or held for a cause that is neither login nor credit, is a failure; a
 failed phase S is not. A rehearsal's rows all carry `dry_run: true` and are
 not read.
 *Miner:* `ok`, or `idle` with no file deferred, is a completed run. *The You
-page's reading* (`user-model`): the host's `job-finished` row, completed when
+page's reading* (`user-model`) and *finding when lessons applied*
+(`occasions`): the host's `job-finished` row, completed when
 its `result` is `ok`, a failure when it is `failed`; any other result, such as
 a night skipped because another reading was going on, says nothing. A
 `crashed` row in the job's own journal or in `serve.journal.jsonl` is a
@@ -6583,12 +6585,57 @@ rebuilding the pieces database. An interrupted write leaves the intended
 monthly totals for the next call to finish. If the totals cannot be verified,
 embedding stops.
 
-The positive tier A settings are `occasions.calls_per_night` (12),
+The positive tier A settings are `occasions.calls_per_night` (12, for the
+reader, and at most as many again for the second look),
 `occasions.pieces_per_call` (40), `occasions.search_calls` (6 per week),
 `occasions.parallel` (4, used within 1–8) and `occasions.timeout_secs` (900
 seconds per call). They follow the usual sizing precedence. `models.occasions`
 defaults to `sonnet`, with `SELF_LEARN_OCCASIONS_MODEL` ahead of config like
 the other model choices.
+
+### 3a.18 What the nightly reader may spend *(S-NEXT-billing)*
+
+`occasions.route` (§3a.17) decides who pays for the nightly reader and for the
+agent that re-checks its findings: the plan login (`subscription`, the default)
+or an API key (`api`). Every other model call stays on the plan login whatever
+it says. How the key travels is in 17 §1d.
+
+`occasions.api_monthly_usd` (float, default `200.0`, tier C, no environment or
+process override) is the most the key may be charged in one calendar month in
+UTC, by self-learn's own estimate. Zero allows no calls. `config set` refuses
+negative and nonfinite values. Like the embedding limit, only an omitted limit
+means the default: an invalid value written by hand, or a `config.yaml` that
+cannot be read, counts as zero.
+
+- **The record** is `<cache>/occasions/api-spend.json`, private, one row per
+  month: `api` and `subscription`, each `{usd, calls, input, cache_write_5m,
+  cache_write_1h, cache_read, output}`; `open`, the calls started and not yet
+  settled, each at its worst cost; and `provider_limit`, the day Anthropic
+  refused the key for want of money. Only `api` and `open` count towards the
+  limit. It never holds the key or anything made from it.
+- **Booking.** Before a call starts, the most it may cost is booked under a
+  lock, so parallel calls cannot cross the limit together: every character as
+  one token and 20,000 tokens of Claude Code's own instructions, at the dearest
+  input price, and 60,000 tokens of output. When it ends, the larger of the
+  estimate from its usage and Claude Code's own figure replaces the booking. A
+  call that ends without usage, or never ends, keeps its booking.
+- **Prices** are one table in `occasions/billing.py`, which names its source
+  and date. A model that is not in it may not run on the key.
+- **A record that is missing or cannot be read stops the calls.** It never
+  counts as zero. `api-spend.lock` beside it holds one byte once a record has
+  been written, which is how a missing record is told from a first run.
+- **Anthropic's own refusal** (17 §1d) stops the calls for the rest of the UTC
+  month, or until `config set occasions.api_monthly_usd` is run again, the same
+  figure included. A run started by hand (`answer(by_hand=True)`) may try once.
+- **The journal** (`<cache>/occasions/journal.jsonl`) has a row for every call on
+  either route: `at`, `name`, `job`, `model`, `route`, `ok`, `usage` as the API gave
+  it, `estimated_usd` (what was counted, null when the booking stayed), `cost_usd`
+  (Claude Code's figure) and `duration_secs`. It holds no text and no key.
+
+A `config` row (§3a.10b) carries `now`: one plain line on what a setting comes to
+today, null for every setting but `occasions.route`, where it says the route in use,
+whether there is a key, the month's estimate against the limit and, when the
+reader may not run, why. `doctor settings` and the settings page show the same line.
 
 ## 4. Managed sections (the compile targets' contract)
 

@@ -440,6 +440,8 @@ class SdkPaneEngine(PaneEngine):
         # FRESH dict every call, from the ONE shared definition both
         # engines splat (`sdk_policy.default_option_floor`).
         floor = sdk_policy.default_option_floor()
+        from self_learn.occasions import billing
+
         return ClaudeAgentOptions(
             cwd=str(ctx.bucket_root),
             system_prompt=ctx.system_prompt,
@@ -455,6 +457,7 @@ class SdkPaneEngine(PaneEngine):
             extra_args=extra_args,
             session_store=session_store,
             resume=resume,
+            env=billing.child_env(ctx.self_learn_home),  # no API key of the reader's
             **floor,
         )
 

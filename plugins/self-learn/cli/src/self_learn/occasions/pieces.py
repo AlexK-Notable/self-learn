@@ -8,7 +8,7 @@ import os
 import re
 import stat as filemode
 from dataclasses import astuple, dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import miner, provenance, refs, rule_evidence, skill_loads, transcript_lines
@@ -17,6 +17,8 @@ from ..primitives import chrono, names
 
 _SETTLE_SECONDS = 15 * 60
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
+#: What Claude Code writes. Anything else in its place could be anybody's words.
+_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,13 @@ class Piece:
     at: str
     cwd: str | None
     text: str
+    #: JSON, each line to its entry's own time and uuid (or null) as they were
+    #: when it was cut: the file can change or go afterwards.
+    moments: str = "{}"
+
+    def moment(self, line: int) -> tuple[str, str | None] | None:
+        found = json.loads(self.moments).get(str(line))
+        return None if found is None else (found[0], found[1])
 
 
 def _text(entry, typed):
@@ -79,7 +88,7 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
 
     # A fork can end halfway through an old piece. Split on the boundary
     # between copied and fresh rows, even when neither fills a whole piece.
-    lines, keys = [], []
+    lines, keys, moments = [], [], {}
     copied = False
     size = added = 0
     cwd = None
@@ -90,13 +99,15 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
         if not lines:
             return
         key = _digest([source, keys])
-        piece = Piece(key, source, str(path), session, agent, kind, start, end, last, place, "\n".join(lines))
-        db.execute("INSERT INTO pieces VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        piece = Piece(key, source, str(path), session, agent, kind, start, end, last, place, "\n".join(lines),
+                      json.dumps(moments))
+        db.execute("INSERT INTO pieces VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    (*astuple(piece), "duplicate" if copied else "new", chrono.now_iso(now)))
         db.executemany("INSERT INTO moments VALUES (?,?,?)", ((uid, source, key) for uid in keys))
         added += int(not copied)
         lines.clear()
         keys.clear()
+        moments.clear()
         size = 0
 
     for n, entry in enumerate(entries, 1):
@@ -132,6 +143,7 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
             start, copied = n, bool(seen)
         lines.append(line)
         keys.append(uid)
+        moments[n] = (datetime.fromtimestamp(when, timezone.utc).isoformat(), uid if _UUID.fullmatch(uid) else None)
         size += len(line) + 1
         end, last, place = n, stamp, cwd
     if settled:

@@ -50,6 +50,7 @@ from typing import Any, cast
 
 from . import report as report_mod
 from . import hosts as hosts_mod
+from .occasions import billing
 from . import reconcile as reconcile_mod
 from . import (
     attribution,
@@ -448,6 +449,30 @@ def _add_user_model_parser(sub) -> None:
     ulapse.add_argument("--by", required=True, choices=shells)
     ulapse.add_argument("--at", metavar="YYYY-MM-DD")
     ulapse.add_argument("--json", action="store_true", dest="as_json")
+
+
+def _add_occasions_parser(sub) -> None:
+    """`occasions status|read|search` (12 §15): when lessons applied."""
+    occ_p = sub.add_parser("occasions", help="when lessons applied: what was read and found, and reading now")
+    occ_sub = occ_p.add_subparsers(dest="occasions_command", metavar="<verb>")
+    status = occ_sub.add_parser("status", help="how much work was read, what waits, the last runs and what they cost")
+    paid = "These are real model calls, paid for by your plan or your API key. "
+    limit = "With --calls N it makes at most N %s calls and then at most N checking calls."
+    read = occ_sub.add_parser(
+        "read", help="read finished work now, then check and record what was found (real model calls)",
+        description="Read finished work now, switched on or not, then look again at what went wrong and record what was "
+        "found. " + paid + limit % "reading")
+    search = occ_sub.add_parser(
+        "search", help="search now for the lessons not seen lately, then check and record what was found (real model "
+        "calls and paid embeddings)",
+        description="Search now for the lessons not seen lately, switched on or not, then look again at what went wrong "
+        "and record what was found. " + paid + limit % "searching" + " Before them it may make a few more calls to "
+        "describe lessons it has no description of yet, and it pays for embeddings up to the monthly limit.")
+    for verb in (read, search):
+        verb.add_argument("--calls", type=int, metavar="N", help="at most N calls for each of the two steps (default: "
+                          "the settings)")
+    for verb in (status, read, search):
+        verb.add_argument("--json", action="store_true", dest="as_json")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -1345,6 +1370,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_statement_parser(sub)
     _add_grant_parser(sub)
     _add_user_model_parser(sub)
+    _add_occasions_parser(sub)
 
     sub.add_parser("push", help="publish pending local commits (pinned retry)")
 
@@ -2745,6 +2771,8 @@ def _cmd_config_get(args: argparse.Namespace, home: Path) -> int:
 
 def _cmd_config_set(args: argparse.Namespace, home: Path) -> int:
     setting = settings.config_set(home, args.name, args.value, note=args.note)
+    if setting.name == billing.CAP_SETTING:
+        billing.forget_provider_limit(home)
     row = settings.setting_row(home, setting)
     if args.as_json:
         print(json.dumps(row))
@@ -5303,6 +5331,32 @@ def _user_model_person(home: Path, args: argparse.Namespace) -> int:
     return 1 if result.get("problem") else EXIT_OK
 
 
+def _cmd_occasions(args: argparse.Namespace) -> int:
+    home = resolve_home()
+    if (code := _home_gate(home)) is not None:
+        return code
+    from .occasions import job
+
+    verb = args.occasions_command
+    if verb == "status":
+        found = job.status(home)
+        print(json.dumps(found, default=str) if args.as_json else job.describe(found))
+        return EXIT_OK
+    if verb not in ("read", "search"):
+        print("usage: self-learn occasions status|read|search", file=sys.stderr)
+        return EXIT_USAGE
+    if args.calls is not None and args.calls < 1:
+        print("--calls takes a number from 1 up", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        result = job.run(home, only=verb, calls=args.calls)
+    except job.Busy:
+        print("Another look at finished work is already under way.", file=sys.stderr)
+        return EXIT_USAGE
+    print(json.dumps(result, default=str) if args.as_json else "\n".join(result["said"]))
+    return EXIT_OK if result["status"] == "ok" else 1
+
+
 def _cmd_user_model(args: argparse.Namespace) -> int:
     """`user-model show|add|lapse` (U2). No `mark-seen` verb here —
     §3a.4: "an entry is marked seen only via `case observe --kind
@@ -5645,6 +5699,7 @@ def main(argv: list[str] | None = None) -> int:
     keeps an actor, a job or a standing grant one in-process call puts in
     force from reaching the next (the tests run ``main`` many times in one
     process)."""
+    billing.hold_key()
     if os.name == "nt" and not os.environ.get("PYTHONIOENCODING"):
         import io
 
@@ -5864,7 +5919,7 @@ def _main(argv: list[str] | None = None) -> int:
     # service's listener answers it, and the listener starts no mining run.
     # `skill script run` (S-261): a helper script is run in the middle of an
     # agent's work, and must not start a mining run beside it.
-    if (args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance", "title", "user-model")
+    if (args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance", "title", "user-model", "occasions")
             and getattr(args, "script_command", None) != "run"):
         try:
             # no_push is passed EXPLICITLY (BLOCKER D): this tick runs
@@ -6000,6 +6055,9 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.command == "user-model":
         return _cmd_user_model(args)
+
+    if args.command == "occasions":
+        return _cmd_occasions(args)
 
     if args.command == "doctor":
         return _cmd_doctor(args)

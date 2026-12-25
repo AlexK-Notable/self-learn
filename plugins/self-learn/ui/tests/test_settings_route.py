@@ -444,9 +444,9 @@ class TestSettingsFind:
 
     def test_a_folded_groups_count_follows_the_search(self, tmp_path: Path) -> None:
         text = self._get(tmp_path, "sleeps")
-        assert "1 of 11 settings" in text
+        assert "1 of 13 settings" in text
         text = self._get(tmp_path, "")
-        assert 'data-total="11">11 settings' in text and "1 of 11 settings" not in text
+        assert 'data-total="13">13 settings' in text and "1 of 13 settings" not in text
 
     def test_show_all_only_when_a_search_is_on_the_page(self, tmp_path: Path) -> None:
         assert "data-settings-clear>Show all" in self._get(tmp_path, "sleeps")
@@ -731,3 +731,17 @@ class TestSettingsSetMalformedConfigYamlErrorStripTrim:
             "self-learn config set: sdk.max_turns: already a int, not a mapping "
             "-- refusing to write sdk.max_turns.worker over it"
         )
+
+
+def test_the_page_shows_how_the_reader_is_paid_for(tmp_path: Path, monkeypatch) -> None:
+    """S-NEXT-billing: the route in use and the month's estimate, in the
+    CLI's own words, and nothing of the key."""
+    sb = make_env(tmp_path)
+    _write_config(sb.ledger, "occasions", "route", "api")
+    monkeypatch.setenv("SELF_LEARN_ANTHROPIC_API_KEY", "placeholder-ours")
+    client, _ = make_client(sb)
+    r = client.get("/settings?group=limits")
+    row = _row_html(r.text, "setting-row-occasions-route")
+    assert "In use: the API key. Key present: yes. Spent this month: about $0.00 of $200.00." in row
+    assert "placeholder-ours" not in r.text
+    assert "data-setting-now" not in _row_html(r.text, "setting-row-occasions-api_monthly_usd")
