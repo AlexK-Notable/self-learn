@@ -1487,6 +1487,7 @@ def _host_refusals(cache: Path) -> dict[Path, _Refusal]:
     A run about another file says nothing about this one. Scan past the usual
     tail, decoding only relevant rows, even if a later line was torn."""
     from . import verbs
+    from .attention_packet import redact_text
 
     latest: dict[Path, _Refusal] = {}
     landed: dict[Path, str] = {}
@@ -1508,7 +1509,10 @@ def _host_refusals(cache: Path) -> dict[Path, _Refusal]:
                     elif row.get("status") == "recompile":
                         if isinstance(row.get("changed"), list):
                             for name in row["changed"]:
-                                target = Path(str(name))
+                                try:
+                                    target = Path(str(name)).resolve()
+                                except (OSError, RuntimeError, ValueError):
+                                    continue
                                 landed[target] = max(landed.get(target, ""), at)
                         skipped = row.get("skipped")
                         causes = verbs.host_refusal_causes(skipped) if isinstance(skipped, list) else []
@@ -1516,56 +1520,68 @@ def _host_refusals(cache: Path) -> dict[Path, _Refusal]:
                         continue
                     for cause in causes:
                         name, sep, reason = cause.partition(": ")
-                        target = Path(name)
+                        try:
+                            target = Path(name).resolve()
+                        except (OSError, RuntimeError, ValueError):
+                            continue
                         if sep and (target not in latest or latest[target].at <= at):
-                            if row["status"] == "host-refused-told":
-                                reason = verbs.host_refusal_reason(reason)
-                            latest[target] = _Refusal(at, reason)
+                            latest[target] = _Refusal(at, redact_text(reason)[:300])
         except OSError:
             continue
-    # The overseer also trims its journal on disk. Recompile keeps one
-    # bounded record per refused target independently of either journal.
+    # A journaled change closes older journal evidence. The writer's
+    # receipt is more precise: a managed write can leave a pointer owed.
+    latest = {t: r for t, r in latest.items() if landed.get(t, "") <= r.at}
     for path in (cache / "attention/host-refusals").glob("*.json"):
         try:
             row = json.loads(path.read_bytes())
-            target = Path(row["target"])
+            target = Path(row["target"]).resolve()
             at = str(row["at"])
-            ids = frozenset(str(rid) for rid in row["ids"])
-            reason = verbs.host_refusal_reason(str(row["reason"]))
-        except (OSError, ValueError, TypeError, KeyError):
+            if "pending" not in row and landed.get(target, "") > at:
+                continue  # original managed-only receipt
+            current = latest.get(target)
+            pending = row.get("pending", {"file": row})
+            if not pending:
+                if current is not None and current.at <= at:
+                    del latest[target]
+                continue
+            last = max(reversed(pending.values()), key=lambda entry: entry["at"])
+            ids = frozenset(str(rid) for entry in pending.values() for rid in entry["ids"])
+            reason = redact_text(str(last["reason"]))[:300]
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             continue
-        current = latest.get(target)
         if current is None or current.at <= at:
-            latest[target] = _Refusal(at, reason, ids)
+            latest[target] = _Refusal(str(last["at"]), reason, ids)
         elif current.reason == reason:
             # The runner can journal this same failure a second later.
             latest[target] = _Refusal(current.at, reason, ids)
-    # A later successful write rules this cause out for subsequent drift.
-    return {t: r for t, r in latest.items() if landed.get(t, "") <= r.at}
+    return latest
 
 
 def _owed_lines(
     home: Path, root: Path, files: dict[Path, _Refusal], *, skills: bool,
-) -> tuple[dict[Path, set[str]], list[Path]]:
-    """Rebuild just the refused entries. A move can leave an old file with
-    no resolved records pointing to it, even though it still holds a line."""
-    from . import compiled, compilers, hosts, ledger_ops, selfcheck, verbs
+) -> tuple[dict[Path, set[str]], list[Path], set[str]]:
+    """Compare only refused targets. A file may carry both a managed
+    section and a pointer to a reference file."""
+    from . import compiled, compilers, domain, hosts, ledger_ops, selfcheck, verbs
     from .ledger import discover_buckets
     from .records import Record
 
     actual: dict[Path, dict[str, str]] = {}
+    text: dict[Path, str | None] = {}
     for target in files:
         try:
             if target.exists() and not target.is_file():
                 continue
-            actual[target] = verbs.managed_lines(target.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            actual[target] = {}
+            text[target] = target.read_text(encoding="utf-8") if target.exists() else None
+            actual[target] = verbs.managed_lines(text[target] or "")
         except (OSError, UnicodeError, compiled.CompiledRecordError):
             continue  # an unreadable or broken region cannot establish drift
     records: dict[Path, list[Record]] = {target: [] for target in actual}
+    owed: dict[Path, set[str]] = {}
+    retired_refs: set[str] = set()
     known = {rid for t in actual for rid in files[t].ids or ()}
     legacy = any(files[t].ids is None for t in actual)
+    other_records = []
     for bucket in discover_buckets(home):
         # A new-skill record in any bucket can share the skills root's file.
         if not skills and (
@@ -1574,17 +1590,56 @@ def _owed_lines(
             continue
         for path in (bucket.path / "resolved").glob("lrn-*.md"):
             if not legacy and path.stem not in known:
+                other_records.append((bucket, path))
                 continue
             try:
                 record = Record.from_path(path)
                 target = selfcheck._target_for(home, bucket, record)
                 if target is not None and target in records:
                     records[target].append(record)
-            except (*ledger_ops.UNREADABLE_RECORD_ERRORS, hosts.HostsError):
+                routing = record.routing or {}
+                live = domain.is_canon_live(record)
+                if routing.get("destination") == "hook" and skills:
+                    hook = routing.get("hook") or {}
+                    if not hook.get("script_path") or not hook.get("script"):
+                        continue
+                    script = (root / hook["script_path"]).resolve()
+                    if script not in text:
+                        continue
+                    ids = files[script].ids
+                    if ids is not None and record.id not in ids:
+                        continue
+                    if live:
+                        behind = not verbs.hook_script_in_place(script, hook["script"])
+                    else:
+                        behind = script.is_file()
+                    if behind:
+                        owed.setdefault(script, set()).add(record.id)
+                elif routing.get("destination") == "reference":
+                    shelf = selfcheck._reference_target_for(home, bucket, record)
+                    if shelf is None:
+                        continue
+                    shelf = shelf.resolve()
+                    for file in [shelf, *selfcheck._loaded_surface(home, bucket, record)[:1]]:
+                        file = file.resolve()
+                        if file not in text:
+                            continue
+                        ids = files[file].ids
+                        if (ids is None and not live) or (ids is not None and record.id not in ids):
+                            continue
+                        if file == shelf:
+                            present = record.id in (text[file] or "")
+                        else:
+                            present = text[file] is not None and compilers.surface_names_target(file, shelf)
+                        if present != live:
+                            owed.setdefault(file, set()).add(record.id)
+                            if not live:
+                                retired_refs.add(record.id)
+            except (*ledger_ops.UNREADABLE_RECORD_ERRORS, hosts.HostsError, compilers.CompileError,
+                    OSError, RuntimeError, ValueError):
                 # A damaged record cannot prove that its line should go.
                 for lines in actual.values():
                     lines.pop(path.stem, None)
-    owed: dict[Path, set[str]] = {}
     moved: list[Path] = []
     for target, lines in actual.items():
         wanted = verbs.managed_lines(compilers.compile_managed_text("", records[target]).text)
@@ -1593,10 +1648,21 @@ def _owed_lines(
         if ids is not None:
             changes.intersection_update(ids)
         if changes:
-            owed[target] = changes
+            owed.setdefault(target, set()).update(changes)
             if not records[target] and lines.keys() <= changes:
                 moved.append(target)
-    return owed, moved
+    # Only a possible orphan needs the wider search. Even a retired
+    # lesson naming this file makes an ordinary recompile revisit it.
+    for bucket, path in other_records:
+        if not moved:
+            break
+        try:
+            target = selfcheck._target_for(home, bucket, Record.from_path(path))
+        except (*ledger_ops.UNREADABLE_RECORD_ERRORS, hosts.HostsError, OSError, RuntimeError):
+            continue
+        if target is not None and target in moved:
+            moved.remove(target)
+    return owed, moved, retired_refs
 
 
 def _src_host_refusals(home: Path, ctx: "_Ctx") -> list[dict]:
@@ -1624,15 +1690,18 @@ def _src_host_refusals(home: Path, ctx: "_Ctx") -> list[dict]:
 
     items = []
     for root, files in grouped.items():
-        owed, moved = _owed_lines(home, root, files, skills=root == registry.skills_root)
+        owed, moved, retired_refs = _owed_lines(home, root, files, skills=root == registry.skills_root)
         if not owed:
             continue
         ids = sorted({rid for changes in owed.values() for rid in changes})
         latest = max((files[t] for t in owed), key=lambda r: r.at)
         advice = "Fix what blocked the commit."
-        if len(owed) > len(moved):
-            advice += (" Run self-learn recompile to update the lines now. "
-                       "A later write to the same file also retries them.")
+        if any(changes - retired_refs for t, changes in owed.items() if t not in moved):
+            advice += " Run self-learn recompile to retry the changes."
+        if retired_refs:
+            old = ", ".join(sorted(retired_refs))
+            advice += (f" Remove the retired entries for {old} and any obsolete pointers by hand. "
+                       "Follow the retirement warning to commit and adopt the edits.")
         for target in moved:
             old = ", ".join(sorted(owed[target]))
             advice += (f" No lesson points to {target.relative_to(root)} anymore. "

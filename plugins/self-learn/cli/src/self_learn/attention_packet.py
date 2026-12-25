@@ -1049,6 +1049,8 @@ def _why_you(item: dict) -> str | None:
         return "It was decided for you; look when you like, and undo or overturn it if it is wrong."
     if item["class"] == "approved":
         return "You approved it; it is being carried out."
+    if item["kind"] == "host.commit-refused":
+        return "The project's commit check refused the change. You can decide how to satisfy that check."
     because = item.get("because")
     base = attention.KEY_WHY.get(str(because), "You asked to see this kind of item.")
     own = item.get("_why")

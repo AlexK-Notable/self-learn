@@ -2630,10 +2630,11 @@ PDT: "fix the rest of 3".)*
   target. A move a crash separated from its run's recompile is not
   remembered. An ordinary recompile can revisit the old file only if
   another resolved record still names it.
-- *A project refused a commit (OS-B9).* A refused write of a managed
-  section goes to the inbox (§3a.11). The runners keep their `recompile`
-  rows and send no notification. A route's own refused host phase is
-  retried by the same pass. A dirty or unsound target alone supplies no
+- *A project refused a commit (OS-B9).* When the project refuses a
+  lesson change, the writing verb or `recompile` records the refusal for
+  the inbox (§3a.11). This includes retirements, reference entries and
+  pointers, and guard scripts. The runners keep their `recompile` rows
+  and send no notification. A dirty or unsound target alone supplies no
   evidence of a refused commit.
 - *Overseer phase-A entries (audit finding 9).* An entry of
   `selection.yaml` that is not one string id, carries a key other than
@@ -5756,19 +5757,24 @@ another class; the person's "didn't need me" click sets it (answer 7). An
 ask's class is the overseer's; feedback on one is evidence only.
 
 **Refused commits.** One item per registered repository, including the
-skills root, names the project and counts distinct lessons whose managed
-lines are missing, outdated or still present after removal. It shows the
-latest reason among the files still behind, stripped of request and
-message ids, secret-scanned and limited to one line of 300 characters.
-Under its ledger lock, `recompile` keeps the last refusal for each file in
-`<cache>/attention/host-refusals/` (target, time, reason and changed
-lesson ids). This survives journal rotation. The reader also accepts
-`recompile.skipped` entries beginning with the host commit refusal reason
-and legacy `host-refused-told.cause` rows from either full runner journal.
-Only files with refusal evidence are checked against the current ledger.
-The item clears as soon as the lines agree, whoever wrote them. A later
-`changed` entry for the file also rules out that refusal as the reason
-for any subsequent drift.
+skills root, names the project and counts distinct lessons still affected.
+The reader compares managed lines, looks for reference ids and pointers,
+and checks guard scripts against the approved script. A refused removal
+counts while the old content remains. The item shows the latest reason
+among the files still behind, stripped of request and message ids,
+secret-scanned and limited to one line of 300 characters.
+
+Under the host lock, the writing verb or `recompile` records the outcome
+per resolved file in `<cache>/attention/host-refusals/`. An open refusal
+keeps its time, reason and affected lesson ids through journal rotation.
+A successful commit or a check that finds the change already in place
+closes it, including older journal evidence. An entry or pointer can land
+independently of other changes to the same file. The reader also accepts
+`recompile.skipped` host commit refusals and legacy `host-refused-told.cause`
+rows from either full runner journal. A later `changed` row closes older
+journal evidence for that file. Only targets with refusal evidence are
+checked against the current ledger. The item clears as soon as those files
+agree, whoever wrote them. Reading the inbox writes nothing.
 
 **Ids.** `att-` plus the first 12 hex of `sha256(kind + "\0" + subject)`.
 The subject never holds reworded text, so an id survives an ask's new

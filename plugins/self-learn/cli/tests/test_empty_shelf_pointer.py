@@ -58,7 +58,7 @@ from pathlib import Path
 
 import pytest
 
-from self_learn import batch, compiled, compilers, verbs
+from self_learn import attention, batch, compiled, compilers, verbs
 from self_learn.compilers import (
     _LEARNINGS_HEADER,
     POINTER_BEGIN_MARKER,
@@ -1481,6 +1481,10 @@ def test_a_refused_retirement_commit_is_finished_by_hand_as_the_warning_says(tmp
 
     failed = _failure(verbs.retire(home, RID, covered_by="claude-md:CLAUDE.md", no_push=True))
     hook.unlink()
+
+    (item,) = [i for i in attention.collect(home) if i["kind"] == "host.commit-refused"]
+    assert item["refs"] == [RID]
+    assert "by hand" in item["meanwhile"]
 
     own = _own_words(failed)
     assert "Nothing later is blocked" in own and "Blocked now" not in own

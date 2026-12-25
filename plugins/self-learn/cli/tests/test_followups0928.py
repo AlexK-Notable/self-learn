@@ -38,12 +38,16 @@ def _sandbox(tmp_path, monkeypatch):
 # ------------------------------------------------ 1. a moved lesson's old file
 
 
-def _stale_line_in_s(tmp_path, rid):
+def _stale_line_in_s(tmp_path, rid, *, other_retired=False):
     """A lesson routed into skill s, then reopened with its host write
     left undone (a refused host commit, R3): it is pending again, keeps its
     routing block, and s's SKILL.md still carries its line."""
     env = make_env(tmp_path, skills=("s", "t"))
     home = env.ledger
+    if other_retired:
+        other = _seed(home, "lrn-f200000d")
+        verbs.route(home, other, dest="skill-md", no_push=True)
+        verbs.retire(home, other, covered_by="claude-md:elsewhere", no_push=True)
     _seed(home, rid)
     verbs.route(home, rid, dest="skill-md", no_push=True)
     ledger_ops.reopen_record(home, rid)
@@ -235,6 +239,8 @@ def test_the_overseer_refusal_survives_journal_rotation(tmp_path, monkeypatch):
     monkeypatch.setattr(overseer_run.invocation, "write_session", invoke)
     _refusing_hook(tmp_path, env.host, times=None)
 
+    hook = tmp_path / "refusing-hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho 'eslint failed: 2 problems' >&2\nexit 1\n")
     result = overseer_run.run(home, no_push=True)
 
     assert len(result.recompile_skipped) == 1  # positive control
@@ -248,7 +254,7 @@ def test_the_overseer_refusal_survives_journal_rotation(tmp_path, monkeypatch):
     overseer_run._journal(home, {"status": "later", "padding": "x" * 999950})
     assert "later" in journal.read_text() and "recompile" not in journal.read_text()
     (item,) = [i for i in attention.collect(home) if i["kind"] == "host.commit-refused"]
-    assert "test-hook: REFUSED the staged changes" in item["meanwhile"]
+    assert "eslint failed: 2 problems" in item["meanwhile"]
 
 
 # ------------------------- 3. a secret outside the pairs costs that file only
