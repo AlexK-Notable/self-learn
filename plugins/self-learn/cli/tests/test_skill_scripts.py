@@ -195,7 +195,7 @@ def test_other_systems_refuse_to_run_review_and_activate(env, monkeypatch, capsy
         ready = scripts.review(env.home, held(env, name="ready")["id"], note="test")
     assert (active["state"], ready["state"]) == ("active", "approved")
     spent, before = len(calls), (env.head(env.root), env.skill_md().read_text())
-    monkeypatch.setattr(script_box, "sys", SimpleNamespace(platform=system))
+    monkeypatch.setattr(os_fit, "sys", SimpleNamespace(platform=system))
     why = "do not run on " + {"win32": "Windows", "darwin": "macOS"}[system]
     assert cli.main(["skill", "script", "run", f"{sk1.NAME}/count"]) == 125
     assert f"not run: helper scripts {why}" in capsys.readouterr().err

@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .os_fit import helper_platform_problem as platform_problem
 from .primitives import names, procs
 
 DEFAULT_TIMEOUT = 60.0
@@ -79,17 +80,6 @@ class Finished:
 
 
 # ------------------------------------------------------------- can it run here
-
-
-def platform_problem() -> str | None:
-    """Why no helper script can run on this kind of machine, or None."""
-    if sys.platform == "win32":
-        return ("helper scripts do not run on Windows: nothing here can keep a script off the network and away "
-                "from your files. Follow the skill's written steps, or use self-learn inside WSL2")
-    if sys.platform != "linux":
-        return (f"helper scripts do not run on {'macOS' if sys.platform == 'darwin' else sys.platform}: self-learn "
-                "can contain a script only on Linux. Follow the skill's written steps")
-    return None
 
 
 def _bwrap() -> str:

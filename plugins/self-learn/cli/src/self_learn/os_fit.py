@@ -23,7 +23,7 @@ here. This module is the one place that decides it and the one list of it:
 - a **premise probe** this system cannot run (``premises.platform_label``,
   S-178/S-186/S-200: cause ``platform``);
 - an active **skill script** where helpers cannot run at all: Windows, macOS
-  (S-261, ``script_box.platform_problem``).
+  (S-261, :func:`helper_platform_problem`).
 
 A guard a person switched off on this machine, or one routed and never
 activated anywhere, is not listed: that is not the operating system's doing,
@@ -35,6 +35,7 @@ Read-only; nothing here raises for a record it cannot read (it is skipped).
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -238,12 +239,25 @@ def _premise_probes(home: Path) -> list[InactiveItem]:
     return out
 
 
-def _skill_scripts(home: Path) -> list[InactiveItem]:
-    from . import script_box, skill_scripts
+def helper_platform_problem() -> str | None:
+    """Why no helper script can run on this kind of machine, or None.
+    Here, not in ``script_box``: the `report` read asks it on every machine,
+    and a read must not import the modules that review and run scripts."""
+    if sys.platform == "win32":
+        return ("helper scripts do not run on Windows: nothing here can keep a script off the network and away "
+                "from your files. Follow the skill's written steps, or use self-learn inside WSL2")
+    if sys.platform != "linux":
+        return (f"helper scripts do not run on {'macOS' if sys.platform == 'darwin' else sys.platform}: self-learn "
+                "can contain a script only on Linux. Follow the skill's written steps")
+    return None
 
-    problem = script_box.platform_problem()
-    if problem is None:
+
+def _skill_scripts(home: Path) -> list[InactiveItem]:
+    problem = helper_platform_problem()
+    if problem is None or not (home / "skill-scripts.json").exists():
         return []
+    from . import skill_scripts
+
     return [InactiveItem(f"{row['skill']}/{row['name']}", KIND_SCRIPT, problem)
             for row in skill_scripts.rows(home) if row.get("state") == "active"]
 
