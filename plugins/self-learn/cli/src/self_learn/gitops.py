@@ -286,6 +286,25 @@ def _git(
         ) from exc
 
 
+def log_entries(repo: Path, *args: str) -> list[str]:
+    """The entries of one read-only ``git log``, tried three times. Raises
+    :class:`GitOpsError` when git still cannot say, so that a caller never
+    takes "could not read" for "there is none"."""
+    failure = GitOpsError("git log did not run")
+    for wait in (0.0, 0.2, 0.5):
+        if wait:
+            time.sleep(wait)
+        try:
+            out = _git(repo, "log", "-z", "--no-merges", *args)
+        except (OSError, GitOpsError) as exc:
+            failure = exc if isinstance(exc, GitOpsError) else GitOpsError(f"git log in {repo}: {exc}")
+            continue
+        if out.returncode == 0:
+            return [entry for entry in out.stdout.split("\0") if entry]
+        failure = GitOpsError(f"git log in {repo} failed: {out.stderr.strip()}")
+    raise failure
+
+
 def _index_lock_note(repo: Path) -> str:
     """Name the stranded ``index.lock`` precisely, if there is one.
 

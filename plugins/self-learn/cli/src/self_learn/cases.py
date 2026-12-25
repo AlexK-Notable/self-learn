@@ -2242,7 +2242,7 @@ def observe(
     A `corrected` observation's commit is signed with its id and with who
     wrote its words (*words_by*, :func:`attribution.words_writer`): the line's
     own `human` is only what the caller typed, and a correction reopens the
-    user's decision on their word alone (`steward._correction_notes`)."""
+    user's decision on their word alone (:func:`correction_writer`)."""
     home = Path(home)
     if kind not in OBSERVE_KINDS:
         raise CaseUsageError(f"case observe: kind must be one of {sorted(OBSERVE_KINDS)}, got {kind!r}")
@@ -2403,11 +2403,24 @@ def observe(
                 um_path = user_model._doc_path(home)
                 intent_paths.append(um_path)
             message = f"self-learn: case observe {case_id} ({kind})"
+            from . import attribution  # late: only an observation needs it
+
+            # A correction is signed before the case is written, and the
+            # intent keeps it: whoever finishes an interrupted one commits
+            # the same signature.
+            signer = attribution.current_actor()
+            signed = None
+            if kind == "corrected" and signer in attribution.SHELL_ACTORS:
+                signed = (
+                    f"{text.rstrip()}\n\nBy: {signer}\nObservation: {obs_id}\n"
+                    f"{attribution.WORDS_BY}: {words_by or 'unknown'}"
+                )
             intent = intents.begin(
                 home,
                 "case-observe-presented" if len(intent_paths) > 1 else "case-observe",
                 intent_paths,
                 message,
+                commit_body=signed,
             )
 
             # The case file is written FIRST (settled ordering) — then
@@ -2428,16 +2441,7 @@ def observe(
             # the steward's next `reconsider` run here. Deferred — see
             # docstring.
 
-            from . import attribution  # late: only an observation needs it
-
-            signer = attribution.current_actor()
-            signed = text
-            if kind == "corrected" and signer in attribution.SHELL_ACTORS:
-                signed = (
-                    f"{text.rstrip()}\n\nBy: {signer}\nObservation: {obs_id}\n"
-                    f"{attribution.WORDS_BY}: {words_by or 'unknown'}"
-                )
-            sha = gitops.stage_and_commit(home, touched, message, signed)
+            sha = gitops.stage_and_commit(home, touched, message, text if signed is None else signed)
             if sha is None:  # pragma: no cover
                 raise CaseError("case observe: internal — commit produced nothing")
             intents.finish(intent)
@@ -2445,6 +2449,29 @@ def observe(
     finally:
         hold.release()
     return obs_id
+
+
+def correction_writer(home: Path, case_id: str, observation: str) -> str | None:
+    """Who the commit that recorded this `corrected` observation shows wrote
+    it: ``human``, ``agent``, or ``None`` when nothing shows it. The line's
+    own `human` is only what its caller claimed, and an old case may hold such
+    a line inside someone's text. The steward and the page about the user both
+    ask here. Raises :class:`gitops.GitOpsError` when git cannot say."""
+    from . import attribution  # late, as in `observe`
+
+    for entry in gitops.log_entries(
+        home, "--fixed-strings", f"--grep=Observation: {observation}", "--format=%s%x1f%b",
+    ):
+        subject, _sep, body = entry.partition("\x1f")
+        if subject != f"self-learn: case observe {case_id} (corrected)":
+            continue
+        signed = attribution._final_block(body)[1]
+        if signed.get("Observation") != observation:
+            continue
+        writer = signed.get(attribution.WORDS_BY)
+        if writer == "agent" or (writer == "human" and signed.get("By") == "human"):
+            return writer
+    return None
 
 
 # ------------------------------------------------------------- refreeze

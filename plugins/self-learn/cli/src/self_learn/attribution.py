@@ -62,6 +62,7 @@ __all__ = [
     "refuse_unless_authorized",
     "SHEET_RUNNERS",
     "WORDS_BY",
+    "already_signed",
     "stamp",
     "words_writer",
 ]
@@ -91,6 +92,11 @@ _PROCESS: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 )
 _JOB: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "self_learn_job_actor", default=None
+)
+
+
+_SIGNED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "self_learn_already_signed", default=False
 )
 
 
@@ -181,6 +187,18 @@ def job(actor: str) -> Iterator[None]:
         yield
     finally:
         _JOB.reset(token)
+
+
+@contextlib.contextmanager
+def already_signed() -> Iterator[None]:
+    """For finishing someone else's interrupted commit (`intents.recover`):
+    its body was signed when the work was done, and whoever happens to
+    recover it did not do that work, so :func:`stamp` adds nothing."""
+    token = _SIGNED.set(True)
+    try:
+        yield
+    finally:
+        _SIGNED.reset(token)
 
 
 def as_job(actor: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
@@ -368,7 +386,10 @@ def stamp(body: str | None) -> str | None:
       gets this one after it.
     * Otherwise the current actor, as ``By: <actor>``, unless the body
       already ends in that actor's own block (:func:`_owns`).
-    * No actor: *body* unchanged."""
+    * No actor, or a body signed before an interruption
+      (:func:`already_signed`): *body* unchanged."""
+    if _SIGNED.get():
+        return body
     granted = _AUTHORITY.get()
     text = body if body is not None else ""
     pairs = _final_block(text)[1] if text.strip() else {}

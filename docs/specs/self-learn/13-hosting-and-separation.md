@@ -1235,7 +1235,11 @@ it, and a stray directory after a crash is a visible diagnostic. The
                                    # present only after a failed recovery attempt, §7.2a.3
 ```
 
-- **`commit_body`** appears only on a `restate` intent once both lessons
+- **`commit_body`** also appears on the `case-observe` intent of a
+  `corrected` observation, from `begin`: the finished body, signed with who
+  wrote the words and the observation's id. A roll-forward commits it as it
+  is and adds no signature of its own, whoever recovers it
+  *(S-NEXT-op-hosts)*. Otherwise it appears only on a `restate` intent once both lessons
   are written and `complete` records their final state, so a roll-forward
   can use the original commit body.
 - **One step per PATH the transaction touches**, not per mutation of
