@@ -1784,6 +1784,13 @@ def _check_hosts(home: Path) -> tuple[Verdict, str]:
         return Verdict.FAIL, f"hosts.yaml unreadable: {exc}"
     from . import project_skills
 
+    try:
+        exposed = project_skills.check_private_files(hosts)
+    except (OSError, ValueError, gitops.GitOpsError) as exc:
+        return Verdict.FAIL, f"Cannot check Git privacy of {project_skills.LOCAL}: {exc}"
+    if exposed:
+        return Verdict.FAIL, "Private skill files at risk: " + "; ".join(exposed)
+
     inactive = []
     for meta in sorted((home / "skills").glob("*/meta.yaml")):
         try:

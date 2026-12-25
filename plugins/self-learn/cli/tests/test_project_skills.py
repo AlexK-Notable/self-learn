@@ -177,7 +177,7 @@ def test_shipped_skill_and_commands_read_the_ignored_sibling():
     assert READ in (plugin / "skills/self-learn/SKILL.md").read_text().splitlines()
     for command in ("teach", "review"):
         assert "SKILL.local.md" in (plugin / f"commands/{command}.md").read_text()
-    assert "/plugins/*/skills/*/SKILL.local.md" in (plugin.parents[1] / ".gitignore").read_text()
+    assert "SKILL.local.md" in (plugin.parents[1] / ".gitignore").read_text().splitlines()
 
 
 def test_recompile_never_recreates_absent_retired_sibling(tmp_path, monkeypatch):
@@ -474,3 +474,57 @@ def test_duplicate_new_name_is_refused(tmp_path, monkeypatch, capsys):
     assert teach(name="s") != 0
     assert "ambiguous" in capsys.readouterr().err
     assert not list((env.ledger / "skills/s").glob("*/lrn-*.md"))
+
+
+@pytest.mark.parametrize("folder", ["project", "plugins"])
+def test_private_name_survives_ancestor_rename(tmp_path, monkeypatch, folder):
+    env, repo, entry = setup_project(tmp_path, monkeypatch)
+    hosts.host_remove(env.ledger, repo)
+    project = repo / "sub"
+    project.mkdir()
+    (repo / "plugins").rename(project / "plugins")
+    commit_all(repo)
+    hosts.host_add(env.ledger, project, "project", mode="plain")
+    assert teach("--route", "--dest", "skill-md") == 0
+    old = project if folder == "project" else project / "plugins"
+    new = old.with_name("sub2" if folder == "project" else "extensions")
+    git(repo, "mv", str(old), str(new))
+    moved = new / (project / entry.relative_to(repo)).relative_to(old)
+    local = moved.with_name("SKILL.local.md")
+    assert FACT in local.read_text()
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "rename ancestor")
+    paths = git(repo, "ls-tree", "-r", "--name-only", "HEAD").stdout.splitlines()
+    assert moved.relative_to(repo).as_posix() in paths
+    assert local.relative_to(repo).as_posix() not in paths
+    git(repo, "check-ignore", "-q", str(local))
+    assert "SKILL.local.md" in (repo / ".git/info/exclude").read_text().splitlines()
+
+
+@pytest.mark.parametrize("damage", ["lost", "staged", "committed", "head-only", "orphan"])
+def test_selfcheck_private_file_even_after_move(tmp_path, monkeypatch, damage):
+    from self_learn import selfcheck
+
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach("--route", "--dest", "skill-md") == 0
+    assert selfcheck._check_hosts(env.ledger)[0] == selfcheck.Verdict.PASS
+    local = entry.with_name("SKILL.local.md")
+    if damage == "orphan":
+        other = project / "extensions/old/SKILL.local.md"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(local.read_bytes())
+        local = other
+        (local.parent / ".gitignore").write_text("!SKILL.local.md\n")
+    elif damage == "lost":
+        exclude = project / ".git/info/exclude"
+        lines = exclude.read_text().splitlines(keepends=True)
+        assert any("SKILL.local.md" in line for line in lines)
+        exclude.write_text("".join(line for line in lines if "SKILL.local.md" not in line))
+    else:
+        git(project, "add", "-f", str(local))
+        if damage != "staged":
+            git(project, "commit", "-qm", "track private file")
+        if damage == "head-only":
+            git(project, "rm", "--cached", str(local))
+    verdict, message = selfcheck._check_hosts(env.ledger)
+    assert verdict == selfcheck.Verdict.FAIL and str(local) in message, message

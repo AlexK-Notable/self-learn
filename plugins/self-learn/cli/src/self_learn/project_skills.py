@@ -270,6 +270,39 @@ def instructed(skill: Binding) -> bool:
     return False
 
 
+def check_private_files(hosts: Hosts) -> list[str]:
+    """Ask Git about private files even after a move broke their binding."""
+    problems = []
+    seen = set()
+    for host in [*hosts.projects, hosts.skills_root]:
+        if host is None:
+            continue
+        repo = gitops.work_tree_of(host / LOCAL)
+        if repo is None:
+            continue
+        if repo in seen:
+            continue
+        seen.add(repo)
+        # No --exclude-standard: include ignored files too. Check the
+        # entire worktree since a project can itself be a renamed subfolder.
+        paths = gitops._git_ok(repo, "ls-files", "--cached", "--others", "-z",
+                               "--", f":(glob)**/{LOCAL}").stdout
+        for rel in sorted(set(paths.split("\0")) - {""}):
+            target = repo / rel
+            try:
+                _check_private_git(repo, target, writing=True)
+            except (HostsError, gitops.GitOpsError) as exc:
+                problems.append(f"{target}: {exc}")
+    return problems
+
+
+def _check_private_git(repo: Path, target: Path, *, writing: bool) -> None:
+    if gitops.in_index_or_head(repo, target.relative_to(repo).as_posix()):
+        raise HostsError(f"{target} is tracked by git. Check for exposed private lessons.")
+    if writing and not gitops.check_ignore(repo, target):
+        raise HostsError(f"Git does not ignore {target}")
+
+
 def check_write(skill: Binding, *, removal: bool, writing: bool = False) -> None:
     """Run at preflight and again inside the host lock, after exclusion."""
     from .compilers import BEGIN_MARKER, END_MARKER
@@ -290,10 +323,7 @@ def check_write(skill: Binding, *, removal: bool, writing: bool = False) -> None
         if gitops._git_marker_above(target.parent) is not None:
             raise HostsError(f"Cannot check git tracking for {target}")
         return
-    if gitops.in_index_or_head(repo, target.relative_to(repo).as_posix()):
-        raise HostsError(f"{target} is tracked by git. Check for exposed private lessons.")
-    if writing and not gitops.check_ignore(repo, target):
-        raise HostsError(f"Git does not ignore {target}")
+    _check_private_git(repo, target, writing=writing)
 
 
 def guidance(home: Path) -> str:

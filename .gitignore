@@ -16,4 +16,4 @@ CLAUDE.local.md
 /.self-learn-host
 /references/
 /.claude/rules/
-/plugins/*/skills/*/SKILL.local.md
+SKILL.local.md

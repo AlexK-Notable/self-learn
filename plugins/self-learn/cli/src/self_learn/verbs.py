@@ -5609,13 +5609,8 @@ def _plain_write_check(
         return repo, None, None
     if "\n" in rel or "\r" in rel:
         return repo, None, f"{shown} has a line break in its name, which no ignore line can name"
-    # The private sibling moves with either directory on a git mv.
-    parts = rel.split("/")
-    if (len(parts) >= 5 and parts[-5] == "plugins" and parts[-3] == "skills"
-            and parts[-1] == project_skills.LOCAL):
-        line = gitops.exclude_pattern("/".join(parts[:-4])) + "/*/skills/*/" + project_skills.LOCAL
-    else:
-        line = gitops.exclude_pattern(rel)
+    # Even the project itself may move inside a larger Git worktree.
+    line = project_skills.LOCAL if real.name == project_skills.LOCAL else gitops.exclude_pattern(rel)
     if not gitops.ignored_with_line(repo, rel, line):
         return repo, line, (
             f"{shown} would still not be ignored by git in {repo} with the line "
