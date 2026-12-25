@@ -178,8 +178,8 @@ def _missing_meta(home: Path, meta: Path) -> bool:
 
 
 def _resolve(home: Path, name: str, *, capture: bool = False) -> Binding | None:
-    """None leaves the original root resolver in charge. Only new captures
-    or empty buckets search other hosts. Never migrate an existing bucket."""
+    """None leaves the original root resolver in charge. Only unclaimed names and
+    empty buckets search other hosts. Never migrate an existing bucket."""
     if not _literal(name):
         raise HostsError(f"Invalid skill name {name!r}")
     bucket = names.component_path(home / "skills", name)
@@ -187,15 +187,15 @@ def _resolve(home: Path, name: str, *, capture: bool = False) -> Binding | None:
     if bucket.parent.is_symlink() or bucket.is_symlink() or meta.is_symlink():
         raise HostsError(f"Linked skill bucket or binding at {bucket}")
     bound = read(meta) if meta.exists() else None
-    if not bound and bucket.is_dir() and any(bucket.glob("*/lrn-*.md")):
+    populated = bucket.is_dir() and any(bucket.glob("*/lrn-*.md"))
+    if populated and not bound:
         if _missing_meta(home, meta):
             raise HostsError(f"Missing recorded project skill binding {meta}")
-        if not capture:
-            return None
+        return None
     hosts = load_hosts(home)
     if bound:
         _validate(home, hosts, bound)
-        if not capture:
+        if populated or not capture:
             return bound
 
     projects = sorted({p for p in hosts.projects if p != hosts.skills_root})
@@ -220,7 +220,7 @@ def _resolve(home: Path, name: str, *, capture: bool = False) -> Binding | None:
         paths = sorted([str(p) for p in others] + [str(m.entry) for m in matches])
         raise HostsError(f"Skill name {name!r} is ambiguous across registered hosts: " + ", ".join(paths))
     skill, = matches
-    if bound != skill and (bound or any(bucket.glob("*/lrn-*.md"))):
+    if bound and bound != skill:
         raise HostsError(f"Skill bucket {name!r} already belongs to a different skill")
     if not bound:
         from . import skill_registry

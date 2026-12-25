@@ -222,8 +222,9 @@ intent field, phase, or second executor.
 **Project skills (2026-12-25).** Capture and moves search the skills
 root and registered projects for `plugins/*/skills/<name>/SKILL.md`.
 A double registration counts once, as the root. Reject ambiguous new
-captures. A project skill keeps its recorded host, plugin and mode (02 §3)
-for placement, repair and retirement even if a second copy appears.
+names. A populated bucket keeps its original owner for later captures
+and corrections. A project skill keeps its recorded host, plugin and mode
+(02 §3) for placement, repair and retirement even if a second copy appears.
 A missing registration blocks writes. Normal host removal counts these
 routed lessons against the project. Gate-only removal leaves files in
 place. Rebind carries their metadata and compile receipts to the moved

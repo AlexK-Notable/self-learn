@@ -113,7 +113,7 @@ def test_refuse_unsafe_placement(tmp_path, monkeypatch, damage):
         assert FACT not in local.read_text()
 
 
-def test_duplicate_blocks_capture_but_does_not_retarget(tmp_path, monkeypatch, capsys):
+def test_duplicate_keeps_project_bucket_owner(tmp_path, monkeypatch):
     env, project, entry = setup_project(tmp_path, monkeypatch)
     assert teach() == 0
     lesson, = (env.ledger / "skills/self-learn/pending").glob("*.md")
@@ -121,8 +121,8 @@ def test_duplicate_blocks_capture_but_does_not_retarget(tmp_path, monkeypatch, c
     other.parent.mkdir(parents=True)
     other.write_text("# Another skill\n")
     commit_all(env.host)
-    assert teach() != 0
-    assert "ambiguous" in capsys.readouterr().err
+    assert teach() == 0
+    assert len(list(lesson.parent.glob("*.md"))) == 2
     for dest in ["claude-md", "reference", "new-skill:other", "hook"]:
         with pytest.raises(verbs.VerbError, match="skill-md"):
             verbs.route(env.ledger, lesson.stem, dest=dest, no_push=True)
@@ -452,3 +452,25 @@ def test_unrelated_skill_meta_does_not_block_host_commands(tmp_path, monkeypatch
         assert verdict == selfcheck.Verdict.PASS and "inactive" in detail and "elsewhere" in detail
     else:
         assert verdict == selfcheck.Verdict.FAIL and "elsewhere" in detail
+
+
+def test_duplicate_keeps_existing_root_bucket_for_teach_and_replace(tmp_path, monkeypatch):
+    env, project, entry = setup_project(tmp_path, monkeypatch)
+    assert teach("--route", "--dest", "skill-md", name="s") == 0
+    lesson, = (env.ledger / "skills/s/resolved").glob("*.md")
+    entry.parent.rename(entry.parent.with_name("s"))
+    before = (entry.parent.with_name("s") / "SKILL.md").read_bytes()
+    assert teach(name="s") == 0
+    verbs.replace_lesson(env.ledger, lesson.stem, fact="Use the spare cable.",
+                         because="correct the procedure", no_push=True)
+    assert "Use the spare cable." in (env.skill_dir / "SKILL.md").read_text()
+    assert not (env.ledger / "skills/s/meta.yaml").exists()
+    assert (entry.parent.with_name("s") / "SKILL.md").read_bytes() == before
+    assert not (entry.parent.with_name("s") / "SKILL.local.md").exists()
+
+
+def test_duplicate_new_name_is_refused(tmp_path, monkeypatch, capsys):
+    env, project, entry = setup_project(tmp_path, monkeypatch, name="s")
+    assert teach(name="s") != 0
+    assert "ambiguous" in capsys.readouterr().err
+    assert not list((env.ledger / "skills/s").glob("*/lrn-*.md"))

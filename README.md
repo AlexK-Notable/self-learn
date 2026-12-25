@@ -307,8 +307,10 @@ self-learn teach --skill self-learn --type knowledge --fact "Example routing fac
 ```
 
 Omit `--route --dest skill-md` to leave the lesson pending. Move a pending
-lesson with `self-learn rescope <id> --to skill:self-learn`. The name must
-identify just one skill across registrations.
+lesson with `self-learn rescope <id> --to skill:self-learn`. For the first lesson,
+the name must identify just one skill across registrations. Later lessons
+and corrections keep using that bucket’s original host and publication
+mode if another copy appears.
 
 Plain projects keep lessons in an ignored file beside the skill. Self-learn
 ships the following instruction. Other plain projects need it in their
