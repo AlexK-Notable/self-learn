@@ -900,6 +900,17 @@ def _today_mine_target(cache_dir: Path, now: float, home: Path | None = None) ->
     return target
 
 
+def _yesterdays_late_target(now: float, home: Path | None) -> float | None:
+    """Yesterday's mine target when its jitter window reaches past midnight
+    (a schedule time later than 23:45), else ``None``. Such a target may fall
+    today, or so late yesterday that no tick came after it, so
+    :func:`_mine_is_due` still counts it until the mine has run."""
+    hour, minute = _mine_clock(home)
+    if (hour * 60 + minute) * 60 + MINE_JITTER_SECS <= 24 * 60 * 60:
+        return None
+    return _day_target(now, -1, home)
+
+
 def _recently_attempted(now: float) -> bool:
     """Gate r2 N-3': extracted out of `_mine_is_due` so a positive
     control can SPY on this exact call (`monkeypatch.setattr(serve,
@@ -960,7 +971,10 @@ def _mine_is_due(
     else:
         target = _today_mine_target(cache_dir, now, home)
         if now < target:
-            return False
+            late = _yesterdays_late_target(now, home)
+            if late is None or now < late:
+                return False
+            target = late
         if last_epoch >= target:
             return False
 
@@ -1010,8 +1024,11 @@ def _next_schedule(home: Path, cache_dir: Path, now: float) -> tuple[str, list[d
                 continue
             if job == "mine":
                 target = _today_mine_target(cache_dir, now, home)
+                late = _yesterdays_late_target(now, home)
                 if now >= target:
                     target = _day_target(now, 1, home)
+                elif late is not None and now < late:
+                    target = late
             elif job == "steward":
                 # S-115: cache-only, like the overseer, never the case store.
                 target, why = _steward_next(home, cache_dir, now)
@@ -1045,7 +1062,7 @@ def _mine_finished_epoch() -> float | None:
         return None
 
 
-def _day_target(now: float, days: int, home: Path) -> float:
+def _day_target(now: float, days: int, home: Path | None) -> float:
     """The jittered mine target *days* calendar days from *now*'s date
     (noon of that day picks the date, so a 23- or 25-hour day cannot pick
     the wrong one)."""

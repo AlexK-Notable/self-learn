@@ -174,3 +174,41 @@ def test_steward_preview_uses_the_configured_mine_on_adjacent_days(home, cache_d
     ]:
         monkeypatch.setattr(serve.steward, "last_run_iso", lambda h: datetime.fromtimestamp(last).isoformat())
         assert serve._steward_next(home, cache_dir, now)[0] == expected
+
+
+def test_a_target_near_midnight_still_runs_when_the_day_has_changed(home, cache_dir, monkeypatch):
+    """23:59 plus two minutes of jitter is 00:01 of the next day: every tick
+    of the day itself is early, and the next day has its own target."""
+    from datetime import datetime
+
+    set_time(home, "23:59")
+    monkeypatch.setattr(serve.random.Random, "uniform", lambda self, a, b: 120.0)
+    tomorrow = (DAY[0], DAY[1], DAY[2] + 1)
+    last = {"at": at(0, 1) + 60}  # the night before ran
+    monkeypatch.setattr(serve.miner, "last_run_iso", lambda: datetime.fromtimestamp(last["at"]).isoformat())
+
+    def shown(now: float) -> str:
+        return serve._next_schedule(home, cache_dir, now)[1][0]["at"]  # pyright: ignore[reportPrivateUsage]
+
+    late, next_night = "2026-11-13T00:01:00", "2026-11-14T00:01:00"
+    assert not due(home, cache_dir, at(23, 59) + 30) and shown(at(23, 59) + 30) == late
+    assert not due(home, cache_dir, at(0, 0, tomorrow)) and shown(at(0, 0, tomorrow)) == late
+    assert due(home, cache_dir, at(0, 1, tomorrow))
+    assert due(home, cache_dir, at(9, 0, tomorrow))  # asleep or restarted: still owed
+    last["at"] = at(9, 5, tomorrow)
+    assert not due(home, cache_dir, at(9, 6, tomorrow)) and shown(at(9, 6, tomorrow)) == next_night
+    assert not due(home, cache_dir, at(23, 59, tomorrow) + 30)
+    assert due(home, cache_dir, at(0, 1, (DAY[0], DAY[1], DAY[2] + 2)))
+
+
+def test_a_target_in_the_last_seconds_of_a_day_is_not_lost_between_two_ticks(home, cache_dir, monkeypatch):
+    from datetime import datetime
+
+    set_time(home, "23:59")
+    monkeypatch.setattr(serve.random.Random, "uniform", lambda self, a, b: 30.0)
+    monkeypatch.setattr(serve.miner, "last_run_iso", lambda: datetime.fromtimestamp(at(1)).isoformat())
+    tomorrow = (DAY[0], DAY[1], DAY[2] + 1)
+    assert not due(home, cache_dir, at(23, 59) + 20)
+    assert due(home, cache_dir, at(0, 0, tomorrow) + 20)
+    set_time(home, "23:45")  # control: a window that ends by midnight has no second day
+    assert not due(home, cache_dir, at(0, 0, tomorrow) + 20)

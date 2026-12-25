@@ -1295,7 +1295,9 @@ itself (`serve.heartbeat`: tick time, pid, next scheduled job), a poke
 flag (`serve.poke`, §5.3's watchdog handoff — a separate file so a
 verb's write and `serve`'s own tick never race each other), and the
 day's jittered mine-target (`serve.schedule`, so a restart mid-day does
-not recompute a different one). `doctor`'s `serve` row reads the
+not recompute a different one; with a `miner.schedule_time` later than
+23:45 the jitter can pass midnight, so yesterday's target still counts today
+until the mine has run). `doctor`'s `serve` row reads the
 heartbeat and never calls `systemctl`; it reports one of four verdicts:
 
 | Configured (unit linked)? | Heartbeat state | Verdict |

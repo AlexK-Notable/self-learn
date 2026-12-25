@@ -227,6 +227,12 @@ _REFUSED = [
         ["renamed_from"],
     ),
     (
+        "renamed-from-a-name-not-listed",
+        _mut(lambda d: _ROW(d).update(
+            renamed_from=["old-one"], renamed={"at": AT, "case": None, "by": "human", "from": "other"})),
+        ["renamed.from", "other"],
+    ),
+    (
         "veto-key",
         _mut(lambda d: d.update(vetoed=[{"name": "x", "at": AT, "statement": STATEMENT, "why": "y"}])),
         ["why", "vetoed[0]"],

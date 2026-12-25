@@ -30,7 +30,7 @@ import uuid
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from typing import Any, cast
 
 from ruamel.yaml import YAML, YAMLError
@@ -1470,7 +1470,7 @@ def _question_answers(home: Path, *, since: str | None) -> list[dict[str, Any]]:
         )
     ]
     rows.sort(key=lambda row: str(row.get("at") or ""), reverse=True)
-    return [
+    staged = [
         {
             "id": row.get("id"),
             "kind": row["answers"].get("kind"),
@@ -1482,6 +1482,48 @@ def _question_answers(home: Path, *, since: str | None) -> list[dict[str, Any]]:
         }
         for row in rows
     ]
+    return _withhold_answer_matches(staged)
+
+
+def _text_slots(value: Any) -> Iterator[tuple[Any, Any]]:
+    """``(container, key)`` of every text inside *value*, nested ones too."""
+    items: Any = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+    for key, item in list(items):
+        if isinstance(item, str):
+            yield value, key
+        else:
+            yield from _text_slots(item)
+
+
+def _withhold_answer_matches(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*rows* with every value the secret scan matches withheld, so that the
+    document they are staged in scans clean. They are staged every week: one
+    match left in would refuse every later run.
+
+    A value can match only as YAML writes it (its closing quote counts as the
+    eighth character of ``token: abcdefg``, an escaped line break joins two
+    short words) or only together with the key after it, so what still
+    matches is looked for in the written text, a value at a time."""
+    discovery_mod._withhold_matches(rows)  # noqa: SLF001
+
+    def hits(*some: dict[str, Any]) -> int:
+        return len(scan.scan(_yaml_text({"answers": list(some)})))
+
+    if not hits(*rows):
+        return rows
+    for row in rows:
+        left = hits(row)
+        for box, key in _text_slots(row):
+            if not left:
+                break
+            value, box[key] = box[key], scan.WITHHELD
+            now = hits(row)
+            if now < left:
+                left = now
+            else:
+                box[key] = value  # not this one
+    # Checked as written; a row that still matches costs itself, never the run.
+    return rows if not hits(*rows) else [row for row in rows if not hits(row)]
 
 
 def _choice_input(choice: dict[str, Any]) -> dict[str, Any]:

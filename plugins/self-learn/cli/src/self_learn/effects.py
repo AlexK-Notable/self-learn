@@ -14,9 +14,8 @@ proof list.
      "placement": {"class": "rules", "topic": "…", …},   # S-245
      "at": "…"}
 
-:func:`always_loaded_user_scope` is the predicate the overseer's runner
-computes for its cue (``overseer/run.py``'s local copy moves here; the
-overseer lane switches its import).
+:func:`always_loaded_user_scope` is the predicate behind a row's
+``always_loaded``; :func:`effect_row` calls it.
 """
 
 from __future__ import annotations

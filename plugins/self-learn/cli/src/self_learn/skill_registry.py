@@ -22,6 +22,8 @@ The file::
         retired:    {at: <iso>, case: case-xxxxxxxx|null, by: overseer|human|agent}
                                  # only when status is retired
         renamed_from: [<old name>, ...]                     # optional
+        renamed: {at: <iso>, case: case-xxxxxxxx|null, by: overseer|human|agent, from: <old name>}
+                                 # the live skill's latest rename; absent on a row renamed before 2026-12-24
         retire_requested: {at: <iso>, by: human|agent, grant: stmt-xxxxxxxx}
                                  # optional, live rows only; grant only with by: agent
     vetoed:
@@ -157,9 +159,11 @@ BY_VALUES = ("overseer", "human", "agent")
 
 _TOP_KEYS = ("version", "skills", "vetoed", "registrations")
 _ROW_KEYS = (
-    "status", "plugin", "created", "last_write", "retired", "renamed_from", "retire_requested",
+    "status", "plugin", "created", "last_write", "retired", "renamed_from", "renamed",
+    "retire_requested",
 )
 _STAMP_KEYS = ("at", "case", "by")
+_RENAME_KEYS = (*_STAMP_KEYS, "from")
 _WRITE_KEYS = ("at", "case", "by", "authored_sha256", "reference_pack")
 _VETO_KEYS = ("name", "at", "statement", "by", "grant")
 _REQUEST_KEYS = ("at", "by", "grant")
@@ -369,6 +373,13 @@ def _check_row(name: str, value: object) -> dict:
                 raise SkillRegistryError(f"{where}.renamed_from[{index}]: {old!r} is listed twice")
             seen.append(old)
         out["renamed_from"] = seen
+    if "renamed" in row:
+        renamed = _check_keys(row["renamed"], _RENAME_KEYS, f"{where}.renamed")
+        old = _check_name(_need(renamed, "from", f"{where}.renamed"), f"{where}.renamed.from")
+        if old not in out.get("renamed_from", []):
+            raise SkillRegistryError(f"{where}.renamed.from: {old!r} is not in renamed_from")
+        stamp = {key: value for key, value in renamed.items() if key != "from"}
+        out["renamed"] = {**_check_stamp(stamp, f"{where}.renamed"), "from": old}
     if "retire_requested" in row:
         if status != STATUS_LIVE:
             raise SkillRegistryError(

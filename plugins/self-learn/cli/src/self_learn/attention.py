@@ -1968,13 +1968,24 @@ def _src_skills(home: Path, ctx: "_Ctx") -> list[dict]:
         created = row.get("created")
         if isinstance(created, dict):
             events.append(("written", created))
-        last = row.get("last_write")
-        if isinstance(last, dict) and isinstance(created, dict) and last.get("at") != created.get("at"):
+        last, renamed = row.get("last_write"), row.get("renamed")
+        if (
+            renamed is None and row.get("renamed_from") and isinstance(last, dict)
+            and isinstance(created, dict) and last.get("at") != created.get("at")  # a rename keeps `created`
+            and (ctx.all_items or _within(last.get("at"), DECIDED_WINDOW_DAYS, ctx.now))
+        ):
+            # A row renamed before the rename left its own stamp.
+            from . import skill_writer
+
+            if skill_writer.last_write_was_rename(home, name):
+                renamed = {**last, "from": row["renamed_from"][-1]}
+        own = {s.get("at") for s in (created, renamed) if isinstance(s, dict)}
+        if isinstance(last, dict) and isinstance(created, dict) and last.get("at") not in own:
             events.append(("updated", last))
         if isinstance(row.get("retired"), dict):
             events.append(("retired", row["retired"]))
-        if row.get("renamed_from") and isinstance(last, dict):
-            events.append(("renamed", {**last, "from": row["renamed_from"][-1]}))
+        if isinstance(renamed, dict):
+            events.append(("renamed", renamed))
         for action, stamp in events:
             by = stamp.get("by")
             at = stamp.get("at")
@@ -1983,7 +1994,8 @@ def _src_skills(home: Path, ctx: "_Ctx") -> list[dict]:
             if not ctx.all_items and not _within(at, DECIDED_WINDOW_DAYS, ctx.now):
                 continue
             undo_verb = (
-                ["skill", "retire", str(name)] if action == "written" and row.get("status") == "live"
+                None if row.get("status") != "live"
+                else ["skill", "retire", str(name)] if action == "written"
                 else ["skill", "rename", str(name), str(stamp["from"])] if action == "renamed"
                 else None
             )

@@ -907,11 +907,32 @@ skills:
                  authored_sha256: <hex>, reference_pack: anthropic-2026-11-15}
     retired: {at: <iso>, case: case-xxxxxxxx|null, by: overseer|human|agent}  # only when retired
     renamed_from: [<old name>, ...]                                 # optional
+    renamed: {at: <iso>, case: case-xxxxxxxx|null, by: overseer|human|agent, from: <old name>}
+                            # the latest rename (2026-12-24)
     retire_requested: {at: <iso>, by: human|agent, grant: stmt-xxxxxxxx}  # optional, live rows only
 vetoed:
   - {name: <name>, at: <iso>, by: human|agent, grant: stmt-xxxxxxxx}  # S-110
   - {name: <name>, at: <iso>, statement: stmt-xxxxxxxx}              # written before it
 ```
+
+*(Added 2026-12-24.)* A rename writes `renamed` (when, by whom, answering which
+case, from which name; `from` is one of `renamed_from`), and later updates of that
+skill keep it. A skill written after a retirement under the same name does not
+inherit it. The inbox shows a rename from that stamp, as one event, and offers to
+undo it only while the skill is live. A row renamed before then has none: its
+rename is shown only while the newest skills-root write of the skill is the rename
+itself.
+
+**Rollback note for `renamed` (2026-12-24).** A registry parser from before this key
+rejects the unknown row key, and with it the WHOLE file: every owned and registered
+skill, their routes and their inbox events are refused after the first rename that
+wrote a stamp. Before running such code, a reviewed ledger migration must remove
+`renamed` from every row of `skills`, keep all rows and every other field
+(`renamed_from` included), and be committed while the newer parser still runs; or
+keep the newer parser when reverting the rest. Code from before S-159 also needs the
+`reference_pack` step below: each removal alone leaves the file unreadable to it.
+The registry then no longer holds the rename's own date, actor and case; after a
+later edit `last_write` does not say them either, and `renamed_from` has names only.
 
 **S-159: authoring reference provenance.** Every successful full write and newly
 owned route scaffold records `reference_pack` in `last_write` and the nested
@@ -1179,7 +1200,9 @@ cited cases exist — and DROPS an entry that fails, naming it in the report's
 "Refused / could not do" section; nothing about questions refuses a run. A
 reply to an ask is a statement with `answers.kind: question` and `answers.ref`
 the ask's id; phase B receives every such answer, newest first, as the staged
-`answers.yaml`.
+`answers.yaml`. *(2026-12-24)* A value of an answer (its scope's included) the
+secret scan matches, as stored or as YAML writes it, is withheld there and the rest
+of its row is staged unchanged, so a stored answer never refuses a run.
 
 *(Added 2026-10-31, S-103.)* **A question that registers a host.** An
 ask may carry `register: {path, mode, kind?}`: a plain yes to it registers that
@@ -2920,7 +2943,9 @@ a new line naming the line it amends.
 ```
 
 - `verbatim` is the user's words, unedited; secret-scanned on write, refused
-  if it trips.
+  if it trips. `answers.text`, the question, is scanned too, and a match in it is
+  replaced by `[withheld]`: the question is not the user's words, so it never
+  costs them their answer *(2026-12-24)*.
 - `answers.kind` ∈ `proposition | question | instruction`; `answers.ref` is
   the thing it answers (a user-model entry, a case, a record, or null).
 - `source.message_ref` is `transcript:<session-id>#L<n>` (the miner's own
