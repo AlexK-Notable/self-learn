@@ -152,7 +152,8 @@ def data(home: Path | str) -> dict[str, Any]:
         into = str(e.get("changed_condition") or "").removeprefix("consolidated-into:")
         why = e.get("changed_condition")
         if lapsed and into in entries:
-            why = f"Became: {entries[into]['title']}"
+            why = (f"Became part of: {entries[into]['title'].rstrip('.')}. {came_of.say(e['joined_because'])}" if e.get("joined_because")
+                   else f"Became: {entries[into]['title']}")
         elif lapsed:
             why = came_of.say(why)
         against_lately = _in_a_row_against(e, known)
@@ -416,7 +417,9 @@ def restore(home: Path, entry_id: str) -> dict:
         if entry["status"] == "LAPSED":
             into = str(entry.get("changed_condition") or "").removeprefix("consolidated-into:")
             _i, newer = user_model._find(containers, into)  # noqa: SLF001
-            if newer is not None and newer["status"] == "CURRENT" and not newer.get("confirmed_at"):
+            # A line that others went into as well stands for more than this one, so it stays.
+            joined = entry.pop("joined_because", None)
+            if newer is not None and newer["status"] == "CURRENT" and not newer.get("confirmed_at") and not joined:
                 user_model.lapsed(newer, "you put back what it had replaced")
                 challenge.swap(containers, doc, newer["id"], entry["id"])
             entry.update(r=int(entry["r"]) + 1, status="CURRENT", confirmed_at=chrono.now_iso()[:10])

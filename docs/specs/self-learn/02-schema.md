@@ -6584,9 +6584,23 @@ from and the times it did not hold.
   Every entry the person wrote on their page, confirmed or put back
   (`user_model.vouched`) stands against ordinary changes: a job may add
   evidence to it, and move it only by winning a case (§3a.16).
+- **How many entries** *(S-NEXT-op-model-size)*. The distiller is told how many principles and
+  beliefs are current and the aim (six to twelve, and about 50, `distil.BELIEFS`); which beliefs rest on fewer
+  than three moments; which no prediction or decision has gone by, counting those that went by an
+  entry it took the place of; and which entries share at least half of the smaller one's moments. Entries the
+  person settled are counted and not offered. The aim is told and never enforced: no code drops an entry for the count.
+  - *Two into a new one.* A principle or belief that `replaces` more than one entry gives a `why`. What spoke
+    against any of them goes along to the new one, as their moments do.
+  - *One into a standing one.* `{do: drop, id, into, why}` ends an entry in favour of one that says it already,
+    which may be one the person confirmed. Its moments go along on the side they were on, except those once taken off the other, and the fit
+    check then looks at them. Into an entry in the person's own words no moments go. An entry in an open draft, or one that goes in the
+    same answer, takes none.
+  - *What is kept.* Either way the ended entry is `consolidated-into:` the other, with the reason in
+    `joined_because`, which the page shows. It is not listed for the agents as no longer held, because it is
+    still true, nor for the distiller as replaced by the person. Putting it back leaves the other standing.
 - **Optional entry fields:** `about`, `limits`, `yields_to`, `moments`,
   `against`, `confirmed_at`; since S-264 also `acted_on`, `acted_against`,
-  `judged`, `unfit_kept` and `addressed`, below. Adding evidence does not bump `r`. How strong an
+  `judged`, `unfit_kept` and `addressed`, below; and `joined_because` on an ended entry, below. Adding evidence does not bump `r`. How strong an
   entry is gets counted from its moments when it is read and is never stored.
 - **Two phrases** *(S-264, `portrait/fit.py`)*. `acted_on` and `acted_against`
   each finish the sentence "In 7 conversations you ...": something concrete the

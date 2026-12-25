@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from collections.abc import Iterable
+from itertools import combinations
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from .. import statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import challenge, fit, misses, moments, view, voice
+from . import challenge, fit, foresight, misses, moments, outcomes, view, voice
 from .call import CallFailed, answer, as_json
 
 TIMEOUT = 2400.0
@@ -25,6 +27,9 @@ TIMEOUT = 2400.0
 #: rests on are left out.
 EVIDENCE_CHARS = 560_000
 TITLE_MAX = 160
+#: How many beliefs the rethink aims for. An aim it is told, never a limit: no
+#: code takes a line away because there are many.
+BELIEFS = 50
 
 _WHAT = """\
 You keep a model of one person: the owner of this machine, whose background agents decide small
@@ -35,7 +40,7 @@ them. They will read all of it, about themself, and can correct any of it.
 
 """
 #: How to think and write about them; also for the session that looks at missed predictions (`misses.py`).
-HOW = """\
+HOW = f"""\
 Remember that this is a human being. They get tired, joke, exaggerate, change their mind and act
 against their own principles, like everyone. You are trying to understand them, not to catch them out
 or to legislate for them. What you write should make them feel known, not processed.
@@ -51,7 +56,7 @@ On principles:
 - Principles pull against each other: that is where decisions are hard. Say which gives way to which,
   and put them in the order that settles most of those conflicts the way this person did.
 - What is particular, or seen once or twice, is a belief, not a principle. Keep it as a belief if an
-  agent would act differently for knowing it; otherwise leave it out. A few dozen beliefs is plenty.
+  agent would act differently for knowing it; otherwise leave it out. About {BELIEFS} beliefs is plenty.
 
 On weighing evidence:
 - What they said about themself outweighs what you infer. What they said lately outweighs what they
@@ -81,6 +86,24 @@ On writing:
   sentence beginning "Except".
 """
 DOCTRINE = _WHAT + HOW + """\
+
+On how many lines there are:
+- Agents read the whole model before each decision, so a line that says what another says costs attention
+  and adds nothing. You are told how many stand, which rest on little and which share their evidence.
+- When something new shows what a standing line says already, it is "evidence" for that line. Write a new
+  line only for what no line says yet.
+- Bringing lines together is the one exception to leaving the rest alone. Where two beliefs say nearly the
+  same, write one that says what both say. Where a belief is only an instance of another line, let it go
+  into that line. Ask first whether an agent who had only the other line would still do the right thing. If
+  not, the belief stays, or what it adds goes into the wording of the new one.
+- That nothing has gone by a line does not make it wrong: guesses and decisions touch only a small part of
+  a life. Together with little evidence, and nothing an agent would do differently for knowing it, it is a
+  reason to let the line go.
+- The number is an aim. Do the few clearest and leave the others for another night. Never let go of something
+  true and useful to reach it, and never give the number as the reason: the person reads the reason, and it
+  has to be about them.
+
+On the portrait:
 - The portrait, in three to six short paragraphs, says what they are after in all this, how they work and decide, what wears them out, what they enjoy. Specific, warm, honest. It
   may say what is hard for them. It must not flatter.
 """
@@ -109,7 +132,10 @@ Answer with one JSON object and nothing else:
  "portrait_from": ["for each paragraph, the mo-... whose words show it best, or null"],
  "unsure": [{{"text": "...", "beliefs": ["um-... or key"], "moments": ["mo-..."]}}]}}
 {CHANGE_RULES}
-{voice.TO_THEM} This goes for titles, reasons, limits, the "why" of a drop, the portrait and the unsure texts. The first sentence of each paragraph of the portrait also stands alone, as its heading."""
+To bring lines together: {{"do": "drop", "id": "um-...", "into": "um-...", "why": "..."}} lets a line go into a standing
+one that says it already, and its moments go along. A new line that "replaces" more than one has a "why" too. "why"
+tells the person, in a sentence, why these belong together.
+{voice.TO_THEM} This goes for titles, reasons, limits, every "why", the portrait and the unsure texts. The first sentence of each paragraph of the portrait also stands alone, as its heading."""
 
 
 def _moment_line(m: dict) -> str:
@@ -153,6 +179,56 @@ def _off_limits(home: Path, containers: dict[str, list[dict]], hold: Iterable[st
     return [(title, lines) for title, lines in parts if lines]
 
 
+def _gone_by(home: Path, containers: dict[str, list[dict]]) -> Counter[str]:
+    """How many predictions and decisions went by each line, those that went
+    by a line it took the place of included."""
+    into = {e["id"]: str(e.get("changed_condition")).removeprefix("consolidated-into:")
+            for entries in containers.values() for e in entries if e["status"] == "LAPSED"}
+    found: Counter[str] = Counter()
+    for by_line in (misses.by_line(foresight.rows(home)), outcomes.by_line(home)):
+        for i, rows in by_line.items():
+            passed: set[str] = set()
+            while i in into and i not in passed:
+                passed.add(i)
+                i = into[i]
+            found[i] += len(rows)
+    return found
+
+
+def _how_many(home: Path, containers: dict[str, list[dict]], known: dict[str, dict], hold: set[str], *,
+              predictions: bool = True) -> str:
+    """How many lines stand, against the aim, and which might be brought
+    together or let go; "" for an empty model. Those the person settled are
+    counted but not offered. Without *predictions*, not what went by them."""
+    held = {c: [e for e in containers[c] if e["status"] == "CURRENT"] for c in "BCDF"}
+    beliefs, principles = held["B"] + held["C"] + held["D"], held["F"]
+    if not beliefs and not principles:
+        return ""
+    behind = {e["id"]: {m for m in e.get("moments") or [] if m in known} for e in beliefs + principles}
+    open_ = {e["id"] for e in beliefs + principles if not user_model.vouched(e)} - hold
+    gone_by = _gone_by(home, containers) if predictions else None
+    over = len(beliefs) - BELIEFS
+    out = [f"HOW MANY LINES STAND\n{len(principles)} principles (the aim is six to twelve) and {len(beliefs)} beliefs (the aim is about "
+           f"{BELIEFS})." + (f" That is {over} beliefs more than the aim, so look for the few that most clearly belong together or "
+                            "that no agent needs." if over > 0 else "")]
+    offered = [e for e in beliefs if e["id"] in open_]
+    if thin := [e for e in offered if len(behind[e["id"]]) < 3]:
+        out += ["Beliefs that rest on little:", *(
+            f"- {e['id']} {e['title']} ({('no moment', 'one moment', 'two moments')[len(behind[e['id']])]})" for e in thin)]
+    if gone_by is not None and (idle := [e["id"] for e in offered if not gone_by[e["id"]]]):
+        out.append("No prediction or decision has gone by these yet, perhaps because they are new or nothing about them came up: "
+                   + ", ".join(idle))
+    pairs = []
+    for pair in combinations(behind, 2):
+        small, large = sorted(pair, key=lambda i: (i not in open_, len(behind[i])))
+        shared = len(behind[small] & behind[large])
+        if small in open_ and shared * 2 >= len(behind[small]) > 0:
+            pairs.append(f"- {small}: {shared} of its {len(behind[small])} moments also stand behind {large}")
+    if pairs:
+        out += ["Lines that share much of their evidence, and may say the same (others may too):", *pairs]
+    return "\n".join(out)
+
+
 def _prompt(home: Path, containers: dict[str, list[dict]], known: dict[str, dict], upto: str | None) -> str:
     everything = [e for c in containers.values() for e in c]
     cited = {m for e in everything if e["status"] == "CURRENT" for m in (e.get("moments") or []) + (e.get("against") or [])}
@@ -165,6 +241,7 @@ def _prompt(home: Path, containers: dict[str, list[dict]], known: dict[str, dict
 
     doc, hold = _pinned(home)
     parts = [ASK, "THE MODEL AS IT STANDS\n" + view.for_agents(home, predictions=not upto),
+             *filter(None, [_how_many(home, containers, known, hold, predictions=not upto)]),
              *("\n".join([title, *lines]) for title, lines in _off_limits(home, containers, hold, predictions=not upto))]
     pinned = [(title, doc[key]) for title, key in (
         ("PARAGRAPHS THEY AGREED TO (each must appear in the portrait exactly as it is here)", "kept"),
@@ -225,6 +302,7 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
     if not all(isinstance(k, str) and k and not user_model.UM_ID_RE.match(k) for k in named) or len(keys) != len(named):
         wrong.append("every new line needs a key of its own, a short name and not an id")
     gone: set[str] = set()
+    joins: list[tuple[str, str]] = []
     for n, change in enumerate(changes, 1):
         what = f"change {n} ({change.get('do')} {change.get('key') or change.get('id') or ''})"
         missing = [m for m in _ids(change, "moments") + _ids(change, "against") if m not in known]
@@ -238,6 +316,7 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
                 wrong.append(f"{what}: the title is longer than {TITLE_MAX} characters")
             for key, text in texts.items():
                 wrong += voice.faults(f"{what}: {key}", text)
+            wrong += voice.faults(f"{what}: why", _text(change, "why", 4000))
             wrong += fit.faults(what, change)
             off = user_model.barred(containers, texts["title"]) & set(_ids(change, "moments"))
             good = [known[m] for m in _ids(change, "moments") if m in known and m not in off]
@@ -259,6 +338,11 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
                 if not _text(change, "why", 500):
                     wrong.append(f"{what}: say why")
                 wrong += voice.faults(f"{what}: why", _text(change, "why", 4000))
+                if change.get("into") is not None:
+                    joins.append((what, into := str(change["into"])))
+                    bad += [] if into in entries else [into]
+                    if into == target:
+                        wrong.append(f"{what}: a line cannot go into itself")
             elif target in apart:
                 wrong.append(f"{target}: the person wrote it, or is changing it now; it stays as it is, evidence included")
         else:
@@ -266,6 +350,11 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
             wrong.append(f"{what}: not a kind of change")
         if bad:
             wrong.append(f"{what}: no such entry {', '.join(bad[:5])}")
+    for what, into in joins:
+        if into in held:
+            wrong.append(f"{what}: the person is changing {into} now; it stays as it is")
+        elif into in gone:
+            wrong.append(f"{what}: {into} goes away in the same answer")
     if gone & own:
         wrong.append(f"{', '.join(sorted(gone & own))}: the person wrote or confirmed it, or is changing it now; it stays as it is")
     return wrong, gone, keys
@@ -281,6 +370,8 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
         return ["changes and unsure must be lists"]
     changes = [c for c in proposed["changes"] if isinstance(c, dict)]
     wrong, gone, _keys = _change_faults(changes, containers, known, hold or ())
+    wrong += [f"{c.get('key')}: say why these lines belong together, in \"why\"" for c in changes
+              if c.get("do") in ("principle", "belief") and len(_ids(c, "replaces")) > 1 and not _text(c, "why", 500)]
     stands = ({e["id"] for e in containers["F"] if e["status"] == "CURRENT"} - gone
               | {c["key"] for c in changes if c.get("do") == "principle" and isinstance(c.get("key"), str)})
     if set(_ids(proposed, "order")) != stands:
@@ -313,7 +404,7 @@ def _refused(containers: dict[str, list[dict]]) -> tuple[set[str], set[str]]:
             continue
         if why.startswith(NOT_THEM):
             not_them.add(e["title"])
-        elif user_model.vouched(held.get(why.removeprefix("consolidated-into:"), {})):
+        elif not e.get("joined_because") and user_model.vouched(held.get(why.removeprefix("consolidated-into:"), {})):
             replaced.add(e["title"])
     return not_them, replaced
 
@@ -372,6 +463,18 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
     def count(what: str) -> None:
         counts[what] = counts.get(what, 0) + 1
 
+    def when(moment: str) -> str:
+        return str(known[moment]["at"]) if moment in known else ""
+
+    def replace(old: str, new: str, joined: str | None = None) -> None:
+        """End *old* in favour of *new*. *joined* is why they belong together, when *old* was not just reworded."""
+        entry = touchable.pop(old)
+        user_model.lapsed(entry, f"consolidated-into:{new}")
+        if joined:
+            entry["joined_because"] = joined
+            count("joined")
+        did.append({"id": old, "did": "replaced", "by": new})
+
     for change in changes:
         if change["do"] not in ("principle", "belief"):
             continue
@@ -393,21 +496,24 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
                 mine += [m for m in touchable[old].get("moments") or [] if m in known and m not in mine and m not in off]
         if not mine:
             continue  # what it rested on was taken off since it was checked
+        joining = [old for old in replaced if old in touchable]
+        against = [m for m in _ids(change, "against") if m in known]
+        if len(joining) > 1:  # what spoke against either still does; a rewording may have answered it
+            against += [m for m in dict.fromkeys(m for old in joining for m in touchable[old].get("against") or [])
+                        if m in known and m not in {*mine, *off, *against}]
         entry = user_model.fresh_entry(
             containers, "F" if change["do"] == "principle" else "D", title=title,
             because=_text(change, "because", 2000), limits=_text(change, "limits", 1000) or None,
             about=change["about"], ref=f"moment:{mine[0]}", moments=mine,
             acted_on=fit.phrase(change, "acted_on"), acted_against=fit.phrase(change, "acted_against"),
-            against=[m for m in _ids(change, "against") if m in known],
+            against=against,
             held_since=min(str(known[m]["at"]) for m in mine)[:10])
         made[change["key"]] = entry
         touched.add(entry["id"])
         count("principles" if change["do"] == "principle" else "beliefs")
         did.append({"id": entry["id"], "did": "wrote"})
-        for old in replaced:
-            if old in touchable:
-                user_model.lapsed(touchable.pop(old), f"consolidated-into:{entry['id']}")
-                did.append({"id": old, "did": "replaced", "by": entry["id"]})
+        for old in joining:
+            replace(old, entry["id"], _text(change, "why", 500) if len(joining) > 1 else None)
 
     for change in changes:
         if change["do"] not in ("drop", "evidence"):
@@ -416,7 +522,20 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
         if entry is None or entry["status"] != "CURRENT":
             refuse(f"{change.get('id')}: not there any more")
         elif change["do"] == "drop":
-            if entry["id"] in touchable:
+            if entry["id"] in touchable and change.get("into") is not None:
+                side, into = held.get(str(change["into"]), ("", None))
+                if into is None or into is entry or into["status"] != "CURRENT" or into["id"] in held_back:
+                    refuse(f"{change['into']}: not there any more, or being changed by the person; nothing can go into it")
+                    continue
+                if side not in "AE":  # to a line in their own words no job adds anything
+                    linked = {*(into.get("moments") or []), *(into.get("against") or [])}
+                    for key, found in _adds(into, entry, known).items():
+                        if found := [m for m in found if m not in linked]:
+                            both: list[str] = [*(into.get(key) or []), *found]
+                            into[key] = sorted(both, key=when)
+                            touched.add(into["id"])
+                replace(entry["id"], into["id"], _text(change, "why", 500))
+            elif entry["id"] in touchable:
                 user_model.lapsed(touchable.pop(entry["id"]), _text(change, "why", 500))
                 count("dropped")
                 did.append({"id": entry["id"], "did": "dropped"})
@@ -459,7 +578,7 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
     *touched* collects the entries that were given evidence."""
     from . import discuss  # it builds on this module
 
-    counts: dict[str, Any] = {"principles": 0, "beliefs": 0, "dropped": 0, "evidence": 0, "argued": 0}
+    counts: dict[str, Any] = {"principles": 0, "beliefs": 0, "dropped": 0, "joined": 0, "evidence": 0, "argued": 0}
     kept_rows: list[dict] = []
     touched = set() if touched is None else touched
 

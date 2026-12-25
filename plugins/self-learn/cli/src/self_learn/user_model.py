@@ -303,9 +303,11 @@ def _split_entries(container_text: str) -> list[tuple[str, str, int, str]]:
 #: is on neither side was taken off (:func:`taken_off`); ``unfit_kept`` is the
 #: last supporting moment, kept though it does not fit, and where it goes once
 #: another supports the entry ("mo-... neither"); ``addressed`` says that the
-#: line was read and speaks to the person.
+#: line was read and speaks to the person. S-253: ``joined_because`` says why
+#: a lapsed line and the one it went into belong together, when it was not
+#: just reworded (`portrait/distil.py`).
 _TEXT_FIELDS = frozenset({"because", "changed_condition", "ref", "about", "limits", "acted_on", "acted_against",
-                          "unfit_kept", "confirmed_at"})
+                          "unfit_kept", "confirmed_at", "joined_because"})
 _ID_LIST_FIELDS = ("yields_to", "moments", "against", "judged")
 
 
@@ -509,6 +511,8 @@ def _render_entry(e: dict) -> str:
     if e["status"] == "LAPSED":
         lines.append(f"- lapsed_at: {e['lapsed_at']}")
         lines.append(f"- changed_condition: {e['changed_condition']}")
+        if e.get("joined_because"):
+            lines.append(f"- joined_because: {e['joined_because']}")
     lines.append(f"- source: {e['source']}")
     if e.get("ref") is not None:
         lines.append(f"- ref: {e['ref']}")
