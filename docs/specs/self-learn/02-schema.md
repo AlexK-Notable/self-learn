@@ -5381,8 +5381,11 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     --include-deferred --surface-fill-id <id>` with `next_id`, the next
     lesson to review (below), or that command's error when the ledger
     folder is missing or not a repository. No merge clusters: a lesson
-    page shows none. A lesson file that does not read (an I/O error,
-    bytes that are not UTF-8, a header or body the parser refuses):
+    page shows none. *(S-NEXT-page)* A lesson in use also has an optional
+    `occasions` row from the CLI's current 30-day summary. The page
+    displays its `sentence` as plain text and leaves it out if the
+    summary is missing or fails. A lesson file that does not read (an I/O
+    error, bytes that are not UTF-8, a header or body the parser refuses):
     `record` is null and `salvage` is `{record_id, path, frontmatter,
     raw_body}`, with `frontmatter` only when the header parses to a
     mapping (a repeated key keeps its last value, as the record parser
@@ -5453,7 +5456,12 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     words (its exit 1), or `command-only`.
   - `weekly-report` (`date`, default the latest): `{text, error, dates}`;
     a `date` that is not `YYYY-MM-DD` is "no such report", never a path;
-    `dates` are the dated reports, newest first.
+    `dates` are the dated reports, newest first. *(S-NEXT-page)* A
+    successful detail read (`detail: true`) may also return
+    `occasion_coverage`, the CLI's current 30-day coverage summary. Its
+    `sentence` identifies the figures as current reader coverage and the
+    page displays it outside the publication's own facts. A missing or
+    failing summary leaves the field and line out.
   - `host-state`: `{sentinel_mtime, next_job, next}`: the autosync-pause
     sentinel's modification time (one per machine, under the cache root)
     and the heartbeat's `next_job`, only while the heartbeat is no older

@@ -123,6 +123,28 @@ def test_legacy_text_without_bindings_stays_readable(tmp_path, monkeypatch):
     assert 'name="expected_revision"' not in page
 
 
+def test_weekly_reader_shows_current_coverage_outside_the_publication(tmp_path, monkeypatch):
+    client = client_for(tmp_path, monkeypatch)
+    data = {"text": "## Examined\nA signed sample.", "questions": []}
+    sentence = "Current reader coverage. Read 80 of 100 pieces."
+
+    def read(home, name, args):
+        assert name == "weekly-report" and args == {"date": "2026-11-29", "detail": True}
+        return ledger.CliRead(data=data)
+
+    monkeypatch.setattr(ledger, "_read", read)
+    data["occasion_coverage"] = {"sentence": sentence}
+    url = "/overseer-report/2026-11-29"
+    page = client.get(url)
+    assert page.status_code == 200 and "A signed sample." in page.text
+    publication_end = page.text.index("</section>", page.text.index('id="publication"'))
+    assert page.text.index(sentence) > publication_end
+    del data["occasion_coverage"]
+    page = client.get(url)
+    assert page.status_code == 200 and "A signed sample." in page.text
+    assert sentence not in page.text
+
+
 def test_empty_missing_and_unreadable_are_distinct(tmp_path, monkeypatch):
     client = client_for(tmp_path, monkeypatch)
     monkeypatch.setattr(ledger, "weekly_archive", lambda *a, **kw: {"rows": []})

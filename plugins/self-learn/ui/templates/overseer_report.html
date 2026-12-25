@@ -39,6 +39,7 @@
 
 <a href="#questions" data-week-count>Questions · {{ view.status }} ↓</a>
 </section>
+{% if occasion_sentence %}<p class="week-zone">{{ occasion_sentence }}</p>{% endif %}
 {% if view.findings %}<section class="week-zone" id="report-finding-links"><h2>Findings and decisions</h2>
 {% for finding in view.findings %}<article class="week-question" id="{{ finding.anchor }}">
 <h3>{{ finding.text or 'Recorded finding' }}</h3>
