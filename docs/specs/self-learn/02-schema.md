@@ -5791,8 +5791,9 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     newest first, as `recent` does the last 30. Every moment's `situation` here is
     its `told` text, or the stored one until there is one, and so are a
     prediction's `situation`, `guessed`, `did` and `because`. A foresight row in `recent` adds the person's `quote`, what they
-    `picked`, `from` (a list, empty with `from_known` false when the row does not say), `topic` and `missed`;
-    `foresight.missed` counts the misses, with `unsorted` for rows not sorted yet or that do not tell. `portrait.parts` gives each paragraph with
+    `picked`, `from` (a list, empty with `from_known` false when the row does not say), `topic` and
+    `blind` (false for a row that does not say). Misses are counted by verdict only, never by kind; a `missed` value in a row from
+    2026-12-25 is not read. `portrait.parts` gives each paragraph with
     its first sentence (`lead`) and the moment that shows it best, where the
     distiller named one (`portrait_from` in `user-portrait.json`).
   - `user-discussion` (`id`): one conversation about the model of the
@@ -6477,26 +6478,41 @@ from and the times it did not hold.
   agent's last message before it, whole up to 8,000 characters (a longer one loses
   its middle and says so), and, where they were answering a question form, by picking
   or by typing instead, every question with each option's label, description and
-  preview, never cut.
+  preview, as the agent put them. A form over 12,000 characters has its longest texts cut, each with a mark, and keeps
+  every question and option. What came before a turn is found by the row each row
+  names (`parentUuid`, or `logicalParentUuid` past a compaction), so a stretch they rewound is not taken for it.
+  Only the first answer to a form is its answer. An answer counts only when it names an earlier form of
+  the same questions by its call id, as for their statements. `quote` must lie inside one unbroken stretch of their
+  typing: not across, or in, anything pasted or added by a program, however the turn was cut
+  to be shown. `picked` holds only labels that were in the form.
 - **Worded without the answer** *(S-264, `portrait/framing.py`)*. What is put to the
   guesser comes from a session of its own for each decision, shown the
-  conversation up to the agent's last words before the reply: at most about 24,000
-  characters, following each row's `parentUuid` back (`logicalParentUuid` past a
-  compaction), so that nothing of the reply, of a stretch they rewound, or of what came
-  later is in it. The guess, too, is made one decision a call. The row keeps those words as its `situation` and
+  conversation up to the agent's last words before the reply, at most 24,000
+  characters, by the same links, so that nothing of the reply, of a stretch they
+  rewound, or of what came later is in it. Where the rows do not say what the reply follows, it is
+  not tested. The guess, too, is made one decision a call. The row keeps those words as its `situation` and
   has `blind: true`; a row without `blind` is from before this, was worded by the reader,
-  and counts as not blind (`blind: false` in the page's read). A decision that cannot be worded this way is not guessed: the
-  transcript is gone, or the conversation does not say what was open. That is
-  recorded as `{moment, at, skipped: <why>}`, a row with no `verdict` that no count reads, and it
-  is not tried again. A transcript that could not be read, or a session that failed, is tried the next night. The run's result has
-  `not_guessed`, how many by reason.
+  and counts as not blind.
+- **Not tested** *(S-264, `portrait/framing.py`)*. A decision that gets no verdict gets a row
+  `{moment, at, skipped: <why>, tries?}`, which no count of predictions reads. Without
+  `tries` it is closed for good: the transcript is gone, or does not say what the
+  reply follows; the conversation does not say what was open; or the model has
+  already used it, because something cites it or another moment of the same reply, an entry rests on their
+  words from that conversation at the reply or later, or a conversation about the model was
+  applied while it waited. With `tries` it waits for the next night: its transcript could
+  not be read, or wording, guessing or comparing it failed (three times closes it); no
+  model could be asked, or the night had its fill (neither counts as a try). **The learning does not wait for a test.** When the model
+  is rethought over a decision that still waits, that decision is closed as learned from before
+  it could be tested, with the last reason, and is never guessed. The run's result has
+  `not_guessed`, how many that night by reason. Where no model could be asked, or none of the calls came to
+  anything, the run goes on and then ends as failed, with that as its problem.
 - **Foresight.** Decisions newer than what the model learned are guessed from
   the model first; a second session compares (`same | partly | different`). It is given the
   reader's `did` with the person's `quote` and what they `picked` beside it, and goes by those
   two where they differ; the guesser is given none of the three.
   *(S-264.)* A row also keeps `from` (the entries the guess went by), `topic` (a
-  short heading) and, for a miss, `missed`: `more`, `less` or `other`. Older rows
-  get the last two later, below.
+  short heading). Older rows get the heading later, below. A miss is not sorted into
+  kinds; a `missed` value in a row from 2026-12-25 is not read.
 - **Distilling.** Runs when eight moments are new, when the person answered
   something, or a week after the last one if any moment is new. It proposes
   principles (container F; at least three moments, from two conversations or
@@ -6561,7 +6577,7 @@ from and the times it did not hold.
     that some of its evidence was taken off. A line in the person's own words, one
     they confirmed, and one that any open draft of theirs would change, however
     old the draft, are never touched.
-  - *A prediction* that lacks a `topic` or `missed` gets what is missing from what its row
+  - *A prediction* that lacks a `topic` gets one from what its row
     says, in a new row for the same moment that takes the old one's place. The
     answer may be that the row does not tell; `sorted` marks it as looked at, and a
     row with nothing to go by is not asked about. `from` stays absent, because the row does not say.

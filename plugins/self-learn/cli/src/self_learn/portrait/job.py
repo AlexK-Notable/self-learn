@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from .. import attribution, intents, miner, settings, user_model
 from ..primitives import fsops, locks
-from . import discuss, fit, foresight, moments, reader, view
+from . import discuss, fit, foresight, framing, moments, reader, view
 from .call import CallFailed, cache_dir
 from .distil import distil
 from .page import _state
@@ -97,18 +97,21 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
             done["read"] = reader.read(home, limit=chunks, say=say)
             done["problem"] = done["read"]["problem"]
             if done["problem"] is None:
+                untested = None
                 try:
-                    done["not_guessed"] = {}
-                    done["guessed"] = foresight.guess(home, limit=guesses, skipped=done["not_guessed"])
+                    done["guessed"] = foresight.guess(home, limit=guesses, done=done)
                     say(f"guessed {done['guessed']} decisions" + "".join(
-                        f"; {n} not guessed: {why}" for why, n in done["not_guessed"].items()))
+                        f"; {n} not guessed: {why}" for why, n in (done.get("not_guessed") or {}).items()))
                 except CallFailed as exc:  # a missed test never stops the learning
-                    say(f"no guesses this time: {exc}")
+                    untested = f"The model could not be tested: {exc}"
+                    say(untested)
                 if worth_distilling(home, now) if distilling is None else distilling:
                     say("rethinking the model")
                     done["distilled"] = distil(home)
+                    framing.settle(home)  # what it learned from cannot be tested any more
                 if distilling is not False:
                     _catch_up(home, done, say)
+                done["problem"] = done["problem"] or untested
         except CallFailed as exc:
             done["problem"] = str(exc)
         except Exception as exc:
