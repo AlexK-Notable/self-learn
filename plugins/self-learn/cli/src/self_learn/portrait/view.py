@@ -95,13 +95,17 @@ QUESTIONS, QUESTION_CHARS = 20, 300
 def for_agents(home: Path, *, predictions: bool = True) -> str:
     """The whole model as one text. Raises when the store cannot be read;
     the caller says so in the prompt instead of going without silently.
-    Without *predictions*, nothing that came of testing it."""
+    Without *predictions*, nothing that came of testing or using it."""
     containers = user_model.show(home)["containers"]
     known = moments.load(home).moments
     doc = portrait(home)
-    from . import foresight, misses  # they build on this module
+    from . import foresight, misses, outcomes  # they build on this module
 
     gone_by = misses.by_line(foresight.rows(home)) if predictions else {}
+    used = outcomes.by_line(home) if predictions else {}
+
+    def record(entry_id: str) -> str:
+        return " ".join(filter(None, (misses.record(gone_by.get(entry_id, [])), outcomes.record(used.get(entry_id, [])))))
 
     def held(letters: str) -> list[dict]:
         return [e for c in letters for e in containers.get(c, []) if e.get("status") == "CURRENT"]
@@ -116,7 +120,7 @@ def for_agents(home: Path, *, predictions: bool = True) -> str:
         ("WHAT ELSE HAS BEEN NOTICED", held("BCD"), 1),
     ):
         if entries:
-            parts.append(title + "\n" + "\n\n".join(entry_text(e, known, show=show, record=misses.record(gone_by.get(e["id"], []))) for e in entries))
+            parts.append(title + "\n" + "\n\n".join(entry_text(e, known, show=show, record=record(e["id"])) for e in entries))
     if unsure := [u["text"] for u in doc.get("unsure") or [] if predictions or not u.get("misses")]:
         parts.append("NOT SURE\n" + "\n".join(
             f"- {t if len(t) <= QUESTION_CHARS else t[:QUESTION_CHARS].rstrip() + '...'}" for t in unsure[-QUESTIONS:])

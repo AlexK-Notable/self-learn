@@ -90,7 +90,7 @@ def refresh_words(home: Path, *, say: Callable[[str], Any] = lambda _line: None)
         still = {r["moment"] for r in misses.waiting(home)}
         looked.update(looked_at=len(before - still), left=len(still))
     if still and not looked["problem"]:
-        looked["problem"] = "What was changed for some of these predictions did not last. Run this again to look at them again."
+        looked["problem"] = "What was changed for some of these cases did not last. Run this again to look at them again."
     done["problem"] = done["problem"] or looked["problem"]
     said = [misses.describe(looked["looked_at"], looked["left"]), fit.describe(done)]
     return {**done, "looked": looked, "message": "\n".join(s for s in said if s)}

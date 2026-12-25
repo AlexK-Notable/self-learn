@@ -16,7 +16,7 @@ from typing import Any
 from .. import settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import challenge, decided, foresight, misses, moments, view, voice
+from . import challenge, decided, foresight, misses, moments, outcomes, view, voice
 from .call import answer as model_answer
 from .call import cache_dir
 from .distil import NOT_THEM, TITLE_MAX
@@ -112,7 +112,24 @@ def data(home: Path | str) -> dict[str, Any]:
     entries = {e["id"]: e for c in containers.values() for e in c}
     holds = discuss.held_entries(home)
     came_of = misses.Told(entries, doc, cases)
-    changed_by, gone_by = came_of.changed_by(guesses), came_of.gone_by(guesses)
+    decisions = outcomes.decisions(home)
+    reversals = {r["decision"]: r for r in outcomes.with_decisions(home, [], decisions)}
+    seen = outcomes.by_line(home, decisions)
+    answered = [*guesses, *outcomes.answered(home, decisions)]
+    changed_by = came_of.changed_by(sorted(answered, key=lambda r: str(r.get("at")), reverse=True))
+    gone_by = came_of.gone_by(guesses)
+
+    def leaned(entry_id: str) -> dict:
+        """The decisions that leaned on an entry, with what became of each. One
+        whose record is damaged is still listed, as not known."""
+        read = {r["case"]: r for r in seen.get(entry_id, [])}
+        rows = []
+        for row in used.get(entry_id, []):
+            fate = read.get(row["case"]) or {"result": "not known", "events": [], "answer": None}
+            words = told.get(row["case"], {})
+            rows.append({**row, **fate, **words, **{k: came_of.say(words[k]) for k in ("about", "decided") if words.get(k)},
+                         "came_of": came_of.outcome(reversals[row["case"]]) if row["case"] in reversals else None})
+        return outcomes.summary(rows)
 
     def names(ids: list[str] | None) -> list[dict]:
         return [{"id": i, "title": entries[i]["title"]} for i in ids or []
@@ -138,7 +155,6 @@ def data(home: Path | str) -> dict[str, Any]:
             why = f"Became: {entries[into]['title']}"
         elif lapsed:
             why = came_of.say(why)
-        uses = [{**row, **told.get(row["case"], {})} for row in used.get(e["id"], [])]
         against_lately = _in_a_row_against(e, known)
         return {
             "id": e["id"], "r": e["r"], "title": e["title"], "because": e.get("because"),
@@ -157,7 +173,7 @@ def data(home: Path | str) -> dict[str, Any]:
             "looks_out_of_date": not lapsed and against_lately >= OUT_OF_DATE,
             "changed_by": changed_by.get(e["id"], []),
             "predictions": gone_by.get(e["id"], {"right": [], "missed": []}),
-            "used": {"count": len(uses), "recent": uses[:5], "decisions": uses},
+            "used": leaned(e["id"]),
             "held_since": e.get("held_since"), "lapsed_at": e.get("lapsed_at"),
             "dropped_because": why if lapsed else None,
         }
@@ -202,7 +218,9 @@ def data(home: Path | str) -> dict[str, Any]:
         "yours": [belief(e) for e in reversed(held["A"] + held["E"])],
         "dropped": [belief(e) for e in gone[:30]],
         "dropped_total": len(gone),
-        "past": came_of.past(changed_by, gone_by),
+        "past": came_of.past(changed_by, gone_by, {i: leaned(i) for i in used}),
+        "decisions": {**{k: v for k, v in outcomes.summary(decisions).items() if isinstance(v, int)},
+                      "waiting": sum(misses.outcome(r, entries) is None for r in reversals.values())},
         "unsure": [{"id": u.get("id"), "text": came_of.say(u.get("text")), "beliefs": names(u.get("beliefs")),
                     "moments": [_moment(known[m]) for m in u.get("moments") or [] if m in known]}
                    for u in doc.get("unsure") or [] if isinstance(u, dict)],

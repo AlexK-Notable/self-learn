@@ -576,14 +576,14 @@ def test_no_login_halfway_keeps_what_was_done_and_calls_nothing_more(home, monke
     monkeypatch.setattr(fit, "answer", lambda *_a, **_k: pytest.fail("there is no login"))
     done = job.refresh_words(home)
     assert (done["looked"]["looked_at"], done["looked"]["left"], done["looked"]["calls"], done["problem"]) == (5, 2, 2, "not logged in")
-    assert "Looked at 5 predictions" in done["message"] and left(home) == ids[5:]
+    assert "looked at 5 predictions" in done["message"] and left(home) == ids[5:]
 
 
 def test_a_change_that_did_not_last_is_not_reported_as_done(home, monkeypatch, line):  # noqa: F811
     (i,) = missed(home, went_by=[line])
     model(monkeypatch, ruling(ruled(i, "changed", WHY, changes=[evidence(line, i)])), {"conclusions": [{"id": line, "neither": [i]}]}, fits=False)
     done = job.refresh_words(home)
-    assert (done["looked"]["looked_at"], done["looked"]["left"]) == (0, 1) and done["problem"] and "Looked at 1 prediction " not in done["message"]
+    assert (done["looked"]["looked_at"], done["looked"]["left"]) == (0, 1) and done["problem"] and "looked at 1 prediction " not in done["message"]
 
 
 # ----------------------------------------------------------------- the size (16)

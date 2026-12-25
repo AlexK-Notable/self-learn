@@ -127,12 +127,16 @@ def faults(what: str, text: str) -> list[str]:
     return wrong
 
 
+_THING = {"um": "a conclusion", "mo": "a moment", "lrn": "a lesson", "case": "a decision", "stmt": "something you said",
+          "chal": "an argument", "disc": "a conversation"}
+
+
 def named(text: str | None, entries: dict[str, dict]) -> str | None:
     """*text* as the person reads it: a conclusion is named by its title, not
     its id. For what was stored before that was asked for."""
     def title(m: re.Match[str]) -> str:
         entry = entries.get(m[0])
-        return f'"{entry["title"].rstrip(".")}"' if entry else "a conclusion" if m[0].startswith("um-") else "a moment"
+        return f'"{entry["title"].rstrip(".")}"' if entry else _THING[m[0].partition("-")[0]]
 
     return ID.sub(title, text) if text else text
 

@@ -33,7 +33,7 @@ def test_count_each_case_once_only_when_cited(home, tmp_path):
     one = outcomes.summary(index[LINE])
     assert one == dict(count=1, stood=0, reversed=0, unknown=1, decisions=index[LINE], recent=index[LINE])
     assert one["decisions"][0]["case"] == case and one["decisions"][0]["carried_out"] is True
-    assert "1 decision about your lessons" in outcomes.record(index[LINE])
+    assert "1 decision about lessons" in outcomes.record(index[LINE])
     assert outcomes.reversals(home) == []
 
 

@@ -7,6 +7,7 @@ events alongside, including answers whose meaning only a reader can tell.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -350,7 +351,10 @@ def _lessons(home: Path, files: dict, rows: dict, paths: dict) -> None:
                    lesson=lesson, successor=successor, note=words)
 
 
-def _decisions(home: Path) -> list[dict]:
+def decisions(home: Path) -> list[dict]:
+    """Every decision that relied on a conclusion, most recent first, once. The
+    readers below take these as *rows*, so that a page or a prompt reads the
+    records one time."""
     files = {p.stem: case for p in (home / "cases").glob("[0-9]*/case-*.md")
              if cases.CASE_ID_RE.fullmatch(p.stem) and (case := decided._stamped(p, _CASES, _case))}
     cited = [c for c in files.values() if c["refs"] and c["actor"] in ("overseer", "steward") and c["facts"]]
@@ -388,10 +392,10 @@ def _decisions(home: Path) -> list[dict]:
     return sorted(rows.values(), key=lambda r: (r["at"], r["case"]), reverse=True)
 
 
-def by_line(home: Path) -> dict[str, list[dict]]:
+def by_line(home: Path, rows: list[dict] | None = None) -> dict[str, list[dict]]:
     """Every decision once per conclusion, most recent first."""
     found: dict[str, list[dict]] = {}
-    for row in _decisions(home):
+    for row in copy.deepcopy(decisions(home) if rows is None else rows):
         # The original question and reason are for the rethink. The page
         # gets the existing sentence, unless a name would expose an id.
         del row["question"], row["because"]
@@ -421,7 +425,7 @@ def record(rows: list[dict]) -> str:
     def count(key: str) -> str:
         return f"{n[key]} decision{'s' if n[key] != 1 else ''}"
 
-    parts = [f"Self-learn used this conclusion in {count('count')} about your lessons."]
+    parts = [f"Self-learn used this conclusion in {count('count')} about lessons."]
     if n["stood"]:
         parts.append(f"{count('stood')} stood.")
     if n["reversed"]:
@@ -445,10 +449,15 @@ def _revisions(refs: list[str], entries: dict) -> str:
     return " ".join(changes)
 
 
-def reversals(home: Path) -> list[dict]:
+def _short(words: str) -> str:
+    """Long words must not push what happened later out of the prompt."""
+    return words if len(words) <= 600 else words[:600].rstrip() + " (cut short)"
+
+
+def reversals(home: Path, rows: list[dict] | None = None) -> list[dict]:
     """One case per reversed decision. Only for the rethink, never in
     prediction statistics. The original question and reason are agent text."""
-    rows = [r for r in _decisions(home) if r["result"] == "reversed"]
+    rows = [r for r in (decisions(home) if rows is None else rows) if r["result"] == "reversed"]
     if not rows:
         return []
     entries = {e["id"]: e for group in user_model.show(home)["containers"].values() for e in group}
@@ -457,19 +466,19 @@ def reversals(home: Path) -> list[dict]:
         answer = row["answer"]
         did = answer["text"]
         if answer.get("note"):
-            did += f" Recorded note: {answer['note']}"
+            did += f" Recorded note: {_short(answer['note'])}"
         # An individual answer supplies context for an independently
         # established reversal, never the verdict or the actor.
         reply = next((e for e in reversed(row["events"]) if e.get("reply")), {})
         for field, label in (("quote", "Your words"), ("choice", "Your choice")):
             if reply.get(field):
-                did += f" {label}: {reply[field]}"
+                did += f" {label}: {_short(reply[field])}"
         # Two clicks on the same item in one second can have equal fields.
         index = next(i for i, event in enumerate(row["events"]) if event is answer)
         for event in row["events"][index + 1:]:
             if event["result"]:
                 did += f" Later: {event['text']}"
-        out.append({"decision": row["case"], "moment": row["case"], "at": answer["at"], "verdict": "reversed",
+        out.append({"decision": row["case"], "moment": row["case"], "at": answer["at"], "decided_at": row["at"], "verdict": "reversed",
                     "basis": [answer["at"], answer["by"], answer.get("ref"), answer.get("lesson")],
                     "topic": row["about"], "situation": row["question"], "guessed": row["decided"],
                     "actor": row["actor"], "because": row["because"], "from": row["from"], "refs": row["refs"],
@@ -480,20 +489,39 @@ def reversals(home: Path) -> list[dict]:
     return out
 
 
-def with_decisions(home: Path, predictions: list[dict]) -> list[dict]:
+def _key(decision: str, basis: list) -> str:
+    """What the queue calls a reversal. It changes with the evidence."""
+    return f"{decision}@{hashlib.sha256(json.dumps(basis).encode()).hexdigest()[:12]}"
+
+
+def with_decisions(home: Path, predictions: list[dict], rows: list[dict] | None = None) -> list[dict]:
     """Join the shared rethink queue. A decision has no prediction row,
     so only its outcome needs saving in the same append-only file."""
     settled = {r["decision"]: r for r in moments.jsonl(foresight.path(home))
                if isinstance(r.get("decision"), str)}
-    rows = reversals(home)
-    for row in rows:
+    cases = reversals(home, rows)
+    for row in cases:
         # Settlement looks the decision up again under lock. An answer to
         # yesterday's review must never settle a new correction from you.
         previous = settled.get(row["decision"], {})
-        stamp = hashlib.sha256(json.dumps(row["basis"]).encode()).hexdigest()[:12]
-        row["moment"] = f"{row['decision']}@{stamp}"
+        row["moment"] = _key(row["decision"], row["basis"])
         row["outcome"] = previous.get("outcome") if previous.get("basis") == row["basis"] else None
-    return predictions + rows
+    return predictions + cases
+
+
+def answered(home: Path, rows: list[dict]) -> list[dict]:
+    """Every reversal that was answered for, also one whose decision was put
+    back or reversed anew since: what it changed in the model stays part of
+    that conclusion's history."""
+    known = {r["case"]: r for r in rows}
+    found = {}
+    for r in moments.jsonl(foresight.path(home)):
+        if isinstance(r.get("decision"), str) and isinstance(r.get("basis"), list) and isinstance(r.get("outcome"), dict):
+            of = known.get(r["decision"], {})
+            key = _key(r["decision"], r["basis"])
+            found[key] = {**receipt({**r, "verdict": "reversed"}), "moment": key, "verdict": "reversed", "at": str(r["basis"][0]) if r["basis"] else None,
+                          "decided_at": of.get("at"), "topic": of.get("about"), "guessed": of.get("decided")}
+    return list(found.values())
 
 
 def receipt(row: dict) -> dict:
