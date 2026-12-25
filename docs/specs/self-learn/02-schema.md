@@ -6639,14 +6639,15 @@ from and the times it did not hold.
     numbers, or "before" for "after" is refused, as is one that uses one of the
     words above, names an id or trips the secret scan. Code cannot tell
     whether a "they" was the person or somebody else.
-  - *Words that stay* (S-NEXT-op-words). "Themselves" for somebody or something
-    else has no name that could take its place, and "the user guide" is a guide.
-    A rewrite keeps such words and says who or what it is right after them:
-    "tools that update themselves [the tools]", "the user guide [the guide]". The
-    one named must stand before that "themselves", or be the thing. A `told` is
-    stored with the brackets, and a reworded line without; the page never shows
-    them. Without a name the words are refused as before. "The user-scope note"
-    needs none. An id that stands in a line stays in it.
+  - *Words that stay* (S-NEXT-op-words). "Themselves" stays, unchanged, only where the sentence
+    names several others as its subject in one of these ways: "the agents could do it themselves",
+    "letting scripts rename themselves", "wanted the clerks to see themselves", "whether scripts
+    rename themselves", "clerks who see themselves", "whether sorting could change the labels
+    themselves". Anywhere else it may be the person, and is refused as before, also where a
+    reader could tell: "tools that update themselves", "the scripts rename themselves", one
+    agent. "The user model" and "the user-scope note" are names of things; no other "the user ..."
+    is taken for one. Square brackets and ids stay exactly as they were. A rewrite may
+    not call self-learn "it", whenever it is made; what is stored already is not checked for that again.
   - *An older line* that may speak about the person is read once by a session
     that either leaves it as it is or rewrites its title, reason and limits,
     under the same checks, with "you" in the title. It keeps its id, `r`,

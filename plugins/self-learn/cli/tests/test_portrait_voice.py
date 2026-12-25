@@ -91,6 +91,7 @@ def test_an_older_telling_that_breaks_the_rules_is_done_again(home, monkeypatch)
      "Offered five styles, you said the page's words, such as \"You did.\", made no sense to you."),
     ("They were stepping away while the build ran, and lined up fixes for when it finished.",
      "You were stepping away while the build ran, and lined up fixes for when the build finished."),
+    ("The old books and new jars fell, so someone had to sort them.", "The old books and new jars fell, so someone had to sort the books and new jars."),
 ])
 def test_a_faithful_rewrite_is_accepted(old, new):
     assert voice.told({"told": new}, old) == (new, [])
@@ -136,69 +137,99 @@ def test_a_rewrite_may_change_who_it_speaks_to_and_the_verb_with_it(old, new):
     assert voice.told({"told": new}, old) == (new, [])
 
 
-OTHERS = [  # somebody or something else is "themselves", or "the user" is part of a thing's name
-    ("The agent offered two ways of letting scripts rename themselves, way A and the bolder way B.",
-     "The agent offered two ways of letting scripts rename themselves [the scripts], way A and the bolder way B."),
-    ("The agent asked whether the two helpers, the binder and the gluer, could write labels themselves. Only they could until then.",
-     "The agent asked whether the two helpers, the binder and the gluer, could write labels themselves [the helpers]. Only you could until then."),
-    ("They wanted the clerks to see themselves as hosts.", "You wanted the clerks to see themselves [clerks] as hosts."),
-    ("The agent asked whether sorting their shelf could change the labels themselves. It had just begun.",
-     "The agent asked whether sorting your shelf could change the labels themselves [the labels]. It had just begun."),
+OTHERS = [  # the sentence gives "themselves" another subject, or "the user" is part of a name
+    ("The agent offered two ways of letting scripts rename themselves, way A and the bolder way B.", None),
+    ("The agent asked whether the shop's two helpers, the binder and the gluer, could write labels themselves. Only they could until then.",
+     "The agent asked whether the shop's two helpers, the binder and the gluer, could write labels themselves. Only you could until then."),
+    ("They had asked whether helpers must fetch a jar or box themselves after a sale.",
+     "You had asked whether helpers must fetch a jar or box themselves after a sale."),
+    ("They wanted the clerks to see themselves as hosts.", "You wanted the clerks to see themselves as hosts."),
+    ("The agent asked whether shelf sorting could change the labels themselves. They had just begun.",
+     "The agent asked whether shelf sorting could change the labels themselves. You had just begun."),
     ("They think helpers should do whatever work they can do themselves.",
-     "You think helpers should do whatever work the helpers can do themselves [the helpers]."),
-    ("They took the advice: write the user guide for every helper they work with.",
-     "You took the advice: write the user guide [the guide] for every helper you work with."),
+     "You think helpers should do whatever work the helpers can do themselves."),
+    ("They took the advice: design the user model for every helper they work with.",
+     "You took the advice: design the user model for every helper you work with."),
     ("They wanted the user-scope note gone (case-0000000a).", "You wanted the user-scope note gone (case-0000000a)."),
+    ("They like clerks who see themselves as hosts.", "You like clerks who see themselves as hosts."),
 ]
 
 
 @pytest.mark.parametrize("old, new", OTHERS)
 def test_what_is_not_the_person_keeps_its_words(old, new):
+    new = new or old
     assert voice.told({"told": new}, old) == (new, [])
     m = {"situation": old, "told": new}
-    assert not voice.untold(m) and voice.situation(m) == re.sub(r" \[.*?\]", "", new)
+    assert not voice.untold(m) and voice.situation(m) == new
     guess = {"because": old, "told": {"because": new}}
-    assert voice.unretold(guess) == [] and voice.guess_part(guess, "because") == voice.situation(m)
+    assert voice.unretold(guess) == [] and voice.guess_part(guess, "because") == new
+    if voice.about_them(old) and not voice.ID.search(old):  # what is new names no id
+        assert voice.told_at_once({"because": old}, {"because": new}) == {"because": new}
 
 
-@pytest.mark.parametrize("old, new, fault", [
-    *[(THEIRS, YOURS.replace("yourself", f"themselves{who}"), 'says "they"') for who in (
-        "", " [the user]", " [you]", " [them]", " []", " [the plumber]", " [the agent]")],  # the agent comes only after it
-    (OTHERS[0][0], OTHERS[0][0], 'says "they"'), (OTHERS[0][0], OTHERS[0][1].replace("themselves", "directly"), "changes the words"),
-    (OTHERS[0][0], OTHERS[0][1].replace("bolder", "bolder [way]"), "changes the words"),
-    (OTHERS[4][0], OTHERS[4][1].replace("the helpers can", "they [the helpers] can"), 'says "they"'),
-    (OTHERS[5][0], OTHERS[5][1].replace(" [the guide]", ""), 'says "they"'),
-    (OTHERS[5][0], OTHERS[5][1].replace("[the guide]", "[the user]"), 'says "they"'),
-    ("The user wants the books rebound.", "The user wants [the books] the books rebound.", 'says "they"')])
-def test_only_what_is_named_as_somebody_else_is_kept(old, new, fault):
-    assert any(fault in w for w in voice.told({"told": new}, old)[1])
+@pytest.mark.parametrize("theirs", [  # every "themselves" is the person here
+    "They laid out the choices themselves.", "They needed most of the shelf themselves.", "They fixed the books themselves.",
+    "They waited for the tests and fixed it themselves.", "They took the tests to run themselves.",
+    "They let the tests run and fixed it themselves.", "They did that job themselves.", "Asked whether to write the notes themselves.",
+    "They in most cases could do it themselves.", "They most days could do it themselves.", "They sometimes could do it themselves.",
+    "They in most of the busy printing shops could do it themselves.", "They and the helpers could do it themselves.", "They asked whether they could change the labels themselves.",
+    "The agent asked whether they cared more about moving shelves themselves or pointing at jars.",
+    "The agent could label it or let them do it themselves.", "They did what the agent could not themselves.", "Fixed the books themselves."])
+def test_a_themselves_that_may_be_the_person_is_never_kept(theirs):
+    kept = theirs.replace("They", "You").replace("they", "you").replace("let them", "let you")
+    assert any('says "they"' in w for w in voice.told({"told": kept}, theirs)[1])
+    assert voice.told({"told": kept.replace("themselves", "yourself")}, theirs)[1] == []
+    for note in ("the books", "the tests", "the helpers", "the choices", "the agent", "it", "the plumber who did it"):
+        assert voice.told({"told": kept.replace("themselves", f"themselves [{note}]")}, theirs)[1]
 
 
-def test_what_is_named_for_the_check_is_never_shown_or_put_in_a_line(home, monkeypatch):  # noqa: F811
-    old, new = OTHERS[2]
-    shown = "You wanted the clerks to see themselves as hosts."
-    ids = seed(home, 1, start=5, situation=old)
-    entry = add(home, *ids, judged=ids, **ACTS)
-    user_model.revise(home, lambda c: c["D"][-1].update(title="Wants clerks who see themselves as hosts", because=old, limits=None),
-                      by="distiller", message="seed")
-    guess = predictions(home, {"verdict": "same", "topic": "a", "because": old})
-    monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
-    line = {"id": entry, "title": "You want clerks who see themselves [the clerks] as hosts", "because": new, "limits": None}
-    replies = {"told": told((ids[0], new)), "reword": answers(line), "retell": {"predictions": [{"id": guess[0], "because": new}]}}
-    monkeypatch.setattr(fit, "answer", lambda _home, *, name, **_kw: json.dumps(replies[name.partition("-")[0]]))
+@pytest.mark.parametrize("old, new", [
+    ("They read the user guide they wrote.", "You read the user guide they wrote [guide]."),
+    ("They did it themselves.", "You did it themselves [the plumber who did it]."),
+    ("The user wants the books rebound.", "The user wants [wants] the books rebound."),
+    ("They copied the user settings.", "You copied the owner settings [settings]."),
+    ("They copied the user settings.", "You copied the user setting [setting]."),
+    ("They changed the user model.", "You changed the owner model."), ("They changed the user model.", "You changed the user models."),
+    ("They let the user model it.", "You let the user model it."), ("They changed the user model.", "You changed your model."),
+    ("They wanted the clerks to see themselves.", "You wanted the clerks to see themself."),
+    ("They read the user guide [A].", "You read the user guide [guide]."), ("They did not think it worked.", "You did not think the agent not worked."),
+    ("They read note [A].", "You read note."),
+    ("They read note [A].", "You read note []."), ("They read note [A].", "You read note [an]."), ("They read 'note [A]'.", "You read 'note'."),
+    ("They read note [A] twice.", "You read [A] note twice."), ("They read the note.", "You read the note]."),
+    ("They read the note.", "You read [the note]."), ("They told a user to wait, and they left.", "You told a user to wait, and user left."),
+    ("They wanted the note gone (case-0000000a).", "You wanted the note gone (case-0000000as)."),
+    ("They wanted the note gone (case-0000000a).", "You wanted the note gone."),
+    ("They wanted case-0000000a, not case-0000000b.", "You wanted case-0000000b, not case-0000000a.")])
+def test_nothing_else_changes_beside_what_is_kept(old, new):
+    assert voice.told({"told": new}, old)[1] and voice.retold({"because": new}, {"because": old})[1]
+    assert voice.told_at_once({"because": old}, {"because": new}) == {}
+
+
+@pytest.mark.parametrize("old, new", [
+    ("They read the guide self-learn recommended. It guessed wrong.", "You read the guide self-learn recommended. It guessed wrong."),
+    ("They read the guide it predicted.", "You read the guide it predicted.")])
+def test_a_rewrite_never_calls_self_learn_it_whenever_it_is_made(old, new):
+    fixed = new.replace("It guessed", "Self-learn guessed").replace("it predicted", "self-learn predicted")
+    for text, fine in ((new, False), (fixed, True)):
+        assert bool(voice.told_at_once({"because": old}, {"because": text})) is fine
+        for wrong in (voice.told({"told": text}, old)[1], voice.retold({"because": text}, {"because": old})[1]):
+            assert any('self-learn "it"' in w for w in wrong) is not fine
+
+
+def test_brackets_and_an_id_of_the_text_itself_stay():
+    old, new = "They read note [A] in 'box [the red]' (case-0000000a).", "You read note [A] in 'box [the red]' (case-0000000a)."
+    assert voice.told({"told": new}, old) == (new, []) and voice.situation({"situation": old, "told": new}) == new
+
+
+def test_a_line_that_names_others_and_an_id_is_reworded(home, monkeypatch):  # noqa: F811
+    entry = add(home, *(ids := seed(home)), judged=ids, **ACTS)
+    old = {"title": "Wants clerks who see themselves as hosts", "because": "The user dropped the user-scope note (case-0000000a).", "limits": None}
+    new = {"title": "You want clerks who see themselves as hosts", "because": "You dropped the user-scope note (case-0000000a).", "limits": None}
+    user_model.revise(home, lambda c: c["D"][-1].update(old), by="distiller", message="seed")
+    model(monkeypatch, answers({"id": entry, **new}))
     done = job.refresh_words(home)
-    assert (done["told"], done["reworded"], done["retold"], done["refused"], todo(done)) == (1, 1, 1, [], {})
-    assert held(home, entry)["title"] == "You want clerks who see themselves as hosts" and held(home, entry)["because"] == shown
-    assert situations(home)[ids[0]] == shown and page.data(home)["foresight"]["all"][0]["because"] == shown
-    assert "[" not in json.dumps([situations(home), held(home, entry)["because"]]).strip("[]")
-    assert job.refresh_words(home)["calls"] == 0
-
-
-def test_a_new_prediction_keeps_the_words_of_others_at_once():
-    old, new = OTHERS[4]
-    row = {"because": old}
-    assert voice.told_at_once(row, {"because": new}) == {"because": new}
-    assert voice.told_at_once(row, {"because": new.replace(" [the helpers]", "")}) == {}
+    assert (done["reworded"], done["refused"], todo(done)) == (1, [], {})
+    assert {k: held(home, entry).get(k) for k in new} == new
 
 
 def test_quoted_words_stay_as_they_were():

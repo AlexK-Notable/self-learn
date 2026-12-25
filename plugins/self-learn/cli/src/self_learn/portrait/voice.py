@@ -17,28 +17,22 @@ from ..scan import scan as secret_scan
 from . import foresight
 
 #: Any of these may mean the person. On their page nobody is "they": the
-#: person is "you", and anyone else is named. "The user-scope note" is a note.
-THIRD = re.compile(r"\b(?:they|them|their|theirs|themself|themselves|the (?:user|person|owner)(?!-\w))\b", re.IGNORECASE)
+#: person is "you", and anyone else is named. "The user model" is the name of a thing where it cannot
+#: be read as something the person does, and so is all of "the user-scope lesson".
+_USER_MODEL = re.compile(r"the user model(?=\s*(?:[^\w\s'’-]|$)|\s+(?:for|of|is|was|has|had|should|could|would|can|will|that|which)\b)",
+                         re.IGNORECASE)
+THIRD = re.compile(rf"\b(?:they|them|their|theirs|themself|themselves|(?!{_USER_MODEL.pattern})the (?:user|person|owner)(?!-\w))\b",
+                   re.IGNORECASE)
 _YOU = re.compile(r"\byou(?:r|rs|rself)?\b", re.IGNORECASE)
 _QUOTED = re.compile(r"`[^`]+`|\"[^\"]+\"|“[^”]+”")
 ID = re.compile(r"\b(?:um-[0-9a-f]{4}|(?:mo|lrn|case|stmt|chal|disc)-[0-9a-f]{8})\b")
-#: A word of :data:`THIRD` that a rewrite keeps because it is not the person, and
-#: who or what it is instead: "themselves [the tools]", "the user guide [the guide]".
-_KEPT = re.compile(_QUOTED.pattern + r"|\b(?P<words>themselves|themself|the (?:user|person|owner) (?P<thing>\w+)(?: \w+){0,2})"
-                   r" ?\[(?P<who>[^\[\]]+)\]", re.IGNORECASE)
 TITLE_MAX = 160
 
 NOBODY_IS_THEY = """\
 The person is "you" and "your" throughout. Do not use "they", "them" or "their" for anyone or anything: name
 who or what is meant, "the agent", "the files". Not every "they" in the old text is the person, so read it with
-the words beside it. Call self-learn "self-learn", never "it"."""
-
-#: For a rewrite, which has to keep the words it was given.
-OTHERS_STAY = """\
-Two kinds of words stay although they look like the person, each with who or what it is in square brackets right
-after it, which are taken out before the person reads it. "Themselves" for somebody or something else: "tools that
-update themselves" becomes "tools that update themselves [the tools]". And "the user" inside the name of a thing:
-"the user guide" becomes "the user guide [the guide]". Never do this for the person, who is "you" and "yourself"."""
+the words beside it. "Themselves" stays as it is where it goes with somebody else, as in "whether the agents could do
+it themselves". Call self-learn "self-learn", never "it"."""
 
 #: The same for what a session writes afresh, as :func:`faults` checks it.
 TO_THEM = """\
@@ -51,8 +45,7 @@ SAID_TO_THEM = f"""\
 to the person instead of about them: "They shut the machine down
 themselves" becomes "You shut the machine down yourself".
 {NOBODY_IS_THEY}
-{OTHERS_STAY}
-Change nothing else. Every other word stays, in the same order, and nothing else is added or left out."""
+Change nothing else. Every other word stays, in the same order, and nothing is added or left out."""
 
 TOLD = f'"told" says what the situation says, {SAID_TO_THEM}'
 
@@ -76,10 +69,9 @@ alone and answer {{"id": "um-...", "as_is": true}}. "They" for agents or things 
 
 Where any part speaks about the person in the third person, give all three parts, changing only that.
 {NOBODY_IS_THEY}
-{OTHERS_STAY}
 The title is one short sentence of at most {TITLE_MAX} characters that says "you". Limits stay one
 sentence beginning "Except", and null where there were none. Every other word stays, in the same order, and
-nothing else is added or left out: "Does not want X" becomes "You do not want X". An id like "case-..." that stands there
+nothing is added or left out: "Does not want X" becomes "You do not want X". An id like "case-..." that stands there
 stays too. Add no id, no praise, and never the words "ruled", "ratified", "stated" or "contradicted".
 
 Answer with one JSON object and nothing else, with every line you were given:
@@ -104,17 +96,85 @@ Some of it was written about them. Rewrite each part you are given so that it sp
 glue it".
 
 {NOBODY_IS_THEY}
-{OTHERS_STAY}
-Change nothing else. Every other word stays, in the same order, and nothing else is added or left out.
+Change nothing else. Every other word stays, in the same order, and nothing is added or left out.
 
 Answer with one JSON object and nothing else, with every prediction and exactly the parts you were given of it:
 {{"predictions": [{{"id": "mo-...", "situation": "...", "did": "..."}}]}}"""
 
 
+_CLAUSE = re.compile(r"\w+(?:['’.:/@#-]\w+)*|[^\w\s]")
+_CAN = {"can", "could", "must", "should", "will", "would", "may", "might", "cannot", "can't", "couldn't", "shouldn't", "won't", "wouldn't"}
+#: Beyond one of these, or a mark, or a word in "-ing", the subject may be another one, or left unsaid.
+_NEW_SUBJECT = {"you", "and", "but", "so", "then", "while", "when", "because", "before", "after", "until", "unless", "although",
+                "though", "since", "than", "as", "if", "to", "by"}
+_ASKS = {"want", "wants", "wanted", "ask", "asks", "asked", "tell", "tells", "told", "expect", "expects", "expected"}
+_THE = {"the", "these", "those", "some", "all", "many", "both", "two", "three", "four", "five", "several", "other", "more"}
+_NOT_MANY = {"always", "sometimes", "perhaps", "nowadays", "afterwards", "besides", "thus", "does", "yours", "ours", "theirs",
+             "times", "minutes", "hours", "days", "mornings", "evenings", "nights", "weekends", "weeks", "months", "years", "ways"}
+#: What follows one of these is not the subject, or not the whole of it.
+_NOT_SUBJECT = {"in", "at", "on", "for", "by", "with", "of", "from", "to", "about", "during", "and", "or", "nor", "you"}
+
+
+def _many(word: str) -> bool:
+    return word in ("people", "men", "women", "children", "others") or (
+        len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is", "'s")) and word not in _NOT_MANY)
+
+
+def _group(words: list[str]) -> int:
+    """How many words of *words* are the several it opens with ("the two
+    agents"); 0 when it does not."""
+    n = next((n for n, w in enumerate(words) if w not in _THE), len(words))
+    return next((k + 1 for k in range(n, min(n + 2, len(words))) if _many(words[k])), 0)
+
+
+def _several_can(before: list[str]) -> bool:
+    """Whether the subject that ends *before*, right before a "could", is
+    several others: "whether the two agents", also with ", the one and the other,"."""
+    if before[-1:] == [","]:
+        start = next((n for n in range(len(before) - 2, -1, -1) if before[n] == ","), 0)
+        if before[start + 1] != "the" or "you" in before[start:]:
+            return False
+        before = before[:start]
+    if not before or not _many(before[-1]):
+        return False
+    for word in reversed(before[:-1]):  # "you in most shops could" is about the person
+        if word in _NOT_SUBJECT:
+            return False
+        if word in _CAN or word in ("whether", "that") or not word[0].isalnum():
+            break
+    return True
+
+
+def _others_do(before: str) -> bool:
+    """Whether a "themselves" after *before* goes with somebody or something
+    else than the person. Only where the sentence names its subject in one of
+    few ways: "the agents could", "letting skills", "wanted the clerks to",
+    "whether scripts", "clerks who"; or "whether X could edit the notes
+    themselves". Anywhere else it may be the person."""
+    words = [w.lower().replace("’", "'") for w in _CLAUSE.findall(before)]
+    for n in range(len(words) - 1, -1, -1):
+        word, since = words[n], words[n + 1:]
+        if word in _CAN:
+            return _several_can(words[:n]) or (
+                "whether" in words[max(0, n - 4):n - 1] and "you" not in words[max(0, n - 4):n]
+                and len(since) > 2 and since[-2] == "the" and _many(since[-1]))
+        if word == "to":
+            asks = next((k for k in range(n - 1, max(-1, n - 6), -1) if words[k] in _ASKS), None)
+            return asks is not None and _group(words[asks + 1:n]) == n - asks - 1 > 0
+        if word in ("let", "lets", "letting", "whether"):
+            return 0 < _group(since) < len(since)
+        if word == "who":
+            return n > 0 and _many(words[n - 1]) and bool(since)
+        if word in _NEW_SUBJECT or not word[0].isalnum() or word.endswith("ing"):
+            return False
+    return False
+
+
 def about_them(text: str | None) -> bool:
     """Whether *text* may speak of the person as somebody else. What stands in
     quotation marks is somebody's own wording and is not asked about."""
-    return bool(THIRD.search(_QUOTED.sub(" ", text or "")))
+    text = _QUOTED.sub(" ", text or "")
+    return any(not (m[0].lower().startswith("themsel") and _others_do(text[:m.start()])) for m in THIRD.finditer(text))
 
 
 _MIND = ("believed|believes|thought|thinks|guessed|guesses|predicted|predicts|assumed|assumes|expected|expects|concluded|concludes|"
@@ -159,7 +219,7 @@ def named(text: str | None, entries: dict[str, dict]) -> str | None:
 
 # ----------------------------------------------------- the same words as before
 
-_TOKEN = re.compile(_QUOTED.pattern + r"|(?:(?<!\w)[-+](?=\d))?\w+(?:['’.,:/@#-]\w+)*|[%$€£<>=&~]")
+_TOKEN = re.compile(_QUOTED.pattern + r"|(?:(?<!\w)[-+](?=\d))?\w+(?:['’.,:/@#-]\w+)*|[%$€£<>=&~\[\]]")
 _WHO = {"they": "<they>", "them": "<they>", "their": "<their>", "theirs": "<their>", "themself": "<themselves>",
         "themselves": "<themselves>", "you": "<you>", "your": "<your>", "yours": "<your>", "yourself": "<yourself>",
         "yourselves": "<yourself>"}
@@ -173,9 +233,9 @@ _IS = {"it's", "that's", "there's", "what's", "who's", "here's"}
 _JOINS = {"and", "but", "or", "when", "if", "that", "what", "because", "who", "while", "so", "then", "until", "than",
           "before", "after", "where", "how", "why", "which", "as"}
 #: Never part of the name that takes the place of a "they".
-_NOT_A_NAME = _JOINS | {"not", "no", "never", "none", "nor", "without", "only", "except", "is", "was", "have", "do"}
+_NOT_A_NAME = _JOINS | {"not", "no", "never", "none", "nor", "without", "only", "except", "is", "was", "have", "do", "user", "owner"}
 _BEFORE_A_THING = {"a", "an", "the", "this", "that", "these", "those", "its", "<their>", "<your>", "any", "each", "every",
-                   "no", "all", "some", "many", "few"}
+                   "no", "all", "some", "many", "few", "user"}
 
 
 class _Word(NamedTuple):
@@ -189,8 +249,12 @@ def _words(text: str) -> list[_Word]:
     """*text* as the words that have to stay: without the articles, with
     contractions written out, and one form for each way to name the person."""
     raw: list[tuple[str, bool]] = []
+    things = {m.start() for m in _USER_MODEL.finditer(text)}
+    named: set[int] = set()
     end = 0
     for m in _TOKEN.finditer(text):
+        if m.start() in things:
+            named.add(len(raw))
         raw.append((m[0], not raw or bool(re.search(r"[.,;:!?()\n—–]| - ", text[end:m.start()]))))
         end = m.end()
     out: list[_Word] = []
@@ -198,7 +262,7 @@ def _words(text: str) -> list[_Word]:
     while n < len(raw):
         said, opens = raw[n]
         word = said if _QUOTED.fullmatch(said) else said.lower().replace("’", "'")
-        person = word in ("the", "this") and n + 1 < len(raw) and re.fullmatch(
+        person = word in ("the", "this") and n not in named and n + 1 < len(raw) and re.fullmatch(
             r"(?:user|person|owner)('s)?", raw[n + 1][0].lower().replace("’", "'"))
         if person:
             n, said, parts = n + 1, f"{said} {raw[n + 1][0]}", ("<their>" if person[1] else "<they>",)
@@ -214,7 +278,7 @@ def _words(text: str) -> list[_Word]:
             parts = (word.removesuffix("'s"),)
         for part in parts:
             part = _FORMS.get(part, _WHO.get(part, part))
-            if part not in ("a", "an", "the"):
+            if part not in ("a", "an", "the") or before == "[":
                 out.append(_Word(part, said, opens or before in _JOINS, before in _BEFORE_A_THING or before[:1].isdigit()))
                 opens = False
             before = part
@@ -229,6 +293,8 @@ def _with_s(word: str) -> set[str]:
 
 
 def _same(old: _Word, new: _Word) -> bool:
+    if old.text == new.text == "<themselves>":
+        return old.raw.lower() == new.raw.lower()
     if old.text == new.text or {old.text, new.text} in ({"'d", "had"}, {"'d", "would"}):
         return True
     return not (old.thing or new.thing) and (new.text in _with_s(old.text) or old.text in _with_s(new.text))
@@ -243,8 +309,9 @@ def drift(old: str, new: str, context: str = "") -> str | None:
         return f"changes quoted words: {lost[0]}"
     was, now = _words(old), _words(new)
     names = {"agent", "agents", "self-learn"} | {w.text for w in [*was, *_words(context)]}
-    names = {w for w in names | {s for w in names for s in _with_s(w)} if w not in _NOT_A_NAME and w[0] != "<"}
+    names |= {s for w in names for s in _with_s(w)}
     names |= {w[:-1] for w in names if len(w) > 3 and w[-1] == "s"}
+    names = {w for w in names if w not in _NOT_A_NAME and w[0] not in "<[]"}
     here, furthest = {0}, 0  # how much of *now* the first words of *was* can account for
     for at in range(len(was) + 1):
         word = was[at] if at < len(was) else None
@@ -261,9 +328,11 @@ def drift(old: str, new: str, context: str = "") -> str | None:
         if word.text in ("<they>", "<their>", "it", "its"):
             for n in here:
                 for m in range(n, min(n + 4, len(now))):
-                    if now[m].text not in names:
+                    joins = now[m].text == "and" and m > n  # "the books and jars"
+                    if now[m].text not in names and not joins:
                         break
-                    after.add(m + 1)
+                    if not joins:
+                        after.add(m + 1)
         if not after:
             break
         here, furthest = after, at + 1
@@ -274,41 +343,16 @@ def drift(old: str, new: str, context: str = "") -> str | None:
             'with it, and a "they" or "it" that needs a name may change')
 
 
-def plain(text: str) -> str:
-    """A rewrite as it is read: without the names in brackets that say who a
-    kept word is."""
-    return _KEPT.sub(lambda m: m["words"] or m[0], text)
-
-
-def _without_others(text: str) -> str:
-    """A rewrite without the kept words that it says are somebody or something
-    else, so that what is left may only speak to the person. The one named has
-    to stand before a "themselves", and be the thing in "the user guide"."""
-    def cut(m: re.Match[str]) -> str:
-        if not m["words"]:
-            return m[0]
-        who = [w for w in _words(m["who"]) if w.text not in _NOT_A_NAME and w.text[0] != "<"]
-        there = _words(m["thing"]) if m["thing"] else _words(plain(text[:m.start()]))
-        return " " if any(_same(w, t) for w in who for t in there) else m[0]
-
-    return _KEPT.sub(cut, text)
-
-
-def _heard(text: Any) -> str | None:
-    """A stored rewrite as their page says it; None when it will not do."""
-    return plain(text) if isinstance(text, str) and text and not about_them(_without_others(text)) else None
-
-
 def _faults(what: str, old: str, new: str, context: str = "") -> list[str]:
     wrong = []
-    if about_them(_without_others(new)):
-        wrong.append(f'{what} says "they", "them", "their" or "the user"; the person is "you", and anyone else is named. '
-                     'Only "themselves" for somebody else, and "the user" in the name of a thing, stay, with who or what it '
-                     'is right after it: "themselves [the tools]", "the user guide [the guide]"')
-    if change := drift(old, plain(new), context):
+    if about_them(new):
+        wrong.append(f'{what} says "they", "them", "their" or "the user"; the person is "you", and anyone else is named')
+    if change := drift(old, new, context):
         wrong.append(f"{what} {change}")
-    if ID.search(new) and not ID.search(old):
-        wrong.append(f"{what} names an id")
+    if ID.findall(new) != ID.findall(old):
+        wrong.append(f"{what} names an id that was not there, or not one that was")
+    if _SELF.search(_QUOTED.sub(" ", new)):
+        wrong.append(f'{what} calls self-learn "it", or may; say "self-learn", or name what "it" is')
     if secret_scan(new):
         wrong.append(f"{what} holds something that looks like a secret")
     return wrong
@@ -323,19 +367,20 @@ def _line(item: dict, key: str) -> str:
 
 
 def told(item: dict, situation: str, said: str | None = None) -> tuple[str, list[str]]:
-    """The told-to-you text in *item*, as it is stored, and what is wrong with
-    it. *said* is what the person said there: a name may come from it."""
+    """The told-to-you text in *item*, and what is wrong with it. *said* is
+    what the person said there: a name may come from it."""
     text = _line(item, "told")
     return text, _faults("told", situation, text, said or "") if text else ["told is needed"]
 
 
 def situation(moment: dict) -> str | None:
     """What was going on, as their page says it."""
-    return _heard(moment.get("told")) or moment.get("situation")
+    text = moment.get("told")
+    return text if text and not about_them(text) else moment.get("situation")
 
 
 def untold(moment: dict) -> bool:
-    return about_them(moment.get("situation")) and not _heard(moment.get("told"))
+    return about_them(situation(moment))
 
 
 # ------------------------------------------------------------------ a line
@@ -364,7 +409,6 @@ def reworded(item: dict, entry: dict) -> tuple[dict[str, Any], list[str]]:
             wrong.append(f"{key} is {'needed' if old else 'to stay empty'}")
         elif text:
             wrong += _faults(key, old, text, context)
-            new[key] = text = plain(text)  # agents read the line too
             if user_model._FORBIDDEN_RE.search(text):  # noqa: SLF001
                 wrong.append(f"{key} uses one of the words that are never used")
     if new["title"] and (len(new["title"]) > TITLE_MAX or not _YOU.search(new["title"])):
@@ -407,12 +451,9 @@ def sorting(item: dict, guess: dict) -> tuple[dict[str, Any], list[str]]:
 
 def guess_part(guess: dict, key: str) -> str | None:
     """One of :data:`PARTS`, as their page says it."""
-    return _retelling(guess, key) or guess.get(key)
-
-
-def _retelling(guess: dict, key: str) -> str | None:
     said = guess.get("told")
-    return _heard(said.get(key)) if isinstance(said, dict) else None
+    text = said.get(key) if isinstance(said, dict) else None
+    return text if text and not about_them(text) else guess.get(key)
 
 
 def told_at_once(guess: dict, given: dict[str, Any]) -> dict[str, str]:
@@ -422,11 +463,11 @@ def told_at_once(guess: dict, given: dict[str, Any]) -> dict[str, str]:
     context = " ".join(str(guess.get(key) or "") for key in PARTS)
     found = {key: _line(given, key) for key in PARTS if about_them(guess.get(key))}
     return {key: text for key, text in found.items()
-            if text and not _faults(key, guess[key], text, context) and not faults(key, _without_others(text))}
+            if text and not _faults(key, guess[key], text, context) and not faults(key, text)}
 
 
 def unretold(guess: dict) -> list[str]:
-    return [key for key in PARTS if about_them(guess.get(key)) and not _retelling(guess, key)]
+    return [key for key in PARTS if about_them(guess_part(guess, key))]
 
 
 def retold(item: dict, guess: dict) -> tuple[dict[str, str], list[str]]:
