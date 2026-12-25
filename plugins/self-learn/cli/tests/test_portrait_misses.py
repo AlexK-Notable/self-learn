@@ -317,6 +317,34 @@ def test_a_change_made_for_a_case_is_not_what_counted_it_before(home, monkeypatc
     assert stored["counted"] == [] and [(c["id"], c["side"]) for c in shown(home, i)["learned_from"]] == [(line, "against")]
 
 
+def test_what_an_earlier_answer_changes_is_not_what_the_session_was_told(home, monkeypatch, line):  # noqa: F811
+    """One answer writes a line that counts the next case too, and another drops
+    the only line that had counted an older case. Each case stands as the
+    session saw it."""
+    i, j = missed(home, n=2, went_by=[line])
+    (old,) = missed(home, start=60, outcome=OLD)
+    since = add(home, old, title="You want a repair to last", judged=[old], **ACTS)
+    model(monkeypatch, ruling(ruled(i, "changed", WHY, changes=[{**NEW, "title": "You sew what must hold", "moments": [i, j]},
+                                                                  {"do": "drop", "id": since, "why": "You never said so."}]),
+                              ruled(j, same_as=i), ruled(old)))
+    assert misses.look(home) == {"calls": 1, "looked_at": 3, "left": 0, "problem": None, "stopped": False}
+    stored = {r["moment"]: r["outcome"] for r in foresight.rows(home) if r.get("outcome")}
+    assert stored[j]["counted"] == [] and stored[j]["touched"][0]["did"] == "same"  # the new line was not there to be told of
+    assert stored[old]["counted"] == [since] and (shown(home, old)["kind"], shown(home, old)["text"]) == ("kept", STAYS)
+    assert held(home, since)["status"] == "LAPSED" and left(home) == []
+
+
+def test_one_looked_at_again_never_goes_before_one_never_looked_at(home, monkeypatch, line):  # noqa: F811
+    again = missed(home, n=2, went_by=[line], outcome=OLD)
+    add(home, *again, title="You want a repair to last", judged=again, **ACTS)
+    (first,) = missed(home, start=60, went_by=[line])
+    others = missed(home, start=70, n=2)
+    monkeypatch.setattr(misses, "AT_ONCE", 2)
+    put = all_ruled(monkeypatch)
+    misses.look(home)
+    assert put == [[first, others[0]], [others[1], again[0]], [again[1]]]
+
+
 # --------------------------------------------------------------------- the line
 
 

@@ -223,14 +223,16 @@ def _tries(home: Path) -> dict[str, dict]:
 
 def _next(home: Path, skip: set[str], failed: set[str]) -> list[dict]:
     """The miss that has waited longest, with others that went by the same
-    conclusions, which are best seen together, and then the next in line. One
+    conclusions, which are best seen together, and then the next in line; one
+    that is looked at again never goes before one never looked at. One
     that *failed* before comes after the rest and alone, so that it cannot
     spoil the answer for others again."""
     due = sorted((r for r in waiting(home) if r["moment"] not in skip), key=lambda r: r["moment"] in failed)
     if not due or due[0]["moment"] in failed:
         return due[:1]
     lines = set(foresight.went_by(due[0]) or [])
-    return sorted((r for r in due if r["moment"] not in failed), key=lambda r: not lines & set(foresight.went_by(r) or []))[:AT_ONCE]
+    return sorted((r for r in due if r["moment"] not in failed),
+                  key=lambda r: (isinstance(r.get("outcome"), dict), not lines & set(foresight.went_by(r) or [])))[:AT_ONCE]
 
 
 # ------------------------------------------------------------- the question put
@@ -457,21 +459,25 @@ def _concerns(a: dict) -> set[str]:
 
 
 def _carry_out(a: dict, containers: dict[str, list[dict]], doc: dict, *, home: Path, rows: dict[str, dict], known: dict[str, dict],
-               hold: set[str], settled: dict[str, dict], live: bool = False, heard: dict | None = None) -> tuple[dict, list[dict]]:
+               hold: set[str], settled: dict[str, dict], seen: dict[str, dict], live: bool = False,
+               heard: dict | None = None) -> tuple[dict, list[dict]]:
     """Do everything the answer *a* says, to *containers* and *doc*, and
     return its prediction with the outcome and the case to keep. Raises
     `distil.Refused` when any of it cannot be done as it stands; the caller
     then throws both away. *settled* are the outcomes given before it on this
-    run. Before a case was heard (not *live*), it is left out."""
+    run, *seen* every conclusion as the session saw it: whether the case was
+    waiting, and what had counted it, is read there, not in what the answers
+    before this one have changed. Before a case was heard (not *live*), it is
+    left out."""
     from .distil import Refused, _make
 
     row = rows.get(a["id"])
-    if row is None or outcome(row, by_id(containers)):
+    if row is None or outcome(row, seen):
         raise Refused("this prediction is no longer waiting")
     theirs, entries = _theirs(containers, hold), by_id(containers)
-    # What the session was told had counted the case already, before anything it changes itself.
+    # What the session was told had counted the case already, whatever it and the answers before it change.
     found: dict[str, Any] = {"kind": a["kind"], "at": chrono.now_iso(), "text": a["text"], "touched": [],
-                             "counted": sorted({i for ids in counted(row, entries).values() for i in ids})}
+                             "counted": sorted({i for ids in counted(row, seen).values() for i in ids})}
     kept: list[dict] = []
     if a["kind"] == "changed":
         found["touched"] = _make(containers, a["changes"], known, hold, strict=True).did
@@ -609,7 +615,7 @@ def _weigh(found: dict, put: list[dict], settled: dict[str, dict], known: dict[s
             faults[i] = wrong
         else:
             read.append(a)
-    settled = dict(settled)
+    settled, seen = dict(settled), by_id(containers)
     for a in _first_the_leaders(read):
         work, paper = copy.deepcopy(containers), copy.deepcopy(doc)
         try:
@@ -617,7 +623,7 @@ def _weigh(found: dict, put: list[dict], settled: dict[str, dict], known: dict[s
                 raise Refused("no more cases can be heard tonight. Ask the person instead, or keep the line and say why")
             if a["case"] and a["case"].get("against") in {g["case"].get("against") for g in good if g["case"]}:
                 raise Refused("another case argues against the same thing")
-            row, _none = _carry_out(a, work, paper, home=home, rows=rows, known=known, hold=hold, settled=settled)
+            row, _none = _carry_out(a, work, paper, home=home, rows=rows, known=known, hold=hold, settled=settled, seen=seen)
         except Refused as exc:
             faults[a["id"]] = [str(exc)]
             continue
@@ -649,7 +655,7 @@ def _store(home: Path, answers: list[dict], heard: dict[str, dict], settled: dic
                 if late := [i for i in _concerns(a) if now.get(i) != seen.get(i)]:
                     raise Refused(f"{', '.join(sorted(late))} changed while you were thinking; look at it as it is now")
                 row, cases = _carry_out(a, work, paper, home=home, rows=rows, known=known, hold=hold, settled={**settled, **done},
-                                        live=True, heard=heard.get(a["id"]))
+                                        seen=seen, live=True, heard=heard.get(a["id"]))
             except Refused as exc:
                 refused[a["id"]] = [str(exc)]
                 continue
