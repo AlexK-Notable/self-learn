@@ -715,18 +715,22 @@ def test_what_was_saved_is_applied_even_when_nothing_may_be_asked(desk, search, 
     settle(desk, reader_enabled="true")
     monkeypatch.setattr(presence, "judge", lambda *a: ("absent", False))
     with store.Store.open(desk.home) as db:
-        one, = claims(desk, db, "problem")
+        one, unchecked = claims(desk, db, "problem", "problem")
         db.save_answer("checker-1", [one], {"part": "checker", "verdicts": [[RULE, one, "problem"]]}, now=NOW)
+        two = next(p for p in db.pieces() if "after it" in p.text)
+        item = dict(lesson=RULE, piece_id=two.id, line=two.start, at=two.at, uuid=None, result="followed", what="")
+        db.save_answer("reader-1", [two.id], {"part": "reader", "items": [item]}, now=NOW)
     desk.model(lambda spec: Exits(1, "Not logged in"))
     late = NOW + timedelta(days=32)
+    desk.log("new", "fresh work", at=late - timedelta(hours=3))  # so that the reader asks, and is refused
     with store.Store.open(desk.home) as db:
         db.prune(late)  # neither the answer nor the piece it speaks of goes first
-        assert db.answers(landed=False) and db.pieces(ids=[one])
-    assert job.run(desk.home, late.timestamp())["landed"] == 1
-    fire, = fires(desk.home)
-    assert (fire["result"], fire["checked"]) == ("problem", True)
+        assert len(db.answers(landed=False)) == 2 and len(db.pieces(ids=[one, two.id, unchecked])) == 3
+    done = job.run(desk.home, late.timestamp())
+    assert done["reader"]["stopped"] and done["landed"] == 2
+    assert sorted((fire["result"], fire["checked"]) for fire in fires(desk.home)) == [("followed", False), ("problem", True)]
     with store.Store.open(desk.home) as db:
-        assert not db.pieces(ids=[one])
+        assert not db.pieces(ids=[one, two.id])
 
 
 @pytest.mark.parametrize("text,result,status", [
