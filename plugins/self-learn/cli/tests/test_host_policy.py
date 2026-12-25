@@ -439,7 +439,7 @@ def test_registration_problem_names_each_refusal(tmp_path, inside_home):
     in_ledger = env.ledger / "projects"
     in_cache = Path(os.environ["XDG_CACHE_HOME"]) / "self-learn" / "x"
     in_cache.mkdir(parents=True)
-    outside = Path("/")
+    outside = Path(tmp_path.anchor)
 
     assert registration_problem(env.ledger, str(ok)) is None  # positive control
     assert "not an absolute path" in registration_problem(env.ledger, "repos/proj")
@@ -504,17 +504,21 @@ def _why(n: int) -> str:
 _TOKEN_SHAPE = "gh" + "p_" + "A1b2C3d4" * 5
 
 
+#: Where the registrations below live: an absolute path of this system.
+SRV = "C:\\srv\\" if os.name == "nt" else "/srv/"
+
+
 def test_the_runner_keeps_at_most_the_per_run_limit_of_registrations(tmp_path):
     """Gate r1 MINOR 2. Mutation: drop the per-run limit check -> the sixth
     valid entry is kept."""
     limit = hosts.MAX_REGISTRATIONS_PER_RUN
     entries = [
-        {"path": f"/srv/p{i}", "case": "case-0000000b", "why": "w"} for i in range(limit + 1)
+        {"path": f"{SRV}p{i}", "case": "case-0000000b", "why": "w"} for i in range(limit + 1)
     ]
     kept, dropped = overseer_run._validate_registrations(
         {"registrations": entries}, {"case-0000000b"},
     )
-    assert [row["path"] for row in kept] == [f"/srv/p{i}" for i in range(limit)]
+    assert [row["path"] for row in kept] == [f"{SRV}p{i}" for i in range(limit)]
     assert dropped == [
         f"host registration {limit + 1}: dropped — more than {limit} registrations in one run"
     ]
@@ -524,18 +528,18 @@ def test_the_runner_refuses_git_mode_and_the_ledger_before_anything_is_written(t
     """Mutation: accept `mode: git` in `_validate_registrations` -> kept."""
     kept, dropped = overseer_run._validate_registrations(
         {"registrations": [
-            {"path": "/srv/a", "case": "case-0000000b", "why": "w", "mode": "git"},
-            {"path": "/srv/b", "case": "case-0000000b", "why": "w", "mode": "plain"},
+            {"path": f"{SRV}a", "case": "case-0000000b", "why": "w", "mode": "git"},
+            {"path": f"{SRV}b", "case": "case-0000000b", "why": "w", "mode": "plain"},
             {"path": "rel/c", "case": "case-0000000b", "why": "w"},
-            {"path": "/srv/d", "case": "case-0000000c", "why": "w"},
-            {"path": "/srv/e", "case": "case-0000000b", "why": ""},
-            {"path": "/srv/b", "case": "case-0000000b", "why": "w"},
-            {"path": "/srv/f", "case": "case-0000000b", "why": _why(overseer_run.REGISTRATION_WHY_MAX + 1)},
-            {"path": "/srv/g", "case": "case-0000000b", "why": f"the key is {_TOKEN_SHAPE}"},
+            {"path": f"{SRV}d", "case": "case-0000000c", "why": "w"},
+            {"path": f"{SRV}e", "case": "case-0000000b", "why": ""},
+            {"path": f"{SRV}b", "case": "case-0000000b", "why": "w"},
+            {"path": f"{SRV}f", "case": "case-0000000b", "why": _why(overseer_run.REGISTRATION_WHY_MAX + 1)},
+            {"path": f"{SRV}g", "case": "case-0000000b", "why": f"the key is {_TOKEN_SHAPE}"},
         ]},
         {"case-0000000b"},
     )
-    assert kept == [{"path": "/srv/b", "case": "case-0000000b", "why": "w"}]
+    assert kept == [{"path": f"{SRV}b", "case": "case-0000000b", "why": "w"}]
     assert dropped == [
         "host registration 1: dropped — only plain mode: registering a repository "
         "in git mode stays the user's",
@@ -548,7 +552,7 @@ def test_the_runner_refuses_git_mode_and_the_ledger_before_anything_is_written(t
     ]
     # a why exactly at the limit is kept (the boundary of the row above)
     at_limit, none_dropped = overseer_run._validate_registrations(
-        {"registrations": [{"path": "/srv/h", "case": "case-0000000b",
+        {"registrations": [{"path": f"{SRV}h", "case": "case-0000000b",
                             "why": _why(overseer_run.REGISTRATION_WHY_MAX)}]},
         {"case-0000000b"},
     )
@@ -838,6 +842,6 @@ def test_phase_b_is_told_about_hosts_yaml_and_it_is_withheld_on_a_secret(tmp_pat
     root = formats.write(workspace, "B")
     assert (root / "hosts.yaml").is_file()
     assert "hosts.yaml (optional)" in (root / "README.md").read_text(encoding="utf-8")
-    data = YAML(typ="safe").load(formats.phase_b_examples()["hosts.yaml"])
+    data = YAML(typ="safe").load((root / "hosts.yaml").read_text(encoding="utf-8"))
     kept, dropped = overseer_run._validate_registrations(data, {formats.EXAMPLE_CASE})
     assert dropped == [] and len(kept) == 1  # the example passes the runner's own check
