@@ -16,6 +16,7 @@ import contextvars
 import json
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -433,6 +434,198 @@ def test_a_lesson_whose_note_cannot_be_read_waits_for_the_next_look(home, monkey
         patch.setattr(gitops, "_git", broken)
         assert rid not in _selected(home)
     assert rid in _selected(home)
+
+
+def _unreadable(monkeypatch, rid: str, failures: int, during: str) -> list[int]:
+    """The lesson's file fails to read *failures* times, counted from the
+    moment the run enters *during* and only while it is in there. Answers the
+    failures left."""
+    left = [0]
+    real_read, real_step = Record.from_path.__func__, getattr(steward, during)
+
+    def read(cls, path):
+        if Path(path).stem == rid and left[0]:
+            left[0] -= 1
+            raise OSError("simulated: the file is busy")
+        return real_read(cls, path)
+
+    def step(*args, **kwargs):
+        left[0] = failures
+        try:
+            return real_step(*args, **kwargs)
+        finally:
+            used.append(failures - left[0])
+            left[0] = 0
+
+    used: list[int] = []
+    monkeypatch.setattr(Record, "from_path", classmethod(read))
+    monkeypatch.setattr(steward, during, step)
+    return used
+
+
+def _newest_deferral(home, rid: str) -> str:
+    return git(home, "log", "-1", "--format=%H", f"--grep=^self-learn: defer {rid} ").stdout.strip()
+
+
+def test_a_lesson_that_cannot_be_read_once_still_brings_its_note(home, monkeypatch):
+    rid = _lesson(home, "lrn-de000094")
+    prompts = _selected_then_stopped(home, monkeypatch, rid)
+    used = _unreadable(monkeypatch, rid, 1, "_deliver_notes")
+
+    result = steward.run(home)
+
+    assert used == [1]  # control: the read did fail
+    assert _quoted(_note_part(_brief_of(prompts[0], rid))) == _WORDS
+    assert _handed(home, result.run_id, rid) == _newest_deferral(home, rid)
+    assert rid not in _selected(home)
+
+
+def test_the_brief_is_made_of_the_lesson_the_note_was_read_with(home, monkeypatch):
+    """Nothing is read again once the run has recorded the note, so nothing
+    that fails then can leave a brief without it."""
+    rid = _lesson(home, "lrn-de000095")
+    prompts = _selected_then_stopped(home, monkeypatch, rid)
+    _unreadable(monkeypatch, rid, 1, "_packet_briefs")
+
+    result = steward.run(home)
+
+    brief = _brief_of(prompts[0], rid)
+    assert _quoted(_note_part(brief)) == _WORDS
+    assert f"Stop the container first ({rid})." in brief  # the lesson itself
+    assert _handed(home, result.run_id, rid) == _newest_deferral(home, rid)
+
+
+def test_a_date_changed_between_the_lesson_and_the_log_brings_the_new_note(home, monkeypatch):
+    rid = _lesson(home, "lrn-de000096")
+    prompts = _selected_then_stopped(home, monkeypatch, rid)
+    real_log, real_step = gitops.log_entries, steward._deliver_notes
+    pending: list[str] = []
+
+    def log(repo, *args):
+        if pending and any(f"defer {rid}" in arg.replace("\\", "") for arg in args):
+            contextvars.Context().run(_typed, home, rid, pending.pop(), "2098-01-01")
+        return real_log(repo, *args)
+
+    def step(*args, **kwargs):
+        pending.append("sooner, and with a hook")
+        return real_step(*args, **kwargs)
+
+    monkeypatch.setattr(gitops, "log_entries", log)
+    monkeypatch.setattr(steward, "_deliver_notes", step)
+    result = steward.run(home)
+
+    assert pending == []  # control: the date did change in between
+    brief = _brief_of(prompts[0], rid)
+    assert _quoted(_note_part(brief)) == "sooner, and with a hook" and "2098-01-01" in brief
+    assert _handed(home, result.run_id, rid) == _newest_deferral(home, rid)
+    assert rid not in _selected(home)
+
+
+def _keeps_failing(home, monkeypatch, rid: str, how: str) -> None:
+    if how == "unreadable":
+        _unreadable(monkeypatch, rid, 99, "_deliver_notes")
+        return
+    path = ledger_ops.find_record_path(home, rid)
+    path.write_text(path.read_text(encoding="utf-8").replace(_FAR, "2097-01-01"), encoding="utf-8")
+    commit_all(home, "the date moved some other way")
+
+
+@pytest.mark.parametrize("how", ["unreadable", "date"])
+def test_no_steward_is_called_for_a_lesson_whose_note_cannot_be_established(home, monkeypatch, how):
+    rid = _lesson(home, "lrn-de000097")
+    prompts = _selected_then_stopped(home, monkeypatch, rid)
+    written = _newest_deferral(home, rid)
+
+    with monkeypatch.context() as patch:
+        _keeps_failing(home, patch, rid, how)
+        result = steward.run(home)
+
+    assert prompts == []
+    packet = _packet(home, result.run_id)
+    assert packet["phase"] == "unfinished" and packet["attempt_count"] == 1
+    assert packet["dispositions"][rid]["state"] == "unfinished"
+    assert _handed(home, result.run_id, rid) == written  # nothing about its deferral changed
+    if how == "date":
+        path = ledger_ops.find_record_path(home, rid)
+        path.write_text(path.read_text(encoding="utf-8").replace("2097-01-01", _FAR), encoding="utf-8")
+        commit_all(home, "and back")
+    steward.run(home)
+    assert _quoted(_note_part(_brief_of(prompts[0], rid))) == _WORDS
+
+
+def test_a_lesson_that_never_can_be_read_ends_at_the_attempt_cap_unread(home, monkeypatch):
+    """An open run holds up every new lesson, so it may not stay open for ever."""
+    rid = _lesson(home, "lrn-de000098")
+    prompts = _selected_then_stopped(home, monkeypatch, rid)
+    with monkeypatch.context() as patch:
+        _keeps_failing(home, patch, rid, "unreadable")
+        for _ in range(3):
+            result = steward.run(home)
+    assert prompts == []
+    assert _packet(home, result.run_id)["dispositions"][rid]["state"] == "abandoned"
+    assert steward._notes_read(steward.committed_manifests(home)) == set()  # their words are still unread
+    fresh = _lesson(home, "lrn-de000099")
+    assert fresh in _selected(home)
+
+
+def test_the_other_lessons_of_the_packet_are_decided_without_the_unreadable_one(home, monkeypatch):
+    rid, other = _lesson(home, "lrn-de0000a0"), _lesson(home, "lrn-de0000a1")
+    prompts = _selected_then_stopped(home, monkeypatch, rid)
+
+    def session(spec):
+        prompts.append(spec.prompt)
+        stage = _stage_dir(spec)
+        for each, verb in ((rid, "note"), (other, "reject")):
+            if f"Stop the container first ({each})." not in spec.prompt:
+                continue
+            _dump_yaml(stage / "cases" / f"{each}.yaml", _case([each], "no-action" if verb == "note" else verb, verb))
+            _dump_yaml(stage / "sheets" / f"{each}.yaml", {
+                "version": 1, "case": "$CASE_ID",
+                "items": [{"id": each, "verb": verb, **({"append": "read it"} if verb == "note" else {})}],
+            })
+        return Outcome(ok=True, rc=0, stdout="", detail="", failure=None)
+
+    monkeypatch.setattr(steward.invocation, "write_session", session)
+    with monkeypatch.context() as patch:
+        _keeps_failing(home, patch, rid, "unreadable")
+        result = steward.run(home)
+    packet = _packet(home, result.run_id)
+    assert {row["record"] for row in packet["inputs"]} == {rid, other}  # control: one packet
+    assert len(prompts) == 1 and _WORDS not in prompts[0]  # no repair turn asked for the other
+    assert packet["dispositions"][other]["state"] == "applied"
+    assert packet["dispositions"][rid]["state"] == "unfinished" and packet["phase"] == "unfinished"
+
+    steward.run(home)
+    assert _quoted(_note_part(_brief_of(prompts[1], rid))) == _WORDS
+    assert _packet(home, result.run_id)["dispositions"][rid]["state"] == "applied"
+
+
+def test_a_due_lesson_whose_date_was_moved_some_other_way_is_still_decided(home, monkeypatch):
+    """No note was ever selected for it, so there is none to wait for."""
+    rid = _lesson(home, "lrn-de0000a2")
+    today = datetime.now(timezone.utc).date().isoformat()
+    _typed(home, rid)
+    path = ledger_ops.find_record_path(home, rid)
+    path.write_text(path.read_text(encoding="utf-8").replace(_FAR, today), encoding="utf-8")
+    commit_all(home, "the date moved some other way")
+    assert "deferral" not in _selected(home)[rid]  # control
+    _enable_steward(home)
+    _notifications(monkeypatch)
+    prompts: list[str] = []
+
+    def session(spec):
+        prompts.append(spec.prompt)
+        stage = _stage_dir(spec)
+        _dump_yaml(stage / "cases" / f"{rid}.yaml", _case([rid], "reject", "reject"))
+        _dump_yaml(stage / "sheets" / f"{rid}.yaml", {
+            "version": 1, "case": "$CASE_ID", "items": [{"id": rid, "verb": "reject"}],
+        })
+        return Outcome(ok=True, rc=0, stdout="", detail="", failure=None)
+
+    monkeypatch.setattr(steward.invocation, "write_session", session)
+    result = steward.run(home)
+    assert len(prompts) == 1 and _WORDS not in prompts[0]
+    assert _packet(home, result.run_id)["dispositions"][rid]["state"] == "applied"
 
 
 @pytest.mark.parametrize("outcome, item, ends", [

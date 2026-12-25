@@ -639,10 +639,16 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   user's own note is read on the next nightly run instead of on the date: the
   lesson is selected although its date is ahead, until a run has decided with
   the note in front of it, and that run either acts on what they asked or
-  leaves a `note` line and their date. The run reads the note again just before
-  it calls the steward and records that deferral, so a note changed since the
-  selection is the one read and the one counted; if git cannot say, no steward
-  is called and a later run resumes. *Limits, decided with this rule:*
+  leaves a `note` line and their date. Just before an attempt the run reads
+  the lesson and its note together, records that deferral, and builds the
+  brief from that same reading, so a note changed since the selection is the
+  one read and the one counted. It reads both again when the file cannot be
+  read or the newest `defer` commit did not set the lesson's date. If they
+  still cannot be established, the lesson stays open with its deferral as
+  recorded and that attempt does not ask the steward about it; the attempt
+  counts, so a lesson that never can be read is parked at the attempt cap with
+  its note still unread. If git cannot say, the run stops before any attempt
+  and a later one resumes. *Limits, decided with this rule:*
   `Words-by:` guards at the agent's shell, like every other person-only verb.
   An agent that calls the library verb from Python with `by="human"`, or
   submits the page's form in the owner's signed-in browser, is believed: it

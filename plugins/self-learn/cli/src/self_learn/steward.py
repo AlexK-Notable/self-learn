@@ -2851,26 +2851,31 @@ def _brief_input(row: dict) -> dict:
 
 def _deliver_notes(
     home: Path, manifest: dict, packet_index: int, *, dry_run: bool
-) -> dict[str, steward_inputs.DeferralNote]:
-    """The deferral notes this attempt's briefs will carry, read now, and the
-    run's record made to name exactly those. A note may have changed since the
-    run selected the lesson; the one the steward reads is the one that counts
-    as used (:func:`_inputs_read`), and the other stays unread. Raises
-    :class:`gitops.GitOpsError` when git cannot say: the run stops before any
-    attempt is counted, and a later one resumes it."""
-    notes: dict[str, steward_inputs.DeferralNote] = {}
+) -> dict[str, steward_inputs.ReadLesson]:
+    """The lessons this attempt's briefs will be made of, each read now
+    together with the note on its deferral, and the run's record made to name
+    exactly those notes. A note may have changed since the run selected the
+    lesson; the one the steward reads is the one that counts as used
+    (:func:`_inputs_read`), and the other stays unread. A lesson that cannot
+    be established is left out, and its row untouched: this attempt does not
+    ask about it (:data:`_NOT_READ`). Raises :class:`gitops.GitOpsError` when
+    git cannot say: the run stops before any attempt is counted, and a later
+    one resumes it."""
+    lessons: dict[str, steward_inputs.ReadLesson] = {}
     changed: dict[str, str | None] = {}
     for row in _open_inputs(manifest["packets"][packet_index - 1]):
         rid = str(row["record"])
-        record = _find_record(home, rid)
-        note = steward_inputs.deferral_note(home, record) if record is not None else None
-        if note is not None:
-            notes[rid] = note
-        commit = note.commit if note is not None else None
+        lesson = steward_inputs.read_lesson(
+            home, rid, find_record_path=ledger_ops.find_record_path, selected=row.get("deferral"),
+        )
+        if lesson is None:
+            continue
+        lessons[rid] = lesson
+        commit = lesson.note.commit if lesson.note is not None else None
         if commit != row.get("deferral"):
             changed[rid] = commit
     if not changed:
-        return notes
+        return lessons
 
     def update(current: dict) -> None:
         for row in [*current["packets"][packet_index - 1]["inputs"], *(current.get("inputs") or [])]:
@@ -2886,12 +2891,12 @@ def _deliver_notes(
             home, str(manifest.get("run_id")),
             reason=f"packet {packet_index}: the note on {len(changed)} deferral(s) changed", update=update,
         )
-    return notes
+    return lessons
 
 
 def _packet_briefs(
     home: Path, manifest: dict, packet: dict, inputs: list[dict],
-    notes: Mapping[str, steward_inputs.DeferralNote],
+    lessons: Mapping[str, steward_inputs.ReadLesson],
 ) -> dict[str, steward_inputs.LessonBrief]:
     """The packet's briefs, built against the lesson index the run start
     refreshed (opened read-only here; absent, the briefs say so)."""
@@ -2903,7 +2908,7 @@ def _packet_briefs(
             index=index,
             links=list((packet.get("group") or {}).get("links") or []),
             head=str(manifest.get("start_head") or "") or None,
-            deferrals=notes,
+            lessons=lessons,
         )
     finally:
         if index is not None:
@@ -3850,6 +3855,9 @@ def _set_aside_pairs(stage: Path, check: _StageCheck, quarantine: Path) -> list[
 #: (2026-09-27, audit finding 3). It keeps the lesson open; when nothing
 #: else of the packet is, the packet goes back to a fresh model attempt.
 _NOT_COVERED = "not-covered"
+#: The same for a lesson no attempt could be made on: its file, or the note
+#: on its deferral, could not be read (:func:`_deliver_notes`).
+_NOT_READ = "lesson-not-read"
 
 
 def _open_inputs(packet: dict) -> list[dict]:
@@ -3864,7 +3872,8 @@ def _open_inputs(packet: dict) -> list[dict]:
 
 def _only_uncovered_open(manifest: dict, packet: dict) -> bool:
     """True when every case recipe and maintenance operation of the packet
-    is settled and each lesson still open is one no valid case covered:
+    is settled and each lesson still open is one no valid case covered, or
+    one the attempt could not read:
     the only way forward is another model attempt for those lessons."""
     recipes = manifest.get("cases") or {}
     if any(
@@ -3877,7 +3886,7 @@ def _only_uncovered_open(manifest: dict, packet: dict) -> bool:
     dispositions = packet.get("dispositions") or {}
     still_open = _open_inputs(packet)
     return bool(still_open) and all(
-        (dispositions.get(row["record"]) or {}).get("reason") == _NOT_COVERED
+        (dispositions.get(row["record"]) or {}).get("reason") in {_NOT_COVERED, _NOT_READ}
         for row in still_open
     )
 
@@ -7916,8 +7925,9 @@ def _drive_run(
                         ),
                     )
                 continue
-        # The notes the briefs below will carry, recorded before the attempt.
-        notes = _deliver_notes(home, manifest, packet_index, dry_run=dry_run) if needs_model else {}
+        # The lessons the briefs below are made of, their notes recorded
+        # before the attempt.
+        lessons = _deliver_notes(home, manifest, packet_index, dry_run=dry_run) if needs_model else {}
         if not dry_run:
             manifest = execution_evidence.read_manifest(home, run_id, at="HEAD")
         packet_record = manifest["packets"][packet_index - 1]
@@ -7948,6 +7958,39 @@ def _drive_run(
         # lessons still open -- a packet re-attempted because some of its
         # lessons had no valid case keeps the ones already decided.
         open_inputs = _open_inputs(packet_record)
+        not_read: dict[str, dict] = {}
+        if needs_model:
+            # A lesson that could not be read stays open, and the steward is
+            # not asked about it. With nothing else to ask, there is no call;
+            # the attempt counts all the same, so a lesson that never can be
+            # read ends at the cap instead of holding the run open for ever.
+            not_read = {
+                row["record"]: {
+                    "state": "unfinished", "input_version": row["version"], "reason": _NOT_READ,
+                }
+                for row in open_inputs if str(row["record"]) not in lessons
+            }
+            open_inputs = [row for row in open_inputs if row["record"] not in not_read]
+            if not_read:
+                _journal(home, {"ts": chrono.now_iso(), "run_id": run_id, "status": _NOT_READ,
+                    "packet": packet_index, "records": sorted(not_read)})
+            if not_read and not open_inputs:
+                not_read_fields = {
+                    "attempts": packet_record.get("attempts") or [],
+                    "phase": "unfinished", "failure": _NOT_READ,
+                    "detail": "the lesson, or the note on its deferral, could not be read",
+                    "duration": None, "dispositions": not_read,
+                }
+                if dry_run:
+                    _record_failure(manifest, packet_index, **not_read_fields)
+                else:
+                    _update_manifest(
+                        home, run_id, reason=f"packet {packet_index} {_NOT_READ}",
+                        update=lambda current: _record_failure(
+                            current, packet_index, **not_read_fields
+                        ),
+                    )
+                continue
         open_records = {row["record"] for row in open_inputs}
         # S-104: the stage check reads each input's kind
         # (the rules of a `premise-moved` input, `_pair_problem`).
@@ -7980,7 +8023,7 @@ def _drive_run(
             # U3a: the per-lesson briefs -- the record, its evidence pack,
             # the closest existing lessons, the packet's links -- built
             # here, where the index and the packet's group are known.
-            briefs = _packet_briefs(home, manifest, packet_record, inputs, notes)
+            briefs = _packet_briefs(home, manifest, packet_record, inputs, lessons)
             brief_stats = steward_inputs.packet_stats(
                 briefs.values(), packet_record.get("group")
             )
@@ -8321,7 +8364,7 @@ def _drive_run(
                     "reason": _NOT_COVERED,
                 }
                 for row in open_inputs if row["record"] in check.uncovered
-            }
+            } | not_read
             if dry_run:
                 packet_record.setdefault("dispositions", {}).update(uncovered_rows)
                 packet_record["phase"] = "complete"

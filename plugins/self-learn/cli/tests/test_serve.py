@@ -34,6 +34,7 @@ from self_learn import gitops, miner, provider, serve, steward, worker
 from self_learn import overseer as overseer_package
 from self_learn.overseer import run as overseer_run
 from self_learn.invocation.contract import Outcome
+from self_learn.ledger_ops import create_record
 from self_learn.invocation_sdk import events as events_mod
 from self_learn.invocation_sdk import lifecycle as lifecycle_mod
 from self_learn.sdksession import events as sdk_events_mod
@@ -49,7 +50,7 @@ from datetime import datetime, timezone
 # edits `test_worker.py`; pytest resolves an imported fixture by name
 # exactly as if it were declared locally).
 from test_worker import env, sdk_fake_worker, seed_pending, shim_writes  # noqa: F401
-from support import commit_all, make_home
+from support import commit_all, make_behavior, make_home
 
 _SRC_DIR = Path(serve.__file__).resolve().parent
 
@@ -1765,6 +1766,8 @@ def test_u1_a19_a_zero_call_steward_run_arms_the_cooldown(monkeypatch, tmp_path)
     proposal_path = home / "proposals" / "lrn-deadbeef.yaml"
     proposal_path.parent.mkdir(parents=True, exist_ok=True)
     proposal_path.write_text("version: 1\n", encoding="utf-8")
+    # A real lesson: one that cannot be read is never put to the steward.
+    create_record(home, make_behavior(record_id="lrn-deadbeef"))
     commit_all(home, "u1 proposal")
     entry = type(
         "Entry",
