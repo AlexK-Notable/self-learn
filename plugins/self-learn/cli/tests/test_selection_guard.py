@@ -17,10 +17,12 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 
 CLI = Path(__file__).resolve().parents[1]
 PLUGIN = CLI.parent
 REASONS = CLI / "test-skip-reasons.toml"
+WORKFLOWS = PLUGIN.parents[1] / ".github" / "workflows"
 
 PLATFORM = "Linux widget contract"  # accepted in each run through --selection-guard-accept
 SUITE = {
@@ -158,3 +160,17 @@ def test_each_listed_reason_is_one_a_test_gives():
         assert reasons and len(reasons) == len(set(reasons)), platform
         stale = [r for r in reasons if repr(r) not in sources and f'"{r}"' not in sources]
         assert not stale, f"[{platform}] reasons no test gives: {stale}"
+
+
+def test_no_ci_job_is_green_while_one_of_its_steps_failed():
+    """`continue-on-error` lets a job report success over failed tests: the
+    Linux suite failed on 25 of 27 master runs in November 2026 behind green
+    runs, and the full Windows run reported success with 912 failures."""
+    parts = {}
+    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        for job, body in YAML(typ="safe").load(path.read_text(encoding="utf-8"))["jobs"].items():
+            parts[f"{path.name}: {job}"] = body
+            for number, step in enumerate(body["steps"], 1):
+                parts[f"{path.name}: {job}, step {step.get('name', number)}"] = step
+    assert "ci.yml: linux-cli, step Run CLI test suite" in parts  # control: the steps were read
+    assert [name for name, part in parts.items() if "continue-on-error" in part] == []

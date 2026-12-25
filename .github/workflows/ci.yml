@@ -59,13 +59,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/sl-home", "$env:RUNNER_TEMP/sl-cache" | Out-Null
           uv sync --locked --extra desktop
 
-      # The curated Windows contracts below remain the gate. Keep collecting
-      # evidence here even if one of the other modules cannot import.
+      # Runs only when asked for by hand, and is red when any test fails; no
+      # push waits for it. A module that cannot import does not stop the rest,
+      # and the results are uploaded either way.
       - name: Run all CLI tests
         shell: pwsh
         working-directory: plugins/self-learn/cli
         timeout-minutes: 165
-        continue-on-error: true
         env:
           SELF_LEARN_HOME: ${{ runner.temp }}/sl-home
           XDG_CACHE_HOME: ${{ runner.temp }}/sl-cache
