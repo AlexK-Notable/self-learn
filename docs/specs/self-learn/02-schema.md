@@ -639,7 +639,16 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   user's own note is read on the next nightly run instead of on the date: the
   lesson is selected although its date is ahead, until a run has decided with
   the note in front of it, and that run either acts on what they asked or
-  leaves a `note` line and their date. All such writes are
+  leaves a `note` line and their date. The run reads the note again just before
+  it calls the steward and records that deferral, so a note changed since the
+  selection is the one read and the one counted; if git cannot say, no steward
+  is called and a later run resumes. *Limits, decided with this rule:*
+  `Words-by:` guards at the agent's shell, like every other person-only verb.
+  An agent that calls the library verb from Python with `by="human"`, or
+  submits the page's form in the owner's signed-in browser, is believed: it
+  can already write anything into the ledger. The field is believed in a
+  commit of any age, since no commit carried it before this change (counted on
+  the live ledger, 2026-12-25: none). All such writes are
   **human-triggered** — the worker writes only proposal files, merges
   included (blind re-review 2026-07-12) — and never per-session; nothing in
   this schema is touched by merely *using* Claude Code (the gen-1
@@ -2866,7 +2875,8 @@ where the commit that recorded it says so (its final block: `By: human`,
 `Observation: <obs-id>`, `Words-by: human`, written from a person's terminal);
 otherwise its author is unknown and it brings nothing back. An agent's shell
 may not record a `corrected` observation `--by human`, and no observation's
-text or reference may hold a line shaped like another observation.
+text or reference may hold a line shaped like another observation. The page
+about the user asks the same question (`cases.correction_writer`; §3a.14).
 *(Amended 2026-11-01, S-132, the orchestrator's decision.)* A user's reply to a reading (`overseer respond` on an indexed reading) tells no case. It is recorded as the person's words (a statement answering `um-…@rN` as a proposition), exactly as the inbox and `statement add --answers-kind proposition` record a correction. Reopening is the overseer's phase-B judgement: the run that sees the correction in `answers.yaml` is also handed every current decision whose dependencies list that reading, at any revision and older than its selection included (`citing/<case>.md`), judges which rested on it, writes a `kind: reconsider` successor for each that did (a case selected this run may instead be sent back by a `dependency-moved` finding), and names in its report the decisions it reconsidered and why. Before, `respond` observed every case that listed the reading, or one of the statements it rests on, among its section-4 dependencies, and the steward reopened each; the overseer's 2026-11-01 run (notice `ntc-bf6e631b`) found decisions reopened that the reply could not change, and a check of the decision's `because` cannot tell a decision that mentions the reading from one that rests on it.
 
 **Two views.** `case show --evidence-only` is **blind by default** (no
@@ -5825,7 +5835,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     `changed_by`, the predictions and the reversed decisions that changed it (`{moment, decision, topic, situation, decided, decided_at, at, did, text}`; a
     decision has `decision`, its case, and `decided`, the same words as in `used`, and no `moment` or `situation`), and `predictions`, `{right, missed}`, those that
     went by it (the same first five keys, `at`, `verdict`), newest first. `used` also counts `stood`, `reversed` and `unknown`, and each of its
-    decisions has `result` (`stood`, `reversed`, `not known`), `events` (`{at, by, result, text}` and what is known of `lesson`, `quote`, `choice`, `note`),
+    decisions has `result` (`stood`, `reversed`, `not known`), `events` (`{at, by, result, text}` and what is known of `lesson`, `quote`, `choice`, `note`, `note_by`),
     `answer` (the event that decided it) and, when reversed, `came_of`, shaped like a prediction's `outcome`. A decision whose record is damaged is
     listed as not known. `decisions` has the same counts over all of them, each once, and `waiting`, the reversed ones without an outcome. `dropped` lists the last 30; `past` has, by id, every entry that
     no longer stands and that a prediction went by or changed, or that a decision leaned on, with the fields of one of `conclusions` but `did`, and its `changed_by`, `predictions` and `used`.
@@ -6705,7 +6715,12 @@ from and the times it did not hold.
     the decision wrong or a later action undid the decision. If the action
     undid one of several lessons, say how many lessons the decision covered.
     Keep who, when, what changed and the source where known. A verdict alone
-    says nothing about whether a replacement was carried out.
+    says nothing about whether a replacement was carried out. A `corrected`
+    line that says `human` is the owner's only where its commit says they
+    wrote it (§3a.2). Otherwise the event stays, by nobody known, and settles
+    nothing *(S-NEXT-op-hosts)*. A note says who wrote it apart from who
+    acted (`note_by`: `human`, `agent`, a job, or null when not known): the
+    owner's click on an agent's draft is the owner's act with the agent's words.
   - The owner's last explicit verdict or action wins. If the owner put the
     decision back or upheld it, the decision stood and stays out of the
     reversal queue. Keep earlier events visible. When only agents have acted,

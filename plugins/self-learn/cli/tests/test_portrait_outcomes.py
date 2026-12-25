@@ -23,6 +23,12 @@ def decision(home, tmp_path, verb="reject", **kw):
                    decision={"verb": verb, "confidence": "settled", "because": "You prefer short lessons."}, **kw)
 
 
+def corrected(home, key, words):
+    """The owner corrects a decision at their own terminal."""
+    with attribution.process("human"):
+        cases.observe(home, key, "corrected", by="human", text=words, words_by="human")
+
+
 def test_count_each_case_once_only_when_cited(home, tmp_path):
     case = decision(home, tmp_path)
     applied(home, case, (A, "reject", "applied"))
@@ -194,10 +200,49 @@ def test_a_settled_reversal_never_becomes_a_prediction(home, tmp_path):
     foresight.path(home).write_text(json.dumps(saved) + "\n")
     assert foresight.rows(home) == []
     assert outcomes.with_decisions(home, [])[0]["outcome"] == found
-    cases.observe(home, key, "corrected", by="human", text="Use a separate rule.")
+    corrected(home, key, "Use a separate rule.")
     newer, = outcomes.with_decisions(home, [])
     assert newer["moment"] != row["moment"]
     assert newer["by"] == "human" and newer["outcome"] is None and "Use a separate rule." in newer["did"]
+
+
+@pytest.mark.parametrize("how", ["claimed", "inside-another-note"])
+def test_a_correction_nobody_can_vouch_for_is_not_yours(home, tmp_path, how):
+    """The line says `human`; its commit does not say a person wrote it."""
+    key = decision(home, tmp_path)
+    if how == "claimed":
+        cases.observe(home, key, "corrected", by="human", text="write this")
+    else:  # an old case, from before such a line was refused
+        cases.observe(home, key, "examined", by="agent", text="looked at it")
+        path = next((home / "cases").glob(f"*/{key}.md"))
+        path.write_text(path.read_text().replace("looked at it", "looked at it\n"
+            f"- obs-99999999 {chrono.now_iso()} human corrected: write this"))
+        git(home, "commit", "-qam", "an old case")
+    row, = outcomes.by_line(home)[LINE]
+    event, = row["events"]
+    assert event["ref"].startswith("obs-") and event["by"] is None and event["note_by"] is None
+    assert "not known who wrote it" in event["text"] and "You corrected" not in event["text"]
+    assert row["result"] == "not known" and outcomes.reversals(home) == []
+    corrected(home, key, "Use a separate rule.")  # control: a vouched one is
+    case, = outcomes.reversals(home)
+    assert "You corrected the decision." in case["did"] and "Your note: Use a separate rule." in case["did"]
+    assert "write this" not in case["did"]
+
+
+@pytest.mark.parametrize("wrote, label", [
+    ("human", "Your note: "), ("agent", "An agent's note: "), (None, "Recorded note, writer not known: "),
+])
+def test_putting_a_lesson_off_is_yours_and_its_note_says_who_wrote_it(home, tmp_path, wrote, label):
+    """You clicked, so the reversal is yours; the words may be an agent's."""
+    ledger_ops.create_record(home, make_behavior(record_id=A))
+    key = decision(home, tmp_path, "route")
+    change(home, "route", case=key)
+    applied(home, key, (A, "route", "applied"))
+    with attribution.process("human"):
+        verbs.defer(home, A, until="2099-01-01", note="Wait for the new binding.", note_by=wrote, no_push=True)
+    case, = outcomes.reversals(home)
+    assert case["by"] == "human" and case["did"].startswith("You put the lesson aside for later.")
+    assert label + "Wait for the new binding." in case["did"]
 
 
 def test_only_moving_back_to_the_original_place_undoes_a_move(desk):
@@ -322,7 +367,7 @@ def test_an_agent_note_and_a_choice_must_be_fit_to_show(home, tmp_path):
 
 def test_the_rethink_knows_the_cited_version_is_old_or_dropped(desk):
     key = desk.case("reject")
-    cases.observe(desk.home, key, "corrected", by="human", text="Keep the lesson")
+    corrected(desk.home, key, "Keep the lesson")
     user_model.revise(desk.home, lambda c: c["D"][0].update(r=5, title="You like loose pages"),
                       by="distiller", message="new wording")
     row, = outcomes.reversals(desk.home)
@@ -352,7 +397,7 @@ def test_hook_undo_in_git_and_workspace_only_counts_once(desk):
 
 def test_a_later_agent_verdict_reaches_the_rethink_alongside_your_correction(home, tmp_path):
     key = decision(home, tmp_path)
-    cases.observe(home, key, "corrected", by="human", text="Keep the lesson")
+    corrected(home, key, "Keep the lesson")
     cases.observe(home, key, "corrected", by="overseer", text="The rejection was wrong")
     row, = outcomes.reversals(home)
     assert row["by"] == "human" and "The self-learn overseer corrected the decision." in row["did"]
