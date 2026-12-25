@@ -435,11 +435,13 @@ def refresh(home: Path, *, only: set[str] | None = None, calls: int | None = Non
             unused.unlink(missing_ok=True)
     stock = _Stock(home)
     left = {step.name: {i: _mark(step, step.text(x, stock.known)) for i, x in stock.due(step, only).items()} for step in steps}
+    now = tries
     if done["tried"] or finished:
         marks = {m for found in left.values() for m in found.values()}
         now = {k: tries.get(k, 0) + (k in done["tried"]) for k in {*tries, *done["tried"]} if not finished or k in marks}
         cache_dir(home).mkdir(parents=True, exist_ok=True)
         fsops.private_write(cache_dir(home) / "word-tries.json", json.dumps(now))
+    given_up = {k for k, n in now.items() if n >= TRIES}  # with what failed for the last time just now
     done["given_up"] = sum(m in given_up for found in left.values() for m in found.values())
     waiting = {name: [i for i, m in found.items() if m not in given_up] for name, found in left.items()}
     done["left"] = {
@@ -519,12 +521,25 @@ def _work(home: Path, step: _Step, batch: list[str], done: dict[str, Any], calls
     stock = _Stock(home)
     stuck = stock.due(step, batch)
     if stuck:
-        done["tried"] += [_mark(step, step.text(x, stock.known)) for x in stuck.values()]
+        marks = [_mark(step, step.text(x, stock.known)) for x in stuck.values()]
+        done["tried"] += marks
         done["refused"] += wrong
         n = len(stuck)
+        tries = _tries(home)  # written when the run ends, so this failure is not in it yet
         done["problem"] = failed or (f"The model's answers could not be used for {n} {step.holds if n != 1 else step.holds[:-1]}. "
-                                     "The next run tries again.")
+                                     + _what_next(n, sum(tries.get(m, 0) + 1 >= TRIES for m in marks)))
     return True
+
+
+def _what_next(n: int, over: int) -> str:
+    """What happens to *n* texts that failed, *over* of them for the last time."""
+    if not over:
+        return "The next run tries again."
+    some = f"The next run tries {n - over} of them again. The other" + (f" {over}" if over > 1 else "") if over < n else (
+        "That" if n == 1 else "All of them")
+    it = "it" if over == 1 else "them"
+    return (f"{some} failed {TRIES} times or more: the nights leave {it} alone until the instructions for {it} change. "
+            f"`self-learn user-model refresh-words` tries {it} again.")
 
 
 class _Nothing(Exception):
@@ -606,7 +621,8 @@ def describe(done: dict[str, Any]) -> str:
     if todo:
         out.append(f"Still to do: {', '.join(todo)}. The next run goes on from there.")
     if done.get("given_up"):
-        out.append(f"{some(done['given_up'], 'piece')} of this work failed {TRIES} times and is left as it is.")
+        out.append(f"{some(done['given_up'], 'piece')} of this work failed {TRIES} times or more and "
+                   f"{'is left as it is' if done['given_up'] == 1 else 'are left as they are'}.")
     if done["problem"]:
         out.append(done["problem"])
     if not out and "left" in done:

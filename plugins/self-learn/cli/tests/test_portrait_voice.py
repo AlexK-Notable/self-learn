@@ -493,6 +493,24 @@ def test_a_stubborn_text_is_given_up_on_after_three_nights_but_not_by_hand(home,
     assert json.loads((page.cache_dir(home) / "word-tries.json").read_text()) == {}
 
 
+def test_a_failure_says_whether_the_next_run_tries_again(home, monkeypatch):  # noqa: F811
+    (bad,) = seed(home, 1, situation=THEIRS)
+    monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
+    monkeypatch.setattr(fit, "answer", lambda *_a, **_k: json.dumps(told((bad, "They did."))))
+    nights = [job.run(home, now=n * 1e9) for n in (1, 2, 3)]
+    again = "could not be used for 1 moment. The next run tries again."
+    for night in nights[:2]:
+        assert again in night["reason"] and todo(night["words"]) == {"situations": 1}
+    third, by_hand = nights[2], job.refresh_words(home)  # by hand it fails a fourth time
+    for problem, words in ((third["reason"], third["words"]), (by_hand["problem"], by_hand)):
+        assert "the nights leave it alone until the instructions for it change" in problem and "refresh-words" in problem
+        assert "next run" not in fit.describe(words) and (words["given_up"], todo(words)) == (1, {})
+    seed(home, 1, start=3, situation=THEIRS)
+    both = job.refresh_words(home)
+    assert "for 2 moments. The next run tries 1 of them again. The other failed 3 times or more" in both["problem"]
+    assert (both["given_up"], todo(both)) == (1, {"situations": 1})
+
+
 def test_a_text_given_up_on_gets_another_chance_when_the_instructions_change(home, monkeypatch):  # noqa: F811
     (bad,) = seed(home, 1, situation=THEIRS)
     monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
