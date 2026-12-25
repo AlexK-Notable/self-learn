@@ -2759,8 +2759,10 @@ def fire_pack(events: list[dict], *, roots: Sequence[Path], budget: int) -> tupl
     for event in shown:
         nonce = str(event.get("nonce"))
         origin = str(event.get("origin") or "")
+        presence = event.get("presence")
         lines.append(
             f"  event {nonce}: at {event.get('ts')}, outcome {event.get('outcome')}, "
+            f"rule presence: {presence if presence in ('present', 'absent') else 'unknown'}, "
             f"pointer {origin or '(none)'}"
         )
         if event.get("fire_nonce"):

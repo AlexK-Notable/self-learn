@@ -52,6 +52,22 @@ def test_never_fired_always_loaded_has_silence_caution(fired, expected) -> None:
     assert "Silence is not retirement evidence" in row["caution"]
 
 
+def test_no_fire_row_keeps_rules_known_absent(tmp_path):
+    from support import days_ago
+    from test_skill_loads import _tracked, _write_always_loaded
+
+    home = make_home(tmp_path)
+    absent, unknown = "lrn-1111aaaa", "lrn-2222bbbb"
+    for rid in (absent, unknown):
+        _write_always_loaded(home, rid)
+    _tracked(home, [
+        {"kind": "fire", "ts": days_ago(1), "record": absent, "presence": "absent"},
+        {"kind": "fire", "ts": days_ago(1), "record": unknown, "presence": "unknown"},
+    ])
+    rows = {row["kind"]: row for row in health.gather(home)}
+    assert rows["no-fire-always-loaded"]["value"] == [absent]
+
+
 def test_failed_report_does_not_advance_health_facts(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     baseline = report.ledger_head(home)

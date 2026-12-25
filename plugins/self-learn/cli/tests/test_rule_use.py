@@ -133,6 +133,8 @@ def test_rule_use_separates_observation_judgement_and_reports(tmp_path, monkeypa
         {"kind": "fire", "record": live, "ts": first, "outcome": "complied", "presence": "unknown",
          "origin": f"transcript:{SESSION_A}#L3"},
         {"kind": "fire", "record": live, "ts": first, "outcome": "complied"},
+        {"kind": "fire", "record": silent.id, "ts": first, "origin": f"transcript:{SESSION_A}#L5"},
+        {"kind": "fire", "record": hook.id, "ts": first, "origin": f"transcript:{SESSION_A}#L6"},
         {"kind": "fire", "record": old, "ts": days_ago(8)},
         {"kind": "recurrence-suspect", "record": live, "ts": first, "nonce": "accepted"},
         {"kind": "recurrence-suspect", "record": live, "ts": last, "nonce": "open"},
@@ -160,6 +162,9 @@ def test_rule_use_separates_observation_judgement_and_reports(tmp_path, monkeypa
         "observable": True, "sessions": 1, "warned": 2, "blocked": 0, "last_at": last}
     assert rows[silent.id]["set_off"]["warned"] is None
     assert rows[silent.id]["reached"]["observable"] is False
+    assert rows[hook.id]["judged"]["checks"] == 1
+    assert rows[silent.id]["judged_unknown"]["checks"] == 1
+    assert rows[silent.id]["judged_absent"]["checks"] == 0
     row = rows[live]
     assert row["placement"] == "always" and row["words"] > 0 and row["placed_by"] == "human"
     assert row["reach_by_configuration"]["state"] == "unmeasurable"

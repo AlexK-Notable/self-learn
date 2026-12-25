@@ -109,7 +109,7 @@ A new capture that matches an **already-routed** lesson is a
   this a rewritten line would draw a false "never fired" nudge and invite a
   wrong retirement. Each surface first applies its own window (the nudge:
   since the overseer's last run; the catalogue-health row: 30 days), then a
-  fire on any lesson credits every lesson after it, following the old
+  qualifying fire (§4.3) on any lesson credits every lesson after it, following the old
   record's `superseded_by` forward when it names a record id. A retirement
   (`covered_by:<kind>:<name>`, or the legacy `canon`) names a surface, not
   a lesson, and earns no credit. The walk stops at the chain's end, at an id
@@ -389,11 +389,18 @@ window. Otherwise the count is null. A session with unread history cannot
 establish absence.
 
 **Presence at a rule check.** A new `fire` carries `presence` from the
-situation's parent session when the event is spooled. A known inventory
-gives `present` or `absent` for the checked lesson id. Missing or incomplete
-coverage gives `unknown`. This field records session-wide delivery, which
+situation's parent session when the event is spooled. In a known inventory
+a recorded id gives `present`. A missing id gives `unknown` for a hook or
+reference and `absent` otherwise. Missing or incomplete coverage also
+gives `unknown`. This field records session-wide delivery, which
 can occur after the action. The reader's outcome remains a separate opinion.
 The `rule-use` read credits only present checks (02, `rule-use`).
+
+**Credit in unattended decisions.** The always-loaded word budget, catalogue,
+no-fire health row, zero-fire nudges and skill-load join exclude only fires
+with a stored `presence` of `absent`, before any replacement credit.
+Unknown presence and older events without the field still count. The
+steward can review suspected violations regardless of presence.
 
 **Transcript event positions (2026-10-24).** The `fire` payload also carries
 optional `moment` (entry UUID) and `line_format: newline-v1`. Session landing
@@ -520,7 +527,9 @@ This can happen simply because no one worked in the relevant project.
 
 `observation` gives `window_days` and counts of rules with positive
 delivery (`seen`), zero delivery (`none`) and unknown delivery (`unknown`).
-`gaps` counts the subset of `none` with a delivery gap. The text report
+`gaps` counts the subset of `none` with a delivery gap. Alongside the zero
+count, `observed_sessions` and `unobserved_sessions` show how many dated
+sessions had readable inventories and how many lacked coverage. The text report
 and health check distinguish those observations from reach by configuration.
 The health check names the affected ids. Only configuration determines its
 exit status and the placement premise.

@@ -56,7 +56,8 @@ def _delivery(counts: rule_evidence.Counts | None, placement: str, reason: str |
     return {"reached": reached, "set_off": triggered}
 
 
-def _presence(home: Path, event: dict, inventories: dict[str, set[str] | None] | None) -> str:
+def _presence(home: Path, event: dict, inventories: dict[str, set[str] | None] | None,
+              destination: str | None) -> str:
     """Only legacy checks lack a stored verdict. Look up the id judged at the time."""
     if "presence" in event:
         value = event["presence"]
@@ -68,10 +69,7 @@ def _presence(home: Path, event: dict, inventories: dict[str, set[str] | None] |
         return "unknown"
     if session not in inventories:
         inventories[session] = rule_evidence.presence(home, session)
-    present = inventories[session]
-    if present is None:
-        return "unknown"
-    return "present" if event["record"] in present else "absent"
+    return rule_evidence.lesson_presence(inventories[session], event["record"], destination)
 
 
 def read(home: Path, args: dict) -> dict:
@@ -92,18 +90,20 @@ def read(home: Path, args: dict) -> dict:
     live: dict[str, Record] = {}
     rows: dict[str, dict] = {}
     successors: dict[str, str] = {}
+    destinations: dict[str, str | None] = {}
     for bucket in buckets:
         for path in sorted((bucket.path / "resolved").glob("lrn-*.md")):
             try:
                 record = Record.from_path(path)
             except UNREADABLE_RECORD_ERRORS:
                 continue
+            route = record.routing or {}
+            destinations[record.id] = route.get("destination")
             if is_replacement(record.superseded_by):
                 successors[record.id] = str(record.superseded_by)
             if not domain.is_canon_live(record):
                 continue
             live[record.id] = record
-            route = record.routing or {}
             dest, variant = route.get("destination"), route.get("variant")
             text = _reference_block(record) if dest == "reference" else entry_line(record)
             rows[record.id] = {
@@ -150,7 +150,8 @@ def read(home: Path, args: dict) -> dict:
                 seen.add(rid)
                 rid = successors[rid]
             if rid in judged:
-                judged[rid][_presence(home, event, inventories)].add(event, at)
+                presence = _presence(home, event, inventories, destinations[event["record"]])
+                judged[rid][presence].add(event, at)
 
     for rid, row in rows.items():
         reason = (row["reach_by_configuration"] or {}).get("reason")

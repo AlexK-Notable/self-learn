@@ -96,14 +96,19 @@ def observation_summary(rows: list[Verdict]) -> dict[str, int]:
     unknown = sum(r.observed_sessions is None for r in rows)
     none = sum(r.observed_sessions == 0 for r in rows)
     return {"window_days": REACH_WINDOW_DAYS, "seen": len(rows) - unknown - none,
+            "observed_sessions": getattr(rows, "observed_sessions", 0),
+            "unobserved_sessions": getattr(rows, "unobserved_sessions", 0),
             "none": none, "unknown": unknown, "gaps": sum(r.delivery_gap for r in rows)}
 
 
 def observation_text(counts: dict[str, int]) -> str:
     if not counts["seen"] and not counts["none"]:
         return f"No rule delivery data for the last {counts['window_days']} days."
+    observed = counts["observed_sessions"]
     text = (f"In the last {counts['window_days']} days, sessions received {counts['seen']} rule(s). "
-            f"{counts['none']} reached no observed session. Delivery was unknown for {counts['unknown']}.")
+            f"{counts['none']} reached no observed session "
+            f"({observed} session{'s' if observed != 1 else ''} observed, "
+            f"{counts['unobserved_sessions']} could not be read). Delivery was unknown for {counts['unknown']}.")
     if counts["gaps"]:
         text += (f" Of the rules seen in zero sessions, {counts['gaps']} were configured "
                  "and in place before the window.")
@@ -116,6 +121,8 @@ class VerdictList(list):
     (``T-ONE-PREDICATE``) or a plain ``list`` return still behaves."""
 
     unparseable_records: int = 0
+    observed_sessions: int = 0
+    unobserved_sessions: int = 0
     #: S-203: hook verdicts whose state is :data:`INACTIVE`,
     #: kept out of the list itself.
     inactive: "tuple[Verdict, ...]" = ()
@@ -856,6 +863,8 @@ def reachability_rows(
     result = VerdictList(r for r in rows if r.state != INACTIVE)
     result.inactive = tuple(r for r in rows if r.state == INACTIVE)
     result.unparseable_records = unparseable
+    result.observed_sessions = evidence.observed_sessions
+    result.unobserved_sessions = evidence.unobserved_sessions
     result.instrument_state = instrument.state
     result.claude_dir_usable = instrument.claude_dir_usable
     result.settings_usable = instrument.settings_usable

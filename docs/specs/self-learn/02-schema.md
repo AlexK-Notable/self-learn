@@ -1495,7 +1495,7 @@ Each entry also carries `text_last_written` (the skill's `last_write.at` in
 window: the overseer leaves a settling skill's description alone and reports the day its
 window ends, and treats a skill whose rewritten text had a full window and still reached no
 session as one a further rewrite will not fix. **`fired-lines-skill-loads`**:
-for each always-loaded line with a `fire` in the last 30 days (a replaced lesson's fires count
+for each always-loaded line with a qualifying `fire` (11 §4.3) in the last 30 days (a replaced lesson's fires count
 for its successor, as in `no-fire-always-loaded`), `fired_sessions`, `observed_sessions` (those
 whose transcript a sweep read or that have a load on file), `not_observed`,
 `sessions_with_no_skill_load`, and `skills`: `[{skill, sessions}]` for every skill loaded in at
@@ -1503,7 +1503,7 @@ least one of the observed sessions, most first, at most eight (`more_skills` cou
 A fire and a load meet on the session id: a fire's `origin` is `transcript:<session>#L<n>`, or
 `transcript:<session>/subagents/<file>#L<n>` for a subagent's line, and a `skill-load` event
 carries the same `<session>` for a load in the session or in any of its subagents.
-`unjoinable_fires` counts fires in the window whose origin names no transcript. The overseer's
+`unjoinable_fires` counts qualifying fires in the window whose origin names no transcript. The overseer's
 phase-B prompt says what both rows mean (`health.SKILL_LOAD_FACTS_DOCTRINE`): for a skill no
 session loads, it rewrites the description of a skill self-learn owns or has registered, writes
 a notice for the project of a skill it does not own (or names it in the report), and weighs
@@ -3653,7 +3653,7 @@ S-114: `premise-review`, §3a.10.4 and §3a.10.7)*:
 |---|---|---|
 | `lesson` | a queued record (pending, not deferred) whose version no committed run has decided — **with or without an analyst proposal** | the record file's committed blob; `legacy_version` carries the proposal file's blob when there is one |
 | `reconsider` | a record a later observation brought back (unchanged) | `observation:<obs-id>` |
-| `suspected-violation` | a ROUTED record that unhandled `fire` events with outcome `suspected-violation` name (a legacy `violated` reads as it, §4.3 of `11-telemetry-and-lifecycle.md`); the row carries the events (`nonce`, `ts`, `outcome`, `origin`, optional `moment`, optional `line_format`) | `fires:<nonce>,<nonce>…`, sorted |
+| `suspected-violation` | a ROUTED record that unhandled `fire` events with outcome `suspected-violation` name (a legacy `violated` reads as it, §4.3 of `11-telemetry-and-lifecycle.md`); the row carries the events (`nonce`, `ts`, `outcome`, `origin`, optional `presence`, optional `moment`, optional `line_format`) | `fires:<nonce>,<nonce>…`, sorted |
 
 For `fire` and `recurrence-suspect` event payloads, `moment` is the cited
 entry UUID, emitted by session landing when available. `line_format:
@@ -3823,7 +3823,9 @@ byte-identical across a run's packets). Under `### brief: <id>`:
    entry uuid is marked as one moment and not excerpted again. For a
    `suspected-violation` input the pack is `[suspected violations]`: each
    event's nonce (what a sheet item names as `event`), time, outcome,
-   pointer resolved, and an excerpt.
+   pointer resolved, and an excerpt. The pack also shows the event's
+   `presence` (`present`, `absent` or `unknown`, defaulting to `unknown`)
+   without removing any suspected violation.
 4. `[closest existing lessons]` — §3a.7 `nearest`, 5 lessons, any status,
    each with status, destination when routed, bucket, headline and score,
    and whether the ranking used meaning or word search only.
@@ -5200,7 +5202,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   give the same figures separately for absence and unknown presence.
   All three include predecessor checks. For older events without `presence`,
   consult the session inventory for the original id before following any
-  replacement. Even a credited check cannot prove compliance.
+  replacement. A missing hook or reference id leaves presence unknown
+  (11 §4.3). Even a credited check cannot prove compliance.
   In `came_back`, `open` counts undecided `recurrence-suspect`
   nonces of any age. All other fields use the original report time within the
   window, with `reported = accepted + dismissed + open_in_window`.

@@ -2299,16 +2299,16 @@ def _land_rule_check(st: _Landing, check: dict) -> str:
         st.moments.add(moment)
         _outcome(result, origin, "fire-already-known", record=rid, reason="this fire is already spooled or tracked")
         return DROPPED
-    _write_event(st, "fire", rid, origin, uuid, **_fire_payload(home, check))
+    _write_event(st, "fire", rid, origin, uuid, **_fire_payload(home, check, found[0]))
     st.moments.add(moment)
     result.fires += 1
     _outcome(result, origin, "fire-spooled", record=rid, check=check["outcome"])
     return LANDED
 
 
-def _fire_payload(home: Path, check: dict) -> dict:
+def _fire_payload(home: Path, check: dict, record: Record) -> dict:
     present = rule_evidence.presence(home, check["situation"]["ref"]["session"])
-    presence = "unknown" if present is None else "present" if check["record"] in present else "absent"
+    presence = rule_evidence.lesson_presence(present, record.id, (record.routing or {}).get("destination"))
     action = check.get("action")
     return {"outcome": check["outcome"], "presence": presence,
             "action": _ref_origin(action["ref"]) if action else None}
@@ -2422,7 +2422,7 @@ def _finish_intent(st: _Landing, intent: dict, kind: str, item: dict, cwd: str |
         _outcome(result, origin, "dropped-invalid", record=rid, reason=f"the record its {output} names is gone")
         return DROPPED
     if output == "fire":
-        _write_event(st, "fire", str(rid), origin, moment, **_fire_payload(st.home, item))
+        _write_event(st, "fire", str(rid), origin, moment, **_fire_payload(st.home, item, found[0]))
         result.fires += 1
         _outcome(result, origin, "fire-spooled", record=rid, check=item["outcome"])
     else:

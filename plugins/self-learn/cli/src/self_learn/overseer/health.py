@@ -15,7 +15,7 @@ from typing import Any, Iterable
 
 from ruamel.yaml import YAML
 
-from .. import conditions, gitops, report, scan, settings, telemetry
+from .. import conditions, gitops, report, rule_evidence, scan, settings, telemetry
 from .. import notices as project_notices
 from ..always_loaded import is_always_loaded
 from ..ledger import discover_buckets
@@ -784,7 +784,7 @@ def gather(home: Path | str) -> list[dict[str, Any]]:
     fired = {
         str(event["record"])
         for event in telemetry.read_events(resolved)
-        if event.get("kind") == "fire"
+        if rule_evidence.credits_fire(event)
         and isinstance(event.get("record"), str)
         and str(event.get("ts", "")) >= str(since)
     }

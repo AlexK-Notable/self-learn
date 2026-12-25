@@ -14,6 +14,7 @@ import json
 import re
 import sqlite3
 from collections import Counter
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -265,6 +266,20 @@ def presence(home: Path | str, session: str) -> set[str] | None:
             return {lesson for (lesson,) in rows if lesson} if rows else None
     except (sqlite3.Error, OSError):
         return None
+
+
+def lesson_presence(inventory: set[str] | None, lesson: str, destination: str | None) -> str:
+    """A silent hook or reference read leaves no delivery in the inventory."""
+    if inventory is None:
+        return "unknown"
+    if lesson in inventory:
+        return "present"
+    return "unknown" if destination in ("hook", "reference") else "absent"
+
+
+def credits_fire(event: Mapping[str, object]) -> bool:
+    """Keep unknown and legacy fires in unattended decisions. Only proven absence disqualifies a fire."""
+    return event.get("kind") == "fire" and event.get("presence") != "absent"
 
 
 @dataclass

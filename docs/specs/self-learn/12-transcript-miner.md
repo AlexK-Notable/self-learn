@@ -1069,12 +1069,16 @@ credentials or private input, even when it matches no secret-scan pattern.
 assistant text, tool names/string inputs and result edges, excluding the
 person's turns, agent-written briefs and relays. `mining.flags.flag_rules`
 compares those documents with live routed records, using Trigger for behavior
-and Fact plus Context for knowledge. Before ranking, the nightly reader limits
-the candidates to ids recorded in the parent session, including its subagents
-(11 §4.3). A readable empty inventory gives no flags. Evidence of delivery
-supersedes guesses about scope, even when a skill was opened by a subagent.
+and Fact plus Context for knowledge. Before ranking, the nightly reader
+checks the parent session's inventory, including its subagents (11 §4.3).
+Recorded delivery qualifies the rule regardless of inferred scope. Missing
+ids in a readable inventory are excluded except for hooks and references.
+A silent hook leaves no trace, and the sweep cannot see a reference read.
+Their missing ids therefore have unknown presence, even in an empty
+inventory, and remain candidates under the usual scope test.
 
-Only when presence is unknown does the reader infer scope. User scope always qualifies; project
+When the inventory is unavailable the same scope test applies to every
+candidate. User scope always qualifies. Project
 scope requires the cwd to be inside the registered host when resolvable;
 unknown project buckets remain eligible. Skill scope requires a matching
 Skill call or `skills/<name>/` in the session. Superseded rules are excluded.

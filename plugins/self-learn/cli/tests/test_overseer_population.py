@@ -603,6 +603,22 @@ def test_stratum_nudge_taken_when_its_stratum_gets_examined(tmp_path):
     assert "reject/project" in taken_keys
 
 
+def test_zero_fire_nudges_keep_rules_known_absent(tmp_path):
+    from support import days_ago
+    from test_skill_loads import _tracked, _write_always_loaded
+
+    home = make_env(tmp_path).ledger
+    absent, unknown = "lrn-1111aaaa", "lrn-2222bbbb"
+    for rid in (absent, unknown):
+        _write_always_loaded(home, rid)
+    _tracked(home, [
+        {"kind": "fire", "ts": days_ago(1), "record": absent, "presence": "absent"},
+        {"kind": "fire", "ts": days_ago(1), "record": unknown, "presence": "unknown"},
+    ])
+    assert pop._always_loaded_zero_fire_nudges(home, days_ago(7)) == [
+        {"kind": "always-loaded-zero-fire", "id": absent}]
+
+
 def test_recurrence_and_zero_fire_nudges_taken_via_records(tmp_path):
     env = make_env(tmp_path)
     home = env.ledger

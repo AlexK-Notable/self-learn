@@ -49,8 +49,12 @@ class FlagResult:
     note: str
 
 
-class _DeliveredRules(dict[str, tuple[Bucket, Record]]):
-    """This session's observed records. No need to infer scope from the main log."""
+class _SessionRules(dict[str, tuple[Bucket, Record]]):
+    """Only observed ids bypass the main log's scope test."""
+
+    def __init__(self, present: set[str]) -> None:
+        super().__init__()
+        self.present = present
 
 
 def for_session(
@@ -60,7 +64,14 @@ def for_session(
     present = rule_evidence.presence(home, session)
     if present is None:
         return records
-    return _DeliveredRules((rid, records[rid]) for rid in sorted(present) if rid in records)
+    candidates = _SessionRules(present)
+    for rid, (bucket, record) in records.items():
+        if record.status != "routed" or record.superseded_by:
+            continue
+        destination = (record.routing or {}).get("destination")
+        if rule_evidence.lesson_presence(present, rid, destination) != "absent":
+            candidates[rid] = (bucket, record)
+    return candidates
 
 
 def _in_scope(bucket: Bucket, cwd: Path, projects: list[Path], entries: Sequence[dict | None]) -> bool:
@@ -95,11 +106,11 @@ def flag_rules(index: LessonIndex, stretches: Sequence[Stretch], *, cwd: Path,
     """Rank work stretches against this session's candidate rules."""
     if records is None:
         records = load_records(index.home)
-    delivered = isinstance(records, _DeliveredRules)
-    projects = [] if delivered else hosts.load_hosts(index.home).projects
+    delivered = records.present if isinstance(records, _SessionRules) else set()
+    projects = [] if records.keys() <= delivered else hosts.load_hosts(index.home).projects
     candidates = [(rid, record) for rid, (bucket, record) in records.items()
                   if record.status == "routed" and not record.superseded_by
-                  and (delivered or _in_scope(bucket, cwd, projects, entries))]
+                  and (rid in delivered or _in_scope(bucket, cwd, projects, entries))]
     mode, note = index.mode()
     vectors = index.current_vectors()
     # Empty stretches are structural boundaries, not semantic documents.

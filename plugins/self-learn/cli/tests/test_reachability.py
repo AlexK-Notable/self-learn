@@ -581,7 +581,7 @@ def test_cmd_1_user_reachable(env, tmp_path, monkeypatch):
 def test_surface_separates_configured_from_recent_delivery(env, tmp_path, monkeypatch):
     from self_learn import skill_loads
     from support import days_ago
-    from test_skill_loads import SESSION_A, _first_turn, _write
+    from test_skill_loads import SESSION_A, SESSION_B, _first_turn, _write
 
     claude = make_claude_dir(tmp_path, monkeypatch)
     (claude / "CLAUDE.md").write_text("# user canon\n", encoding="utf-8")
@@ -603,19 +603,24 @@ def test_surface_separates_configured_from_recent_delivery(env, tmp_path, monkey
             "type": "instructions", "files": [{"content": f"- Test. *({rid})*"}]}}
         for rid, age in ((missed, 31), (seen, 1))]
     _write(root / "project" / f"{SESSION_A}.jsonl", [{**_first_turn("hello"), "timestamp": days_ago(32)}, *loads])
+    for sid in (SESSION_B, "older-0003"):
+        _write(root / "project" / f"{sid}.jsonl", [{**_first_turn("older format", sid), "timestamp": days_ago(2)}])
     skill_loads.sweep(env.ledger, root=root)
     facts = report.gather(env.ledger, claude_dir=claude)
     reach = facts["surface_reach"]
     assert reach["reachable"] == 4
-    assert reach["observation"] == {"window_days": 30, "seen": 1, "none": 2, "unknown": 1, "gaps": 1}
+    assert reach["observation"] == {"window_days": 30, "seen": 1, "none": 2, "unknown": 1, "gaps": 1,
+                                    "observed_sessions": 1, "unobserved_sessions": 2}
     assert {r["record_id"]: (r["observed_sessions"], r["delivery_gap"]) for r in reach["rows"]} == {
         seen: (1, False), missed: (0, True), new: (0, False), silent.id: (None, False)}
     message = report.render_text(facts).split("Surface reach (")[1]
     assert "by configuration" in message and "last 30 days" in message
+    assert "1 session observed, 2 could not be read" in message
     assert "0 sessions" in next(line for line in message.splitlines() if missed in line)
     ok, msg = selfcheck._check_surface(env.ledger, claude)
     assert ok is selfcheck.Verdict.PASS
     assert "by configuration" in msg and "last 30 days" in msg and missed in msg and new not in msg
+    assert "1 session observed, 2 could not be read" in msg
 
 
 def test_cmd_3_project_root(env, tmp_path, monkeypatch):

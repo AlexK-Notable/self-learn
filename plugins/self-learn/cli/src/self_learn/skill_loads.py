@@ -871,7 +871,7 @@ def fire_skill_join(
     fired: dict[str, set[str]] = {}
     unjoinable = 0
     for event in events:
-        if event.get("kind") != "fire" or not isinstance(event.get("record"), str):
+        if not rule_evidence.credits_fire(event) or not isinstance(event.get("record"), str):
             continue
         if str(event.get("ts", "")) < since:
             continue
