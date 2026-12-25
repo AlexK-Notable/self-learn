@@ -6543,6 +6543,8 @@ from and the times it did not hold.
     added) for `changed`; `kept`, or `same` where another miss of that run changed the entry, for `kept`; `asked` or
     `argued`. `question` is `{id, text}` of a question under `unsure`, `case` the id of a case (§3a.16). `at` says when it
     was looked at: an old miss is judged against the model as it stands then.
+    `counted` lists the entries that stood and held the miss's own moment as evidence, for or against, when the session
+    answered, before anything it changed itself: what it was told had learned from the miss since the guess.
   - *The session* (`models.user_distiller`) gets up to five misses, the one that waited longest and first those that
     went by the same entries. With each come the person's words, other moments that share words with it, every entry the
     guess went by with up to twelve moments a side and what came of earlier misses of that entry, and the titles and
@@ -6565,6 +6567,13 @@ from and the times it did not hold.
     "it", nothing that looks like a secret. The distiller's new entries, portrait and questions pass the same check.
   - *Void.* An outcome whose only change was evidence that the fit check has since taken off counts as none, and the miss is back
     in line. Each miss answers for the evidence it added itself.
+  - *Learned since.* A guess is made before its decision is learned from, so an entry that holds the miss's moment as
+    evidence took the miss in after the guess. The session is told which entries do, beside each miss, and gets them in full;
+    it is not told when an entry was written, and may not say that a guess overlooked an entry unless the guess went by it.
+    A `kept` outcome without `counted`, for a miss that some standing entry now holds as evidence, was given without that
+    knowledge: it counts as none and the miss is back in line, after those never looked at. The page's read gives every
+    prediction `learned_from`, the entries that hold its moment today with the side, and says of a miss in line whether it
+    is looked at for the first time or again.
   - *In vain.* Each time a miss is asked about without an outcome being written counts, whether the call failed, the answer was
     unusable or it was refused under the lock (`miss-tries.json` in the cache). One that failed comes after the others and is asked about
     alone. After two, the nights leave it for six days; a run by hand asks at once. It never leaves the line.

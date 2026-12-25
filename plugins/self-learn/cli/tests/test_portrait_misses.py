@@ -78,7 +78,8 @@ NEW = {"do": "belief", "key": "last", "title": "You want a repair to last", "bec
 
 def test_a_change_made_for_a_miss_is_told_on_both_sides(home, monkeypatch, line):  # noqa: F811
     (i,) = missed(home, went_by=[line])
-    assert shown(home, i) == {"kind": "waiting", "at": None, "text": misses.NOT_YET, "conclusions": [], "question": None, "case": None}
+    assert shown(home, i) == {"kind": "waiting", "at": None, "text": misses.NOT_YET, "conclusions": [], "question": None, "case": None,
+                              "learned_from": []}
     assert page.data(home)["foresight"]["waiting"] == 1
     before, doc = foresight.path(home).read_text(), view.portrait(home)
     prompts = model(monkeypatch, ruling(ruled(i, "changed", WHY, changes=[{**NEW, "moments": [i], "replaces": [line]}])))
@@ -275,6 +276,73 @@ def test_evidence_that_is_taken_off_again_puts_the_miss_back_in_line(home, monke
     prompts = model(monkeypatch, reply, ruling(ruled(i)))
     misses.look(home)
     assert "was taken off" in prompts[1] and shown(home, i)["kind"] == "kept"
+
+
+OLD = {"kind": "kept", "at": "2026-02-03T00:00:00+00:00", "text": "The guess did not reach for a line you already had.", "touched": []}
+
+
+def test_nothing_changed_said_without_knowing_the_model_had_learned_is_said_again_once(home, monkeypatch, line):  # noqa: F811
+    """Before a session was told which lines had counted a case since its guess,
+    it could say the guess overlooked a line that was written because of it."""
+    i, j, k = missed(home, n=3, went_by=[line], outcome=OLD)
+    assert left(home) == []  # the control: what was answered stays answered while nothing has counted the case
+    since = add(home, i, title="You want a repair to last", judged=[i], **ACTS)
+    add(home, title="You mind the smell of glue", against=[j], judged=[j], **ACTS)
+    (new,) = missed(home, start=70, went_by=[line])
+    assert left(home) == [new, i, j]  # what was never looked at comes first; k, which no line counts, stays answered
+    assert shown(home, i)["text"] == misses.LOOKING_AGAIN and shown(home, new)["text"] == misses.NOT_YET
+    assert [(c["id"], c["side"]) for c in shown(home, i)["learned_from"]] == [(since, "for")] and shown(home, k)["learned_from"] == []
+    prompts = model(monkeypatch, ruling(ruled(new), ruled(i, conclusions=[since]), ruled(j)))
+    assert misses.look(home) == {"calls": 1, "looked_at": 3, "left": 0, "problem": None, "stopped": False}
+    case_i, case_j = (prompts[0].split(f"CASE {c},")[1].split("\nCASE ")[0].split("\n\n")[0] for c in (i, j))
+    assert f"counted since the guess, when self-learn learned from this decision: for {since}" in case_i
+    assert "counted since the guess, when self-learn learned from this decision: against um-" in case_j
+    assert "counted since the guess" not in prompts[0].split(f"CASE {new},")[1].split("\nCASE ")[0]
+    shown_in_full = prompts[0].split("THE OTHER LINES THAT HAVE COUNTED ONE OF THESE CASES SINCE ITS GUESS, IN FULL")[1].split("ALL THE LINES OF THE MODEL")[0]
+    assert "You want a repair to last" in shown_in_full and "You mind the smell of glue" in shown_in_full
+    got = shown(home, i)
+    assert (got["kind"], got["text"]) == ("kept", STAYS) and [c["id"] for c in got["learned_from"]] == [since]
+    stored = {r["moment"]: r["outcome"] for r in foresight.rows(home) if r.get("outcome")}
+    assert stored[i]["counted"] == [since] and stored[new]["counted"] == [] and "counted" not in stored[k]
+    model(monkeypatch)  # no session is asked again: an answer given with that knowledge stands
+    assert left(home) == [] and misses.look(home)["calls"] == 0
+
+
+def test_a_change_made_for_a_case_is_not_what_counted_it_before(home, monkeypatch, line):  # noqa: F811
+    """``counted`` is what the session was told, not what it did itself."""
+    (i,) = missed(home, went_by=[line])
+    model(monkeypatch, ruling(ruled(i, "changed", WHY, changes=[{"do": "evidence", "id": line, "against": [i]}])))
+    misses.look(home)
+    stored = next(r["outcome"] for r in foresight.rows(home) if r["moment"] == i)
+    assert stored["counted"] == [] and [(c["id"], c["side"]) for c in shown(home, i)["learned_from"]] == [(line, "against")]
+
+
+def test_what_an_earlier_answer_changes_is_not_what_the_session_was_told(home, monkeypatch, line):  # noqa: F811
+    """One answer writes a line that counts the next case too, and another drops
+    the only line that had counted an older case. Each case stands as the
+    session saw it."""
+    i, j = missed(home, n=2, went_by=[line])
+    (old,) = missed(home, start=60, outcome=OLD)
+    since = add(home, old, title="You want a repair to last", judged=[old], **ACTS)
+    model(monkeypatch, ruling(ruled(i, "changed", WHY, changes=[{**NEW, "title": "You sew what must hold", "moments": [i, j]},
+                                                                  {"do": "drop", "id": since, "why": "You never said so."}]),
+                              ruled(j, same_as=i), ruled(old)))
+    assert misses.look(home) == {"calls": 1, "looked_at": 3, "left": 0, "problem": None, "stopped": False}
+    stored = {r["moment"]: r["outcome"] for r in foresight.rows(home) if r.get("outcome")}
+    assert stored[j]["counted"] == [] and stored[j]["touched"][0]["did"] == "same"  # the new line was not there to be told of
+    assert stored[old]["counted"] == [since] and (shown(home, old)["kind"], shown(home, old)["text"]) == ("kept", STAYS)
+    assert held(home, since)["status"] == "LAPSED" and left(home) == []
+
+
+def test_one_looked_at_again_never_goes_before_one_never_looked_at(home, monkeypatch, line):  # noqa: F811
+    again = missed(home, n=2, went_by=[line], outcome=OLD)
+    add(home, *again, title="You want a repair to last", judged=again, **ACTS)
+    (first,) = missed(home, start=60, went_by=[line])
+    others = missed(home, start=70, n=2)
+    monkeypatch.setattr(misses, "AT_ONCE", 2)
+    put = all_ruled(monkeypatch)
+    misses.look(home)
+    assert put == [[first, others[0]], [others[1], again[0]], [again[1]]]
 
 
 # --------------------------------------------------------------------- the line
