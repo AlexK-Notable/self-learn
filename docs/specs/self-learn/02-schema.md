@@ -6606,7 +6606,15 @@ from and the times it did not hold.
     same answer, takes none.
   - *What is kept.* Either way the ended entry is `consolidated-into:` the other, with the reason in
     `joined_because`, which the page shows. It is not listed for the agents as no longer held, because it is
-    still true, nor for the distiller as replaced by the person. Putting it back leaves the other standing.
+    still true, nor for the distiller as replaced by the person. Putting it back leaves the other standing, as
+    it does whenever more than one entry ended in favour of that other, or a principle took the place of a belief.
+  - *The session about a miss* (above) is told the counts too, though not which entries to look at, and to add evidence to a
+    standing entry, or word it better, before it writes a new one. The same two ways, reason included, are open to it. An answer that
+    lets an entry go into one that changed since the session read it is refused.
+- **Links follow** *(S-NEXT-op-model-size)*. An id in `yields_to` whose entry ended in favour of another
+  means the current entry that one became, through as many as it takes, whoever ended it (`user_model.became`). It is
+  followed each time the document is read, and the next write stores it. An entry never gives way to itself, and names
+  another once. A link to a dropped entry is left as it is, for when that is put back.
 - **Optional entry fields:** `about`, `limits`, `yields_to`, `moments`,
   `against`, `confirmed_at`; since S-264 also `acted_on`, `acted_against`,
   `judged`, `unfit_kept` and `addressed`, below; and `joined_because` on an ended entry, below. Adding evidence does not bump `r`. How strong an

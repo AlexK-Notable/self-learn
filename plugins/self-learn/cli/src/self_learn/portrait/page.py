@@ -412,13 +412,16 @@ def restore(home: Path, entry_id: str) -> dict:
     doc: dict[str, Any] = {}
 
     def back(containers: dict[str, list[dict]]) -> dict:
-        _l, entry = _entry(containers, entry_id)
+        letter, entry = _entry(containers, entry_id)
         doc.update(view.portrait(home))
         if entry["status"] == "LAPSED":
             into = str(entry.get("changed_condition") or "").removeprefix("consolidated-into:")
-            _i, newer = user_model._find(containers, into)  # noqa: SLF001
-            # A line that others went into as well stands for more than this one, so it stays.
-            joined = entry.pop("joined_because", None)
+            newer_letter, newer = user_model._find(containers, into)  # noqa: SLF001
+            # A line that others went into as well stands for more than this one, so it stays. So does a
+            # principle that took the place of a belief: the belief was one instance of it.
+            joined = entry.pop("joined_because", None) or any(
+                e is not entry and e["status"] == "LAPSED" and e.get("changed_condition") == entry.get("changed_condition")
+                for entries in containers.values() for e in entries) or (newer_letter == "F" and letter != "F")
             if newer is not None and newer["status"] == "CURRENT" and not newer.get("confirmed_at") and not joined:
                 user_model.lapsed(newer, "you put back what it had replaced")
                 challenge.swap(containers, doc, newer["id"], entry["id"])

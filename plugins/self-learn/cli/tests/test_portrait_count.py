@@ -9,10 +9,11 @@ from __future__ import annotations
 import pytest
 
 from self_learn import user_model
-from self_learn.portrait import discuss, distil, moments, page, view
+from self_learn.portrait import discuss, distil, misses, moments, page, view
 from test_portrait import ACTS, S1, home, model, seed  # noqa: F401  (home is a fixture)
 from test_portrait_fit import add, held
-from test_portrait_misses import lines, missed, rethink
+from test_portrait_misses import WHY as LEARNED, left, line, lines, missed, rethink, ruled, ruling  # noqa: F401  (line is a fixture)
+from test_portrait_seams import stored
 
 WHY = "Both say that you want a book to last."
 BOTH = {"do": "belief", "key": "both", "title": "You want books to last", "because": "You said so.", "about": "quality", **ACTS}
@@ -160,3 +161,162 @@ def test_putting_one_back_costs_no_other_line(home, monkeypatch, into):  # noqa:
     page.restore(home, a)
     assert held(home, stood)["status"] == held(home, a)["status"] == "CURRENT"
     assert held(home, a).get("joined_because") is None and not discuss.held_entries(home)
+
+
+# ------------------------------------------------- the step that looks at single cases
+
+
+def changed(i, *changes):
+    return ruling(ruled(i, "changed", LEARNED, changes=list(changes)))
+
+
+def test_a_look_at_a_case_is_told_how_many_stand_and_to_use_what_is_there(home, monkeypatch, line):  # noqa: F811
+    monkeypatch.setattr(distil, "BELIEFS", 7)
+    doctrines, plain = [], misses.answer
+    monkeypatch.setattr(misses, "answer", lambda home, **k: doctrines.append(k["doctrine"]) or plain(home, **k))
+    (i,) = missed(home, went_by=[line])
+    prompts = model(monkeypatch, ruling(ruled(i)))
+    misses.look(home)
+    assert "0 principles (the aim is six to twelve) and 1 beliefs (the aim is about 7)" in prompts[0]
+    assert '"into": "um-..."' in prompts[0]
+    assert "Write a new line only for what no line says yet" in " ".join(doctrines[0].split("On the cases:")[1].split())
+
+
+def test_lines_a_case_brings_together_need_a_reason(home, monkeypatch, line):  # noqa: F811
+    twin = add(home, *seed(home), title="You tape", **ACTS)
+    (i,) = missed(home, went_by=[line])
+    both = {**BOTH, "moments": [i], "replaces": [line, twin]}
+    prompts = model(monkeypatch, changed(i, both), changed(i, {**both, "why": WHY}))
+    misses.look(home)
+    assert "say why these lines belong together" in prompts[1].split("COULD NOT BE USED")[1]
+    assert left(home) == [] and [lines(home)[e]["dropped_because"] for e in (line, twin)] == [f"Became part of: You want books to last. {WHY}"] * 2
+
+
+@pytest.mark.parametrize("into", ["a new line", "a standing line"])
+def test_putting_back_what_a_case_brought_together_costs_no_other_line(home, monkeypatch, line, into):  # noqa: F811
+    twin = add(home, *seed(home), title="You tape", **ACTS)
+    (i,) = missed(home, went_by=[line])
+    model(monkeypatch, changed(i, fold(line, twin) if into == "a standing line" else
+                               {**BOTH, "moments": [i], "replaces": [line, twin], "why": WHY}))
+    misses.look(home)
+    (stood,) = [k for k, e in held(home).items() if e["status"] == "CURRENT"]
+    assert stored(home)[-1]["outcome"]["touched"][-1] == {"id": twin if into == "a new line" else line, "did": "replaced", "by": stood}
+    page.restore(home, line)
+    assert held(home, stood)["status"] == held(home, line)["status"] == "CURRENT"
+
+
+def test_putting_back_one_of_several_that_were_brought_together_without_a_reason(home):  # noqa: F811
+    """As the look at single cases stored it before it had to give one."""
+    ids = seed(home)
+    a, b, new = (add(home, i, title=f"You bind {i}") for i in ids[:3])
+    for old in (a, b):
+        user_model.lapse_entry(home, old, consolidated_into=new, by="overseer")
+    page.restore(home, a)
+    assert held(home, new)["status"] == held(home, a)["status"] == "CURRENT"
+
+
+def test_putting_back_a_belief_never_costs_the_principle_that_took_its_place(home, monkeypatch):  # noqa: F811
+    ids = seed(home)
+    old = add(home, ids[0], title="You sew")
+    model(monkeypatch, rethink(changes=[{**BOTH, "do": "principle", "moments": ids, "replaces": [old]}], order=["both"]))
+    distil.distil(home)
+    (principle,) = user_model.show(home)["containers"]["F"]
+    page.restore(home, old)
+    assert held(home, principle["id"])["status"] == held(home, old)["status"] == "CURRENT"
+
+
+def test_a_case_puts_no_line_into_one_that_changed_meanwhile(home, monkeypatch, line):  # noqa: F811
+    twin = add(home, *seed(home), title="You tape", **ACTS)
+    (i,) = missed(home, went_by=[line])
+    plain = misses._weigh  # the answer is in; before it is stored, the other line is confirmed
+
+    def weigh(*args):
+        found = plain(*args)
+        page.answer(home, twin, verdict="right") if not held(home, twin).get("confirmed_at") else None
+        return found
+
+    monkeypatch.setattr(misses, "_weigh", weigh)
+    prompts = model(monkeypatch, changed(i, fold(line, twin)), ruling(ruled(i)))
+    misses.look(home)
+    assert f"{twin} changed while you were thinking" in prompts[1] and held(home, line)["status"] == "CURRENT"
+
+
+# ----------------------------------------------------------- what a line gives way to
+
+
+def gives_way(home, entry):  # noqa: F811
+    """As the page has it, by id, and as the agents read it."""
+    text = next(p for p in view.for_agents(home).split("\n\n") if f"{entry}@r" in p)
+    return [y["id"] for y in lines(home)[entry]["yields_to"]], next((r.split(": ")[1] for r in text.splitlines() if "gives way to" in r), None)
+
+
+@pytest.mark.parametrize("how", ["reworded", "joined", "into another", "by the overseer", "by the person"])
+def test_a_link_follows_the_line_it_names(home, monkeypatch, how):  # noqa: F811
+    ids = seed(home)
+    old, other = add(home, *ids[:2], title="You sew", **ACTS), add(home, *ids[2:], title="You stitch", **ACTS)
+    points = add(home, ids[0], title="You wax the thread", yields_to=[old], **ACTS)
+    assert gives_way(home, points) == ([old], old)
+    if how == "by the person":
+        new = page.answer(home, old, words="I sew what I can")["entry"]
+    elif how == "by the overseer":
+        user_model.lapse_entry(home, old, consolidated_into=other, by="overseer")
+        new = other
+    else:
+        model(monkeypatch, rethink(changes=[fold(old, other) if how == "into another" else {
+            **BOTH, "moments": ids, "replaces": [old] if how == "reworded" else [old, other], "why": WHY}]))
+        distil.distil(home)
+        new = held(home, old)["changed_condition"].removeprefix("consolidated-into:")
+    assert gives_way(home, points) == ([new], new)
+    if how in ("reworded", "by the person"):  # put back, it takes its links back, unless the other one stays
+        page.restore(home, old)
+        assert gives_way(home, points) == ([old], old)
+
+
+def test_a_link_follows_through_several_and_never_to_itself(home):  # noqa: F811
+    ids = seed(home)
+    a, b, c, d = (add(home, i, title=f"You bind {i}") for i in ids)
+    user_model.revise(home, lambda found: [e.update(yields_to=[a, b, d]) for e in found["D"] if e["id"] == c], by="distiller", message="seed")
+    user_model.lapse_entry(home, a, consolidated_into=b, by="overseer")
+    assert held(home, c)["yields_to"] == [b, d]  # named once, in its place
+    user_model.lapse_entry(home, b, consolidated_into=d, by="overseer")
+    assert held(home, c)["yields_to"] == [d]
+    user_model.lapse_entry(home, d, consolidated_into=c, by="overseer")
+    assert held(home, c)["yields_to"] == []
+
+
+def test_a_link_to_a_line_that_was_dropped_waits_for_it(home):  # noqa: F811
+    ids = seed(home)
+    a, b = add(home, ids[0], title="You sew"), add(home, ids[1], title="You stitch")
+    points = add(home, ids[2], title="You wax the thread", yields_to=[a])
+    user_model.lapse_entry(home, a, consolidated_into=b, by="overseer")
+    page.answer(home, b, verdict="not-me")
+    assert lines(home)[points]["yields_to"] == []
+    page.restore(home, b)
+    assert [y["id"] for y in lines(home)[points]["yields_to"]] == [b]
+
+
+@pytest.mark.parametrize("dropped", [False, True])
+def test_a_link_follows_what_one_write_ended_together(home, dropped):  # noqa: F811
+    ids = seed(home)
+    a, b, last = (add(home, i, title=f"You bind {i}") for i in ids[:3])
+    points = add(home, ids[3], title="You wax the thread", yields_to=[a])
+
+    def end(found):
+        entries = {e["id"]: e for e in found["D"]}
+        user_model.lapsed(entries[a], f"consolidated-into:{b}")
+        user_model.lapsed(entries[b], "You never do." if dropped else f"consolidated-into:{last}")
+
+    user_model.revise(home, end, by="distiller", message="seed")
+    assert held(home, points)["yields_to"] == ([a] if dropped else [last])
+    if dropped:  # nothing took its place, so the link is there again when it is
+        page.restore(home, a)
+        assert held(home, points)["yields_to"] == [a]
+
+
+def test_a_new_line_may_give_way_to_one_that_went_into_another_in_the_same_answer(home, monkeypatch):  # noqa: F811
+    ids = seed(home)
+    a, b = add(home, *ids[:2], title="You sew"), add(home, *ids[2:], title="You stitch", **ACTS)
+    model(monkeypatch, rethink(changes=[fold(a, b), {**BOTH, "moments": ids, "yields_to": [a]}]))
+    distil.distil(home)
+    (new,) = [e for e in held(home).values() if e["title"] == BOTH["title"]]
+    assert new["yields_to"] == [b]

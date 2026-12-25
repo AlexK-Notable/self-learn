@@ -61,6 +61,7 @@ __all__ = [
     "UserModelError",
     "UserModelUsageError",
     "add_entry",
+    "became",
     "fresh_entry",
     "lapse_entry",
     "lapsed",
@@ -479,6 +480,39 @@ def _text_list(name: str, value: object) -> list[str]:
     )
 
 
+_INTO = "consolidated-into:"
+
+
+def became(containers: dict[str, list[dict]]) -> dict[str, str]:
+    """For each entry that ended in favour of another, the CURRENT one it is
+    today, through as many as it takes. One whose line was dropped is not here."""
+    entries = {e["id"]: e for held in containers.values() for e in held}
+    found = {}
+    for first in entries:
+        i, passed = first, {first}
+        while (i in entries and entries[i].get("status") == "LAPSED"
+               and (into := str(entries[i].get("changed_condition"))).startswith(_INTO)):
+            i = into.removeprefix(_INTO)
+            if i in passed:
+                break
+            passed.add(i)
+        if i != first and entries.get(i, {}).get("status") == "CURRENT":
+            found[first] = i
+    return found
+
+
+def _follow_links(containers: dict[str, list[dict]]) -> None:
+    """What an entry gives way to may have ended in favour of another since.
+    Whoever ended it, the link means the one it is today, and the next write
+    of the document stores that. A link to a dropped entry is left, for when
+    that is put back."""
+    now = became(containers)
+    for entries in containers.values():
+        for e in entries:
+            if isinstance(e.get("yields_to"), list) and now.keys() & set(e["yields_to"]):
+                e["yields_to"] = [i for i in dict.fromkeys(now.get(i, i) for i in e["yields_to"]) if i != e["id"]]
+
+
 def _load(home: Path) -> tuple[dict, dict[str, list[dict]]]:
     path = _doc_path(home)
     if not path.exists():
@@ -496,6 +530,7 @@ def _load(home: Path) -> tuple[dict, dict[str, list[dict]]]:
         containers[letter] = [
             _entry_from_block(*e, resolve=resolve) for e in _split_entries(raw)
         ]
+    _follow_links(containers)
     return fm, containers
 
 

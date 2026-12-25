@@ -123,6 +123,10 @@ at least one moment; a principle on at least three, from more than one conversat
 {TITLE_MAX} characters. {fit.PHRASE_RULES}
  Each value is a single line. Never use the words "ruled", "ratified", "stated" or
 "contradicted"."""
+JOIN = """\
+To bring lines together: {"do": "drop", "id": "um-...", "into": "um-...", "why": "..."} lets a line go into a standing
+one that says it already, and its moments go along. A new line that "replaces" more than one has a "why" of its own
+too. That "why" tells the person, in a sentence, why these belong together."""
 ASK = f"""\
 Answer with one JSON object and nothing else:
 {{"changes": [
@@ -132,9 +136,7 @@ Answer with one JSON object and nothing else:
  "portrait_from": ["for each paragraph, the mo-... whose words show it best, or null"],
  "unsure": [{{"text": "...", "beliefs": ["um-... or key"], "moments": ["mo-..."]}}]}}
 {CHANGE_RULES}
-To bring lines together: {{"do": "drop", "id": "um-...", "into": "um-...", "why": "..."}} lets a line go into a standing
-one that says it already, and its moments go along. A new line that "replaces" more than one has a "why" too. "why"
-tells the person, in a sentence, why these belong together.
+{JOIN}
 {voice.TO_THEM} This goes for titles, reasons, limits, every "why", the portrait and the unsure texts. The first sentence of each paragraph of the portrait also stands alone, as its heading."""
 
 
@@ -182,17 +184,19 @@ def _off_limits(home: Path, containers: dict[str, list[dict]], hold: Iterable[st
 def _gone_by(home: Path, containers: dict[str, list[dict]]) -> Counter[str]:
     """How many predictions and decisions went by each line, those that went
     by a line it took the place of included."""
-    into = {e["id"]: str(e.get("changed_condition")).removeprefix("consolidated-into:")
-            for entries in containers.values() for e in entries if e["status"] == "LAPSED"}
+    now = user_model.became(containers)
     found: Counter[str] = Counter()
     for by_line in (misses.by_line(foresight.rows(home)), outcomes.by_line(home)):
         for i, rows in by_line.items():
-            passed: set[str] = set()
-            while i in into and i not in passed:
-                passed.add(i)
-                i = into[i]
-            found[i] += len(rows)
+            found[now.get(i, i)] += len(rows)
     return found
+
+
+def count(containers: dict[str, list[dict]]) -> str:
+    """How many lines stand, against the aim, for a prompt."""
+    held = {c: sum(e["status"] == "CURRENT" for e in containers[c]) for c in "BCDF"}
+    return (f"HOW MANY LINES STAND\n{held['F']} principles (the aim is six to twelve) and {held['B'] + held['C'] + held['D']} beliefs "
+            f"(the aim is about {BELIEFS}).")
 
 
 def _how_many(home: Path, containers: dict[str, list[dict]], known: dict[str, dict], hold: set[str], *,
@@ -208,9 +212,8 @@ def _how_many(home: Path, containers: dict[str, list[dict]], known: dict[str, di
     open_ = {e["id"] for e in beliefs + principles if not user_model.vouched(e)} - hold
     gone_by = _gone_by(home, containers) if predictions else None
     over = len(beliefs) - BELIEFS
-    out = [f"HOW MANY LINES STAND\n{len(principles)} principles (the aim is six to twelve) and {len(beliefs)} beliefs (the aim is about "
-           f"{BELIEFS})." + (f" That is {over} beliefs more than the aim, so look for the few that most clearly belong together or "
-                            "that no agent needs." if over > 0 else "")]
+    out = [count(containers) + (f" That is {over} beliefs more than the aim, so look for the few that most clearly belong together or "
+                                "that no agent needs." if over > 0 else "")]
     offered = [e for e in beliefs if e["id"] in open_]
     if thin := [e for e in offered if len(behind[e["id"]]) < 3]:
         out += ["Beliefs that rest on little:", *(
@@ -317,6 +320,8 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
             for key, text in texts.items():
                 wrong += voice.faults(f"{what}: {key}", text)
             wrong += voice.faults(f"{what}: why", _text(change, "why", 4000))
+            if len(_ids(change, "replaces")) > 1 and not _text(change, "why", 500):
+                wrong.append(f"{what}: say why these lines belong together, in \"why\"")
             wrong += fit.faults(what, change)
             off = user_model.barred(containers, texts["title"]) & set(_ids(change, "moments"))
             good = [known[m] for m in _ids(change, "moments") if m in known and m not in off]
@@ -370,8 +375,6 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
         return ["changes and unsure must be lists"]
     changes = [c for c in proposed["changes"] if isinstance(c, dict)]
     wrong, gone, _keys = _change_faults(changes, containers, known, hold or ())
-    wrong += [f"{c.get('key')}: say why these lines belong together, in \"why\"" for c in changes
-              if c.get("do") in ("principle", "belief") and len(_ids(c, "replaces")) > 1 and not _text(c, "why", 500)]
     stands = ({e["id"] for e in containers["F"] if e["status"] == "CURRENT"} - gone
               | {c["key"] for c in changes if c.get("do") == "principle" and isinstance(c.get("key"), str)})
     if set(_ids(proposed, "order")) != stands:
@@ -558,17 +561,20 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
             count("evidence")
     for change in changes:
         if change["do"] in ("principle", "belief") and change["key"] in made:
-            ways = _resolve(_ids(change, "yields_to"), made, containers)
-            if len(ways) < len(_ids(change, "yields_to")):
+            new = made[change["key"]]
+            ways = [[i for i in _resolve([name], made, containers) if i != new["id"]] for name in _ids(change, "yields_to")]
+            if not all(ways):
                 refuse(f"{change['key']}: a line it gives way to is not there any more")
-            made[change["key"]]["yields_to"] = ways
+            new["yields_to"] = list(dict.fromkeys(i for way in ways for i in way))
     return Made(made, did)
 
 
 def _resolve(names: list[str], made: dict[str, dict], containers: dict[str, list[dict]]) -> list[str]:
-    """The ids of the entries *names* stand for, of those that stand."""
-    standing = {e["id"] for entries in containers.values() for e in entries if e["status"] == "CURRENT"}
-    return [i for i in (made[n]["id"] if n in made else n for n in names) if i in standing]
+    """The ids of the entries *names* stand for, of those that stand; one that
+    ended in favour of another stands for that one."""
+    standing, now = {e["id"] for entries in containers.values() for e in entries if e["status"] == "CURRENT"}, user_model.became(containers)
+    ids = (made[n]["id"] if n in made else now.get(n, n) for n in names)
+    return [i for i in dict.fromkeys(ids) if i in standing]
 
 
 def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
