@@ -185,6 +185,8 @@ def test_did_not_come_up_is_always_about_thirty_days(tmp_path, monkeypatch):
     assert _row(home, days=3)["reason"] == "too-little-read"
     assert _row(home, days=90)["reason"] == "too-little-read"
     assert set(asked) == {30}
+    assert "from the last 30 days" in states.summary(home, days=90).coverage["sentence"]
+    assert set(asked) == {30}, "nothing older than that is kept"
     monkeypatch.setattr(occasions.store, "coverage", lambda *_a, **_k: Coverage())
     assert _row(home, days=90)["sentence"] == "Looked for in 30 days of work, did not come up."
     _tracked(home, [occasion(RID, "a", "followed", "present", days=10)])

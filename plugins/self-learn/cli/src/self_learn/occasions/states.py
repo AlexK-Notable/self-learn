@@ -82,17 +82,19 @@ class Summary:
     @cached_property
     def coverage(self) -> dict | None:
         """How much was read, or None when nothing was ever recorded. A busy
-        or damaged cache reads the same way."""
+        or damaged cache reads the same way. Never about more than
+        :data:`WINDOW_DAYS`: older work is not kept."""
         from . import spend
 
-        counts = self._read(self.days)
+        days = min(self.days, WINDOW_DAYS)
+        counts = self._read(days)
         if counts is None:
             return None
         out = dataclasses.asdict(counts)
         out["reader_enabled"] = _switched_on(self.home, "occasions.reader_enabled")
         out["search_enabled"] = _switched_on(self.home, "occasions.search_enabled")
         out["embedding"] = spend.status(self.home, self.now)
-        out["sentence"] = _coverage_sentence(out, self.days)
+        out["sentence"] = _coverage_sentence(out, days)
         return out
 
     def _read(self, days: int) -> Any:

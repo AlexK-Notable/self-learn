@@ -5353,7 +5353,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   `rows`, says how much was read: the counts of pieces (`due`, `read`,
   `waiting`, `failed`, `expired`, `skipped`, `held`, `share`, `since`,
   `reader_checked`, `reader_missed`), `reader_enabled`, `search_enabled`,
-  `embedding` (this month's embedding spend) and a `sentence`. It is null when
+  `embedding` (this month's embedding spend) and a `sentence`. It covers at
+  most 30 days, because older work is not kept. It is null when
   nothing was ever recorded or the cache cannot be read.
   Only judgements follow replacements. `still_holding.last_at` gives the
   latest manual mark regardless of window (only its date survives).
