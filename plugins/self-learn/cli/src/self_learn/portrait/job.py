@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from .. import attribution, intents, miner, settings, user_model
 from ..primitives import fsops, locks
-from . import discuss, fit, foresight, moments, reader, view
+from . import discuss, fit, foresight, framing, misses, moments, reader, view
 from .call import CallFailed, cache_dir
 from .distil import distil
 from .page import _state
@@ -64,21 +64,36 @@ def worth_distilling(home: Path, now: float) -> bool:
 
 def _catch_up(home: Path, done: dict[str, Any], say: Callable[[str], Any]) -> None:
     """Whatever still lacks its words or its check (S-264), oldest first, with the
-    calls the distil left of the night's share."""
-    words = done["words"] = fit.refresh(home, calls=fit.A_NIGHT, after=(done["distilled"] or {}).get("fit"), say=say)
-    done["problem"] = words["problem"]
+    calls the others left of the night's share."""
+    words = done["words"] = fit.refresh(home, calls=_calls_left(done), after=(done["distilled"] or {}).get("fit"), say=say)
+    done["problem"] = words["problem"] or done["looked"]["problem"]
+
+
+def _calls_left(done: dict[str, Any]) -> int:
+    return max(0, fit.A_NIGHT - done["looked"]["calls"])
 
 
 @attribution.as_job("distiller")
 def refresh_words(home: Path, *, say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
     """Bring everything stored up to date at once, by hand, also what the
     nights gave up on. Each batch is saved as it comes, so a run cut short is
-    started again and goes on."""
+    started again and goes on. The predictions that were not right come first:
+    what is changed for them needs its words and its check too."""
     folder = cache_dir(home)
     folder.mkdir(parents=True, exist_ok=True)
     with locks.repo_section(folder / "pass.lock", 0, "another reading", timeout_error=Busy):
-        done = fit.refresh(home, again=True, say=say)
-    return {**done, "message": fit.describe(done)}
+        before = {r["moment"] for r in misses.waiting(home)}
+        looked = misses.look(home, again=True, say=say)
+        # Without a login or quota nothing more is asked; what was answered before is still put away.
+        done = fit.refresh(home, again=True, calls=0 if looked["stopped"] else None, say=say)
+        # Counted when all is done: the fit check may have taken off all that a case had led to.
+        still = {r["moment"] for r in misses.waiting(home)}
+        looked.update(looked_at=len(before - still), left=len(still))
+    if still and not looked["problem"]:
+        looked["problem"] = "What was changed for some of these cases did not last. Run this again to look at them again."
+    done["problem"] = done["problem"] or looked["problem"]
+    said = [misses.describe(looked["looked_at"], looked["left"]), fit.describe(done)]
+    return {**done, "looked": looked, "message": "\n".join(s for s in said if s)}
 
 
 @attribution.as_job("distiller")
@@ -92,21 +107,30 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
     with locks.repo_section(folder / "pass.lock", 0, "another reading", timeout_error=Busy):
         state = {"attempt": now, "problem": None}
         fsops.private_write(folder / "state.json", json.dumps(state))
-        done: dict[str, Any] = {"read": None, "guessed": 0, "distilled": None, "words": None, "problem": None}
+        done: dict[str, Any] = {"read": None, "guessed": 0, "looked": None, "distilled": None, "words": None, "problem": None}
         try:
             done["read"] = reader.read(home, limit=chunks, say=say)
             done["problem"] = done["read"]["problem"]
             if done["problem"] is None:
+                untested = None
                 try:
-                    done["guessed"] = foresight.guess(home, limit=guesses)
-                    say(f"guessed {done['guessed']} decisions")
+                    done["guessed"] = foresight.guess(home, limit=guesses, done=done)
+                    say(f"guessed {done['guessed']} decisions" + "".join(
+                        f"; {n} not guessed: {why}" for why, n in (done.get("not_guessed") or {}).items()))
                 except CallFailed as exc:  # a missed test never stops the learning
-                    say(f"no guesses this time: {exc}")
+                    untested = f"The model could not be tested: {exc}"
+                    say(untested)
+                if distilling is not False:
+                    done["looked"] = misses.look(home, calls=min(misses.A_NIGHT, fit.A_NIGHT), say=say)
+                    if done["looked"]["stopped"]:
+                        raise CallFailed(done["looked"]["problem"], environment=True)
                 if worth_distilling(home, now) if distilling is None else distilling:
                     say("rethinking the model")
-                    done["distilled"] = distil(home)
+                    done["distilled"] = distil(home, calls=_calls_left(done))
+                    framing.settle(home)  # what it learned from cannot be tested any more
                 if distilling is not False:
                     _catch_up(home, done, say)
+                done["problem"] = done["problem"] or untested
         except CallFailed as exc:
             done["problem"] = str(exc)
         except Exception as exc:

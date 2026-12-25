@@ -186,7 +186,7 @@ def test_the_night_leaves_an_unapplied_draft_to_them(learned, monkeypatch):
     prompts = model(monkeypatch, {**night, "changes": [change], "order": ["root"], "portrait": ["P."]},
                     {**night, "changes": [], "order": [entry]}, f"Fine.\n{discuss.MARK}\nnull")
     distil.distil(home)
-    assert "toys are another matter" not in prompts[0] and f"leave them as they are): {entry}" in prompts[0]
+    assert "toys are another matter" not in prompts[0] and f"leave them as they are)\n- {entry}" in prompts[0]
     assert "is changing it now" in prompts[1] and "exactly: You like linen." in prompts[1]
     assert standing(home) == ["You would rather fix the cause"] and not view.portrait(home).get("kept")
     assert discuss.data(home, disc)["draft"]["fits"]
@@ -212,7 +212,8 @@ def test_an_old_draft_stays_listed_and_applicable_after_its_hold_ends(learned, m
     assert len(shown["discussions"]) == 13
     assert shown["discussions"][-1]["id"] == disc and shown["discussions"][-1]["state"] == "draft"
     assert shown["principles"][0]["draft_hold"] == {"held": True, "since": opened}
-    assert discuss.in_hand(home) == ({entry}, ["You like linen."], {"Does it hold for toys?"})
+    question = view.portrait(home)["unsure"][0]["id"]
+    assert discuss.in_hand(home) == ({entry}, ["You like linen."], {question})
     assert not discuss.talked_since(home, "2099-01-02T00:00:00Z")
 
     now = "2099-01-15T12:00:01Z"

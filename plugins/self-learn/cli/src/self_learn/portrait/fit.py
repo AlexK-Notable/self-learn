@@ -109,14 +109,7 @@ def faults(what: str, item: dict) -> list[str]:
             wrong.append(f'{what}: {key} is needed. It finishes "In 7 conversations you ..."')
         if len(text) > PHRASE_MAX:
             wrong.append(f"{what}: {key} is longer than {PHRASE_MAX} characters")
-        if voice.THIRD.search(text):
-            wrong.append(f'{what}: {key} says "they", "them" or "their"; the person is "you", and anyone else is named')
-        if voice.ID.search(text):
-            wrong.append(f"{what}: {key} names an id; the person reads it")
-        if user_model._FORBIDDEN_RE.search(text):  # noqa: SLF001
-            wrong.append(f"{what}: {key} uses one of the words that are never used")
-        if secret_scan(text):
-            wrong.append(f"{what}: {key} holds something that looks like a secret")
+        wrong += voice.faults(f"{what}: {key}", text)
     if phrase(item, KEYS[0]) and phrase(item, KEYS[0]) == phrase(item, KEYS[1]):
         wrong.append(f"{what}: acted_on and acted_against say the same")
     return wrong
@@ -569,7 +562,7 @@ def _save(home: Path, step: _Step, got: dict[str, list[dict]], done: dict[str, A
             if wrong:
                 faulty[i] = wrong
             else:
-                rows.append(row)
+                rows.append(foresight.as_stored(row) if step.holds == "predictions" else row)
         if not rows or (faulty and not last):
             return faulty
         # A later row takes the place of an earlier one with its id; nothing in these files is ever rewritten.

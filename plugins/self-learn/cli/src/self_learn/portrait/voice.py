@@ -29,11 +29,20 @@ The person is "you" and "your" throughout. Do not use "they", "them" or "their" 
 who or what is meant, "the agent", "the files". Not every "they" in the old text is the person, so read it with
 the words beside it. Call self-learn "self-learn", never "it"."""
 
-TOLD = f"""\
-"told" says what the situation says, to the person instead of about them: "They shut the machine down
+#: The same for what a session writes afresh, as :func:`faults` checks it.
+TO_THEM = """\
+Everything the person reads speaks to them as "you". Do not use "they", "them" or "their" for anyone or anything in
+it: name who is meant, "the agent", "the files". Call self-learn "self-learn", never "it", and after naming
+self-learn do not begin a sentence with "It". No ids, and never the words "ruled", "ratified", "stated" or
+"contradicted"."""
+
+SAID_TO_THEM = f"""\
+to the person instead of about them: "They shut the machine down
 themselves" becomes "You shut the machine down yourself".
 {NOBODY_IS_THEY}
 Change nothing else. Every other word stays, in the same order, and nothing is added or left out."""
+
+TOLD = f'"told" says what the situation says, {SAID_TO_THEM}'
 
 TELL = f"""\
 A person will read what was going on at certain moments in their conversations with agents, under their own
@@ -77,8 +86,8 @@ Answer with one JSON object and nothing else, with every prediction you were giv
 
 RETELL = f"""\
 self-learn predicted what a person would decide. They will read what was being decided ("situation"), what was
-predicted ("guessed"), what they did ("did") and what the prediction went by ("because"). Some of it was written
-about them. Rewrite each part you are given so that it speaks to them: "They would glue it" becomes "You would
+predicted ("guessed"), what they did ("did"), what the prediction went by ("because") and how it compared ("why").
+Some of it was written about them. Rewrite each part you are given so that it speaks to them: "They would glue it" becomes "You would
 glue it".
 
 {NOBODY_IS_THEY}
@@ -92,6 +101,46 @@ def about_them(text: str | None) -> bool:
     """Whether *text* may speak of the person as somebody else. What stands in
     quotation marks is somebody's own wording and is not asked about."""
     return bool(THIRD.search(_QUOTED.sub(" ", text or "")))
+
+
+_MIND = ("believed|believes|thought|thinks|guessed|guesses|predicted|predicts|assumed|assumes|expected|expects|concluded|concludes|"
+         "knew|knows|learned|learns|misread|misjudged|asked|asks|asking|argued|argues|arguing|mistaken|went by|goes by|going by")
+#: "it" where only self-learn can be meant, as far as code can tell.
+_SELF = re.compile(rf"\bit (?:had |has |now |still |once |wrongly |also |then |only |is |was )*(?:{_MIND})\b"
+                   r"|\bit (?:was|is) (?:wrong|right)\b(?! (?:there|away|after|before|on|for|to))"
+                   r"|\bits (?:mind|conclusions?|beliefs?|guess(?:es)?|predictions?|mistakes?)\b"
+                   r"|self-learn\b.*[.!?]\s+it\b", re.IGNORECASE | re.DOTALL)
+
+
+def faults(what: str, text: str) -> list[str]:
+    """What is wrong with a *text* some model wrote for the person to read. All
+    of it goes through here before it is stored."""
+    wrong = []
+    if about_them(text):
+        wrong.append(f'{what} says "they", "them" or "their"; the person is "you", and anyone else is named')
+    if ID.search(text):
+        wrong.append(f"{what} names an id; the person reads it")
+    if user_model._FORBIDDEN_RE.search(text):  # noqa: SLF001
+        wrong.append(f"{what} uses one of the words that are never used")
+    if _SELF.search(_QUOTED.sub(" ", text)):
+        wrong.append(f'{what} calls self-learn "it"; say "self-learn"')
+    if secret_scan(text):
+        wrong.append(f"{what} holds something that looks like a secret")
+    return wrong
+
+
+_THING = {"um": "a conclusion", "mo": "a moment", "lrn": "a lesson", "case": "a decision", "stmt": "something you said",
+          "chal": "an argument", "disc": "a conversation"}
+
+
+def named(text: str | None, entries: dict[str, dict]) -> str | None:
+    """*text* as the person reads it: a conclusion is named by its title, not
+    its id. For what was stored before that was asked for."""
+    def title(m: re.Match[str]) -> str:
+        entry = entries.get(m[0])
+        return f'"{entry["title"].rstrip(".")}"' if entry else _THING[m[0].partition("-")[0]]
+
+    return ID.sub(title, text) if text else text
 
 
 # ----------------------------------------------------- the same words as before
@@ -285,8 +334,8 @@ def reworded(item: dict, entry: dict) -> tuple[dict[str, Any], list[str]]:
 # ------------------------------------------------------------- a prediction
 
 
-#: What a prediction says that the page prints. Its "why" is written to them.
-PARTS = ("situation", "guessed", "did", "because")
+#: What a prediction says that the page prints.
+PARTS = ("situation", "guessed", "did", "because", "why")
 
 
 def lacking(guess: dict) -> list[str]:
@@ -294,7 +343,7 @@ def lacking(guess: dict) -> list[str]:
     it from. A row looked at once is done, also when it did not tell."""
     if guess.get("sorted"):
         return []
-    has = {key for key in (*PARTS, "why") if guess.get(key)}
+    has = {key for key in PARTS if guess.get(key)}
     return [key for key, missing, enough in (
         ("topic", not guess.get("topic"), has & {"situation", "guessed", "did"}),) if missing and enough]
 
@@ -320,6 +369,16 @@ def guess_part(guess: dict, key: str) -> str | None:
     said = guess.get("told")
     text = said.get(key) if isinstance(said, dict) else None
     return text if text and not about_them(text) else guess.get(key)
+
+
+def told_at_once(guess: dict, given: dict[str, Any]) -> dict[str, str]:
+    """The parts of a new *guess* that speak about the person, as the sessions
+    that wrote them also *given* them to the person. One that will not do is left
+    out, and written again later (`fit.py`)."""
+    context = " ".join(str(guess.get(key) or "") for key in PARTS)
+    found = {key: _line(given, key) for key in PARTS if about_them(guess.get(key))}
+    return {key: text for key, text in found.items()
+            if text and not _faults(key, guess[key], text, context) and not faults(key, text)}
 
 
 def unretold(guess: dict) -> list[str]:

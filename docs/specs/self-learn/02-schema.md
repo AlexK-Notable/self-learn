@@ -5790,9 +5790,22 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     null for a case that cannot be read. `foresight.all` lists every prediction,
     newest first, as `recent` does the last 30. Every moment's `situation` here is
     its `told` text, or the stored one until there is one, and so are a
-    prediction's `situation`, `guessed`, `did` and `because`. A foresight row in `recent` adds the person's `quote`, what they
-    `picked`, `from` (a list, empty with `from_known` false when the row does not say), `topic` and `missed`;
-    `foresight.missed` counts the misses, with `unsorted` for rows not sorted yet or that do not tell. `portrait.parts` gives each paragraph with
+    prediction's `situation`, `guessed`, `did`, `because` and `why`. A foresight row in `recent` adds the person's `quote`, what they
+    `picked`, `from` (a list; `from_known` is false when the row does not say, and `from_inferred` true when the list is worked out from its
+    reason, §3a.14), `topic`, `blind` (false for a row that does not say) and
+    `outcome`: `{kind, at, text, conclusions, question, case}`. `kind` is as stored (§3a.14), or `waiting` with a text that says self-learn has not looked at it
+    yet, or `right`. Each of `conclusions` has `id`, `title`, `did` (as in `touched`, or `right`), its `standing` today (`yours`, `confirmed`,
+    `unreviewed`, `replaced`, `dropped`, or `gone`), `dropped_because`, and `now`, the entry that stands in its place at the end of the chain. `question`
+    has `text`, `state` (`open`, `answered`, `closed`) and `answer`; `case` has `id`, `was`, `now`, `upheld`, `why` and
+    `answered`. An id in any stored text is given as that entry's title. `foresight.waiting` counts the misses without an outcome. Each belief has
+    `changed_by`, the predictions and the reversed decisions that changed it (`{moment, decision, topic, situation, decided, decided_at, at, did, text}`; a
+    decision has `decision`, its case, and `decided`, the same words as in `used`, and no `moment` or `situation`), and `predictions`, `{right, missed}`, those that
+    went by it (the same first five keys, `at`, `verdict`), newest first. `used` also counts `stood`, `reversed` and `unknown`, and each of its
+    decisions has `result` (`stood`, `reversed`, `not known`), `events` (`{at, by, result, text}` and what is known of `lesson`, `quote`, `choice`, `note`),
+    `answer` (the event that decided it) and, when reversed, `came_of`, shaped like a prediction's `outcome`. A decision whose record is damaged is
+    listed as not known. `decisions` has the same counts over all of them, each once, and `waiting`, the reversed ones without an outcome. `dropped` lists the last 30; `past` has, by id, every entry that
+    no longer stands and that a prediction went by or changed, or that a decision leaned on, with the fields of one of `conclusions` but `did`, and its `changed_by`, `predictions` and `used`.
+    Each of `unsure` has its `id`. `portrait.parts` gives each paragraph with
     its first sentence (`lead`) and the moment that shows it best, where the
     distiller named one (`portrait_from` in `user-portrait.json`).
   - `user-discussion` (`id`): one conversation about the model of the
@@ -6464,7 +6477,8 @@ from and the times it did not hold.
   picked, situation, told, shows, mood, call}`. A later row with the same id takes
   the place of an earlier one; nothing in the file is rewritten. A quote that is not in the turn, or a
   row that trips the secret scan, is dropped. `call: {before, did}` is a
-  decision as it stood before they made it, and what they did. A
+  decision as it stood before they made it, and what they did, both told by the
+  reader, which had seen the answer; `before` is never what a guess is made from. A
   `{op: read, through, turns, sessions, refused, passed_over?, from?, turn_ids?}` row committed
   with each stretch is the bookmark. A stretch that fails three times for its
   own sake is passed over and records its start in `from`; a missing login or
@@ -6472,11 +6486,94 @@ from and the times it did not hold.
   the cache until its waiting turns are handled or the transcript disappears.
   While a retry is pending, committed reading rows record `turn_ids` to avoid
   replaying resumed or forked copies.
+- **What the reader sees** *(S-264, `portrait/words.py`)*. Beside each turn, the
+  agent's last message before it, whole up to 8,000 characters (a longer one loses
+  its middle and says so), and, where they were answering a question form, by picking
+  or by typing instead, every question with each option's label, description and
+  preview, as the agent put them. A form over 12,000 characters has its longest texts cut, each with a mark, and keeps
+  every question and option. What came before a turn is found by the row each row
+  names (`parentUuid`, or `logicalParentUuid` past a compaction), so a stretch they rewound is not taken for it.
+  Only the first answer to a form is its answer. An answer counts only when it names an earlier form of
+  the same questions by its call id, as for their statements. `quote` must lie inside one unbroken stretch of their
+  typing: not across, or in, anything pasted or added by a program, however the turn was cut
+  to be shown. `picked` holds only labels that were in the form.
+- **Worded without the answer** *(S-264, `portrait/framing.py`)*. What is put to the
+  guesser comes from a session of its own for each decision, shown the
+  conversation up to the agent's last words before the reply, at most 24,000
+  characters, by the same links, so that nothing of the reply, of a stretch they
+  rewound, or of what came later is in it. Where the rows do not say what the reply follows, it is
+  not tested. The guess, too, is made one decision a call. The row keeps those words as its `situation` and
+  has `blind: true`; a row without `blind` is from before this, was worded by the reader,
+  and counts as not blind. Each session also says its part to the person: the wording one the decision, the guessing
+  one the guess and its reason, and the comparing one, the first that may see it, what the person did. Those that speak about
+  the person in the row are kept so in its `told`, under the checks of a rewrite (below) and of everything a session writes for the
+  person; only one that fails is left for the night's rewording. The guesser and the comparison are given the words for agents.
+- **Not tested** *(S-264, `portrait/framing.py`)*. A decision that gets no verdict gets a row
+  `{moment, at, skipped: <why>, tries?}`, which no count of predictions reads. Without
+  `tries` it is closed for good: the transcript is gone, or does not say what the
+  reply follows; the conversation does not say what was open; or the model has
+  already used it, because something cites it or another moment of the same reply, an entry rests on their
+  words from that conversation at the reply or later, or a conversation about the model was
+  applied while it waited. With `tries` it waits for the next night: its transcript could
+  not be read, or wording, guessing or comparing it failed (three times closes it); no
+  model could be asked, or the night had its fill (neither counts as a try). **The learning does not wait for a test.** When the model
+  is rethought over a decision that still waits, that decision is closed as learned from before
+  it could be tested, with the last reason, and is never guessed. The run's result has
+  `not_guessed`, how many that night by reason. Where no model could be asked, or none of the calls came to
+  anything, the run goes on and then ends as failed, with that as its problem.
 - **Foresight.** Decisions newer than what the model learned are guessed from
-  the model first; a second session compares (`same | partly | different`).
-  *(S-264.)* A row also keeps `from` (the entries the guess went by), `topic` (a
-  short heading) and, for a miss, `missed`: `more`, `less` or `other`. Older rows
-  get the last two later, below.
+  the model first; a second session compares (`same | partly | different`). It is given the
+  reader's `did` with the person's `quote` and what they `picked` beside it, and goes by those
+  two where they differ; the guesser is given none of the three.
+  *(S-264.)* A row also keeps `from` (the entries the guess went by, at most three; `[]` when it said there were
+  none; absent when it did not say, or named only what does not exist), `topic` (a short heading) and, for a miss,
+  `outcome`, below. Older rows get the heading later. Where `from` is absent, the entries that `because` plainly says the
+  guess followed ("um-... notes that", "going by um-...", "(um-...)") are worked out each time the rows are read, as
+  `inferred_from`, and never stored as `from`. One named in doubt, in contrast or in passing does not count. `missed` on
+  some rows is a sorting that was taken out, and is not read.
+- **What comes of a prediction** *(S-264, third part, `portrait/misses.py`)*.
+  - *Right (`same`):* it counts for the entries it went by. That is read off the rows whenever it is needed and
+    never stored. The agents' view adds it to an entry's evidence: "Gone by in 6 predictions: 4 right, 1 a wash, 1
+    wrong (2 worked out from an older reason)." The last ten right ones whose `from` is `[]` go to the distiller, as
+    something known and written nowhere.
+  - *Not right:* it waits until it has an `outcome: {kind, at, text, touched, question?, case?}`, added in a new row
+    for the same moment that keeps everything else in the old one. `kind` is `changed`, `kept` (nothing changed) or
+    `asked`. `text` is the reason, told to the person, at most 500 characters. `touched` lists `{id, did, moments?, by?}`
+    for the entries concerned: `wrote`, `replaced` (`by` the new one), `dropped` or `evidence` (with the `moments`
+    added) for `changed`; `kept`, or `same` where another miss of that run changed the entry, for `kept`; `asked` or
+    `argued`. `question` is `{id, text}` of a question under `unsure`, `case` the id of a case (§3a.16). `at` says when it
+    was looked at: an old miss is judged against the model as it stands then.
+  - *The session* (`models.user_distiller`) gets up to five misses, the one that waited longest and first those that
+    went by the same entries. With each come the person's words, other moments that share words with it, every entry the
+    guess went by with up to twelve moments a side and what came of earlier misses of that entry, and the titles and
+    limits of all other entries. A decision still to be guessed is never shown. No prompt is longer than 240,000
+    characters: each moment stands in it once, misses that do not fit are left for the next session, and what is left out
+    beside a single miss is counted there.
+  - *Each answer carries its own changes* and nobody else's: `changes`, a `question` or a `case` stand under the miss they are for.
+    A miss that went wrong as another did says so with `same_as`, and stands or falls with that one's change. The session
+    does not order the principles; a principle that replaces one takes its place.
+  - *Whole or not at all.* An answer is tried out when it comes back, and carried out again under the ledger lock on what is there by
+    then. If any part of it is refused, can only be done in part, or concerns an entry that changed since the session
+    read it, nothing of that answer is written and the miss goes on waiting. Changes, outcome, question and case go into
+    one commit; the portrait, and what the distiller last learned from and when, stay as they were. A good answer is
+    written whatever is wrong with the others, and what was wrong goes back once, for the misses still open only.
+  - *What is the person's:* entries they wrote, confirmed or put back, and every entry that an open draft of theirs would
+    change, however old the draft, are not changed or argued against; evidence may be added to a confirmed one that is in
+    no draft. No title may read like one they turned down or replaced, capitals and the full stop aside.
+  - *The words.* `text`, and every title, reason, limit, drop reason, question, case and hearing's reason a session writes, is checked
+    by one function (`voice.faults`) before it is stored: no "they" or "them", no id, no word that is never used, self-learn not called
+    "it", nothing that looks like a secret. The distiller's new entries, portrait and questions pass the same check.
+  - *Void.* An outcome whose only change was evidence that the fit check has since taken off counts as none, and the miss is back
+    in line. Each miss answers for the evidence it added itself.
+  - *In vain.* Each time a miss is asked about without an outcome being written counts, whether the call failed, the answer was
+    unusable or it was refused under the lock (`miss-tries.json` in the cache). One that failed comes after the others and is asked about
+    alone. After two, the nights leave it for six days; a run by hand asks at once. It never leaves the line.
+  - *Questions.* Every question under `unsure` has an `id` (`ask-<8 hex>`), and is told apart by that; one from before has only its
+    text. One asked because of a miss names entries that are the person's in `beliefs`, and carries `misses` (their moments) and
+    `asked`. No two that wait or were answered may read the same; a later miss joins a waiting one by its id. They stay
+    as they are through every rethink, until the person answers or an entry they are about is confirmed, reworded,
+    dropped or replaced, which closes them in the same commit.
+  - *A rethink of the past* (`distil(upto=...)`) gets nothing that came of predictions: no tallies, outcomes or questions.
 - **Distilling.** Runs when eight moments are new, when the person answered
   something, or a week after the last one if any moment is new. It proposes
   principles (container F; at least three moments, from two conversations or
@@ -6541,20 +6638,23 @@ from and the times it did not hold.
     that some of its evidence was taken off. A line in the person's own words, one
     they confirmed, and one that any open draft of theirs would change, however
     old the draft, are never touched.
-  - *A prediction* that lacks a `topic` or `missed` gets what is missing from what its row
+  - *A prediction* that lacks a `topic` gets one from what its row
     says, in a new row for the same moment that takes the old one's place. The
     answer may be that the row does not tell; `sorted` marks it as looked at, and a
-    row with nothing to go by is not asked about. `from` stays absent, because the row does not say.
+    row with nothing to go by is not asked about.
   - *A prediction's* `situation`, `guessed`, `did` and `because`, where they may speak about the
-    person, are told to them under the same names in its `told`. The agents, and the
-    guess and its comparison, go on using the row's own.
+    person, are told to them under the same names in its `told`, and so is `why`. The agents, and the
+    guess and its comparison, go on using the row's own. A new prediction is told to them when it is made, above; this is for
+    older ones and for what failed the check then.
 - **When.** Each distil checks the links it added, right after its own commit.
+  Before it, the night looks at the misses in line, in at most three model calls, the hearings of cases it argues included,
+  so that one of its four is left. Without a login or quota it stops there, and what was answered before that is kept.
   The nightly job then goes on with whatever is still missing anywhere, of any
   kind, the oldest need first (the day an entry is held since, or of the moment
   or prediction), but not
   with a batch that already failed twice that night, and not at all when there is
-  no login or quota. Both share four model calls a night. `self-learn user-model refresh-words [--json]`
-  does all of it at once, by hand, with real model calls: an estimated eight for the
+  no login or quota. All of these share four model calls a night. `self-learn user-model refresh-words [--json]`
+  does all of it at once, by hand, the misses first, with real model calls: one for every five misses, and an estimated eight for the
   phrases and the fit of 75 entries and 1,200 moments, and nine more for the
   rewrites. An entry's phrases come before its fit, an entry is never
   split over two sessions, and what is left out or wrong is
@@ -6566,6 +6666,71 @@ from and the times it did not hold.
   page says so and the night's result is `failed`, the third time too. What failed on three runs is left
   as it is (`given_up` counts it, and evidence that waits for it is not called
   work to do) until somebody runs the verb.
+- **What became of decisions** *(S-264, `portrait/outcomes.py`)*. Read the
+  steward's and overseer's cases (§3a.2) whose frozen text still checks out.
+  Each case counts once for each conclusion in `Dependencies.user_model`.
+  Keep the cited revisions alongside the ids. The read gives the decision,
+  its date, the lesson, what was carried out and the events that followed.
+  The totals for one conclusion are `count`, `stood`, `reversed` and `unknown`.
+  - **Stood** needs agreement about the decision, a redo or the overseer's
+    `examined` finding with `holds: true`. Match the case and observation id
+    to the finding in the run. An examination without a verdict says nothing
+    either way. A conversation about a reading answers that reading alone,
+    even when the case was shown alongside.
+  - **Reversed** means someone corrected the decision, the overseer found
+    the decision wrong or a later action undid the decision. If the action
+    undid one of several lessons, say how many lessons the decision covered.
+    Keep who, when, what changed and the source where known. A verdict alone
+    says nothing about whether a replacement was carried out.
+  - The owner's last explicit verdict or action wins. If the owner put the
+    decision back or upheld it, the decision stood and stays out of the
+    reversal queue. Keep earlier events visible. When only agents have acted,
+    the latest verdict or action with a result wins, so a decision that one agent
+    reversed and another later upheld stood, and is no case.
+  - Follow the case on the ledger commit to the next change on that lesson.
+    A merge breaks the chain. When a commit or its actor stamp is missing,
+    use the linked successor's receipt or an unambiguous next receipt. Only
+    an applied opposite action counts. A reopen undoes a rejection. An
+    undefer counts only before the date in the defer commit. A receipt alone
+    cannot establish that date. A move between projects must take the lesson
+    back to the place it came from.
+  - Skip skill renames. A change of placement by the steward or overseer
+    can strengthen a lesson, so keep the move as context. Track hook switches
+    separately. Initial activation leaves the placement in force. A later
+    switch off undoes the hook, and switching back on restores the hook.
+    Count a switch recorded in both git and the workspace once. A sealed
+    workspace undo of a hook or skill change identifies who acted.
+  - Match an inbox reply by the observation's statement or choice and the
+    original item's id, following linked cases to the current decision.
+    A reply about a whole run can reach many cases. The first case listed
+    has no special claim to that answer. Only a statement supplies a quote.
+    Keep answers, confirmed repeats and later retirements as context. Even
+    a reply recorded as an inbox “overturn” can mean agreement.
+  - **Not known** covers everything without a verdict or an undo, however
+    long ago self-learn acted. No model call or new ledger file is needed.
+  - **A reversed decision is a case** in the same line as a missed prediction
+    ("What comes of a prediction", above), once however many conclusions it
+    leaned on, and under every rule there (one limit is known: it is not a moment, so no conclusion can cite it, or the
+    person's words in it, as evidence; a change rests on moments that show the same): written whole or not at all, the
+    person's own lines, the wording and secret check, the tries, the night's
+    calls and hearings, the length of the prompt. The session gets the question,
+    action, reason, conclusions, response and any later verdicts, under the
+    names "self-learn decided" and "what followed", and is told that an
+    agent's objection does not show what the person wants. It also hears which cited
+    conclusions have changed, lapsed or disappeared since. A decision that stood
+    or is not known is no case. The distiller sees the latest reversed decisions among the wrong guesses.
+  - The answer is saved as `{decision, basis, outcome}` in
+    `user-foresight.jsonl`. The basis names the reversal by time, actor,
+    reference and lesson where known, and the case's id in the line is the decision's
+    with a mark of the basis, so a later correction from the owner is a case of
+    its own, and an answer to the older one cannot settle it. When the owner puts the decision
+    back, it leaves the line; what was changed because of it stays in the history of
+    the conclusions. These rows have no prediction verdict and never count
+    toward prediction accuracy.
+  - *Who reads it.* The agents' view adds to an entry's evidence: "Self-learn used this
+    conclusion in 3 decisions about lessons. 1 decision stood. 1 decision was reversed. The result is not known for
+    1 decision." The page's read has it under each belief's `used` (§3a.10b). A rethink of the past
+    gets none of it.
 - **The person's acts** (`user-model answer | tell | restore`) write at once,
   with no model call, and refuse an agent's shell. Their words become a
   statement (ref `page:you#<8 hex>`) and an entry in container A that replaces
@@ -6574,7 +6739,8 @@ from and the times it did not hold.
 - **Agents' view** (`portrait/view.py`): the steward's `user_model` block and
   the overseer's `how-they-decide.md`. Their own words first, then the
   principles in order, then the beliefs, each with its limits, its evidence and
-  whether they have seen it. Nothing waits for them to look.
+  whether they have seen it. Of the open questions, the latest twenty, 300 characters of each, and how many more there
+  are. Nothing waits for them to look.
 - **Read:** `user-model` (§3a.10b), the page `/you`. **Job:** `user-model`, once
   a night before the steward, at most four stretches. A night that fails, for
   any reason, says why on the page, and its result is `failed` or a crash (`ok`
@@ -6600,7 +6766,8 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   the old draft stands and the page says so.
 - **The draft** holds entries (`from` names what each replaces: one to reword,
   shared to split, several to merge, none for new), drops, an order, portrait
-  paragraphs and answered questions. Nothing reads it but this conversation.
+  paragraphs and answered questions, each with the question's id: a draft does not apply when that
+  question is no longer waiting, even if another reads the same. Nothing reads it but this conversation.
 - **Outcomes** are a separate call, run beside the talk: three to five
   situations, from past cases and moments where one fits, each with what an
   agent would do today and with the draft, marked `changes`, `same` or
@@ -6633,9 +6800,10 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
 What the person confirmed, wrote, applied, put back or turned down ("not me"),
 and the paragraphs they settled, stands against ordinary changes, but not for
 ever. The distiller may make a case against one (`portrait/challenge.py`), at
-most three a night. The kept order and the answered questions are not open to
+most three a night, whichever session makes them. A hearing is counted before it is sent (`hearings.json` in the cache), so one that
+fails is spent too. The kept order and the answered questions are not open to
 this. An open draft's lines are also protected while its 14-day hold lasts
-(§3a.15).
+(§3a.15), and from a case made for a missed prediction as long as the draft is open.
 
 - **The bar, checked in code:** at least five moments holding their own typed
   words, all from after the day they settled it, from three conversations on

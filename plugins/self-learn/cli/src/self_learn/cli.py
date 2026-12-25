@@ -419,7 +419,8 @@ def _add_user_model_parser(sub) -> None:
     ulearn.add_argument("--chunks", type=int, help="read at most this many stretches (default: all)")
     ulearn.add_argument("--no-distil", action="store_true", help="read only; leave the model as it is")
     urefresh = um_sub.add_parser(
-        "refresh-words", help="say in words what acting on each conclusion looks like, take off evidence that does "
+        "refresh-words", help="say what comes of each prediction that was not right, changing the model where it misled; "
+        "say in words what acting on each conclusion looks like, take off evidence that does "
         "not fit it, and tell older entries, moments and predictions to you instead of about you (real model calls; the nightly job does the same, a little at a time)")
     utell = um_sub.add_parser("tell", help="say something about yourself, in your words")
     utell.add_argument("--words", required=True)
