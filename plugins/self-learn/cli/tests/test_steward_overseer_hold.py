@@ -546,7 +546,7 @@ def test_the_scheduler_is_not_due_for_a_lesson_the_overseer_holds(tmp_path, monk
              "origin": "transcript:s#L1", "record": rid}
     with pytest.MonkeyPatch.context() as fired:
         fired.setattr(steward.steward_inputs, "suspected_violations",
-                      lambda home_, find: {rid: [event]})
+                      lambda home_, find, events: {rid: [event]})
         with pytest.MonkeyPatch.context() as no_hold:  # positive control
             no_hold.setattr(cases, "held_lessons", lambda home_: {})
             assert [row["record"] for row in steward._suspected_violation_inputs(home)] == [rid]

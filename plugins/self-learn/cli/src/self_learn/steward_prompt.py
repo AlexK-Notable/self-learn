@@ -26,7 +26,8 @@ ledger, takes no lock, and never reads ``hosts.yaml`` or ``settings.json``
 and optionally ``"kind"`` (:data:`steward_inputs.INPUT_KINDS`, default
 ``lesson``), ``"reason"`` (a reconsider input's; since S-88 also a
 deferred lesson's that no case covers), ``"events"`` (a suspected
-violation's fire events), ``"moved"`` (a ``premise-moved`` input's facts,
+violation's fire events), ``"occasions"`` (what a placed lesson's occasions
+say has to change), ``"moved"`` (a ``premise-moved`` input's facts,
 for instance a closed follow-up) and ``"predecessor"`` (the case whose own
 "what would change this decision" that brief quotes). **Ordering is the
 caller's job.** ``assemble`` renders ``inputs`` in the exact order the caller passes
@@ -1243,6 +1244,12 @@ def _render_output_contract(owned_skills: Sequence[str] | None = ()) -> str:
         "  per event you decide. `confirm-recurrence` with `tolerate: true` needs a `note`",
         "  saying why the rule stays; `dismiss-suspect`'s `why` is one of",
         f"  {_words(verbs.DISMISS_REASONS)}.",
+        "  When its brief opens `[why it is here] misplaced`, `too-weak` or `hook-gap`, the",
+        "  lesson's occasions say it has to change: give the remedy the brief names as a `route`",
+        "  or `replace` line in a `kind: reconsider` case. That case settles every event under",
+        "  `[occasions]`; those need no item of their own. An event under `[suspected",
+        "  violations]` in the same brief still needs its own item. `confirm-recurrence` does",
+        "  not take a moment that shows only a silent hook; `dismiss-suspect` does.",
         *_premise_lines(),
         f"  These are never sheet verbs and are refused: {', '.join(sorted(batch.REFUSED_VERBS_LITERAL))}, and",
         "  anything starting `host `.",

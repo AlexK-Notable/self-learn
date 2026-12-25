@@ -8,6 +8,7 @@ ledger.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,22 +16,17 @@ from typing import Any, Iterable
 
 from ruamel.yaml import YAML
 
-from .. import conditions, gitops, report, rule_evidence, scan, settings, telemetry
+from .. import conditions, gitops, report, scan, settings, skill_loads, telemetry
 from .. import notices as project_notices
 from ..always_loaded import is_always_loaded
 from ..ledger import discover_buckets
+from ..primitives import chrono
 from ..records import Record, RecordError, is_replacement
 
 
-#: How far back a fire counts when the row asks which always-loaded lines have
-#: gone quiet. One constant for the lookback and the label, so the number and
-#: the words that describe it cannot drift apart.
+#: How far back a fire counts when a line is joined to the skills loaded
+#: where it fired.
 _FIRE_WINDOW_DAYS = 30
-
-_SILENCE_CAUTION = (
-    "Silence is not retirement evidence: fire telemetry is incomplete and "
-    "a zero may mean the lesson was not encountered or not observed."
-)
 
 
 def context_budget_crowding(gathered: dict[str, Any]) -> dict[str, Any]:
@@ -143,26 +139,181 @@ def recurrence_suspects(gathered: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def never_fired_always_loaded(
-    always_loaded: Iterable[str],
-    fired: set[str],
-    *,
-    window_days: int = _FIRE_WINDOW_DAYS,
-) -> dict[str, Any]:
-    """Always-loaded lines with no recorded fire in the last *window_days*.
+#: The occasion rows, in the packet's order.
+_OCCASION_KINDS = (
+    "occasions-fine-without-it", "occasions-not-needed", "occasions-not-looked-enough",
+    "occasions-coverage", "occasions-acted-on",
+)
 
-    The function keeps its old name for its callers; the row it builds says
-    what it measures: a lookback window, not "never"."""
+#: What the occasion rows mean and what the overseer may do about them, for
+#: its phase-B prompt (`overseer/run.py`).
+OCCASION_FACTS_DOCTRINE = """\
+health.yaml's catalogue_health also holds five rows about occasions: moments, found by reading the
+sessions, when a placed lesson's situation really came up. Silence is never a reason to move, reword
+or retire a lesson: a lesson that did not come up may simply not have been needed. That holds for
+every count of silence you are given (a zero-fire nudge, a catalogue line with no fires, a skill no
+session loaded). occasions-fine-without-it: lessons whose moment came up again and again while no
+agent had them in front of it, with no trouble seen. Weigh retiring each: read its record, and keep
+it when what it guards against is rare and costly. occasions-not-needed: looked for, and did not come
+up. Do nothing about these. occasions-not-looked-enough: how many lessons we cannot say anything
+about, and why. Do nothing about these either. occasions-coverage: how much of the work was read, and
+roughly how much the reader misses. occasions-acted-on: what the steward moved, reworded or retired
+since your last run because of occasions. Under Catalogue health write one sentence for each lesson
+in occasions-acted-on (what was done and why), one for each lesson you retired or propose to retire
+from occasions-fine-without-it, and one line on how much was read, from occasions-coverage. A state
+of unavailable means that could not be read: say so and claim nothing. incomplete means some of the
+steward's history could not be read or checked (unverified lists the cases): name what is there and
+say the list may be short. Never ask the user about an occasion: nothing in these rows becomes an
+entry in questions.yaml."""
+
+
+def _placed_occasions(home: Path) -> tuple[Any, list[tuple[Any, Record, dict]]]:
+    """The occasions summary, and every placed lesson with its bucket and row."""
+    from .. import domain
+    from ..occasions import states
+
+    summary = states.summary(home)
+    rows: list[tuple[Any, Record, dict]] = []
+    for bucket in discover_buckets(home):
+        for path in sorted((bucket.path / "resolved").glob("lrn-*.md")):
+            try:
+                record = Record.from_path(path)
+            except (RecordError, OSError, UnicodeDecodeError):
+                continue
+            if domain.is_canon_live(record):
+                rows.append((bucket, record, summary.lesson(record)))
+    return summary, rows
+
+
+def occasion_rows(summary: Any, placed: list[tuple[Any, Record, dict]]) -> list[dict[str, Any]]:
+    """What the lessons' occasions say, by state (`occasions.states`). The
+    states that ask for a change go to the steward, not here."""
+    by_state: dict[str, list[tuple[Record, dict]]] = {}
+    for _bucket, record, row in placed:
+        by_state.setdefault(row["state"], []).append((record, row))
+    fine, quiet, unknown = (
+        by_state.get(state, []) for state in ("fine-without-it", "not-needed", "not-looked-enough")
+    )
+    read = summary.coverage
+    days = summary.days
+    return [
+        {
+            "kind": _OCCASION_KINDS[0],
+            "state": "ok",
+            "label": (
+                f"Lessons whose moment came up often in the last {days} days while no agent had them, "
+                "with no trouble seen: agents may do this without the lesson. Weigh retiring each."
+            ),
+            "value": [
+                {"lesson": record.id, "came_up": row["came_up"], "sessions": row["sessions"],
+                 "followed": row["followed"], "sentence": row["sentence"]}
+                for record, row in fine
+            ],
+        },
+        {
+            "kind": _OCCASION_KINDS[1],
+            "state": "ok",
+            "label": f"Lessons looked for in {days} days of work that did not come up. Never a reason to act.",
+            "count": len(quiet),
+            "value": [record.id for record, _row in quiet],
+        },
+        {
+            "kind": _OCCASION_KINDS[2],
+            "state": "ok",
+            "label": "Lessons with nothing counted and too little known to say more, by reason. Never a reason to act.",
+            "count": len(unknown),
+            "value": dict(sorted(Counter(row["reason"] for _record, row in unknown).items())),
+        },
+        {
+            "kind": _OCCASION_KINDS[3],
+            "state": "ok" if read is not None else "not-observed",
+            "value": read["sentence"] if read is not None else "No work has been read for occasions yet.",
+        },
+    ]
+
+
+#: What a sheet line did to a placed lesson, in the overseer's words.
+_CHANGED_BY = {
+    "route": "moved", "replace": "reworded", "supersede": "replaced", "retire": "retired",
+    "reject": "taken out of use", "defer": "put off",
+}
+
+
+def occasions_acted_on(home: Path, since: str) -> dict[str, Any]:
+    """The placed lessons the steward moved, reworded or retired on an input
+    their occasions raised, in the runs that finished since *since*. What was
+    done is read from the lesson's own lines, all of which applied (a case
+    covers several lessons), and only from a case that is intact."""
+    from .. import cases, ledger_ops, steward
+
+    start = chrono.to_dt(since)
+    intact = {row.get("case") for row in cases.list_cases(home, only_ok=True)}
+    manifests = steward.committed_manifests(home)
+    value: list[dict[str, Any]] = []
+    unverified: set[str] = set()
+    for manifest in manifests:
+        ended = chrono.to_dt(manifest.get("completed_at"))
+        if ended is None or (start is not None and ended < start):
+            continue
+        recipes = manifest.get("cases") or {}
+        for packet in manifest.get("packets") or []:
+            decided = packet.get("dispositions") or {}
+            for row in packet.get("inputs") or []:
+                found, rid = row.get("occasions"), row.get("record")
+                settled = decided.get(rid) or {}
+                if not isinstance(found, dict) or settled.get("state") != "applied":
+                    continue
+                case = settled.get("case")
+                done = [_CHANGED_BY[item["verb"]] for item in (recipes.get(case) or {}).get("items") or []
+                        if item.get("id") == rid and item.get("verb") in _CHANGED_BY]
+                if not done:
+                    continue
+                if case not in intact:
+                    unverified.add(str(case))
+                    continue
+                entry = {"lesson": rid, "case": case, "done": " and ".join(done),
+                         "because": f"{found.get('state')}: {found.get('sentence')}"}
+                try:
+                    now = Record.from_path(ledger_ops.find_record_path(home, rid)).superseded_by
+                except (ledger_ops.LedgerOpsError, RecordError, OSError):
+                    now = None
+                if is_replacement(now):
+                    entry["new_lesson"] = str(now)
+                value.append(entry)
     return {
-        "kind": "no-fire-always-loaded",
-        "label": (
-            f"Always-loaded CLAUDE.md lines with no recorded fire in the last {window_days} days "
-            "(a replaced lesson's fires count)"
-        ),
-        "window_days": window_days,
-        "value": sorted({record_id for record_id in always_loaded if record_id not in fired}),
-        "caution": _SILENCE_CAUTION,
+        "kind": _OCCASION_KINDS[4],
+        "state": "ok" if manifests.complete and not unverified else "incomplete",
+        "label": "What the steward changed since your last run because of a lesson's occasions",
+        "value": value,
+        **({"unverified": sorted(unverified)} if unverified else {}),
     }
+
+
+def _unavailable(kinds: Iterable[str], exc: Exception) -> list[dict[str, Any]]:
+    why = _one_line(f"{type(exc).__name__}: {exc}", 200)
+    return [{"kind": kind, "state": "unavailable", "reason": why, "value": []} for kind in kinds]
+
+
+def lesson_occasion_rows(home: Path, since: str) -> tuple[list[dict[str, Any]], dict[str, list[str]] | None]:
+    """The occasion rows, and for each skill its ``misplaced`` lessons: the
+    trouble happened while the agent did not have them (None when that is
+    not known). A part that
+    cannot be read says so and never ends the packet."""
+    try:
+        summary, placed = _placed_occasions(home)
+        rows = occasion_rows(summary, placed)
+        without: dict[str, list[str]] | None = {}
+        for bucket, record, row in placed:
+            skill = skill_loads.skill_of(record, bucket.scope, bucket.name)
+            if skill is not None and row["state"] == "misplaced":
+                without.setdefault(skill, []).append(record.id)
+    except Exception as exc:  # noqa: BLE001 -- a health row never ends the packet
+        rows, without = _unavailable(_OCCASION_KINDS[:4], exc), None
+    try:
+        rows.append(occasions_acted_on(home, since))
+    except Exception as exc:  # noqa: BLE001 -- as above
+        rows += _unavailable(_OCCASION_KINDS[4:], exc)
+    return rows, without
 
 
 #: S-248: what the two skill-load rows mean and what the overseer may do
@@ -171,20 +322,26 @@ SKILL_LOAD_FACTS_DOCTRINE = """\
 health.yaml's catalogue_health also holds two rows about skills being loaded, read from the
 transcripts by code. skill-not-loaded: skills that hold placed lessons and that no observed session
 loaded in its window_days (the full 30 days, or fewer when observation began later: never claim more
-than the window says). A lesson in such a skill reaches nobody. For each, read the skill's description
-and its lessons' triggers: for a skill self-learn wrote or has registered (owner self-learn or
-registered), rewrite the description so it triggers at the moments those lessons name; for a skill
-self-learn does not own (owner null), write a notice for the project that holds it when projects.yaml
-lists that project, and otherwise name it in the report; and weigh whether a lesson whose moment the
-skill never reaches needs another surface. Nothing moves by itself: you decide, case by case.
+than the window says). That alone is no fault: its lessons may not have been needed. Each entry's
+came_up_without_it names the lessons in the skill whose trouble really happened, checked by a second
+reader, while the agent did not have them. A lesson that came up without its skill and went fine, or
+where nobody could tell how it went, is not named and is no reason to act. An empty list means no
+such trouble was seen, and null that it is not known: in both cases leave the skill and its lessons
+as they are. Never ask the user about these lessons. For each skill with lessons named there, read its
+description and those lessons' triggers: for a skill self-learn wrote or has registered (owner
+self-learn or registered), rewrite the description so it triggers at the moments those lessons name;
+for a skill self-learn does not own (owner null), write a notice for the project that holds it when
+projects.yaml lists that project, and otherwise name it in the report; and weigh whether a lesson
+whose moment the skill never reaches needs another surface. Nothing moves by itself: you decide, case
+by case.
 Each entry also says when the skill's text was last written (text_last_written, by you or by a
 person) and how many sessions loaded it since. settling: true means that write is younger than the
 window, so the zero is mostly about the text it replaced: leave the description alone this run, say
 in the report that it is on trial and on what day its window ends, and do not move its lessons out
-on this row alone. settling: false with a write on record and no session since means a rewritten
-description had its full trial and still reached nobody: another rewrite is not the answer, so weigh
-the other surfaces for its lessons, or say plainly that the skill needs something that makes a
-session load it.
+on this row alone. settling: false with a write on record and no session since, for a skill with
+lessons in came_up_without_it, means a rewritten description had its full trial and still did not
+reach those moments: another rewrite is not the answer, so weigh the other surfaces for its lessons,
+or say plainly that the skill needs something that makes a session load it.
 fired-lines-skill-loads: for each always-loaded line that fired in the last 30 days, the sessions it
 fired in and, for each skill loaded in at least one of them, in how many (a fired session the
 observation did not cover is counted in not_observed, never as "no skill"). This is the evidence
@@ -194,9 +351,11 @@ skill; a line that fires in sessions loading no common skill has no skill to mov
 health, name what each row shows, or that its state is not-observed."""
 
 
-def skill_not_loaded(block: Any) -> dict[str, Any]:
+def skill_not_loaded(block: Any, came_up: dict[str, list[str]] | None = None) -> dict[str, Any]:
     """S-248: skills holding placed lessons that no observed session
-    loaded in the window, from the report's ``skill_loads`` block. Says
+    loaded in the window, from the report's ``skill_loads`` block. *came_up*
+    names, per skill, its lessons whose trouble happened without them: not
+    being loaded is no fault without one. Says
     ``not-observed`` (and lists nothing) before any observation, and names
     a window shorter than 30 days when observation began later."""
     row: dict[str, Any] = {
@@ -230,6 +389,7 @@ def skill_not_loaded(block: Any) -> dict[str, Any]:
                 "days_since_text_written": entry.get("days_since_text_written"),
                 "sessions_since_text_written": entry.get("sessions_since_text_written"),
                 "settling": bool(entry.get("settling")),
+                "came_up_without_it": None if came_up is None else came_up.get(str(entry.get("skill")), []),
             }
             for entry in block.get("skills") or []
             if isinstance(entry, dict) and entry.get("sessions_window") == 0
@@ -247,8 +407,6 @@ def fired_lines_skill_loads(
     session id: a ``fire`` event's ``origin`` names
     ``transcript:<session>#L<n>`` (a subagent's line names its parent
     session), and a ``skill-load`` event carries the same key."""
-    from .. import skill_loads
-
     row: dict[str, Any] = {
         "kind": "fired-lines-skill-loads",
         "window_days": _FIRE_WINDOW_DAYS,
@@ -285,7 +443,9 @@ def fired_lines_skill_loads(
     return row
 
 
-def skill_load_rows(home: Path, gathered: dict[str, Any]) -> list[dict[str, Any]]:
+def skill_load_rows(
+    home: Path, gathered: dict[str, Any], came_up: dict[str, list[str]] | None = None,
+) -> list[dict[str, Any]]:
     """S-248: the two skill-load rows, from the report's ``skill_loads``
     block and the tracked telemetry plane."""
     block = gathered.get("skill_loads")
@@ -300,7 +460,7 @@ def skill_load_rows(home: Path, gathered: dict[str, Any]) -> list[dict[str, Any]
              "reason": why, "value": []},
         ]
     return [
-        skill_not_loaded(block),
+        skill_not_loaded(block, came_up),
         fired_lines_skill_loads(home, block, events, always_loaded),
     ]
 
@@ -780,16 +940,6 @@ def gather(home: Path | str) -> list[dict[str, Any]]:
     """Read and render the bounded catalogue-health packet."""
     resolved = Path(home)
     gathered = report.gather(resolved)
-    since = (datetime.now(timezone.utc) - timedelta(days=_FIRE_WINDOW_DAYS)).isoformat()
-    fired = {
-        str(event["record"])
-        for event in telemetry.read_events(resolved)
-        if rule_evidence.credits_fire(event)
-        and isinstance(event.get("record"), str)
-        and str(event.get("ts", "")) >= str(since)
-    }
-    # A lesson replaced inside the window keeps its fires.
-    fired = credit_replacement_chains(resolved, fired)
     current = _current_condition_items(resolved)
     baseline, last_review = _last_completed_inputs(resolved)
     condition_row = conditions_diff(
@@ -800,6 +950,7 @@ def gather(home: Path | str) -> list[dict[str, Any]]:
         current=current,
         baseline=baseline,
     )
+    occasions, came_up = lesson_occasion_rows(resolved, last_review)
     # HEAD is read once and both census walks end there, so a commit landing
     # between them is listed by the next run, never skipped by both.
     census_head = report.ledger_head(resolved)
@@ -808,9 +959,9 @@ def gather(home: Path | str) -> list[dict[str, Any]]:
         reference_read_verdict(gathered),
         surface_reach(gathered),
         recurrence_suspects(gathered),
-        never_fired_always_loaded(_always_loaded_ids(resolved), fired),
+        *occasions,
         # S-248: skills no session loads, and the skills loaded where lines fire.
-        *skill_load_rows(resolved, gathered),
+        *skill_load_rows(resolved, gathered, came_up),
         user_always_loaded_budget(resolved, last_review),
         user_instruction_changes(resolved),
         condition_row,
