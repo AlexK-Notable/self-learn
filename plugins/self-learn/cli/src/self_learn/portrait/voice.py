@@ -168,9 +168,10 @@ _WHOLE = {"cannot": ("can", "not"), "can't": ("can", "not"), "won't": ("will", "
 _ENDS = {"n't": "not", "'re": "is", "'ve": "have", "'ll": "will", "'m": "is", "'d": "'d"}
 _IS = {"it's", "that's", "there's", "what's", "who's", "here's"}
 #: The verbs that may lose or gain their "s" with a subject that changed: "the user wants", "you want". No word that
-#: may be several things ("logs", "asks", "uses"): "the user logs were deleted" is not "you log were deleted".
+#: may be several things ("logs", "asks", "uses"): "the user logs were deleted" is not "you log were deleted". "Works" is
+#: here all the same: what "the user works with" is said often, and "the user works" are hardly ever things.
 _VERBS = {"accepts", "approves", "believes", "comes", "decides", "distrusts", "enjoys", "expects", "gets", "gives", "goes", "keeps",
-          "knows", "lets", "makes", "owns", "prefers", "remembers", "says", "secures", "sees", "tells", "thinks", "trusts", "wants",
+          "knows", "lets", "makes", "owns", "prefers", "remembers", "says", "secures", "sees", "tells", "thinks", "wants",
           "works", "writes"}
 #: Never the name that takes the place of a "they".
 _NOT_A_NAME = {"and", "but", "or", "when", "if", "that", "what", "because", "who", "while", "so", "then", "until", "than", "before",

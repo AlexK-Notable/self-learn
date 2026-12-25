@@ -180,7 +180,7 @@ def test_what_the_review_tried(old, new, fine):
     ("The agent stopped, checked it and left. They left.", "The agent stopped, you checked it and left. You left."),
     ("The agent left. Deleted the jars. They left.", "The agent left. You deleted the jars. You left."),
     ("The agent waited when asked. They left.", "The agent waited when you asked. You left."), ("The agent had a plan: delete it. They left.", "The agent had a plan: you delete it. You left."),
-    ("The agent used own keys. They left.", "The agent used your own keys. You left."), ("Logs were deleted. They left.", "You log were deleted. You left."),
+    ("The agent used own keys. They left.", "The agent used your own keys. You left."), ("The user trusts were checked.", "You trust were checked."), ("Logs were deleted. They left.", "You log were deleted. You left."),
     ("The agent deleted the jars. They left.", "You the agent deleted the jars. You left."), ("Agents left. They left.", "You agents left. You left."),
     ("Asked, the agent left. They left.", "You asked, the agent left. You left."),
     ("They gave it logs.", "You gave the agents log."), ("They sent the file and the jar. The agent opened it.", "You sent the file and the jar. The agent opened the file jar."),
