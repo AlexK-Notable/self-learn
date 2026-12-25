@@ -13630,6 +13630,7 @@ class HookPlan:
     done: hook_pending.Entries = field(default_factory=dict)
     keys: dict[str, hook_pending.Key] = field(default_factory=dict)
     observed: dict[str, str | None] = field(default_factory=dict)
+    host_commits: dict[str, str | None] = field(default_factory=dict)
     error: str | None = None
 
     def unattended(self) -> None:
@@ -13660,6 +13661,13 @@ class HookPlan:
         hook_pending.drop(home, self.done, earlier_commits=earlier_commits)
 
 
+def _hook_path_commit(host: Path, rel: str, mode: str) -> str | None:
+    """Git history can veto a retry, never grant permission to write."""
+    if mode != "git":
+        return None
+    return gitops._git_ok(host, "log", "-1", "--format=%H", "--", f":(literal){rel}").stdout.strip()
+
+
 def _observe_hook(home: Path, path: Path, record: Record, stored: str,
                   new: str, plan: HookPlan) -> str | None:
     """Bind any permission to the precise destination and observed state."""
@@ -13670,7 +13678,11 @@ def _observe_hook(home: Path, path: Path, record: Record, stored: str,
         return f"its script cannot be located ({exc})"
     if where is None:
         return "its script cannot be located"
-    host, target, rel, _ = where
+    host, target, rel, mode = where
+    try:
+        plan.host_commits[rid] = _hook_path_commit(host, rel, mode)
+    except gitops.GitOpsError as exc:
+        return f"cannot verify the hook's commit history ({exc})"
     key = plan.keys[rid] = (rid, str(host), rel)
     previous = plan.entries.get(key)
     state = plan.observed[rid] = _placed_hook_state(target, host)
@@ -13704,6 +13716,9 @@ def _observe_hook(home: Path, path: Path, record: Record, stored: str,
             return "the file was deleted after self-learn's write failed — left as it is"
         if state != previous.get("placed_sha256"):
             return "the file was changed after self-learn's write failed — left as it is"
+        if previous.get("host_commit") != plan.host_commits[rid]:
+            return (f"the hook's Git history changed or was not recorded. After inspection, "
+                    f"run self-learn recompile --repair-hook {rid}")
     if previous.get("target") != current:
         # Interrupted before the ledger commit. Only resume a regeneration
         # of the exact input recorded, never replay a superseded target.
@@ -13968,6 +13983,7 @@ def _refresh_commit(
                 "source": compiled.sha256_hex(meta["script"].encode()),
                 "target": compiled.sha256_hex(new.encode()),
                 "placed_sha256": observed, "missing": observed is None,
+                "host_commit": plan.host_commits[current.id],
                 "attempt": uuid.uuid4().hex,
             }
             current.set_hook_script(new)
@@ -15301,6 +15317,8 @@ def _placement_problem(home: Path, plan: HookPlan, record: Record, host: Path,
             return "the hook record has uncommitted changes"
         if plan.error:
             return None if _placed_hook_state(target, host) is None else HOOK_FILE_CHANGED_LATE
+        if _hook_path_commit(host, rel, where[3]) != plan.host_commits[record.id]:
+            return "the hook's Git history changed during the run"
         key = plan.keys[record.id]
         entry = plan.entries[key]
         if (key != (record.id, str(host), rel) or hook_pending.read(home).get(key) != entry

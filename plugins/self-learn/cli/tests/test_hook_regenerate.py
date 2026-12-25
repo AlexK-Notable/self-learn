@@ -1471,3 +1471,34 @@ def test_damaged_journal_manual_missing_guard_repair(env, monkeypatch):
     hook_pending.path_for(env.home).write_bytes(b"{")
     verbs.recompile(env.home, no_push=True)
     assert script.is_file() and script.read_bytes() == expected
+
+@pytest.mark.parametrize("initial", ["present", "absent", "unrelated"])
+def test_unconfirmed_placement_respects_a_committed_rollback(
+        env, monkeypatch, cache_dir, initial):
+    from self_learn import hook_pending
+
+    script = _route(env, monkeypatch, BASH_WARN, BASH_EXAMPLES, old=True)
+    old = script.read_bytes()
+    if initial == "absent":
+        script.unlink()
+        _commit_host(env, "remove before regeneration")
+    if initial == "unrelated":
+        assert verbs.refresh_warn_hooks(env.home).regenerated == [RID]
+        (env.host / "unrelated").write_text("another commit")
+        _commit_host(env, "unrelated work")
+        assert maintenance.run(env.home, cache_dir).hooks_placed == [RID]
+        assert script.read_bytes() == _current(env).encode()
+        return
+    with monkeypatch.context() as m:
+        m.setattr(hook_pending, "drop", lambda *args, **kwargs: None)
+        verbs.recompile(env.home, no_push=True)
+    assert script.read_bytes() == _current(env).encode() != old and RID in _pending(env)
+    _git(env.host, "revert", "--no-edit", "HEAD")
+    assert (script.read_bytes() if script.exists() else None) == (
+        None if initial == "absent" else old)
+    job = maintenance.run(env.home, cache_dir)
+    assert not job.hooks_placed and "--repair-hook" in job.hooks_refused[RID]
+    assert (script.read_bytes() if script.exists() else None) == (
+        None if initial == "absent" else old)
+    verbs.recompile(env.home, no_push=True, repair_hook=RID)
+    assert script.read_bytes() == _current(env).encode() and not _pending(env)
