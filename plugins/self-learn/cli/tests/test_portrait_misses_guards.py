@@ -188,16 +188,15 @@ def test_a_line_of_theirs_or_in_their_draft_is_left_alone(home, monkeypatch, lin
         line = page.tell(home, "I glue toys")["entry"]
     else:
         draft(home, line, days=1 if whose == "fresh draft" else 20)
-        assert (line in discuss.in_hand(home)[0]) == (whose == "fresh draft")
+        assert line in discuss.in_hand(home)[0]
     (i,) = missed(home, went_by=[line])
     before = model_of(home)
     prompts = model(monkeypatch, *[ruling(ruled(i, "changed", WHY, changes=[change(line, i)] if change is evidence else [drop(line)]))] * 2)
     misses.look(home)
     assert model_of(home) == before and "it stays as it is" in prompts[1]
-    if whose != "old draft":  # a rethink waits for a draft only so long
-        told = distil.check(rethink(changes=[change(line, i)] if change is evidence else [drop(line)]), before[0], moments.load(home).moments,
-                            hold=discuss.in_hand(home)[0])
-        assert any("it stays as it is" in w for w in told)
+    told = distil.check(rethink(changes=[change(line, i)] if change is evidence else [drop(line)]), before[0], moments.load(home).moments,
+                        hold=discuss.in_hand(home)[0])
+    assert any("it stays as it is" in w for w in told)
 
 
 @pytest.mark.parametrize("days", [0, 20])

@@ -5766,7 +5766,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     of supporting and opposing moments, distinct supporting conversations,
     the first and last supporting dates, and a date per moment on each side.
     `dropped_total` counts all dropped beliefs. Each belief has `draft_hold`
-    with `held` and `since`, the timestamp of its oldest active draft or null.
+    with `held` and `since`, the timestamp of its oldest open draft or null.
     Foresight verdicts are counted by decision week (Monday dates, oldest
     first), and each recent guess includes its reason and when it was made.
     Evidence dates, skipped dates, and decision weeks use the owner's local
@@ -6813,9 +6813,11 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   `settled` (questions answered) and `order_kept`. The distiller is told, its
   proposal is checked against them, and checked again under the lock. It also
   reads the person's side of these conversations, and runs the night after any
-  new one. For 14 days after the open draft was written, the distiller leaves
-  its proposed entry, paragraph and question changes to the person and
-  defers reading the conversation. After that, those holds end and the
+  new one. For as long as a draft is open, no job changes, ends or adds to an entry it would
+  change, or argues against it: the draft could not be applied any more *(S-NEXT-op-model-size;
+  this ended after 14 days before)*. For 14 days after it was written, the distiller also leaves
+  its proposed paragraph and question changes to the person and
+  defers reading the conversation. After that, those two holds end and the
   conversation becomes eligible for the next nightly reading. The draft
   remains open and can still be applied if it fits. The You page's read
   always lists discussions with an open draft, alongside up to 12 others.

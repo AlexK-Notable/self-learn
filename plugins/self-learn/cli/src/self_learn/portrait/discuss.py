@@ -803,17 +803,21 @@ def _hold_until(live: dict) -> datetime | None:
     return written + DRAFT_HOLD if written is not None else None
 
 
+def _open_drafts(home: Path) -> list[dict]:
+    return [live for rows in _files(home) if (live := _live(rows))]
+
+
 def _holding(home: Path) -> Iterator[dict]:
     now = datetime.fromisoformat(chrono.now_iso())
-    for rows in _files(home):
-        if (live := _live(rows)) and (until := _hold_until(live)) is not None and now <= until:
+    for live in _open_drafts(home):
+        if (until := _hold_until(live)) is not None and now <= until:
             yield live
 
 
 def held_entries(home: Path) -> dict[str, str]:
-    """The oldest active draft timestamp for each entry it would change."""
+    """The oldest open draft's timestamp for each entry it would change."""
     held: dict[str, str] = {}
-    for live in _holding(home):
+    for live in _open_drafts(home):
         for entry in _replaced(live["draft"]):
             at = str(live["at"])
             held[entry] = min(held.get(entry, at), at)
@@ -821,9 +825,11 @@ def held_entries(home: Path) -> dict[str, str]:
 
 
 def in_hand(home: Path) -> tuple[set[str], list[str], set[str]]:
-    """The entries, paragraphs and questions held by drafts still in their hold period."""
+    """What no job may change: the entries of every open draft, and the
+    paragraphs and questions of those still in their hold period. A draft that
+    lost its entry could not be applied any more, however long they took."""
     drafts = [live["draft"] for live in _holding(home)]
-    return ({i for d in drafts for i in _replaced(d)},
+    return (on_the_table(home),
             [p["was"] for d in drafts for p in d.get("portrait") or [] if p.get("was")],
             {misses.name_of(s) for d in drafts for s in d.get("settled") or []})
 
@@ -831,7 +837,7 @@ def in_hand(home: Path) -> tuple[set[str], list[str], set[str]]:
 def on_the_table(home: Path) -> set[str]:
     """The entries any open draft would change, however old it is: they can
     still apply it."""
-    return {i for rows in _files(home) if (live := _live(rows)) for i in _replaced(live["draft"])}
+    return {i for live in _open_drafts(home) for i in _replaced(live["draft"])}
 
 
 def _talks(home: Path) -> list[tuple[list[dict], datetime | None]]:

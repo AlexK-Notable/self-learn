@@ -9,10 +9,11 @@ from __future__ import annotations
 import pytest
 
 from self_learn import user_model
-from self_learn.portrait import discuss, distil, misses, moments, page, view
+from self_learn.portrait import challenge, discuss, distil, fit, misses, moments, page, view
 from test_portrait import ACTS, S1, home, model, seed  # noqa: F401  (home is a fixture)
 from test_portrait_fit import add, held
 from test_portrait_misses import WHY as LEARNED, left, line, lines, missed, rethink, ruled, ruling  # noqa: F401  (line is a fixture)
+from test_portrait_misses_guards import draft
 from test_portrait_seams import stored
 
 WHY = "Both say that you want a book to last."
@@ -161,6 +162,35 @@ def test_putting_one_back_costs_no_other_line(home, monkeypatch, into):  # noqa:
     page.restore(home, a)
     assert held(home, stood)["status"] == held(home, a)["status"] == "CURRENT"
     assert held(home, a).get("joined_because") is None and not discuss.held_entries(home)
+
+
+# ------------------------------------------------------- what the owner must not lose
+
+
+@pytest.mark.parametrize("days", [1, 20])
+def test_a_draft_of_theirs_never_loses_the_line_it_is_about(home, days):  # noqa: F811
+    ids = seed(home)
+    a, b = add(home, *ids[:2], title="You sew"), add(home, *ids[2:], title="You stitch")
+    draft(home, a, days=days)
+    (talk,) = [d["id"] for d in discuss.recent(home)]
+    containers, known = state(home)
+    assert "stays as it is" in faults(home, {**BOTH, "moments": ids, "replaces": [a, b], "why": WHY}, hold=distil._pinned(home)[1])
+    for change in (fold(a, b), fold(b, a), {"do": "evidence", "id": a, "moments": [ids[3]]}, {"do": "drop", "id": a, "why": WHY}):
+        proposed = rethink(changes=[change])
+        assert "stays as it is" in " ".join(distil.check(proposed, containers, known, *distil._pinned(home)))
+        distil._apply(home, proposed, known, "2026")  # even unchecked
+        assert {i: (e["status"], e["moments"]) for i, e in held(home).items()} == {a: ("CURRENT", ids[:2]), b: ("CURRENT", ids[2:])}
+    assert discuss.data(home, talk)["draft"]["fits"]
+    assert f"(leave them as they are)\n- {a}" in distil._prompt(home, containers, known, None)
+    assert next(i for i in lines(home).values() if i["id"] == a)["draft_hold"]["held"]
+
+
+def test_a_line_in_an_old_draft_is_not_argued_against_by_the_rethink(home):  # noqa: F811
+    a = add(home, *seed(home), title="You sew")
+    page.answer(home, a, verdict="right")
+    assert a in challenge._stands(home, state(home)[0])
+    draft(home, a, days=20)
+    assert a not in challenge._stands(home, state(home)[0])
 
 
 # ------------------------------------------------- the step that looks at single cases

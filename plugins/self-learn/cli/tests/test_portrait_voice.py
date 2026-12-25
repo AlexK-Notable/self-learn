@@ -301,7 +301,7 @@ def test_a_line_in_their_open_draft_waits(home, monkeypatch):  # noqa: F811
     (path,) = discuss.folder(home).glob("disc-*.jsonl")
     long_ago = (datetime.now().astimezone() - timedelta(days=20)).isoformat()
     path.write_text("".join(json.dumps({**json.loads(x), "at": long_ago}) + "\n" for x in path.read_text().splitlines()))
-    assert discuss.in_hand(home)[0] == set()  # the nightly rethinking no longer waits, but the draft can still be applied
+    assert discuss.in_hand(home)[0] == {entry}  # they can still apply it, so no job changes the line under it
     assert job.refresh_words(home)["calls"] == 0 and held(home, entry)["title"] == OLD["title"]
 
 
