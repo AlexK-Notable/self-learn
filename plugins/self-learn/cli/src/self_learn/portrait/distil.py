@@ -555,6 +555,8 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
         touched.add(entry["id"])
         count("principles" if change["do"] == "principle" else "beliefs")
         did.append({"id": entry["id"], "did": "wrote"})
+        if len(joining) > 1:
+            entry["gathered"] = True
         for old in replaced:
             replace(old, entry["id"], _text(change, "why", 500) if len(joining) > 1 else None)
 
@@ -581,6 +583,7 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
                             both: list[str] = [*(into.get(key) or []), *found]
                             into[key] = sorted(both, key=when)
                             touched.add(into["id"])
+                into["gathered"] = True
                 replace(entry["id"], into["id"], _text(change, "why", 500))
             elif entry["id"] in touchable:
                 user_model.lapsed(touchable.pop(entry["id"]), _text(change, "why", 500))

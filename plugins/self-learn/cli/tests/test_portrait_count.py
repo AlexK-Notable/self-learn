@@ -13,7 +13,7 @@ from self_learn.portrait import challenge, discuss, distil, fit, misses, moments
 from test_portrait import ACTS, S1, home, model, seed  # noqa: F401  (home is a fixture)
 from test_portrait_challenge import case, later
 from test_portrait_fit import add, held
-from test_portrait_misses import WHY as LEARNED, left, line, lines, missed, rethink, ruled, ruling  # noqa: F401  (line is a fixture)
+from test_portrait_misses import WHY as LEARNED, left, line, lines, missed, rethink, ruled, ruling, shown  # noqa: F401  (line is a fixture)
 from test_portrait_misses_guards import draft
 from test_portrait_seams import stored
 
@@ -364,6 +364,43 @@ def test_putting_back_a_belief_never_costs_the_principle_that_took_its_place(hom
     (principle,) = user_model.show(home)["containers"]["F"]
     page.restore(home, old)
     assert held(home, principle["id"])["status"] == held(home, old)["status"] == "CURRENT"
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("how", ["both without a reason", "reworded, then joined", "their words, then joined"])
+def test_putting_all_of_them_back_in_any_order_leaves_the_one_they_went_into(home, how, order):  # noqa: F811
+    ids = seed(home)
+    a, b = add(home, ids[0], title="You sew"), add(home, ids[1], title="You stitch")
+    if how == "their words, then joined":
+        into = page.answer(home, a, words="I sew what I can")["entry"]
+    else:
+        into = add(home, ids[2], title="You bind by hand")
+        user_model.lapse_entry(home, a, consolidated_into=into, by="overseer")
+    if how == "both without a reason":
+        user_model.lapse_entry(home, b, consolidated_into=into, by="overseer")
+    else:
+        distil._apply(home, rethink(changes=[fold(b, into)]), state(home)[1], "2026")
+    for n in order:
+        page.restore(home, (a, b)[n])
+        assert held(home, into)["status"] == "CURRENT"
+    assert {held(home, i)["status"] for i in (a, b)} == {"CURRENT"}
+
+
+def test_a_line_keeps_its_place_through_a_belief_and_a_principle_put_back(home, monkeypatch):  # noqa: F811
+    """What a put-back finds out about the other line is still known at the next one."""
+    ids = seed(home)
+    small = add(home, ids[0], title="You sew")
+    model(monkeypatch, rethink(changes=[{**BOTH, "do": "principle", "moments": ids}], order=["both"]))
+    distil.distil(home)
+    (old,) = user_model.show(home)["containers"]["F"]
+    model(monkeypatch, rethink(changes=[{**BOTH, "do": "principle", "key": "new", "title": "You bind to last", "moments": ids, "replaces": [old["id"]]}],
+                               order=["new"]))
+    distil.distil(home)
+    (new,) = [e["id"] for e in user_model.show(home)["containers"]["F"] if e["status"] == "CURRENT"]
+    user_model.lapse_entry(home, small, consolidated_into=new, by="overseer")
+    for i in (small, old["id"]):
+        page.restore(home, i)
+        assert held(home, new)["status"] == "CURRENT"
 
 
 def test_a_case_puts_no_line_into_one_that_changed_meanwhile(home, monkeypatch, line):  # noqa: F811

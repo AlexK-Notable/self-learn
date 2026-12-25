@@ -306,7 +306,9 @@ def _split_entries(container_text: str) -> list[tuple[str, str, int, str]]:
 #: another supports the entry ("mo-... neither"); ``addressed`` says that the
 #: line was read and speaks to the person. S-253: ``joined_because`` says why
 #: a lapsed line and the one it went into belong together, when it was not
-#: just reworded (`portrait/distil.py`).
+#: just reworded (`portrait/distil.py`). ``gathered`` marks the one it went
+#: into: it stands for more than one earlier line, so putting one of those back
+#: never ends it.
 _TEXT_FIELDS = frozenset({"because", "changed_condition", "ref", "about", "limits", "acted_on", "acted_against",
                           "unfit_kept", "confirmed_at", "joined_because"})
 _ID_LIST_FIELDS = ("yields_to", "moments", "against", "judged")
@@ -564,6 +566,8 @@ def _render_entry(e: dict) -> str:
         lines.append(f"- unfit_kept: {e['unfit_kept']}")
     if e.get("addressed"):
         lines.append("- addressed: true")
+    if e.get("gathered"):
+        lines.append("- gathered: true")
     if e.get("confirmed_at"):
         lines.append(f"- confirmed_at: {e['confirmed_at']}")
     if "provisional" in e and e["provisional"] is not None:

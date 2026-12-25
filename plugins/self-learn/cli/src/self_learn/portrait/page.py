@@ -417,12 +417,14 @@ def restore(home: Path, entry_id: str) -> dict:
         if entry["status"] == "LAPSED":
             into = str(entry.get("changed_condition") or "").removeprefix("consolidated-into:")
             newer_letter, newer = user_model._find(containers, into)  # noqa: SLF001
-            # A line that others went into as well stands for more than this one, so it stays. So does a
-            # principle that took the place of a belief: the belief was one instance of it.
-            joined = entry.pop("joined_because", None) or any(
-                e is not entry and e["status"] == "LAPSED" and e.get("changed_condition") == entry.get("changed_condition")
-                for entries in containers.values() for e in entries) or (newer_letter == "F" and letter != "F")
-            if newer is not None and newer["status"] == "CURRENT" and not newer.get("confirmed_at") and not joined:
+            entry.pop("joined_because", None)
+            if newer is not None and (any(e is not entry and e["status"] == "LAPSED" and e.get("changed_condition") == entry.get("changed_condition")
+                                          for entries in containers.values() for e in entries)
+                                      or (newer_letter == "F" and letter != "F")):
+                # Others went into it as well, or it is a principle and this one an instance of it. Marked now, because
+                # what shows it is gone once this one is back.
+                newer["gathered"] = True
+            if newer is not None and newer["status"] == "CURRENT" and not newer.get("confirmed_at") and not newer.get("gathered"):
                 user_model.lapsed(newer, "you put back what it had replaced")
                 challenge.swap(containers, doc, newer["id"], entry["id"])
             entry.update(r=int(entry["r"]) + 1, status="CURRENT", confirmed_at=chrono.now_iso()[:10])
