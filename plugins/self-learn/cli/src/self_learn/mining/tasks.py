@@ -114,14 +114,9 @@ def _norm(title: str) -> str:
 _LISTED_TITLE_MAX = 80
 
 
-def _listed_as(titles: Mapping[str, Mapping[str, Any]], title: str) -> Mapping[str, Any] | None:
-    """The listed item with *title* (:func:`_norm`'s words), one whose title
-    the list cut short included."""
-    wanted = _norm(title)
-    return titles.get(wanted) or next((
-        i for words, i in titles.items()
-        if len(i["title"]) >= _LISTED_TITLE_MAX and i["title"].endswith("…") and words and wanted.startswith(words)
-    ), None)
+def _listed_cut(item: Mapping[str, Any]) -> bool:
+    title = str(item.get("title", ""))
+    return len(title) >= _LISTED_TITLE_MAX and title.endswith("…")
 
 
 # ---------------------------------------------------------------- the store
@@ -825,10 +820,12 @@ def file_approved(
     otherwise skipped ``already-tracked``. A refusal skips that item, and the
     third refusal of one item gives it up (``refused``); a transport failure,
     or a list of the project's titles that is not complete, stops the filing,
-    and what is left stays approved."""
+    and what is left stays approved. The list is not complete for an item
+    when a title it cut short may be that item's."""
     now = now or _now()
     out = FileOutcome()
     titles: dict[str, dict[str, Mapping[str, Any]]] = {}
+    cuts: dict[str, list[tuple[str, str]]] = {}  # the words shown of each title the list cut, and its id
     for item in store.approved():
         if len(out.filed) >= cap:
             break
@@ -839,10 +836,19 @@ def file_approved(
         try:
             if project not in titles:
                 seen: dict[str, Mapping[str, Any]] = {}
+                cuts[project] = []
                 for i in tracker.items(project):  # newest first: the newest of a title wins
-                    seen.setdefault(_norm(str(i.get("title", ""))), i)
+                    words = _norm(str(i.get("title", "")))
+                    if _listed_cut(i):
+                        cuts[project].append((words, str(i.get("id"))))
+                    else:
+                        seen.setdefault(words, i)
                 titles[project] = seen
-            same = _listed_as(titles[project], dec["title"])
+            wanted = _norm(dec["title"])
+            same = titles[project].get(wanted)
+            unsure = next((wid for words, wid in cuts[project] if wanted.startswith(words)), None)
+            if same is None and unsure is not None:
+                raise TrackerError(f"znote's list cuts the title of {unsure}, which may be this item's")
             if same is not None:
                 held = {i.get("item") for i in store.items.values() if i.get("status") == "filed"}
                 if same.get("owner") == WORKER_LABEL and same.get("stage") == "idea" and same.get("id") not in held:
@@ -874,7 +880,7 @@ def file_approved(
             out.failure = str(exc)[:300]
             break
         item.update(status="filed", item=wid, filed_at=_iso(now), filed_run=run_id)
-        titles[project][_norm(dec["title"])] = {"id": wid, "title": dec["title"], "owner": WORKER_LABEL, "stage": "idea"}
+        titles[project][wanted] = {"id": wid, "owner": WORKER_LABEL, "stage": "idea"}
         out.filed.append(wid)
     return out
 

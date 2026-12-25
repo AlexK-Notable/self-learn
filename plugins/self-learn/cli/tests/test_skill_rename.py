@@ -856,7 +856,9 @@ def test_a_new_skill_under_a_retired_skill_s_name_has_no_rename_to_undo(env, mon
     assert [e[0] for e in _skill_events(env)] == ["wrote", "renamed"]  # control
     clock["now"] = "2026-12-03T00:00:00Z"
     assert skill_writer.retire(env.home, NEW, case=CASE2, by="overseer", no_push=True).ok
-    assert all(undo is None for _event, _at, undo in _skill_events(env))  # nothing live to rename back
+    after = _skill_events(env)
+    assert ("renamed", "2026-12-02T00:00:00Z") in [e[:2] for e in after]
+    assert all(undo is None for _event, _at, undo in after)  # nothing live to rename back
 
     clock["now"] = "2026-12-04T00:00:00Z"
     assert env.write(draft(NEW), name=NEW, case=CASE3).ok

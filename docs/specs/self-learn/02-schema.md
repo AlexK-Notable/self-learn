@@ -931,7 +931,8 @@ wrote a stamp. Before running such code, a reviewed ledger migration must remove
 (`renamed_from` included), and be committed while the newer parser still runs; or
 keep the newer parser when reverting the rest. Code from before S-159 also needs the
 `reference_pack` step below: each removal alone leaves the file unreadable to it.
-What is lost is only when a skill was renamed.
+The registry then no longer holds the rename's own date, actor and case; after a
+later edit `last_write` does not say them either, and `renamed_from` has names only.
 
 **S-159: authoring reference provenance.** Every successful full write and newly
 owned route scaffold records `reference_pack` in `last_write` and the nested
