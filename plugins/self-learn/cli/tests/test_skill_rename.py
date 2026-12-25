@@ -801,7 +801,15 @@ def test_retirement_request_follows_a_rename(env, monkeypatch, after_first_step)
 # ======================================================== the inbox's events
 
 
-def _skill_events(env: Env) -> list[tuple[str, str]]:
+def _unstamp(env: Env) -> None:
+    """The row as a rename left it before it wrote its own stamp."""
+    def drop(registry) -> None:
+        del registry.skills[NEW]["renamed"]
+
+    skill_registry.with_update(env.home, drop, subject="an old row")
+
+
+def _skill_events(env: Env) -> list[tuple]:
     from datetime import datetime, timezone
     from types import SimpleNamespace
 
@@ -809,7 +817,7 @@ def _skill_events(env: Env) -> list[tuple[str, str]]:
 
     ctx = SimpleNamespace(all_items=True, now=datetime.now(timezone.utc))
     items = attention._src_skills(env.home, ctx)  # noqa: SLF001
-    return [(i["title"].split()[2], i["since"]) for i in items]
+    return [(i["title"].split()[2], i["since"], i["_undo_verb"]) for i in items]
 
 
 @pytest.mark.parametrize("stamped", [True, False])
@@ -823,16 +831,34 @@ def test_a_rename_is_one_event_and_a_later_update_does_not_repeat_it(env, monkey
     row = env.row(NEW)
     assert row["renamed"] == {"at": clock["now"], "case": CASE2, "by": "overseer", "from": NAME}
     if not stamped:
-        def unstamp(registry) -> None:
-            del registry.skills[NEW]["renamed"]
-
-        skill_registry.with_update(env.home, unstamp, subject="an old row")
-    written, renamed = ("wrote", "2026-12-01T00:00:00Z"), ("renamed", "2026-12-02T00:00:00Z")
+        _unstamp(env)
+    written = ("wrote", "2026-12-01T00:00:00Z", ["skill", "retire", NEW])
+    renamed = ("renamed", "2026-12-02T00:00:00Z", ["skill", "rename", NEW, NAME])
     assert _skill_events(env) == [written, renamed]
 
     clock["now"] = "2026-12-20T00:00:00Z"
     files = draft(NEW)
     files["SKILL.md"] += "\nOne more line.\n"
     assert env.write(files, name=NEW, case=CASE3).ok
-    updated = ("updated", "2026-12-20T00:00:00Z")
+    updated = ("updated", "2026-12-20T00:00:00Z", None)
     assert _skill_events(env) == ([written, updated, renamed] if stamped else [written, updated])
+
+
+@pytest.mark.parametrize("stamped", [True, False])
+def test_a_new_skill_under_a_retired_skill_s_name_has_no_rename_to_undo(env, monkeypatch, stamped):
+    clock = {"now": "2026-12-01T00:00:00Z"}
+    monkeypatch.setattr(skill_writer.chrono, "now_iso", lambda *_a: clock["now"])
+    assert env.write().ok
+    clock["now"] = "2026-12-02T00:00:00Z"
+    assert _rename(env).ok
+    if not stamped:
+        _unstamp(env)
+    assert [e[0] for e in _skill_events(env)] == ["wrote", "renamed"]  # control
+    clock["now"] = "2026-12-03T00:00:00Z"
+    assert skill_writer.retire(env.home, NEW, case=CASE2, by="overseer", no_push=True).ok
+    assert all(undo is None for _event, _at, undo in _skill_events(env))  # nothing live to rename back
+
+    clock["now"] = "2026-12-04T00:00:00Z"
+    assert env.write(draft(NEW), name=NEW, case=CASE3).ok
+    assert "renamed" not in env.row(NEW)
+    assert _skill_events(env) == [("wrote", clock["now"], ["skill", "retire", NEW])]

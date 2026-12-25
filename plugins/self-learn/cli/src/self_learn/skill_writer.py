@@ -1667,8 +1667,6 @@ def _registry_after_write(
     }
     if row is not None and row.get("renamed_from"):
         fresh["renamed_from"] = list(row["renamed_from"])
-        if "renamed" in row:
-            fresh["renamed"] = dict(row["renamed"])
     registry.skills[name] = fresh
 
 

@@ -23,7 +23,7 @@ The file::
                                  # only when status is retired
         renamed_from: [<old name>, ...]                     # optional
         renamed: {at: <iso>, case: case-xxxxxxxx|null, by: overseer|human|agent, from: <old name>}
-                                 # the latest rename; absent on a row renamed before 2026-12-24
+                                 # the live skill's latest rename; absent on a row renamed before 2026-12-24
         retire_requested: {at: <iso>, by: human|agent, grant: stmt-xxxxxxxx}
                                  # optional, live rows only; grant only with by: agent
     vetoed:

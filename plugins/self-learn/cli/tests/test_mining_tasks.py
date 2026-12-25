@@ -827,6 +827,10 @@ def test_a_lost_create_is_recovered_past_the_first_five_thousand_items(tmp_path)
     {"structuredContent": {"ok": True, "items": [], "total": 101}},  # ends early
     {"structuredContent": {"ok": True, "items": [{"id": "W-101"}], "total": 101}},  # a row without its title
     {"structuredContent": {"ok": True, "items": [], "total": 100}},  # an item left between the pages
+    {"structuredContent": {"ok": True, "items": [{"id": "W-1", "title": "t1"}], "total": 101}},  # a repeated item
+    {"structuredContent": {"ok": True, "items": [
+        {"id": "W-101", "title": "x"}, {"id": "W-102", "title": "y"}], "total": 101}},  # past the total
+    {"structuredContent": {"ok": True, "items": [], "total": True}},
 ])
 def test_an_incomplete_title_list_files_nothing_and_keeps_the_item_approved(tmp_path, later):
     class Partial(_PagedTracker):
@@ -844,3 +848,24 @@ def test_an_incomplete_title_list_files_nothing_and_keeps_the_item_approved(tmp_
     f = mt.file_approved(s, tr, 5, run_id="r1", now=NOW)
     assert f.failure and f.filed == [] and tr.created == 0
     assert s.items["s1#L4"]["status"] == "approved"
+
+
+def test_a_repeated_page_that_fills_the_count_files_nothing(tmp_path):
+    first = [{"id": f"W-{n}", "title": f"t{n}"} for n in range(1, 101)]
+    s = _approved_store(tmp_path, "Document the flag")
+    f = mt.file_approved(s, _PagedTracker([first, first]), 5, run_id="r1", now=NOW)
+    assert f.failure and "repeated" in f.failure and s.items["s1#L4"]["status"] == "approved"
+
+
+def test_a_lost_create_is_recovered_when_the_list_cut_its_title_short(tmp_path):
+    """znote's list shows 80 characters of a title; ours may have 120."""
+    title = "Document the dry-run flag of the export script in the README and in the man page too"
+    assert len(title) > 80
+    cut = {"id": "W-7", "title": title[:79] + "…", "owner": "self-learn", "stage": "idea"}
+    s = _approved_store(tmp_path, title)
+    f = mt.file_approved(s, _PagedTracker([[cut]]), 5, run_id="r1", now=NOW)
+    assert f.filed == ["W-7"] and f.failure is None
+    # control: a short title that ends in an ellipsis is that title, not a cut one
+    s = _approved_store(tmp_path, title)
+    tr = FakeTracker(existing={"p": [{**cut, "title": "Document the…"}]})
+    assert mt.file_approved(s, tr, 5, run_id="r1", now=NOW).filed == ["W-900"]

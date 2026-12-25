@@ -162,34 +162,38 @@ class Tracker:
         oldest first, by id, so every page is read and the order turned
         round). The filer looks titles up in this list to recognise an idea
         whose create lost its reply, so a list that may be incomplete raises
-        :class:`TrackerError` and is never returned: a reply without its
-        items or its total, a page that ends early, or a total that shrank
-        between pages (an item left, so a later page may have skipped one)."""
+        :class:`TrackerError` and is never returned: every page has a total
+        and items with an id and a title, no id comes twice, the total never
+        shrinks (an item that left may have made a later page skip one), and
+        the items count up to the last total exactly."""
         out: list[dict[str, Any]] = []
-        offset = known = 0
+        seen: set[str] = set()
+        known = 0
         while True:
             s = self.structured(
                 self.call(
                     "zk_work",
-                    {"action": "list", "project": project, "include_closed": include_closed, "limit": 100, "offset": offset},
+                    {"action": "list", "project": project, "include_closed": include_closed, "limit": 100, "offset": len(out)},
                 )
             )
             if s.get("ok") is False:
                 raise _refusal("the list", s.get("error"))
             page, total = s.get("items"), s.get("total")
-            if (
-                not isinstance(page, list)
-                or not isinstance(total, int)
-                or not all(isinstance(i, dict) and isinstance(i.get("id"), str) and isinstance(i.get("title"), str)
-                           for i in page)
-            ):
-                raise TrackerError("znote's list of the project's items is malformed")
-            out.extend(page)
-            offset += len(page)
-            if total < known or (not page and offset < total):
-                raise TrackerError(f"znote's list of the project's items is incomplete ({offset} of {total})")
+            if type(total) is not int or total < known or not isinstance(page, list):  # `True` is an int
+                raise TrackerError("znote's list of the project's items has no usable total or items")
+            for i in page:
+                ident, title = (i.get("id"), i.get("title")) if isinstance(i, dict) else (None, None)
+                if (
+                    not isinstance(ident, str) or not _ITEM_ID_RE.fullmatch(ident) or ident in seen
+                    or not isinstance(title, str) or not title.strip()
+                ):
+                    raise TrackerError("znote's list of the project's items has a malformed or repeated item")
+                seen.add(ident)
+                out.append(i)
             known = total
-            if offset >= total:
+            if len(out) > total or (not page and len(out) < total):
+                raise TrackerError(f"znote's list of the project's items is inconsistent ({len(out)} of {total})")
+            if len(out) == total:
                 return list(reversed(out))
 
     def search_notes(self, query: str, project: str | None = None, limit: int = 5) -> str:

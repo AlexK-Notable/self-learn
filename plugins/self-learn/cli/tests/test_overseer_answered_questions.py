@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 
 from self_learn import cases, ledger_ops, statements, steward, user_model, verbs
 from self_learn.scan import scan as scan_text
@@ -117,31 +118,47 @@ def test_the_answer_stays_in_the_store_for_the_next_weekly_run(tmp_path):
     assert any(row["id"] == result.statement_id for row in statements.list_statements(home))
 
 
-def test_a_secret_looking_question_in_the_store_never_reaches_a_run_s_inputs(tmp_path):
-    """A row stored before the question was scanned: the field is withheld
-    and everything else is staged. Before, `answers.yaml` matched the secret
-    scan at every run and refused each one."""
+_TOKEN = "ghp_" + "Ab1" * 12
+
+
+@pytest.mark.parametrize(("asked", "said", "host", "withheld"), [
+    (f"Rotate {_TOKEN} now?", "Yes,  rotate it.", None, "asked"),
+    # These match only as YAML writes them: a closing quote is the eighth
+    # character, an escaped line break joins two words, the next key follows.
+    ("Is this it, token: abcdefg", "Yes,  rotate it.", None, "asked"),
+    ("Rotate it?", "Yes.", "token: abcdefg", "host"),
+    ("Rotate it?", "my token: abc\ndef", None, "verbatim"),
+    ("Which one is the token =", "Yes,  rotate it.", None, "asked"),
+])
+def test_a_secret_looking_field_of_a_stored_answer_never_reaches_a_run_s_inputs(
+    tmp_path, asked, said, host, withheld,
+):
+    """A row stored before the question was scanned. Before, `answers.yaml`
+    matched the secret scan at every run and refused each one."""
     home = make_home(tmp_path)
-    token = "ghp_" + "Ab1" * 12
-    rows = [
-        ("stmt-00000001", f"Rotate {token} now?", "Yes, rotate it."),
-        ("stmt-00000002", "Scaffold it?", "my token: abc\ndef"),  # matches only as YAML
-        ("stmt-00000003", "Keep it?", "Keep it."),
-    ]
-    (home / "user-statements.jsonl").write_text("".join(json.dumps({
-        "id": sid, "at": f"2026-12-0{n}T00:00:00Z", "verbatim": said, "recorded_by": "human",
-        "answers": {"kind": "question", "ref": f"q-{n}", "text": asked},
-        "source": {"message_ref": f"transcript:s#L{n}"}, "scope": {"level": "user", "host": None},
-    }) + "\n" for n, (sid, asked, said) in enumerate(rows, 1)), encoding="utf-8")
 
-    staged = overseer_run._question_answers(home, since=None)
+    def stored(n: int, asked: str, said: str, host: str | None) -> str:
+        return json.dumps({
+            "id": f"stmt-0000000{n}", "at": f"2026-12-0{n}T00:00:00Z", "verbatim": said, "recorded_by": "human",
+            "answers": {"kind": "question", "ref": f"q-{n}", "text": asked},
+            "source": {"message_ref": f"transcript:s#L{n}"},
+            "scope": {"level": "project" if host else "user", "host": host},
+        }) + "\n"
 
-    assert not scan_text(overseer_run._yaml_text({"answers": staged}))
-    third, second, first = staged  # newest first
-    assert (first["id"], first["ref"], first["verbatim"]) == ("stmt-00000001", "q-1", "Yes, rotate it.")
-    assert "github-token" in first["asked"] and token not in first["asked"]
-    assert (second["asked"], second["verbatim"]) == ("Scaffold it?", "my token: abc def")
-    assert (third["asked"], third["verbatim"]) == ("Keep it?", "Keep it.")
+    (home / "user-statements.jsonl").write_text(
+        stored(1, asked, said, host) + stored(2, "Keep it?", "Keep  it.", None), encoding="utf-8")
+
+    rendered = overseer_run._yaml_text({"answers": overseer_run._question_answers(home, since=None)})
+
+    # The rendered text itself holds both answers, whole but for the one field.
+    other, row = YAML(typ="safe").load(rendered)["answers"]  # newest first
+    shown = {"asked": row["asked"], "verbatim": row["verbatim"], "host": row["scope"]["host"]}
+    assert row["id"] == "stmt-00000001" and "stmt-00000001" in rendered
+    kept = {"asked": asked, "verbatim": said, "host": host}
+    assert kept.pop(withheld) != shown.pop(withheld)
+    assert shown == kept
+    assert (other["asked"], other["verbatim"]) == ("Keep it?", "Keep  it.")
+    assert not scan_text(rendered)
 
 
 def test_an_unreadable_statement_store_leaves_the_questions_listed(tmp_path):

@@ -110,6 +110,20 @@ def _norm(title: str) -> str:
     return " ".join(re.sub(r"[^\w]+", " ", title.casefold()).split())
 
 
+#: znote's list cuts a title longer than this, its last character then "…".
+_LISTED_TITLE_MAX = 80
+
+
+def _listed_as(titles: Mapping[str, Mapping[str, Any]], title: str) -> Mapping[str, Any] | None:
+    """The listed item with *title* (:func:`_norm`'s words), one whose title
+    the list cut short included."""
+    wanted = _norm(title)
+    return titles.get(wanted) or next((
+        i for words, i in titles.items()
+        if len(i["title"]) >= _LISTED_TITLE_MAX and i["title"].endswith("…") and words and wanted.startswith(words)
+    ), None)
+
+
 # ---------------------------------------------------------------- the store
 
 
@@ -828,7 +842,7 @@ def file_approved(
                 for i in tracker.items(project):  # newest first: the newest of a title wins
                     seen.setdefault(_norm(str(i.get("title", ""))), i)
                 titles[project] = seen
-            same = titles[project].get(_norm(dec["title"]))
+            same = _listed_as(titles[project], dec["title"])
             if same is not None:
                 held = {i.get("item") for i in store.items.values() if i.get("status") == "filed"}
                 if same.get("owner") == WORKER_LABEL and same.get("stage") == "idea" and same.get("id") not in held:
@@ -860,7 +874,7 @@ def file_approved(
             out.failure = str(exc)[:300]
             break
         item.update(status="filed", item=wid, filed_at=_iso(now), filed_run=run_id)
-        titles[project][_norm(dec["title"])] = {"id": wid, "owner": WORKER_LABEL, "stage": "idea"}
+        titles[project][_norm(dec["title"])] = {"id": wid, "title": dec["title"], "owner": WORKER_LABEL, "stage": "idea"}
         out.filed.append(wid)
     return out
 
