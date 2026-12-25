@@ -8707,18 +8707,19 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
                         # every reconsider reroute counted "would refuse".
                         reconsidered=reconsidered,
                         rerouted=rerouted,
+                        # SK3, SK-F: a line routing a lesson into a skill a
+                        # pair of this run builds is previewed before the
+                        # skill exists; only the "not owned yet" refusal is
+                        # set aside, inside this preview, so the line is
+                        # judged with the sheet's earlier lines (W-316).
+                        building={*building, *(
+                            [skill_step.name] if skill_step is not None
+                            and skill_step.action == "write" and not skill_step.updating else []
+                        )},
                     )
-                    # SK3: a line routing a lesson into the skill this pair
-                    # builds is previewed before the skill exists; only
-                    # the "not owned yet" refusal is set aside, and a build
-                    # no line would move a lesson into is dropped (fix
-                    # round 1, gate r1). A placed lesson the pair's
-                    # reconsider case covers moves in by reroute (fix
-                    # round 2, gate r2 MAJOR).
-                    preview = skills_mod.preview_for_step(
-                        home, preview, sheet, skill_step,
-                        reconsidered=reconsidered | rerouted, building=building,
-                    )
+                    # A build no line would move a lesson into is dropped
+                    # (fix round 1, gate r1).
+                    skills_mod.refuse_empty_build(preview, sheet, skill_step)
                     _refuse_doomed_reconsider(case_file, predecessor, preview)
                     # S-101: a preview that says would-refuse is
                     # believed. A maintenance pair with such a line is not

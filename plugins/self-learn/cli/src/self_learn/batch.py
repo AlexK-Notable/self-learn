@@ -2981,6 +2981,53 @@ def _preview_reroute(
                       detail="reconsider: reroute")
 
 
+def _route_dry_run(home: Path, item: SheetItem) -> "verbs.RouteDryRunResult":
+    f = item.fields
+    return verbs.route_dry_run(
+        home, item.id, dest=f.get("dest"), note=f.get("note"),
+        follow_up=_sheet_follow_up(f), hook_input=f.get("hook"),
+        rules_paths=f.get("rules_paths"),
+        allow_empty_glob=f.get("allow_empty_glob") is True, collapse=f.get("collapse"),
+    )
+
+
+def _preview_into_unwritten(
+    home: Path, item: SheetItem, name: str, actor: str, refusal: "verbs.VerbError",
+    *, moves: bool,
+) -> "DryRunItem":
+    """A route into the skill *name*, which the overseer's run writes before
+    this sheet applies (:func:`_dry_run_items`' ``building``). *refusal* is
+    SK2's, set aside here and nothing else: a fresh route meets its own
+    checks, which need no skill file. A placed lesson that *moves* in by
+    reroute meets the checks on its OLD side (S-110, SK-F), so a line doomed
+    there is dropped before the skill is written; the rest needs the skill
+    and runs when the line applies."""
+    once = f"previewed before {name} is written; checked when it applies"
+    if not moves:
+        dr = _route_dry_run(home, item)
+        return DryRunItem(
+            n=item.n, id=item.id, verb=item.verb,
+            state="would-refuse" if dr.would_refuse else "would-apply",
+            detail="; ".join(dr.would_refuse) or once,
+            kind=_preview_kind(dr.refusal_errors) if dr.would_refuse else None,
+        )
+    problem = verbs.reroute_old_side_problem(home, item.id, note=item.fields.get("note"))
+    if problem is not None:
+        return DryRunItem(
+            n=item.n, id=item.id, verb=item.verb, state="would-refuse",
+            detail=f"reconsider: reroute refused on its old side: {problem}",
+            kind=_preview_kind([refusal]),
+        )
+    path = find_record_path(home, item.id)
+    record = current_record(path)
+    reroute_in_memory(record, routing_block(
+        "new-skill", by=item.fields.get("by") or actor, new_skill=name
+    ))
+    leave_in_preview(path, record, sweeps=False)
+    return DryRunItem(n=item.n, id=item.id, verb=item.verb, state="would-apply",
+                      detail=f"reconsider: reroute; {once}")
+
+
 def _leave_hook_activated(home: Path, record_id: str, hook_activation: bool) -> None:
     """The activation leg a hook line runs after its route, in the preview:
     the history entry :func:`_hook_activation_registered` reads."""
@@ -3049,6 +3096,7 @@ def dry_run(
     hook_activation: bool = False,
     reconsidered: frozenset[str] | set[str] = frozenset(),
     rerouted: frozenset[str] | set[str] = frozenset(),
+    building: frozenset[str] | set[str] = frozenset(),
 ) -> DryRunResult:
     """:func:`_dry_run_items` under an actor scope for *actor*
     (:func:`ledger_ops.acting_as`, S-81): the preview runs the verbs' own
@@ -3057,7 +3105,7 @@ def dry_run(
     with acting_as(actor, home), previewing(Preview()):
         return _dry_run_items(
             home, items, actor=actor, hook_activation=hook_activation,
-            reconsidered=reconsidered, rerouted=rerouted,
+            reconsidered=reconsidered, rerouted=rerouted, building=frozenset(building),
         )
 
 
@@ -3069,6 +3117,7 @@ def _dry_run_items(
     hook_activation: bool = False,
     reconsidered: frozenset[str] | set[str] = frozenset(),
     rerouted: frozenset[str] | set[str] = frozenset(),
+    building: frozenset[str] = frozenset(),
 ) -> DryRunResult:
     """BAT9: writes nothing at all — ledger AND hosts (O-2b: this
     includes the runtime directory — a hook item's preview below never
@@ -3103,6 +3152,14 @@ def _dry_run_items(
     resolution`` case on a ``premise-moved`` input no case covers -- its
     ``route`` line on a routed lesson previews as the reroute
     :func:`_resolution_reroute_for` will make of it at apply time.
+
+    ``building`` (S-107, S-110 SK-F): the skills the overseer's run writes
+    before it applies this sheet. A route into one meets SK2's "not a skill
+    self-learn owns" (:class:`verbs.SkillNotOwned`) only because the preview
+    comes first, so that one refusal is set aside and the line goes on to the
+    route's own checks, or, for a placed lesson that moves in by reroute, to
+    the checks on its old side (:func:`verbs.reroute_old_side_problem`; the
+    new side needs the skill, and runs when the line applies).
 
     E0b (S-79 as amended), W-316: each line is previewed against the ledger
     as the EARLIER lines of the same sheet would leave it, when those lines
@@ -3177,6 +3234,16 @@ def _dry_run_items(
                 # refusal may be any VerbError kind, so the catch is wider.
                 _refuse_agent_new_skill(home, item.id, resolved, actor)
             except verbs.VerbError as exc:
+                if isinstance(exc, verbs.SkillNotOwned) and resolved and resolved[1] in building:
+                    result.items.append(_preview_into_unwritten(
+                        home, item, str(resolved[1]), actor, exc,
+                        moves=_reconsider_case_for(
+                            home, item.id, sheet_case, item.verb, reconsidered
+                        ) is not None or _resolution_reroute_for(
+                            home, item.id, sheet_case, item.verb, actor, rerouted
+                        ),
+                    ))
+                    continue
                 result.items.append(
                     DryRunItem(n=item.n, id=item.id, verb=item.verb,
                                state="would-refuse", detail=refusal_text(exc),
@@ -3211,15 +3278,7 @@ def _dry_run_items(
                         )
                     )
                     continue
-            dr = verbs.route_dry_run(
-                home, item.id, dest=item.fields.get("dest"),
-                note=item.fields.get("note"),
-                follow_up=_sheet_follow_up(item.fields),
-                hook_input=item.fields.get("hook"),
-                rules_paths=item.fields.get("rules_paths"),
-                allow_empty_glob=item.fields.get("allow_empty_glob") is True,
-                collapse=item.fields.get("collapse"),
-            )
+            dr = _route_dry_run(home, item)
             state = "would-refuse" if dr.would_refuse else "would-apply"
             detail = "; ".join(dr.would_refuse) or None
             if is_hook_dest and not dr.would_refuse:

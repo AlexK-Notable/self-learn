@@ -2407,6 +2407,12 @@ def _owned_skills(home: Path):
         ) from exc
 
 
+class SkillNotOwned(SheetLineError):
+    """`new-skill:<name>` names a skill self-learn neither owns nor may edit
+    (SK2). The one refusal a preview sets aside for a skill the same overseer
+    run is about to write (`batch.dry_run`'s *building*)."""
+
+
 def owned_skill_refusal(home: Path | str, name: str | None) -> VerbError | None:
     """SK2 (S-107; skill-writing plan D5): why ``new-skill:<name>``
     cannot take a lesson from the steward or the overseer, or by a
@@ -2436,7 +2442,7 @@ def owned_skill_refusal(home: Path | str, name: str | None) -> VerbError | None:
     except VerbError as exc:
         return exc
     if not registry.may_edit(name):
-        return SheetLineError(
+        return SkillNotOwned(
             f"new-skill:{name} is not a skill self-learn owns or is registered to edit (no live row in "
             "owned-skills.yaml), and a route never creates a skill for an agent: "
             "`self-learn skill write` does. A lesson for a skill self-learn does not "
