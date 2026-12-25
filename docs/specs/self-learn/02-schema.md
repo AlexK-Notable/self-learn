@@ -5777,14 +5777,18 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     conversations, moments}`: every moment on that side, newest first, each with
     its `conversation`, and the number of conversations as `strength` counts
     them; moments taken off are in neither. `against_in_a_row` counts the latest
-    conversations that went against it with none for it since, from after the
-    person last vouched for it, and `looks_out_of_date` is true from three.
+    conversations that went against it with none for it since, counting only
+    moments from after the person last vouched for it, and `looks_out_of_date` is true from three.
     `used.decisions` lists every decision that leaned on it, and each row there
     and in `used.recent` has `about` (the lesson's title), `decided` (words that
     follow "self-learn", such as 'put the lesson "..." into a hook') and
-    `carried_out`. `decided` says where a lesson went only when the run's record
-    or the lesson's history names that case, and is null for a case that cannot
-    be read. A foresight row in `recent` adds the person's `quote`, what they
+    `carried_out`. `decided` calls a thing done only when the case's receipt has
+    that line applied for that lesson; it tells a sheet carried out in part one
+    part at a time (`carried_out` null), and says "decided to" where there is no
+    receipt. It names a place only when the run's record or the lesson's
+    history ties it to that case, and a skill only by the case's own scope. It is
+    null for a case that cannot be read. `foresight.all` lists every prediction,
+    newest first, as `recent` does the last 30. A foresight row in `recent` adds the person's `quote`, what they
     `picked`, `from`, `topic` and `missed`; `foresight.missed` counts the misses,
     with `unsorted` for older rows. `portrait.parts` gives each paragraph with
     its first sentence (`lead`) and the moment that shows it best, where the
@@ -6481,8 +6485,8 @@ from and the times it did not hold.
   (`user_model.vouched`) stands against ordinary changes: a job may add
   evidence to it, and move it only by winning a case (§3a.16).
 - **Optional entry fields:** `about`, `limits`, `yields_to`, `moments`,
-  `against`, `confirmed_at`; since S-264 also `acted_on`, `acted_against` and
-  `judged`, below. Adding evidence does not bump `r`. How strong an
+  `against`, `confirmed_at`; since S-264 also `acted_on`, `acted_against`,
+  `judged` and `unfit_kept`, below. Adding evidence does not bump `r`. How strong an
   entry is gets counted from its moments when it is read and is never stored.
 - **Two phrases** *(S-264, `portrait/fit.py`)*. `acted_on` and `acted_against`
   each finish the sentence "In 7 conversations you ...": something concrete the
@@ -6502,17 +6506,26 @@ from and the times it did not hold.
   of each whether the first phrase is true of it, the second, or neither. A
   moment on the wrong side moves; one that is neither comes off. `judged` holds
   every moment looked at, so one on neither side was taken off: the distiller is
-  told, and code keeps it from being linked to that entry again. A moment the
-  answer leaves out, or puts in two lists, stays unjudged. The last moment for an
-  entry is never taken away; the run names the entry instead. The
+  told, and code keeps it from being linked again to that entry or to a later one
+  whose title reads the same, whoever writes it; a draft (§3a.15) that names it is
+  returned. An entry that says something else starts afresh. A moment the
+  answer leaves out or puts in two lists stays unjudged, and so does everything in
+  a reply that names an entry twice or holds a list that cannot be read. The last
+  moment for an entry is never taken away: `unfit_kept` holds it with the side it
+  belongs to ("mo-... neither"), the run names the entry, and it goes there without
+  another call as soon as another moment speaks for the entry. The
   three-moments rule for a principle is not applied here.
 - **When.** Each distil checks the links it added, right after its own commit.
-  The nightly job then goes on with whatever is still missing anywhere. Both
-  share four model calls a night. `self-learn user-model refresh-words [--json]`
+  The nightly job then goes on with whatever is still missing anywhere, but not
+  with a batch that already failed twice that night, and not at all when there is
+  no login or quota. Both share four model calls a night. `self-learn user-model refresh-words [--json]`
   does all of it at once, by hand, with real model calls, for an estimated eight
   at 75 entries and 1,200 moments. Phrases come before fit, an entry is never
   split over two sessions, each batch is one commit, and what is left out is
-  asked for once more, so a run cut short goes on where it stopped.
+  asked for once more, so a run cut short goes on where it stopped. An answer is
+  kept in the cache until its commit lands, so an interruption never pays for it
+  twice. Two answers that cannot be used are a problem like a failed call: the
+  page says so and the night's result is `failed`.
 - **The person's acts** (`user-model answer | tell | restore`) write at once,
   with no model call, and refuse an agent's shell. Their words become a
   statement (ref `page:you#<8 hex>`) and an entry in container A that replaces
