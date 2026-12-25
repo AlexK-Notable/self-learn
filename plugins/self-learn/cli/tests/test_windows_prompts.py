@@ -107,7 +107,7 @@ LINUX_ONLY = {
     "steward": ("(Edit, Write) or the command (Bash); a warning hook matches a Bash command's",),
     "premise_tool": ("`systemctl show", "`pacman -Q`", "Paths are absolute or start with ~/",
                      "git-file (unavailable on Windows"),
-    "overseer": ("A helper is a Bash script (Python helpers are refused for now), named",),
+    "overseer": ("A helper is a Bash or Python script (system python3, standard library), named",),
 }
 #: Lines of the steward's contract that must not survive as they are.
 STEWARD_LINUX_LINES = ("      package       name", "      systemd-show  property, scope, unit")
@@ -129,7 +129,7 @@ WINDOWS_SAYS = {
                 "A git-file's path is inside its repository, with / between folders as git stores it"),
     "premise_tool": ("Windows machine, a git-file's repo included, start with a drive letter",
                      "a git-file's path is inside its repository, with / between folders"),
-    "overseer": ("refused for now; this machine runs Windows",),
+    "overseer": ("Do not draft a helper on this machine: it runs Windows",),
 }
 
 
@@ -321,8 +321,8 @@ def test_each_agent_is_sent_its_systems_text(ledger, captured, capsys, monkeypat
     readme = (stage / "formats" / "README.md").read_text(encoding="utf-8")
     prompt_b = (stage / "prompt-b.md").read_text(encoding="utf-8")
     for text in (readme, prompt_b):
-        assert ("refused for now; this machine runs Windows" in text) is on
-        assert ("A helper is a Bash script (Python helpers are refused for now), named" in text) is not on
+        assert ("Do not draft a helper on this machine: it runs Windows" in text) is on
+        assert ("A helper is a Bash or Python script (system python3, standard library), named" in text) is not on
 
 
 # --------------------------------- a proposal written to the Windows instructions

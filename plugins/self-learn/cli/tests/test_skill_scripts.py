@@ -1,4 +1,5 @@
-"""S-160: effect filters, held versions and provable reviews. No real model."""
+"""S-160, S-261: held versions, provable reviews, activation. No real model.
+What a script can do when it runs is `test_script_box.py`'s subject."""
 import asyncio
 import hashlib
 import json
@@ -7,48 +8,17 @@ from pathlib import Path
 
 import pytest
 import test_skill_write as sk1
-from self_learn import cli, script_proof, skill_scripts as scripts, skill_writer, settings
-from self_learn.script_screen import screen
+from self_learn import cli, script_box, script_proof, skill_scripts as scripts, skill_writer, settings
 from self_learn.invocation_sdk import backend as sdk
 from self_learn.invocation.contract import Containment
 from self_learn.overseer import skills
 from support import git
 
 PY = "#!/usr/bin/env python3\n"
-SH = "#!/usr/bin/env bash\nset -o noclobber\n"
+SH = "#!/usr/bin/env bash\n"
 GOOD = SH + 'wc -l "$1"\n'
-
-
-@pytest.mark.parametrize("code,rule", [
-    *[(cmd, "command") for cmd in ["curl x", "wget x", "nc x", "ssh x", "scp x", "rsync x", "telnet x", "pip x", "npm x", "uv x", "pacman x", "paru x", "apt x", "rm x", "rmdir x", "shred x", "truncate x", "mv x y", "dd x", "nohup x", "setsid x", "disown", "systemctl x", "crontab x", "at x"]],
-    ("git status", "git"), ("git fetch", "git"), ("git push", "git"), ("git clone x", "git"),
-    ("git cat-file --filters x", "git"), ("date --set=today", "command-effects"), ("sort --compress-program=bad x", "command-effects"), ("git remote", "git"), ("git diff --output=x", "git"),
-    ('echo hi >| "$1"', "shell-effects"), ('echo hi >> "$1"', "shell-effects"),
-    ('echo hi > out', "output-path"), ('printf report > "$1"', "output-path"), ('echo hi &', "shell-effects"),
-    ('source "$1"', "shell-syntax"), ('eval "$1"', "shell-syntax"),
-    ('exec cat "$1"', "shell-syntax"), ('while true; do echo x; done', "shell-syntax"),
-    ('echo $(curl x)', "shell-syntax"), ("sed -i s/a/b/ x", "sed-effects"),
-    ("find . -delete", "find-effects"), ("find . -exec rm {} ;", "find-effects"),
-    ("awk 'system(x)'", "awk-effects"), ("sort -o x y", "command-output"),
-    ("cat /dev/tcp/x/80", "payload"), ("tail -f x", "bounded"), ("sed 's/a/b/w out'", "sed-effects"), ("sed 's~a~b~wout'", "sed-effects"), ("sed -f x", "sed-effects"),
-])
-def test_bash_refusals(code, rule):
-    checked = screen(SH + code + "\n")
-    assert not checked.ok
-    assert any(r.startswith(rule + ":") for r in checked.rules), checked
-
-
-@pytest.mark.parametrize("code", [GOOD, SH + 'wc -l "$1"\n', SH + 'cat "$1" | sort | uniq\n',
-    SH + 'git --no-pager --no-optional-locks --no-lazy-fetch -c core.fsmonitor=false -c log.showSignature=false -c diff.submodule=short log --no-ext-diff --no-textconv --oneline\n',
-    SH + "sed 's/a/b/g' -- \"$1\"\n",
-])
-def test_allowed(code):
-    assert screen(code).ok, screen(code).rules
-
-
-def test_language_syntax_and_noclobber():
-    for code, rule in [("echo 1", "language"), (PY + "print(1)", "language"), (SH + 'echo "', "syntax"), ("#!/bin/bash\necho x", "noclobber"), (SH + "#" * 64001, "size")]:
-        assert any(r.startswith(rule + ":") for r in screen(code).rules)
+#: The usage line an active script has in SKILL.md.
+LINE = "- `self-learn skill script run [--read PATH]... {}/{} -- ARGS`: "
 
 
 @pytest.fixture
@@ -57,6 +27,10 @@ def env(tmp_path, monkeypatch):
     result = skill_writer.write(env.home, sk1.NAME, sk1.draft(), case=None, by="human", no_push=True)
     assert result.ok, result
     return env
+
+
+def line(name="count"):
+    return LINE.format(sk1.NAME, name)
 
 
 def held(env, name="count", text=GOOD, usage="Run with a local input path to count arguments."):
@@ -147,56 +121,94 @@ def test_activation_and_writer(env, monkeypatch):
     before = env.head(env.root)
     result = scripts.review(env.home, row["id"], note="approve test")
     assert result["state"] == "active", result
-    target = env.skill_dir() / "scripts/count"
-    assert target.read_text() == GOOD and target.stat().st_mode & 0o111 == 0o111
+    assert not (env.skill_dir() / "scripts").exists()  # the text stays in the ledger, not executable
+    assert scripts._held(env.home, result).stat().st_mode & 0o777 == 0o600
     assert result["active_version"] == row["version"] and env.head(env.root) != before
-    assert scripts.BEGIN in env.skill_md().read_text() and row["usage"] in env.skill_md().read_text()
+    assert scripts.BEGIN in env.skill_md().read_text() and line() + row["usage"] in env.skill_md().read_text()
+    assert git(env.root, "status", "--porcelain").stdout == ""
     rewrite = skill_writer.draft_view(skill_writer.deployed_files(env.home, sk1.NAME))
     assert scripts.BEGIN not in rewrite["SKILL.md"] and "scripts/count" not in rewrite
     rewrite["SKILL.md"] += "\nManual instructions stay complete.\n"
     written = skill_writer.write(env.home, sk1.NAME, rewrite, case=None, by="human", no_push=True)
     assert written.ok, written
-    assert target.read_text() == GOOD and target.stat().st_mode & 0o111
-    assert scripts.BEGIN in env.skill_md().read_text()
+    assert line() + row["usage"] in env.skill_md().read_text()
     for extra in [{"scripts/new": GOOD}, {"scripts/count": GOOD}]:
         assert not skill_writer.check(env.home, sk1.NAME, {**rewrite, **extra}).ok
     rewrite["SKILL.md"] += "\n" + scripts.BEGIN + "\n" + scripts.END
     assert not skill_writer.check(env.home, sk1.NAME, rewrite).ok
 
 
-@pytest.mark.parametrize("change", ["edit", "delete", "pending", "symlink", "usage", "markers"])
-def test_audit_quarantines_without_data_loss(env, monkeypatch, change):
+@pytest.mark.parametrize("change", ["usage", "markers", "removed"])
+def test_an_edited_usage_block_is_copied_and_rewritten(env, monkeypatch, change):
+    """The ledger holds the approved wording, so rewording SKILL.md costs
+    neither the script nor the others of that skill their approval."""
     fake(monkeypatch)
     row = scripts.review(env.home, held(env)["id"], note="test")
-    assert row["state"] == "active"
-    target = env.skill_dir() / "scripts/count"
-    if change == "usage": env.skill_md().write_text(env.skill_md().read_text().replace(row["usage"], "user changed usage"))
-    if change == "markers": env.skill_md().write_text(env.skill_md().read_text().replace(scripts.END, "user removed marker"))
-    original_md = env.skill_md().read_bytes()
-    if change == "edit": target.write_text("user's changed bytes")
-    if change == "delete": target.unlink()
-    if change == "symlink":
-        target.unlink(); target.symlink_to(env.skill_md())
-    if change == "pending":
-        from self_learn import intents
-        with intents.ledger_write(env.home):
-            records = scripts.rows(env.home); records[0]["activation_pending"] = True
-            scripts._save(env.home, records, "test interrupted")
-    before = env.head(env.root)
-    notices = scripts.audit(env.home)
-    assert len(notices) == 1 and "count" in notices[0]
-    result = scripts.get(env.home, row["id"])
-    assert result["state"] == "drafted" and not target.exists()
-    assert scripts.BEGIN not in env.skill_md().read_text() and env.head(env.root) != before
-    if change != "delete":
-        q = Path(result["quarantine"])
-        assert str(q) in notices[0]
-        if change == "symlink": assert q.is_symlink()
-        else: assert q.read_text() == ("user's changed bytes" if change == "edit" else GOOD)
-    if change in {"usage", "markers"}:
-        assert Path(result["usage_quarantine"]).read_bytes() == original_md
-        assert result["usage_quarantine"] in notices[0]
-    assert scripts.audit(env.home) == []
+    other = scripts.review(env.home, held(env, name="other")["id"], note="test")
+    ours = env.skill_md().read_text()
+    old, new = {"usage": (line() + row["usage"], line() + "user changed usage"), "markers": (scripts.END, "user removed marker"),
+                "removed": (ours[ours.index(scripts.BEGIN):], "")}[change]
+    env.skill_md().write_text(ours.replace(old, new))
+    edited = env.skill_md().read_text()
+    assert edited != ours
+    git(env.root, "commit", "-qam", "reword the block")
+    notice, = scripts.audit(env.home)
+    assert "rewritten from the ledger" in notice
+    assert Path(notice.rpartition("changed file: ")[2]).read_text() == edited
+    assert [scripts.get(env.home, r["id"])["state"] for r in (row, other)] == ["active", "active"]
+    for text in (env.skill_md().read_text(), git(env.root, "show", "HEAD:" + str(env.skill_md().relative_to(env.root))).stdout):
+        assert scripts.split_block(text)[1] == scripts._block(scripts.rows(env.home), sk1.NAME)
+    assert scripts.audit(env.home) == [] and scripts.inspect(env.home) == []
+
+
+def test_an_interrupted_activation_is_finished_by_the_next_check(env, monkeypatch):
+    fake(monkeypatch)
+    row = held(env)
+    save = scripts._save
+    class Stop(BaseException):
+        pass
+    def stop(home, records, subject, *args, **kwargs):
+        if subject.startswith("script active "):  # SKILL.md is committed, the ledger is not
+            raise Stop()
+        return save(home, records, subject, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(scripts, "_save", stop)
+        with pytest.raises(Stop):
+            scripts.review(env.home, row["id"], note="test")
+    pending = scripts.get(env.home, row["id"])
+    assert (pending["state"], pending["activation_pending"]) == ("approved", True) and line() in env.skill_md().read_text()
+    assert any("interrupted activation" in note for note in scripts.inspect(env.home))
+    assert any("activation applied" in notice for notice in scripts.audit(env.home))
+    after = scripts.get(env.home, row["id"])
+    assert (after["state"], after["activation_pending"]) == ("active", False)
+    assert scripts.audit(env.home) == [] and scripts.inspect(env.home) == []
+
+
+@pytest.mark.parametrize("system", ["win32", "darwin"])
+def test_other_systems_refuse_to_run_review_and_activate(env, monkeypatch, capsys, system):
+    from types import SimpleNamespace
+    from self_learn import os_fit
+    calls = fake(monkeypatch)
+    active, waiting = scripts.review(env.home, held(env)["id"], note="test"), held(env, name="second")
+    with monkeypatch.context() as patch:
+        patch.setattr(skill_writer, "_dirty_under", lambda *_: ["held back"])
+        ready = scripts.review(env.home, held(env, name="ready")["id"], note="test")
+    assert (active["state"], ready["state"]) == ("active", "approved")
+    spent, before = len(calls), (env.head(env.root), env.skill_md().read_text())
+    monkeypatch.setattr(os_fit, "sys", SimpleNamespace(platform=system))
+    why = "do not run on " + {"win32": "Windows", "darwin": "macOS"}[system]
+    assert cli.main(["skill", "script", "run", f"{sk1.NAME}/count"]) == 125
+    assert f"not run: helper scripts {why}" in capsys.readouterr().err
+    with pytest.raises(ValueError, match=why):
+        scripts.review(env.home, waiting["id"], note="test")
+    assert why in scripts.activate(env.home, ready["id"])["activation_error"]
+    said, = scripts.review_pending(env.home, "r1", since=waiting["at"])
+    assert why in said and scripts.review_pending(env.home, "r2", since="2999-01-01T00:00:00Z") == []
+    assert scripts.audit(env.home) == []  # nothing is undone here: the ledger may be shared with a Linux machine
+    assert scripts.get(env.home, active["id"])["state"] == "active"
+    assert (env.head(env.root), env.skill_md().read_text()) == before and len(calls) == spent
+    assert [(i.id, why in i.reason) for i in os_fit.inactive_here(env.home) if i.kind == os_fit.KIND_SCRIPT] == [(f"{sk1.NAME}/count", True)]
+    assert why in scripts.listed(env.home)[0]["cannot_run_here"]
 
 
 def test_caps_screen_and_new_versions(env, monkeypatch):
@@ -207,7 +219,7 @@ def test_caps_screen_and_new_versions(env, monkeypatch):
     b = held(env, name="second")
     with pytest.raises(ValueError, match="cap"):
         scripts.review(env.home, b["id"], note="second")
-    bad = held(env, name="bad", text=PY + "import socket\n")
+    bad = held(env, name="bad", text=PY + "import requests\n")
     with pytest.raises(ValueError, match="screen refused"):
         scripts.review(env.home, bad["id"], note="bad")
     assert len(calls) == 1 and scripts.get(env.home, b["id"])["review"] is None
@@ -229,7 +241,7 @@ def test_a_draft_the_screen_refused_is_said_once_in_plain_words_not_every_run(en
     draft is now said once (the first run whose window holds its drafting),
     as a sentence, among the held lines, and left alone after that."""
     calls = fake(monkeypatch)
-    bad = held(env, name="fetcher", text=PY + "import socket\n")
+    bad = held(env, name="fetcher", text=PY + "import requests\n")
     assert bad["screen"]["ok"] is False  # positive control: the screen refused it
     drafted_at = bad["at"]
 
@@ -238,7 +250,7 @@ def test_a_draft_the_screen_refused_is_said_once_in_plain_words_not_every_run(en
     assert outcomes == [] and len(held_now) == 1, (outcomes, held_now)
     line = held_now[0]
     assert line.startswith(f"script {sk1.NAME}/fetcher: not sent for review: the safety screen refused")
-    assert "ValueError" not in line and "Python helper scripts are not accepted yet" in line
+    assert "ValueError" not in line and "the Python module requests cannot work" in line
 
     # The next run's window starts after the draft: nothing is said again.
     held_later: list[str] = []
@@ -258,8 +270,7 @@ def test_an_active_script_the_screen_now_refuses_is_withdrawn_and_reported(env, 
     check takes one out of use, and the weekly report says so once, with why."""
     fake(monkeypatch)
     row = scripts.review(env.home, held(env)["id"], note="test")
-    target = env.skill_dir() / "scripts/count"
-    assert row["state"] == "active" and target.exists()
+    assert row["state"] == "active" and line() in env.skill_md().read_text()
     assert scripts.review_pending(env.home, "r1") == []  # nothing to say while it is in use
     from self_learn import script_screen
     stricter = script_screen.Screen("python", ("bounded: a new rule",))
@@ -268,48 +279,32 @@ def test_an_active_script_the_screen_now_refuses_is_withdrawn_and_reported(env, 
     assert any("bounded: a new rule" in notice for notice in scripts.audit(env.home))
     after = scripts.get(env.home, row["id"])
     assert after["state"] == "drafted" and after["screen"]["rules"] == ["bounded: a new rule"]
-    assert not target.exists() and "scripts/count" not in env.skill_md().read_text()
-    line, = scripts.review_pending(env.home, "r2", since=after["deactivated_at"])
-    assert line.startswith(f"script {sk1.NAME}/count: taken out of use") and "bounded: a new rule" in line and "ValueError" not in line
+    assert line() not in env.skill_md().read_text()
+    said, = scripts.review_pending(env.home, "r2", since=after["deactivated_at"])
+    assert said.startswith(f"script {sk1.NAME}/count: taken out of use") and "bounded: a new rule" in said and "ValueError" not in said
     assert scripts.review_pending(env.home, "r3", since="2999-01-01T00:00:00Z") == []
 
 
-@pytest.mark.parametrize("state", ["drafted", "approved", "active"])
-def test_a_python_script_from_before_the_refusal_loses_its_place(env, monkeypatch, state):
-    """S-259: drafts, approvals and installed scripts made while Python was
-    accepted all meet the refusal: nothing is sent for review, nothing is
-    installed or stays installed, and the report says why once."""
-    from self_learn import script_screen
-    calls = fake(monkeypatch)
-    text = PY + "print(1)\n"
-    if state == "approved":  # a dirty SKILL.md holds the installation back
-        clean = env.skill_md().read_text()
-        env.skill_md().write_text(clean + "\nlocal edit\n")
-    with monkeypatch.context() as before:
-        older = lambda _text: script_screen.Screen("python", ())
-        before.setattr(script_screen, "screen", older)
-        before.setattr(scripts, "screen", older)
-        row = held(env, text=text)
-        if state != "drafted":
-            row = scripts.review(env.home, row["id"], note="older rules")
-    if state == "approved":
-        env.skill_md().write_text(clean)
-    assert (row["state"], row["screen"]["ok"]) == (state, True)
-    spent, target = len(calls), env.skill_dir() / "scripts/count"
-    assert target.exists() == (state == "active")
-
-    if state == "approved":
-        assert script_screen.PYTHON in scripts.activate(env.home, row["id"])["activation_error"]
-    if state != "drafted":
-        assert any(script_screen.PYTHON in notice for notice in scripts.audit(env.home))
-        assert scripts.audit(env.home) == []
-    line, = scripts.review_pending(env.home, "r1", since=row["at"])
-    assert script_screen.PYTHON in line and "ValueError" not in line
-    after = scripts.get(env.home, row["id"])
-    assert (after["state"], after["screen"]["rules"]) == ("drafted", [script_screen.PYTHON])
-    assert not target.exists() and "scripts/count" not in env.skill_md().read_text()
-    assert scripts.review_pending(env.home, "r2", since="2999-01-01T00:00:00Z") == []
-    assert len(calls) == spent
+def test_a_machine_without_bubblewrap_is_a_warning_only_when_a_helper_is_in_use(env, monkeypatch):
+    """The selftest's row is what a real contained run answered; doctor's
+    starts nothing."""
+    from self_learn import os_fit, selfcheck
+    fake(monkeypatch)
+    def run(*_args, **_kwargs):
+        raise AssertionError("doctor started a script")
+    with monkeypatch.context() as patch:
+        patch.setattr(script_box, "_BWRAP", (__file__,))  # present, and not executable
+        patch.setattr(script_box.os, "access", lambda *_: True)
+        patch.setattr(script_box, "run", run)
+        assert os_fit.helper_scripts_row(env.home)[0] == "PASS"
+    monkeypatch.setattr(script_box, "_BWRAP", ())
+    assert os_fit.helper_scripts_row(env.home)[0] == "INFO"
+    verdict, detail = selfcheck._check_scripts(env.home)
+    assert verdict is selfcheck.Verdict.PASS and "bubblewrap is not installed" in detail
+    scripts.review(env.home, held(env)["id"], note="test")
+    verdict, detail = selfcheck._check_scripts(env.home)
+    assert verdict is selfcheck.Verdict.WARN and detail.startswith("1 active helper script(s) refuse to run here: bubblewrap")
+    assert os_fit.helper_scripts_row(env.home)[0] == "WARN"
 
 
 def test_a_review_refusal_is_a_sentence_not_an_exception_repr(env, monkeypatch):
@@ -325,18 +320,13 @@ def test_a_review_refusal_is_a_sentence_not_an_exception_repr(env, monkeypatch):
     assert capped == [f"script {sk1.NAME}/second: not reviewed this run: script review cap reached; version stays drafted"]
 
 
-def test_tampering_and_collision(env, monkeypatch):
-    fake(monkeypatch)
+def test_a_changed_held_text_is_not_reviewed(env, monkeypatch):
+    calls = fake(monkeypatch)
     row = held(env)
     scripts._held(env.home, row).write_text(GOOD + "echo 1\n")
     with pytest.raises(ValueError, match="changed"):
         scripts.review(env.home, row["id"], note="changed")
-    row = held(env, name="other")
-    target = env.skill_dir() / "scripts/other"
-    target.parent.mkdir(); target.write_text("user script")
-    result = scripts.review(env.home, row["id"], note="collision")
-    assert result["state"] == "approved" and "existing" in result["activation_error"]
-    assert target.read_text() == "user script"
+    assert calls == []
 
 
 def test_cli_lifecycle(env, monkeypatch, capsys):
@@ -403,8 +393,7 @@ def test_integrity_entrypoints(env, monkeypatch, entry, capsys):
     from self_learn.overseer import run as overrun
     fake(monkeypatch)
     row = scripts.review(env.home, held(env)["id"], note="test")
-    target = env.skill_dir() / "scripts/count"
-    target.write_text("changed")
+    env.skill_md().write_text(env.skill_md().read_text().replace(row["usage"], "changed"))
     if entry == "doctor":
         cli.main(["doctor", "settings"])
     elif entry == "recompile":
@@ -412,8 +401,9 @@ def test_integrity_entrypoints(env, monkeypatch, entry, capsys):
     else:
         monkeypatch.setattr(overrun, "_run", lambda *a, **k: overrun.RunResult("test", 0, "test", 0, (), ()))
         overrun.run(env.home, no_push=True)
-    assert scripts.get(env.home, row["id"])["state"] == ("active" if entry == "doctor" else "drafted")
-    assert ("FAIL script-integrity" if entry == "doctor" else "deactivated") in capsys.readouterr().out
+    assert scripts.get(env.home, row["id"])["state"] == "active"
+    assert (row["usage"] in env.skill_md().read_text()) == (entry != "doctor")
+    assert ("FAIL script-integrity" if entry == "doctor" else "rewritten from the ledger") in capsys.readouterr().out
 
 
 def test_sdk_outcome_carries_observed_models(env, monkeypatch):
@@ -476,9 +466,7 @@ def test_activation_failure_and_recovery(env, monkeypatch):
         context.setattr(scripts.gitops, "commit", fail)
         result = scripts.review(env.home, row["id"], note="test")
     assert result["state"] == "approved" and result["activation_error"]
-    assert not (env.skill_dir() / "scripts/count").exists()
     assert env.skill_md().read_bytes() == original
-    assert Path(result["quarantine"]).read_text() == GOOD
     assert git(env.root, "status", "--porcelain").stdout == ""
     assert scripts.audit(env.home)
     assert scripts.get(env.home, row["id"])["state"] == "active"
@@ -548,31 +536,6 @@ def test_credential_source_refused_before_read(env, monkeypatch, capsys):
         assert cli.main(["skill", "script", "draft", sk1.NAME, "--file", str(path), "--name", "count", "--usage", "Use it.", "--note", "test"]) == 1
         assert "credentials" in capsys.readouterr().err
     assert scripts.rows(env.home) == []
-
-
-def test_quarantine_cross_filesystem(env, monkeypatch):
-    import errno
-    fake(monkeypatch)
-    row = scripts.review(env.home, held(env)["id"], note="test")
-    target = env.skill_dir() / "scripts/count"
-    target.write_text("user edit across filesystems")
-    def cross_device(*args, **kwargs): raise OSError(errno.EXDEV, "cross-device")
-    monkeypatch.setattr(scripts.os, "rename", cross_device)
-    notices = scripts.audit(env.home)
-    assert len(notices) == 1 and "deactivated" in notices[0]
-    result = scripts.get(env.home, row["id"])
-    assert not target.exists() and Path(result["quarantine"]).read_text() == "user edit across filesystems"
-
-
-def test_allowed_git_commands_are_read_only(env):
-    prefix = "--no-pager --no-optional-locks --no-lazy-fetch -c core.fsmonitor=false -c log.showSignature=false -c diff.submodule=short".split()
-    index = env.root / ".git/index"
-    before = (index.read_bytes(), index.stat().st_mtime_ns)
-    for args in [["log", "--no-ext-diff", "--no-textconv", "--oneline"], ["diff", "--no-ext-diff", "--no-textconv", "--cached", "--stat"], ["ls-files", "-s"]]:
-        assert screen(SH + "git " + " ".join(prefix + args)).ok
-        result = git(env.root, *prefix, *args)
-        assert result.returncode == 0
-    assert (index.read_bytes(), index.stat().st_mtime_ns) == before
 
 
 def test_draft_scans_reason_before_writing(env):

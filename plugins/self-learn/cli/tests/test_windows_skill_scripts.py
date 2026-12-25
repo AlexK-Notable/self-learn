@@ -1,104 +1,44 @@
-"""Skill scripts on Windows: a verified managed copy and a declared interpreter.
-
-Windows has no mode bits and no kernel shebang. An active script there is the
-managed copy activation already writes (exclusive create, never a link). ``skill
-script run`` reads it once under the ledger lock, checks the SHA-256 of exactly
-those bytes against the ledger's committed activation, and runs that snapshot
-from a private folder under Git for Windows' bash.exe (``--noprofile --norc``)
-when the git.exe that self-learn runs belongs to an installation that has one.
-Python scripts are refused here as everywhere (S-259). No real model: the
-review session is faked at the SDK backend, as in ``test_skill_scripts.py``.
+"""Skill scripts on Windows (S-261): they are held and listed there, and never
+run, reviewed or activated, each with one plain reason. Nothing on Windows can
+keep a script off the network and away from the person's files without an
+administrator's setup. The same refusals are checked on Linux with a stand-in
+platform in ``test_skill_scripts.py``.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
-import stat
-import subprocess
-import sys
-import uuid
 from pathlib import Path
 
 import pytest
 
 import test_skill_write as sk1
-from test_skill_scripts import OBSERVED_FABLE
 from self_learn import cli, skill_scripts as scripts, skill_writer
 from self_learn.invocation_sdk import backend as sdk
-from self_learn.primitives import capabilities, links, procs
+from self_learn.primitives import capabilities, links
 from support import git
 
 windows = pytest.mark.skipif(os.name != "nt", reason="Windows skill script contract")
-posix = pytest.mark.skipif(os.name == "nt", reason="Linux skill script surface")
 
-PY = "#!/usr/bin/env python3\n"
-SH = "#!/usr/bin/env bash\nset -o noclobber\n"
+SH = "#!/usr/bin/env bash\n"
 COUNT_SH = SH + 'echo "$#"\n'
-ARGV_SH = SH + 'printf "[%s]" "$1" "$2" "$3" "$4" "$5" "$6"\ntest -f "$7"\n'
-ARGV0_SH = SH + 'echo "$0"\n'
-TAMPERED = (SH + "echo TAMPERED\n").encode()
-# A literal "--", an empty word, spaces, a quote, a trailing backslash, a glob.
-ARGS = ["--", "", "a b", 'q"uote', "trail\\", "a*b"]
 USAGE = "Run with a local input path to count."
-UNAVAILABLE = "unavailable on this machine"
+REFUSED = "helper scripts do not run on Windows"
 
 
-def fake_review(monkeypatch):
+def no_review(monkeypatch):
+    """A review is a paid model call: on Windows none may start."""
     def run(self, spec):
-        content = json.dumps({"verdict": "approve", "reasons": ["inspected effects"], "changes": [],
-                              "version": json.loads(spec.prompt)["version"]})
-        messages = ({"type": "init", "model": OBSERVED_FABLE, "session": "fake-session"},
-                    {"type": "assistant", "model": OBSERVED_FABLE, "text": content, "tool_use": False})
-        return sdk.SdkOutcome(ok=True, rc=0, stdout=content, detail="", failure=None, session_id="fake-session",
-                              cost_usd=.12, init_models=(OBSERVED_FABLE,), assistant_models=(OBSERVED_FABLE,),
-                              review_messages=messages)
+        raise AssertionError("a review session was started")
 
     monkeypatch.setattr(sdk.SdkBackend, "text_session", run)
 
 
-def _product_git() -> str:
-    from self_learn.primitives import _procs_windows
-    found = _procs_windows._executable("git", None, None)
-    assert found, os.environ["PATH"]
-    return os.path.realpath(found)
-
-
-def _hide_git_bash(tmp_path: Path, monkeypatch) -> None:
-    """A Git with no Bash, the shape of MinGit: the runner's real ``mingw64``
-    runtime (hard links, or copies across volumes) in a scratch folder first on
-    PATH, and every PATH entry inside the real Git installation removed."""
-    real = Path(_product_git())
-    exec_path = procs.run_bounded([str(real), "--exec-path"], timeout=60, check=True).stdout.strip()
-    prefix = Path(exec_path).parent.parent
-    top = prefix.parent
-    assert (prefix / "bin" / "git.exe").is_file() and (top / "usr" / "bin" / "bash.exe").is_file(), (real, exec_path)
-    fake = tmp_path / "MinGit" / "mingw64"
-    for part in ("bin", "libexec", "share/git-core"):
-        for folder, _dirs, files in os.walk(prefix / part):
-            into = fake / Path(folder).relative_to(prefix)
-            into.mkdir(parents=True, exist_ok=True)
-            for name in files:
-                try:
-                    os.link(Path(folder) / name, into / name)
-                except OSError:
-                    shutil.copy2(Path(folder) / name, into / name)
-    inside = os.path.normcase(str(top)) + os.sep
-    kept = [e for e in os.environ["PATH"].split(os.pathsep)
-            if e and not os.path.normcase(os.path.abspath(e) + os.sep).startswith(inside)]
-    monkeypatch.setenv("PATH", os.pathsep.join([str(fake / "bin"), *kept]))
-    # The Git the product resolves is the scratch one, and it works.
-    assert os.path.normcase(_product_git()).startswith(os.path.normcase(str(fake)) + os.sep)
-    assert procs.run_bounded(["git", "--version"], timeout=60).returncode == 0
-    assert subprocess.run(["git", "--version"], capture_output=True, timeout=60).returncode == 0
-    assert scripts._git_bash() is None
-
-
 def _open_gate(monkeypatch):
     # The integration stage switched ledger and canon on. ``skill script
-    # review`` is a model call, refused while ``sdk`` is off; these tests fake
-    # the review, so they open that switch themselves
+    # review`` is a model call, refused while ``sdk`` is off; these tests want
+    # its own refusal, so they open that switch themselves
     # (test_windows_production_defaults_refuse_review keeps it closed).
     monkeypatch.setitem(capabilities.AVAILABLE, "ledger", True)
     monkeypatch.setitem(capabilities.AVAILABLE, "canon", True)
@@ -110,14 +50,12 @@ def _make_env(tmp_path, monkeypatch):
     env = sk1.Env(tmp_path, monkeypatch)
     result = skill_writer.write(env.home, sk1.NAME, sk1.draft(), case=None, by="human", no_push=True)
     assert result.ok, result
-    fake_review(monkeypatch)
+    no_review(monkeypatch)
     return env
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch, request):
-    if getattr(request, "param", "git-bash") == "no-git-bash":
-        _hide_git_bash(tmp_path, monkeypatch)
+def env(tmp_path, monkeypatch):
     return _make_env(tmp_path, monkeypatch)
 
 
@@ -137,298 +75,22 @@ def draft(env, capsys, tmp_path, name, data: bytes) -> str:
     return json.loads(out)["id"]
 
 
-def activate(env, capsys, tmp_path, name, data: bytes) -> dict:
-    code, out, err = main(capsys, "review", draft(env, capsys, tmp_path, name, data), "--note", "review now")
-    assert code == 0, err
-    row = json.loads(out)
-    assert row["state"] == "active", row
-    return row
-
-
-def rel(env, name) -> str:
-    return (env.skill_dir() / "scripts" / name).relative_to(env.root).as_posix()
-
-
-def tree_digest(folder: Path) -> dict[str, str]:
-    return {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(folder.rglob("*")) if p.is_file()}
-
-
 @windows
-@pytest.mark.parametrize("env", ["git-bash", "no-git-bash"], indirect=True)
-def test_windows_lifecycle(env, capsys, tmp_path, request):
-    with_bash = request.node.callspec.params["env"] == "git-bash"
-    data = tmp_path / "input.txt"
-    data.write_bytes(b"one\ntwo\nthree\n")
-    # Python is refused before any model call, with the one plain reason.
-    code, out, err = main(capsys, "review", draft(env, capsys, tmp_path, "argv-py", (PY + "print(1)\n").encode()), "--note", "review")
-    assert code == 1 and "Python helper scripts are not accepted yet" in err, (out, err)
-
-    # The Bash script's first activation is held (a dirty SKILL.md); the
-    # explicit activate verb then applies the existing approval.
-    md = env.skill_md()
-    clean = md.read_bytes()
-    md.write_bytes(clean + b"\nlocal edit\n")
-    code, out, err = main(capsys, "review", draft(env, capsys, tmp_path, "argv-sh", ARGV_SH.encode()), "--note", "review")
-    held = json.loads(out)
-    assert code == 0 and held["state"] == "approved" and "dirty" in held["activation_error"], (out, err)
-    md.write_bytes(clean)
-    code, out, err = main(capsys, "activate", held["id"])
-    bash = json.loads(out)
-    assert code == 0 and bash["state"] == "active", (out, err)
-
-    # Activation says what would run each script on this machine.
-    assert "managed copy" in bash["interpreter"]["copy"] and bash["script_sha256"] in bash["interpreter"]["copy"]
-    assert bash["interpreter"]["available"] is with_bash
-    if with_bash:
-        program = bash["interpreter"]["program"]
-        assert Path(program).name.lower() == "bash.exe" and "system32" not in program.lower()
-    else:
-        assert UNAVAILABLE in bash["interpreter"]["detail"]
-
-    # The copy is an ordinary file, not a link; no mode check fires; the host
-    # commit records the script at 100755, the mode Linux commits.
-    copy = env.skill_dir() / "scripts" / "argv-sh"
-    assert not links.is_any_link(copy)
-    assert git(env.root, "ls-files", "-s", "--", rel(env, "argv-sh")).stdout.startswith("100755 ")
-    assert git(env.root, "ls-tree", "HEAD", "--", rel(env, "argv-sh")).stdout.startswith("100755 ")
-    assert git(env.root, "status", "--porcelain", "--", rel(env, "argv-sh")).stdout == ""
-    assert bash["host_commit"] == git(env.root, "rev-parse", "HEAD").stdout.strip()
-    assert scripts.inspect(env.home) == []
-
-    code, out, err = main(capsys, "list")
-    assert code == 0, err
-    listed = {r["name"]: r for r in json.loads(out)}
-    assert listed["argv-py"]["interpreter"]["available"] is False
-    assert listed["argv-sh"]["interpreter"]["copy_check"] == "verified"
-    assert listed["argv-sh"]["interpreter"]["available"] is with_bash
-    assert (UNAVAILABLE in listed["argv-sh"]["interpreter"].get("detail", "")) is not with_bash
-    code, out, err = main(capsys, "show", bash["id"])
-    assert code == 0, err
-    shown = json.loads(out)
-    assert shown["interpreter"]["available"] is with_bash and shown["script"] == ARGV_SH
-    assert (UNAVAILABLE in shown["interpreter"].get("detail", "")) is not with_bash
-
-    code, out, err = main(capsys, "run", sk1.NAME + "/argv-sh", "--", *ARGS)
-    if with_bash:
-        assert (code, out, err) == (1, "".join(f"[{a}]" for a in ARGS), "")
-    else:
-        assert code == 1 and out == "" and UNAVAILABLE in err
-
-    code, out, err = main(capsys, "deactivate", bash["id"], "--note", "done")
-    assert code == 0 and "deactivated" in out, err
-    assert not (env.skill_dir() / "scripts" / "argv-sh").exists()
-    code, out, err = main(capsys, "run", sk1.NAME + "/argv-sh")
-    assert code == 1 and "no active script" in err
-
-
-@windows
-def test_windows_runs_a_private_snapshot_of_the_verified_bytes(env, capsys, tmp_path, monkeypatch):
-    from self_learn.primitives import _fsops_windows
-    row = activate(env, capsys, tmp_path, "where-sh", ARGV0_SH.encode())
-    installed = env.skill_dir() / "scripts" / "where-sh"
-    runs = scripts.names.runtime_root(env.home) / "script-runs"
-    seen = []
-    real = procs.run_bounded
-
-    def swap_then_launch(command, **kwargs):
-        if Path(command[0]).name.lower() != "bash.exe":  # Git calls share the interface
-            return real(command, **kwargs)
-        # A writer replaces the installed copy after verification: the child
-        # must still run the verified bytes.
-        installed.write_bytes(TAMPERED)
-        snapshot = Path(command[-2])  # then its words
-        private = _fsops_windows._existing_private_parent(snapshot.parent) is None
-        seen.append((snapshot, snapshot.read_bytes(), private))
-        return real(command, **kwargs)
-
-    monkeypatch.setattr(procs, "run_bounded", swap_then_launch)
-    code, out, err = main(capsys, "run", sk1.NAME + "/where-sh")
-    assert code == 0 and err == "", (code, out, err)
-    snapshot, data, private = seen[0]
-    assert (snapshot.parent.parent, snapshot.name, data, private) == (runs, "where-sh", ARGV0_SH.encode(), True)
-    assert "TAMPERED" not in out and Path(out.strip()).name == snapshot.name and not snapshot.parent.exists()
-
-    # The folder is removed when the launch fails, too.
-    def fail(command, **kwargs):
-        if Path(command[0]).name.lower() != "bash.exe":
-            return real(command, **kwargs)
-        seen.append((Path(command[-2]), b"", True))
-        raise OSError(5, "launch refused")
-
-    installed.write_bytes(ARGV0_SH.encode())
-    monkeypatch.setattr(procs, "run_bounded", fail)
-    code, out, err = main(capsys, "run", sk1.NAME + "/where-sh")
-    assert code == 1 and "launch refused" in err and not seen[-1][0].parent.exists()
-    assert row["state"] == "active"
-
-
-@windows
-def test_windows_interpreter_settings_are_not_inherited(env, capsys, tmp_path, monkeypatch):
-    activate(env, capsys, tmp_path, "argv-sh", ARGV_SH.encode())
-    profile = tmp_path / "bashenv"
-    profile.write_text("echo BASHENV-RAN\n")
-    monkeypatch.setenv("BASH_ENV", str(profile))
-    code, out, err = main(capsys, "run", sk1.NAME + "/argv-sh", "--", "x")
-    assert (code, out, err) == (1, "[x][][][][][]", "")
-
-
-@windows
-def test_windows_stdin_only_on_request(env, capsys, tmp_path, monkeypatch):
-    import io
-    activate(env, capsys, tmp_path, "upper-sh", (SH + "tr a-z A-Z\n").encode())
-    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"piped words")))
-    code, out, err = main(capsys, "run", "--stdin", sk1.NAME + "/upper-sh")
-    assert (code, out.strip(), err) == (0, "PIPED WORDS", "")
-    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"never read")))
-    code, out, err = main(capsys, "run", sk1.NAME + "/upper-sh")
-    assert (code, out.strip(), err) == (0, "", "")
-
-
-@windows
-def test_windows_changed_copy_is_refused(env, capsys, tmp_path):
-    activate(env, capsys, tmp_path, "count-sh", COUNT_SH.encode())
-    copy = env.skill_dir() / "scripts" / "count-sh"
-    copy.write_bytes(TAMPERED)
+def test_windows_refuses_to_run_review_or_activate(env, capsys, tmp_path):
+    ident = draft(env, capsys, tmp_path, "count-sh", COUNT_SH.encode())
+    before = env.skill_md().read_bytes(), git(env.root, "rev-parse", "HEAD").stdout
     code, out, err = main(capsys, "run", sk1.NAME + "/count-sh")
-    assert code == 1 and "TAMPERED" not in out and "script bytes changed" in err
-    code, out, err = main(capsys, "list")
-    assert json.loads(out)[0]["interpreter"]["copy_check"] == "script bytes changed"
-
-
-@windows
-def test_windows_restored_index_cannot_revive_a_deactivation(env, capsys, tmp_path):
-    row = activate(env, capsys, tmp_path, "count-sh", COUNT_SH.encode())
-    index = env.home / scripts.INDEX
-    copy = env.skill_dir() / "scripts" / "count-sh"
-    saved_index, saved_copy = index.read_bytes(), copy.read_bytes()
-
-    # A pending activation in the working index is refused.
-    working = json.loads(saved_index)
-    working["scripts"][0]["activation_pending"] = True
-    index.write_text(json.dumps(working, indent=2) + "\n")
-    code, out, err = main(capsys, "run", sk1.NAME + "/count-sh")
-    assert code == 1 and "not the ledger's committed state" in err
-    index.write_bytes(saved_index)
-    code, out, err = main(capsys, "run", sk1.NAME + "/count-sh")
-    assert (code, out.strip()) == (0, "0"), err
-
-    code, out, err = main(capsys, "deactivate", row["id"], "--note", "retired")
-    assert code == 0, err
-    index.write_bytes(saved_index)
-    copy.parent.mkdir(exist_ok=True)
-    copy.write_bytes(saved_copy)
-    code, out, err = main(capsys, "run", sk1.NAME + "/count-sh")
-    assert code == 1 and out == "" and "not the ledger's committed state" in err
-
-
-@windows
-def test_windows_junction_in_place_of_scripts_folder_is_refused(env, capsys, tmp_path):
-    activate(env, capsys, tmp_path, "count-sh", COUNT_SH.encode())
-    folder = env.skill_dir() / "scripts"
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    (elsewhere / "count-sh").write_bytes(COUNT_SH.encode())
-    (folder / "count-sh").unlink()
-    folder.rmdir()
-    links.create(folder, elsewhere, directory=True)
-    # Path.is_symlink() is False for a junction; the link check must see it.
-    assert not folder.is_symlink() and links.is_any_link(folder)
-    code, out, err = main(capsys, "run", sk1.NAME + "/count-sh")
-    assert code == 1 and out == "" and "refuses symlink paths" in err
-
-
-@windows
-@pytest.mark.parametrize("foreign", ["same-bytes", "changed-bytes"])
-def test_windows_redirect_above_the_skill_folder(env, capsys, tmp_path, foreign):
-    """A junction at plugins/<skill>/skills: list, run, doctor and the nightly
-    check all see it; nothing outside the skills tree is opened for writing,
-    moved or rewritten, and the junction is left in place."""
-    activate(env, capsys, tmp_path, "count-sh", COUNT_SH.encode())
-    skills = env.plugin_dir() / "skills"
-    outside = tmp_path / "outside"
-    shutil.copytree(skills, outside)
-    (outside / "sentinel.txt").write_text("must stay")
-    if foreign == "changed-bytes":
-        (outside / sk1.NAME / "scripts" / "count-sh").write_bytes((SH + "echo FOREIGN\n").encode())
-    shutil.rmtree(skills)
-    links.create(skills, outside, directory=True)
-    before = tree_digest(outside)
-
-    code, out, err = main(capsys, "list")
-    assert code == 0 and "redirected entry" in json.loads(out)[0]["interpreter"]["copy_check"], (out, err)
-    code, out, err = main(capsys, "run", sk1.NAME + "/count-sh")
-    assert code == 1 and out == "" and "symlink" in err
-    assert any("redirected entry" in note for note in scripts.inspect(env.home))
-    notices = scripts.audit(env.home)
-    assert any("left in place" in n for n in notices), notices
-    assert scripts.rows(env.home)[0]["state"] == "drafted"
-    assert links.is_any_link(skills) and tree_digest(outside) == before
-
-
-@windows
-def test_windows_cross_volume_quarantine_moves_the_entry_never_its_contents(tmp_path, monkeypatch, capsys):
-    """A junction at the scripts folder, with the cache on another volume: the
-    cache quarantine cannot rename it and must not copy through it; recovery
-    then moves the entry itself (same volume)."""
-    other = Path(os.environ.get("RUNNER_TEMP", ""))
-    if not other.drive or other.drive.lower() == tmp_path.drive.lower():
-        pytest.fail(f"needs a second volume: RUNNER_TEMP={other!s} tmp={tmp_path!s}")
-    work = other / ("w5-" + uuid.uuid4().hex[:8])
-    work.mkdir()
-    try:
-        env = _make_env(work, monkeypatch)
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache-elsewhere"))
-        activate(env, capsys, work, "count-sh", COUNT_SH.encode())
-        folder = env.skill_dir() / "scripts"
-        outside = work / "outside"
-        outside.mkdir()
-        (outside / "count-sh").write_bytes(COUNT_SH.encode())
-        (outside / "sentinel.txt").write_text("must stay")
-        (folder / "count-sh").unlink()
-        folder.rmdir()
-        links.create(folder, outside, directory=True)
-        before = tree_digest(outside)
-        notices = scripts.audit(env.home)
-        assert any("cannot move redirected entry" in n for n in notices), notices
-        assert any("preserved at" in n for n in notices), notices
-        assert not os.path.lexists(folder) and tree_digest(outside) == before
-        copied = [p for p in (tmp_path / "cache-elsewhere").rglob("sentinel.txt")]
-        assert copied == []
-        assert scripts.rows(env.home)[0]["state"] == "drafted"
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-
-
-@windows
-def test_windows_line_endings_are_refused_with_the_bytes_kept(env, capsys, tmp_path):
-    """The digest covers the exact UTF-8 bytes submitted, carriage returns
-    included. Bash reads a carriage return as part of a word, so the screen
-    refuses such a script; the LF spelling is a different version."""
-    crlf = COUNT_SH.replace("\n", "\r\n").encode()
-    ident = draft(env, capsys, tmp_path, "count-sh", crlf)
-    row = scripts.get(env.home, ident)
-    assert row["script_sha256"] == hashlib.sha256(crlf).hexdigest()
-    assert scripts._held(env.home, row).read_bytes() == crlf
-    assert scripts.version(COUNT_SH, USAGE) != row["version"]
+    assert (code, out) == (125, "") and REFUSED in err and "WSL2" in err
     code, out, err = main(capsys, "review", ident, "--note", "review")
-    assert code == 1 and "Windows line endings are refused" in err, (out, err)
-    assert activate(env, capsys, tmp_path, "count-sh", COUNT_SH.encode())["state"] == "active"  # control
-
-
-@windows
-def test_windows_bytes_the_repository_would_convert_are_refused(env, capsys, tmp_path):
-    # The screen already refuses carriage returns, so git's own keyword
-    # expansion stands for any filter that changes the committed bytes.
-    (env.root / ".git" / "info").mkdir(exist_ok=True)
-    (env.root / ".git" / "info" / "attributes").write_text("* ident\n")
-    head = git(env.root, "rev-parse", "HEAD").stdout
-    ident = draft(env, capsys, tmp_path, "count-sh", (COUNT_SH + "# $Id: before$\n").encode())
-    code, out, err = main(capsys, "review", ident, "--note", "review")
-    row = json.loads(out)
-    assert code == 0 and row["state"] == "approved" and "line endings" in row["activation_error"], (out, err)
-    assert not (env.skill_dir() / "scripts" / "count-sh").exists()
-    assert git(env.root, "rev-parse", "HEAD").stdout == head
+    assert (code, out) == (1, "") and REFUSED in err
+    code, out, err = main(capsys, "activate", ident)
+    assert code == 0 and json.loads(out)["state"] == "drafted" and json.loads(out)["activation_error"], (out, err)
+    code, out, err = main(capsys, "list")
+    row, = json.loads(out)
+    assert code == 0 and row["review"] is None and REFUSED in row["cannot_run_here"]
+    said, = scripts.review_pending(env.home, "r1")
+    assert REFUSED in said
+    assert before == (env.skill_md().read_bytes(), git(env.root, "rev-parse", "HEAD").stdout)
 
 
 @windows
@@ -448,31 +110,13 @@ def test_windows_show_reads_exact_bytes_from_a_checked_path(env, capsys, tmp_pat
 
 
 @windows
-def test_windows_list_survives_an_unavailable_host(env, capsys, tmp_path):
-    activate(env, capsys, tmp_path, "count-sh", COUNT_SH.encode())
-    hosts = env.home / "hosts.yaml"
-    hosts.write_text(hosts.read_text().replace(str(env.root), str(tmp_path / "gone")))
-    code, out, err = main(capsys, "list")
-    assert code == 0 and json.loads(out)[0]["interpreter"]["copy_check"].startswith("unreadable"), (out, err)
-    code, out, err = main(capsys, "run", sk1.NAME + "/count-sh")
-    assert code == 1 and out == "" and err.startswith("self-learn skill script: ")
-
-
-@windows
-def test_windows_device_names_and_timeouts_are_refused(env, capsys, tmp_path):
+def test_windows_device_names_are_refused(env, capsys, tmp_path):
     source = tmp_path / "count.src"
     source.write_bytes(COUNT_SH.encode())
     code, out, err = main(capsys, "draft", sk1.NAME, "--file", str(source), "--name", "con",
                           "--usage", USAGE, "--note", "device")
     assert code == 1 and "reserved Windows device name" in err
     assert not (env.home / "skill-scripts").exists()
-    code, out, err = main(capsys, "run", sk1.NAME + "/nul")
-    assert code == 1 and "reserved Windows device name" in err
-    for value in ("601", "0", "-1", "inf", "nan"):
-        code, out, err = main(capsys, "run", "--timeout", value, sk1.NAME + "/count-sh")
-        assert code == 1 and "--timeout must be" in err, value
-    code, out, err = main(capsys, "run", "--help")
-    assert code == 0 and "run [--timeout SECONDS] [--stdin] SKILL/NAME [-- ARGS ...]" in out
 
 
 @windows
@@ -537,35 +181,3 @@ def test_windows_git_bash_discovery(tmp_path, monkeypatch):
     here = layout(tmp_path / "Here", "cmd/git.exe", "bin/bash.exe")
     monkeypatch.chdir(here)
     assert found(Path("."), here, tmp_path / "MinGit" / "cmd") is None
-
-
-@posix
-def test_linux_surface_has_no_windows_launcher(tmp_path, monkeypatch, capsys):
-    assert cli.main(["skill", "script", "run", "s/x"]) == 2
-    assert "invalid choice: 'run'" in capsys.readouterr().err
-    with pytest.raises(ValueError, match="Windows launcher"):
-        scripts.run(tmp_path, "s/x", [])
-
-
-@posix
-def test_linux_checkout_mode_decides_the_mode_check(tmp_path, monkeypatch):
-    """What Linux's check sees for a tree: a 100755 script (what Windows now
-    commits) checks out executable and passes; a 100644 one (what a plain
-    Windows commit would record) checks out 0644 and is reported."""
-    env = sk1.Env(tmp_path, monkeypatch)
-    assert skill_writer.write(env.home, sk1.NAME, sk1.draft(), case=None, by="human", no_push=True).ok
-    fake_review(monkeypatch)
-    row = scripts.review(env.home, scripts.draft(env.home, sk1.NAME, name="count-sh", text=COUNT_SH,
-                                                 usage=USAGE, note="n")["id"], note="r")
-    assert row["state"] == "active"
-    path, name = env.skill_dir() / "scripts" / "count-sh", rel(env, "count-sh")
-    assert git(env.root, "ls-tree", "HEAD", "--", name).stdout.startswith("100755 ")
-    path.unlink()
-    git(env.root, "checkout", "HEAD", "--", name)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o755 and scripts.inspect(env.home) == []
-    git(env.root, "update-index", "--chmod=-x", "--", name)
-    git(env.root, "commit", "-q", "-m", "as a plain Windows commit would record it")
-    assert git(env.root, "ls-tree", "HEAD", "--", name).stdout.startswith("100644 ")
-    path.unlink()
-    git(env.root, "checkout", "HEAD", "--", name)
-    assert any("script mode changed" in note for note in scripts.inspect(env.home))

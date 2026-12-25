@@ -536,9 +536,8 @@ def deployed_files(home: Path | str, name: str) -> dict[str, str] | None:
 
 def _authored_sha(files: Mapping[str, str]) -> str:
     from .skill_scripts import view_block
-    text, block = view_block(files[SKILL_ENTRY_FILE])
-    active_paths = set(re.findall(r"^- `(scripts/[a-z0-9-]+)`:", block, re.MULTILINE))
-    others = {key: value for key, value in files.items() if key != SKILL_ENTRY_FILE and key not in active_paths}
+    text, _block = view_block(files[SKILL_ENTRY_FILE])
+    others = {key: value for key, value in files.items() if key != SKILL_ENTRY_FILE}
     return skill_registry.authored_sha256(text.rstrip() + "\n", others)
 
 
@@ -1382,19 +1381,17 @@ def _preflight(
     )
     problems += [str(p) if p.path == SKILL_ENTRY_FILE else f"{p} ({p.path})" for p in result.problems]
     plan.notes += [str(n) for n in result.notes]
-    from . import skill_scripts
+    from . import script_proof, skill_scripts
     if any(marker in str(files.get(SKILL_ENTRY_FILE, "")) for marker in (skill_scripts.BEGIN, skill_scripts.END)):
         problems.append("scripts-block: drafts cannot contain the activation-owned block")
     if updating:
         try:
-            _plain, current_block = skill_scripts.split_block(deployed_md_for_check or "")
-            if current_block != skill_scripts._block(skill_scripts.rows(home), name):
+            script_rows = skill_scripts.rows(home)
+            if skill_scripts.split_block(deployed_md_for_check or "")[1] != skill_scripts._block(script_rows, name):
                 problems.append("scripts-block: deployed block differs from ledger; run self-learn recompile")
-            for active in skill_scripts.rows(home):
-                if active["skill"] == name and active["state"] == "active":
-                    path = plan.folder / "scripts" / active["name"]
-                    if skill_scripts._live_problem(home, active, plan.root):
-                        problems.append("scripts-bytes: active script is unverified or changed; run self-learn recompile")
+            for active in script_rows:
+                if active["skill"] == name and active["state"] == "active" and script_proof.verify(home, active):
+                    problems.append("scripts-bytes: active script is unverified or changed; run self-learn recompile")
         except (ValueError, OSError, KeyError) as exc:
             problems.append(f"script integrity unavailable: {exc}; run self-learn recompile")
     problems += _compiler_owned_in_draft(files)

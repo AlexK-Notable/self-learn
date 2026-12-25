@@ -22,8 +22,8 @@ here. This module is the one place that decides it and the one list of it:
   "inactive on this machine"): Windows runs a guard only through its rule;
 - a **premise probe** this system cannot run (``premises.platform_label``,
   S-178/S-186/S-200: cause ``platform``);
-- on Windows, an active **skill script** written in Bash with no Git for
-  Windows ``bash.exe`` here (S-179).
+- an active **skill script** where helpers cannot run at all: Windows, macOS
+  (S-261, :func:`helper_platform_problem`).
 
 A guard a person switched off on this machine, or one routed and never
 activated anywhere, is not listed: that is not the operating system's doing,
@@ -35,6 +35,7 @@ Read-only; nothing here raises for a record it cannot read (it is skipped).
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -238,23 +239,48 @@ def _premise_probes(home: Path) -> list[InactiveItem]:
     return out
 
 
+def helper_platform_problem() -> str | None:
+    """Why no helper script can run on this kind of machine, or None.
+    Here, not in ``script_box``: the `report` read asks it on every machine,
+    and a read must not import the modules that review and run scripts."""
+    if sys.platform == "win32":
+        return ("helper scripts do not run on Windows: nothing here can keep a script off the network and away "
+                "from your files. Follow the skill's written steps, or use self-learn inside WSL2")
+    if sys.platform != "linux":
+        return (f"helper scripts do not run on {'macOS' if sys.platform == 'darwin' else sys.platform}: self-learn "
+                "can contain a script only on Linux. Follow the skill's written steps")
+    return None
+
+
 def _skill_scripts(home: Path) -> list[InactiveItem]:
-    if os.name != "nt":
+    problem = helper_platform_problem()
+    if problem is None or not (home / "skill-scripts.json").exists():
         return []
     from . import skill_scripts
 
-    out: list[InactiveItem] = []
-    for row in skill_scripts.rows(home):
-        if row.get("state") != "active":
-            continue
-        try:
-            info = skill_scripts.interpreter(row)
-        except Exception:  # noqa: BLE001 -- unreadable rows are the audit's to report
-            continue
-        if info.get("available") is False and info.get("detail") == skill_scripts.BASH_UNAVAILABLE:
-            out.append(InactiveItem(f"{row['skill']}/{row['name']}", KIND_SCRIPT,
-                                    "a Bash script, and this machine has no Git for Windows bash.exe"))
-    return out
+    return [InactiveItem(f"{row['skill']}/{row['name']}", KIND_SCRIPT, problem)
+            for row in skill_scripts.rows(home) if row.get("state") == "active"]
+
+
+def helper_scripts_row(home: Path | str, *, run_one: bool = False) -> tuple[str, str]:
+    """``(verdict, detail)``: whether helper scripts can run on this machine
+    (S-261). `doctor` starts and writes nothing, so it only says what is
+    plainly missing; with *run_one* (``--selftest``) one harmless script runs
+    in the container. A machine that cannot is only a warning when a helper
+    is in use."""
+    from . import script_box, skill_scripts
+
+    problem = script_box.check(home) if run_one else script_box.missing()
+    if problem is None:
+        return "PASS", ("a test script ran contained: no network, read-only files" if run_one else
+                        "bubblewrap is installed; `self-learn --selftest` runs a test script in it")
+    try:
+        active = sum(row["state"] == "active" for row in skill_scripts.rows(home))
+    except Exception:  # noqa: BLE001 -- an unreadable index is the integrity check's to report
+        active = 0
+    if not active:
+        return "INFO", f"no helper script is in use, and none could run here: {problem}"
+    return "WARN", f"{active} active helper script(s) refuse to run here: {problem}"
 
 
 def doctor_rows(home: Path | str) -> list[tuple[str, str, str]]:
@@ -262,7 +288,8 @@ def doctor_rows(home: Path | str) -> list[tuple[str, str, str]]:
     the provider's (S-203): ``git-identity`` (PASS, or a WARN
     naming the cause and the two commands; never a FAIL: self-learn never
     sets an identity) and ``inactive-here`` (INFO, the count and the list;
-    ``self-learn report --json``'s ``inactive_here`` carries it). Reads
+    ``self-learn report --json``'s ``inactive_here`` carries it), and
+    ``helper-scripts`` (:func:`helper_scripts_row`). Reads
     only; ``git var`` is the one process it starts."""
     from . import gitops
 
@@ -278,6 +305,9 @@ def doctor_rows(home: Path | str) -> list[tuple[str, str, str]]:
             f"`{second}`, then `self-learn reconcile`")))
     else:
         rows.append(("PASS", "git-identity", "Git has a name and email for ledger commits"))
+    if home.is_dir():
+        verdict, detail = helper_scripts_row(home)
+        rows.append((verdict, "helper-scripts", detail))
     try:
         items = inactive_here(home)
     except Exception as exc:  # noqa: BLE001 -- a list view never raises
@@ -316,7 +346,8 @@ def inactive_here(home: Path | str, *, reach_rows=None) -> list[InactiveItem]:
 
 
 __all__ = [
-    "InactiveItem", "PLATFORM_KEY", "doctor_rows", "guard_other_system", "guard_reason", "inactive_here",
+    "InactiveItem", "PLATFORM_KEY", "doctor_rows", "guard_other_system", "guard_reason", "helper_scripts_row",
+    "inactive_here",
     "inactive_text", "lesson_host_reason", "other_system_reason", "rule_unavailable_reason",
     "skills_root_reason",
     "skills_root_other_system", "system_name", "this_platform",

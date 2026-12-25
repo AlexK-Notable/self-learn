@@ -2027,7 +2027,6 @@ def test_rename_preview_uses_read_only_script_inspection(env, monkeypatch):
     before = env.head(env.home), env.head(env.root)
     assert skill_writer.rename_check(env.home, "second-skill", "new-name").ok
     assert (env.head(env.home), env.head(env.root)) == before
-    assert not (env.skill_dir() / "scripts/count").exists()
     assert skill_scripts.get(env.home, draft["id"])["state"] == "approved"
 
 

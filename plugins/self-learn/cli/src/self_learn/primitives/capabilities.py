@@ -78,8 +78,8 @@ REQUIRES = {
     "skill list": _L,
     **dict.fromkeys(("skill request build", "skill request change", "skill request withdraw"), _L),
     **dict.fromkeys(("skill reference show", "skill reference check", "skill reference status"), _L),
-    # S-179: scripts are held, installed and run from a verified copy on
-    # Windows; a review is a model call.
+    # S-261: `run`, `review` and `activate` refuse on Windows with their own
+    # sentence (`os_fit.helper_platform_problem`), so they stay released here.
     **dict.fromkeys(("skill script list", "skill script show", "skill script draft",
                      "skill script run"), _L),
     **dict.fromkeys(("skill script activate", "skill script deactivate"), _LC),

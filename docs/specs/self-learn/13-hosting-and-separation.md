@@ -2570,6 +2570,8 @@ either review-count cap is tier C. There is no approve command. Review attempts
 are durable and once-only, including failed/unproven sessions. A changed version
 is submitted anew. List/show include state, version, screen and approval evidence.
 
+*(Superseded 2026-12-24 by S-261 below: this paragraph and the next, and what fix
+rounds 1 and 2 say about the screen, describe a screen that no longer exists.)*
 Mechanical screen rules are conservative, not a sandbox. Python is parsed with
 AST: allowed standard-library imports only; no alias/wildcard imports, dynamic
 execution/introspection, destructive/process attributes, asynchronous operations,
@@ -2658,84 +2660,85 @@ name does not confer ownership of new bytes a person writes there. Only known
 managed bytes restored at that name are quarantined; foreign replacements are
 left in place and noticed once, outside the managed scripts block.
 
-#### S-259 (2026-12-24): Bash only, and the screen lists what it allows
+#### S-259 (2026-12-24): superseded the same day by S-261
 
-A review found scripts that break the owner's rule and pass the screen, most of
-them because the screen listed what is forbidden and a route was missing from the
-list. It now names what a script may contain and refuses the rest; a construct it
-does not read is a refusal, never a pass. **The screen is only a first filter: what
-enforces the owner's rule is run-time containment, which is still to be built.**
+S-259 refused Python and read Bash against a list of what it allowed, as a first
+filter until scripts could be contained. That text is in git history at `a2f1c648`.
 
-**Python helpers are refused.** `screen()` answers every Python script, before any
-other rule, with one reason: "Python helper scripts are not accepted yet: self-learn
-cannot yet run them in a way that enforces the limits. Write this helper in Bash."
-The first screen had four ways past it. A rewrite that listed the Python it allowed
-and followed paths, lists and loops had four other ways past it (a new file could
-overwrite an old one or land anywhere), ten endless loops its loop analysis missed,
-and refused half of twenty ordinary scripts. Reading Python does not converge on a
-boundary to rely on, so that analysis is removed (it stays in git history at
-`dc971326`). Python helpers return when a script can be run inside limits that hold
-at run time: no network, no writes outside an output folder, a time limit.
+#### S-261 (2026-12-24): helper scripts run in a container
 
-What counts as Python: a first line that names it, or a text that parses as Python
-and imports, calls or defines something. The second test only chooses the wording: a
-Bash script must run `set -o noclobber` first, which no Python parser accepts, so no
-text that is also Python can pass. A Bash script cannot start Python either; it is
-not on the command list. Drafting, review, activation and the daily check all ask the
-same function. A draft or approval recorded while Python was accepted goes back to
-a refused draft at its next review or check, and the report says so once.
+Three reviews in a row found ways past a screen that reads the script. The owner's
+rule ("nothing that can delete data from my computer or my backups, and nothing that
+starts long running processes", no network) is therefore enforced where it can be: when
+the script runs. The bar is common sense, not a prison: helpers are written by the
+owner's own agents, and in his words (2026-12-24), "It's okay if you can't create a
+completely airtight sandbox for the checker agent. Common sense guards should be enough."
+`self-learn skill script run [--read PATH]... [--timeout SECONDS]
+SKILL/NAME [-- ARGS]` is the only way to run one. It first decides which bytes may run
+(02 §S-160), then `script_box` runs them.
 
-**What the Bash reader accepts.** Only a line feed ends a line; other control
-characters, Windows line endings included, refuse. Credential names are looked for in
-words and paths, not in comments; names that are ordinary words elsewhere (`token`,
-`credentials`, `age`, `*.key`, `id_*`) count only in a path. The reader knows words,
-quotes, comments, `;` `|` `&&` `||` (also at a line end), `if`/`elif`/`else`/`fi`, `!`,
-`test` and `[ … ]`, redirects to `/dev/null` and between the two open
-streams, and the variables `$1`-`$9`, `$name`, `$0`, `$#` and `$?`. `set` may turn on
-errexit, nounset and pipefail after noclobber; `exit`, `true` and `false` are allowed.
-Everything else with a meaning to Bash refuses, every form of loop included.
+**The container** is bubblewrap, looked up in `/usr/bin` and `/bin` only, never on the
+caller's PATH. There is no weaker mode: when it is missing, older than 0.8.0 or cannot
+start, the script does not run and the message says why.
 
-- `name=$(command)` or `name="$(command)"`, alone on its line and not nested, is read
-  like any other command. The text it holds, and `$0`, may only be printed or compared:
-  it is never a file, an option or part of a command.
-- Every variable stands in double quotes, in every command and in `[ … ]`. Outside them Bash
-  splits the value into words the screen never read: a new program for `awk`, or a
-  condition that runs a command.
-- A script prints its result and the caller redirects it. A redirect to or from an argument
-  refuses: `/dev/tcp/…` would open a connection, and a disk device is not protected by
-  noclobber.
-- A file is named by one literal or one whole variable (`"$1"`, or `"$1/"` for a folder), not
-  by pieces joined together, which can spell a name the credential check never sees.
-- An assigned value may not start with `-`. The first assignment of a name stands on a line of its own (in a branch or a list it
-  might not run, and the name would show the caller's environment). Names that Bash or its
-  programs treat specially cannot be assigned.
-- For a program with an option that deletes, overwrites or runs a program (`find`,
-  `sed`, `sort`, `uniq`, `git`, `date`) a variable must
-  stand where it cannot be an option: after `--`, for `find` as `"$1/"`, for a git revision
-  after `--end-of-options`. The refusal says which, and the overseer's writing instructions
-  give the spellings. This holds for the script's own arguments too: `find "$1"` given
-  `-delete` empties the folder it runs in.
-- `awk` takes `-F`, `-v name=value` and one literal program. The program's raw text is
-  checked, not a parse of it: no loops, functions, pipes, `getline`, `system`, `@`, argument
-  or environment arrays, and no `>` after the first `{`, where it would write a file.
-- `grep -r` reads a folder only from an argument. `date` takes only a `+format`.
-- Every option list is per command, and for git per subcommand, because an option wrongly
-  thought to take a value hides the word after it (`blame -n`, `stat -t`).
-- Git requires `--no-pager --no-optional-locks --no-lazy-fetch -c core.fsmonitor=false
-  -c log.showSignature=false -c diff.submodule=short` and one of: `log`/`show` with
-  `--no-ext-diff --no-textconv` and `--oneline` or a literal `--format`; `diff` with the
-  same two flags and `--cached` or two revisions before `--`; `blame --no-textconv
-  <revision> -- <file>`; `rev-parse`; `ls-files`; `cat-file`. `status`, and every comparison with
-  working files, can run a clean filter the repository configures; a named or default log
-  format can run the configured signature program; a submodule diff can run the
-  submodule's own external diff. Each was observed on git 2.98.
+- *Network.* A network namespace of its own, so there is none.
+- *Reading.* The programs in `/usr` and the paths named with `--read`, all read-only.
+  Everything else does not exist inside. `--read` judges the path as typed and the real
+  path behind it. It refuses what the premise probes' credential check refuses, the
+  ledger, and any folder that contains the ledger or the whole home folder. A path under
+  `/sys` makes `/sys` readable, because its entries are links to each other. An argument
+  that names an existing path the script cannot see is said on stderr.
+- *Writing.* `$OUT`, an empty folder made for the run at
+  `<cache>/script-output/<skill>-<name>-<time>-<nonce>/`, mounted at that same path, and
+  64 MB of private `/tmp` and `/dev/shm`. Afterwards only ordinary files (0600) and
+  folders are kept; links, pipes and sockets a script left are removed. An empty folder
+  is removed; otherwise its path is printed on stderr, and the daily maintenance job
+  removes it after 14 days.
+- *Time and size.* 60 seconds, or up to 600 when asked. 64 processes, and per process
+  4 GB of memory and 32 MB per file. Twice a second the runner checks the output folder:
+  more than 256 MB or 10,000 entries stops the script, and its output is removed. Printed
+  output stops at 64 MB. What a stopped script had printed until then is passed on.
+- *Nothing left.* Every process is in one process namespace. bubblewrap ends it when it
+  exits, when it is killed, and when the runner is killed; the runner also kills the
+  namespace's first process itself and returns only when that is gone.
+- *Environment.* bubblewrap itself starts with a clean one: a script can read it in
+  `/proc/1/environ`.
 
-**The screen does not bound how long a script may run.** No loop passes, but a command
-can still wait or grow: `tail` given `-f` by its caller, a read from a pipe that never
-ends, or a search of a very large folder. On Linux nothing
-stops these except the tool that runs the script.
+Bash runs as `bash --noprofile --norc`, Python as the system `python3 -I -B -u`.
+Standard input is empty (`--stdin` went with the Windows runner). With `--read` the script starts
+in the caller's folder, so relative paths mean the same to both; that folder is an empty
+stand-in unless it was named. Without `--read` it starts in `/tmp`. `skill script run`
+never starts an overdue mining run, as other commands do. Exit status: the script's own, 124
+when it was stopped at a limit, 125 when it was not run.
 
-A script approved earlier that a stricter screen refuses is taken out of use by the next
-integrity check (daily, or any recompile): the file is moved to quarantine, its usage lines
-leave SKILL.md, its row returns to `drafted` with the new screen result, and the next
-overseer report that sends scripts for review says so once, with the reason, under "Refused / could not do".
+**What it does not stop.** A script can talk to a program that listens on a socket file
+or a named pipe inside a folder the caller named. `--read` accepts a folder that holds
+private files deeper down, such as `~/.config`: the calling agent can read those itself,
+and the script has no network. Memory is limited per process, not for
+the run as a whole. The limits on the output folder are checked, not enforced by the
+kernel, so a script can pass them by what it writes in half a second. An agent with a
+shell can copy a script's text out of the ledger and run it by itself, as it could type
+any command; the aim is that the documented way is the only convenient one, and
+contained.
+
+**Other systems.** Windows and macOS have no way to contain a script that needs no
+administrator setup, so `run`, `review` and `activate` refuse there with that reason,
+and the overseer is told not to draft helpers on Windows. Nothing is undone: a ledger
+shared with a Linux machine keeps its active scripts, listed there as "inactive on this
+machine". `self-learn --selftest` (`scripts`) runs one harmless script in the container
+and says whether helpers can run here, and why not. `self-learn doctor` (`helper-scripts`)
+starts and writes nothing, so it only names what is plainly missing. A machine that
+cannot run helpers is a warning only when a helper is in use.
+
+**The screen** (`script_screen.py`) is now a quick check that saves a wasted review: a
+Bash or Python first line, at most 64,000 bytes, valid text without control characters
+or Windows line endings, Python that parses; a clear refusal for what plainly cannot work
+in the container (network programs and modules, `sudo`, `systemctl` and the like);
+well-known credential names and encoded payloads. In Bash it looks at commands only: quoted
+text, here-documents, comments, `case` labels, variable names and patterns are passed over,
+so that an ordinary log or summary helper is not refused, and a command inside a quoted
+`"$( )"` is missed. It is no barrier, and passing it says nothing about safety.
+
+**The review** by a Fable model stays, as the owner asked. Its question is whether the
+script is correct, whether the usage text tells the truth and holds one complete example
+command with its `--read`, and whether it asks to read more than it needs.

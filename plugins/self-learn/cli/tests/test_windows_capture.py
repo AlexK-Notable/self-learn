@@ -52,8 +52,7 @@ SUBFORMS = {
     **dict.fromkeys(("skill script list", "skill script show", "skill script draft"), {L}),
     **dict.fromkeys(("skill script activate", "skill script deactivate"), {L, C}),
     "skill script review": {L, C, S},
-    # S-179: the launcher is registered only on Windows.
-    **({"skill script run": {L}} if os.name == "nt" else {}),
+    "skill script run": {L},
     # The inbox (S-197): what each subcommand touches.
     **dict.fromkeys(("attention seen", "attention answer-notice", "attention packet", "attention feedback"), {L, D}),
     **dict.fromkeys(("attention answer", "attention undo"), {L, C, D}),
@@ -94,7 +93,6 @@ VERB_NEEDS = {verb: {cap for cap, verbs in NEEDED_BY.items() if verb in verbs} f
 SWITCHED_ON = {L, C, H, S, B, V, D}
 #: Forms the parser knows that stay refused on Windows, each with why. None:
 #: since the desktop switch-on every command form runs on native Windows.
-#: (`skill script run` is the reverse case: a parser node on Windows only.)
 LINUX_ONLY: dict[str, str] = {}
 
 
@@ -132,8 +130,7 @@ def test_capability_table_matches_parser():
     assert set(subcommands(choices["host"])) == {"add", "list", "rebind", "commit-drift", "remove", "set-mode"}
     # Every subcommand path is listed, with exactly the needs spelled out above.
     paths = {form for _, form, _ in all_forms(cli._build_parser()) if " " in form}
-    listed = {k: set(v) for k, v in cap.REQUIRES.items() if " " in k and not k.startswith("teach ")
-              and (os.name == "nt" or k != "skill script run")}  # a parser node only on Windows
+    listed = {k: set(v) for k, v in cap.REQUIRES.items() if " " in k and not k.startswith("teach ")}
     assert set(listed) == paths == set(SUBFORMS)
     assert listed == SUBFORMS
     # The path a parsed command names is read from the parser itself.
@@ -246,7 +243,7 @@ def test_a_new_subcommand_at_any_depth_stays_refused():
 #: Every parser node's own options, pinned (gate MINOR 2): an option added on
 #: Linux can change what a released form needs, so it must be judged for the
 #: Windows table (a row, a teach option rule or a runtime refusal) and then
-#: pinned here. ``skill script run`` is registered only on Windows.
+#: pinned here.
 OPTION_INVENTORY = """
 (root): --selftest
 title:
@@ -334,6 +331,7 @@ skill script draft: --file --name --note --usage
 skill script review: --note
 skill script deactivate: --note
 skill script activate: --note
+skill script run: --read --timeout
 attention: --all --json
 attention answer-notice:
 attention seen: --all-decided
@@ -432,7 +430,6 @@ def test_option_inventory_is_pinned():
     pinned = dict(line.partition(":")[::2] for line in OPTION_INVENTORY.strip().splitlines())
     pinned = {k: v.strip() for k, v in pinned.items()}
     if os.name == "nt":
-        pinned["skill script run"] = "--stdin --timeout"
         pinned["serve"] = "--max-ticks --restart --stop"  # S-187: Windows' stop request
     assert seen == pinned
 

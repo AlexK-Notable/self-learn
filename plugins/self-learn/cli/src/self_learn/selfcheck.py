@@ -2153,6 +2153,14 @@ def _check_steward_queue(home: Path) -> tuple[Verdict, str]:
     return Verdict.PASS, "every queued lesson is selectable or held"
 
 
+def _check_scripts(home: Path) -> tuple[Verdict, str]:
+    """S-261: one harmless script run in the helper scripts' container."""
+    from .os_fit import helper_scripts_row
+
+    verdict, detail = helper_scripts_row(home, run_one=True)
+    return Verdict.WARN if verdict == "WARN" else Verdict.PASS, detail
+
+
 def run_selftest(home: Path) -> int:
     """All checks, each loud, tri-state (M-K): PASS, FAIL, or UNMEASURED
     — a check that could not measure anything must never render or exit
@@ -2164,8 +2172,8 @@ def run_selftest(home: Path) -> int:
     time this function actually RUNS, :mod:`cli` has always finished
     loading) on any UNMEASURED with no FAIL; else 0.
 
-    Thirteen checks since S-115 added ``steward-queue``
-    (twelve since S-107 added ``owned_skills`` and
+    Fourteen checks since S-261 added ``scripts`` (thirteen since S-115
+    added ``steward-queue``, twelve since S-107 added ``owned_skills`` and
     S-104 added ``premises``; ten since S-82 added ``hosts``,
     2026-10-08). There is no
     ``worker`` row (fold r1, 2026-09-04). M-K originally shipped one as an unconditional, COUNTED
@@ -2203,6 +2211,7 @@ def run_selftest(home: Path) -> int:
         ("invocation", *_check_invocation(home)),
         ("premises", *_check_premises(home)),
         ("steward-queue", *_check_steward_queue(home)),
+        ("scripts", *_check_scripts(home)),
     ]
     if os.name == "nt":
         # The web UI's and the tray's tasks (opt-in): their real state.
