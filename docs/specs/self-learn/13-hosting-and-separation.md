@@ -2725,9 +2725,10 @@ contained.
 administrator setup, so `run`, `review` and `activate` refuse there with that reason,
 and the overseer is told not to draft helpers on Windows. Nothing is undone: a ledger
 shared with a Linux machine keeps its active scripts, listed there as "inactive on this
-machine". `self-learn doctor` (`helper-scripts`) and `--selftest` (`scripts`) run one
-harmless script in the container and say whether helpers can run here; a machine that
-cannot is a warning only when a helper is in use.
+machine". `self-learn --selftest` (`scripts`) runs one harmless script in the container
+and says whether helpers can run here, and why not. `self-learn doctor` (`helper-scripts`)
+starts and writes nothing, so it only names what is plainly missing. A machine that
+cannot run helpers is a warning only when a helper is in use.
 
 **The screen** (`script_screen.py`) is now a quick check that saves a wasted review: a
 Bash or Python first line, at most 64,000 bytes, valid text without control characters

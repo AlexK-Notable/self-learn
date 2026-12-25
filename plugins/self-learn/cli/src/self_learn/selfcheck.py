@@ -2157,7 +2157,7 @@ def _check_scripts(home: Path) -> tuple[Verdict, str]:
     """S-261: one harmless script run in the helper scripts' container."""
     from .os_fit import helper_scripts_row
 
-    verdict, detail = helper_scripts_row(home)
+    verdict, detail = helper_scripts_row(home, run_one=True)
     return Verdict.WARN if verdict == "WARN" else Verdict.PASS, detail
 
 

@@ -107,6 +107,18 @@ def _bwrap() -> str:
                  "`bubblewrap` (0.8.0 or later), or follow the skill's written steps")
 
 
+def missing() -> str | None:
+    """What this machine plainly lacks, or None. Starts and writes nothing,
+    for `doctor`; only :func:`check` finds out whether a container works."""
+    if (problem := platform_problem()) is not None:
+        return problem
+    try:
+        _bwrap()
+    except NotRun as exc:
+        return str(exc)
+    return None
+
+
 def _why_not_started(stderr: str) -> str:
     line = next((text.strip() for text in stderr.splitlines() if text.strip()), "no message")
     if "nknown option" in line:

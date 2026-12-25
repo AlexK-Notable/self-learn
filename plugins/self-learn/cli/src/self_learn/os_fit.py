@@ -248,15 +248,18 @@ def _skill_scripts(home: Path) -> list[InactiveItem]:
             for row in skill_scripts.rows(home) if row.get("state") == "active"]
 
 
-def helper_scripts_row(home: Path | str) -> tuple[str, str]:
-    """``(verdict, detail)``: whether helper scripts can run on this machine,
-    found out by running one harmless script in the container (S-261). A
-    machine that cannot is only a warning when a helper is in use."""
+def helper_scripts_row(home: Path | str, *, run_one: bool = False) -> tuple[str, str]:
+    """``(verdict, detail)``: whether helper scripts can run on this machine
+    (S-261). `doctor` starts and writes nothing, so it only says what is
+    plainly missing; with *run_one* (``--selftest``) one harmless script runs
+    in the container. A machine that cannot is only a warning when a helper
+    is in use."""
     from . import script_box, skill_scripts
 
-    problem = script_box.check(home)
+    problem = script_box.check(home) if run_one else script_box.missing()
     if problem is None:
-        return "PASS", "helper scripts run here, contained (no network, read-only files, a time limit)"
+        return "PASS", ("a test script ran contained: no network, read-only files" if run_one else
+                        "bubblewrap is installed; `self-learn --selftest` runs a test script in it")
     try:
         active = sum(row["state"] == "active" for row in skill_scripts.rows(home))
     except Exception:  # noqa: BLE001 -- an unreadable index is the integrity check's to report
@@ -272,8 +275,8 @@ def doctor_rows(home: Path | str) -> list[tuple[str, str, str]]:
     naming the cause and the two commands; never a FAIL: self-learn never
     sets an identity) and ``inactive-here`` (INFO, the count and the list;
     ``self-learn report --json``'s ``inactive_here`` carries it), and
-    ``helper-scripts`` (:func:`helper_scripts_row`). Reads only; it starts
-    ``git var`` and, where a container is possible, one harmless script."""
+    ``helper-scripts`` (:func:`helper_scripts_row`). Reads
+    only; ``git var`` is the one process it starts."""
     from . import gitops
 
     home = Path(home)

@@ -135,7 +135,7 @@ package `bubblewrap` on every large distribution. It is optional. Without it
 those scripts refuse to run and say why, and everything else works. On Ubuntu
 24.04 it also needs an
 [AppArmor profile](https://code.claude.com/docs/en/sandbox-troubleshooting).
-`self-learn doctor invocation` says whether helpers can run on a machine.
+`self-learn --selftest` says whether helpers can run on a machine.
 
 The ledger needs a git repo at `$SELF_LEARN_HOME` (default
 `~/.self-learn`) before anything else works — bootstrap one with

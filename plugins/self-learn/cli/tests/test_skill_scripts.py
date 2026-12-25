@@ -332,6 +332,28 @@ def test_an_active_script_the_screen_now_refuses_is_withdrawn_and_reported(env, 
     assert scripts.review_pending(env.home, "r3", since="2999-01-01T00:00:00Z") == []
 
 
+def test_a_machine_without_bubblewrap_is_a_warning_only_when_a_helper_is_in_use(env, monkeypatch):
+    """The selftest's row is what a real contained run answered; doctor's
+    starts nothing."""
+    from self_learn import os_fit, selfcheck
+    fake(monkeypatch)
+    def run(*_args, **_kwargs):
+        raise AssertionError("doctor started a script")
+    with monkeypatch.context() as patch:
+        patch.setattr(script_box, "_BWRAP", (__file__,))  # present, and not executable
+        patch.setattr(script_box.os, "access", lambda *_: True)
+        patch.setattr(script_box, "run", run)
+        assert os_fit.helper_scripts_row(env.home)[0] == "PASS"
+    monkeypatch.setattr(script_box, "_BWRAP", ())
+    assert os_fit.helper_scripts_row(env.home)[0] == "INFO"
+    verdict, detail = selfcheck._check_scripts(env.home)
+    assert verdict is selfcheck.Verdict.PASS and "bubblewrap is not installed" in detail
+    scripts.review(env.home, held(env)["id"], note="test")
+    verdict, detail = selfcheck._check_scripts(env.home)
+    assert verdict is selfcheck.Verdict.WARN and detail.startswith("1 active helper script(s) refuse to run here: bubblewrap")
+    assert os_fit.helper_scripts_row(env.home)[0] == "WARN"
+
+
 def test_a_review_refusal_is_a_sentence_not_an_exception_repr(env, monkeypatch):
     """A2's wording half: a lifecycle refusal (here the per-run cap) is said
     as its own sentence, without the exception's class name."""
