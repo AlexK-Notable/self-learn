@@ -9,6 +9,9 @@ from ..primitives import fsops, locks
 from .store import cache_dir
 
 _USD_PER_MILLION = 0.20
+#: What the lock file holds once a charge is finished. An empty one was only
+#: just made: no charge has been recorded yet, so no record is missing.
+_DONE = b"1"
 
 
 def _month(now):
@@ -27,14 +30,19 @@ def _decode(raw):
 
 def _finish(path, fh, data):
     fsops.private_write(path, json.dumps(data))
+    fh.seek(0)
     fh.truncate(0)
+    fh.write(_DONE)
     fsops.flush_file(fh.fileno())
 
 
-def _read(path, fh=None, *, first=False):
+def _read(path, fh=None):
     if path.is_symlink():
         raise ValueError("Cannot verify the last embedding charge.")
-    pending = fh.read() if fh else None
+    pending = fh.read() if fh else b""
+    first = not pending
+    if pending == _DONE:
+        pending = b""
     try:
         data = _decode(path.read_bytes())
     except FileNotFoundError:
@@ -59,9 +67,8 @@ def record(home, tokens, now):
     path = cache_dir(home) / "embedding-spend.json"
     fsops.ensure_private_parent(path.parent)
     lock = path.with_suffix(".lock")
-    first = not lock.exists()
     with locks.open_lock(lock, purpose="private") as fh, locks.acquire(fh.fileno(), path=lock, wait=5):
-        data = _read(path, fh, first=first)
+        data = _read(path, fh)
         month = _month(now)
         data[month] = data.get(month, 0) + tokens
         # Never mistake yesterday's valid total for a successful update.
@@ -84,7 +91,7 @@ def status(home, now) -> dict:
             with locks.open_lock(lock, purpose="private") as fh, locks.acquire(fh.fileno(), path=lock, wait=5):
                 data = _read(path, fh)
         else:
-            data = _read(path, first=True)
+            data = _read(path)
         tokens = data.get(month, 0)
         usd = tokens * _USD_PER_MILLION / 1_000_000
         if cap == 0:

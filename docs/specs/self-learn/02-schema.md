@@ -6504,8 +6504,10 @@ it says. How the key travels is in 17 §1d.
 
 `occasions.api_monthly_usd` (float, default `200.0`, tier C, no environment or
 process override) is the most the key may be charged in one calendar month in
-UTC, by self-learn's own estimate. Zero allows no calls. Negative and
-nonfinite values are refused.
+UTC, by self-learn's own estimate. Zero allows no calls. `config set` refuses
+negative and nonfinite values. Like the embedding limit, only an omitted limit
+means the default: an invalid value written by hand, or a `config.yaml` that
+cannot be read, counts as zero.
 
 - **The record** is `<cache>/occasions/api-spend.json`, private, one row per
   month: `api` and `subscription`, each `{usd, calls, input, cache_write_5m,
@@ -6526,7 +6528,11 @@ nonfinite values are refused.
   been written, which is how a missing record is told from a first run.
 - **Anthropic's own refusal** (17 §1d) stops the calls for the rest of the UTC
   month, or until `config set occasions.api_monthly_usd` is run again, the same
-  figure included. A run started by hand may try once.
+  figure included. A run started by hand (`answer(by_hand=True)`) may try once.
+- **The journal** (`<cache>/occasions/journal.jsonl`) has a row for every call on
+  either route: `at`, `name`, `job`, `model`, `route`, `ok`, `usage` as the API gave
+  it, `estimated_usd` (what was counted, null when the booking stayed), `cost_usd`
+  (Claude Code's figure) and `duration_secs`. It holds no text and no key.
 
 A `config` row (§3a.10b) carries `now`: one plain line on what a setting comes to
 today, null for every setting but `occasions.route`, where it says the route in use,

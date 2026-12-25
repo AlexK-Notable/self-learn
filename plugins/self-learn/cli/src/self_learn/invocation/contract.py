@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Literal, Protocol
 
@@ -436,7 +436,7 @@ class SessionSpec:
     #: these on a clash (`invocation_sdk/backend.py`,
     #: `CliSessionPolicy.env`). Keyword, defaulted and LAST, like the two
     #: fields above.
-    extra_env: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    extra_env: tuple[tuple[str, str], ...] = ()
     #: A FILE whose text is appended to Claude Code's system prompt
     #: (`--append-system-prompt-file`, 2026-09-26). The steward puts the
     #: part of its brief shared by every call of a run here, so a later
@@ -486,9 +486,8 @@ class SessionSpec:
     #: defaulted; it sits before `resume_session_id` so the ask lane's
     #: pin on the last two fields still holds.
     model: str | None = None
-    #: S-NEXT-billing: which of the occasions jobs this session is
-    #: ("reader", "checker"), the only ones `occasions.route` may pay for with
-    #: the API key. The seam reads the key itself (`occasions/billing.py`), so
+    #: S-NEXT-billing: which of the occasions jobs this session is. Only
+    #: "reader" and "checker" may be paid for with the API key. The seam reads the key itself (`occasions/billing.py`), so
     #: a spec never holds it. `None` -- every other producer -- is the plan login.
     billing_job: str | None = None
     #: 2026-10-31 (attention round, design r2 §3.3): continue THIS earlier

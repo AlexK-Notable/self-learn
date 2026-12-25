@@ -28,7 +28,7 @@ from .. import settings
 from ..primitives import fsops, locks, names
 
 __all__ = ["KEY_ENV", "child_env", "estimate", "forget_provider_limit", "give_key", "hold_key", "key_present",
-           "note_provider_limit", "refusal", "reserve", "route", "sentence", "settle", "status"]
+           "note_provider_limit", "refusal", "refused_words", "reserve", "route", "sentence", "settle", "status"]
 
 KEY_ENV = "SELF_LEARN_ANTHROPIC_API_KEY"
 _CHILD_KEY = "ANTHROPIC_API_KEY"
@@ -173,8 +173,13 @@ def _month(now: datetime) -> str:
     return now.astimezone(timezone.utc).strftime("%Y-%m")
 
 
+def _host_cache(home: Path | str) -> Path:
+    return names.home_cache_for(names.cache_root(), Path(home))
+
+
 def _path(home: Path | str) -> Path:
-    return names.home_cache_for(names.cache_root(), Path(home)) / "occasions" / "api-spend.json"
+    # As `store.cache_dir`, which every session would be slowed by importing.
+    return _host_cache(home) / "occasions" / "api-spend.json"
 
 
 def _amount(value: object) -> bool:
@@ -229,14 +234,12 @@ _UNREADABLE = (OSError, ValueError, RecursionError)
 def reserve(home: Path | str, job: str, model: str, chars: int, now: datetime, *, by_hand: bool = False) -> Token:
     """Book the most one call may cost, before it starts. *chars* is
     everything sent to the model. Raises :class:`CallFailed` with a plain
-    sentence when it may not start."""
-    token = Token(_month(now), secrets.token_hex(8), route(home, job), model)
-    if token.route != "api":
-        return token
+    sentence when it may not start, on either route."""
     from ..portrait.call import CallFailed
 
-    why = refusal(home, job, now, by_hand=by_hand) or _no_price(model)
-    if why is None:
+    token = Token(_month(now), secrets.token_hex(8), route(home, job), model)
+    why = refusal(home, job, now, by_hand=by_hand)
+    if token.route == "api" and why is None and (why := _no_price(model)) is None:
         prompt = chars + _OWN_PROMPT_TOKENS
         rates = _rates(model, prompt)
         worst = (prompt * max(rates[:4]) + _OUTPUT_TOKENS * rates[4]) / 1_000_000
@@ -286,14 +289,16 @@ def settle(home: Path | str, token: Token, usage: Mapping[str, Any] | None, now:
     return usd
 
 
-def note_provider_limit(home: Path | str, now: datetime) -> None:
+def note_provider_limit(home: Path | str, now: datetime) -> str:
     """Anthropic refused the key because its limit is reached or its credit
-    is gone: no more calls this month."""
+    is gone: no more calls this month. Returns the sentence that says so."""
+    day = now.astimezone(timezone.utc).date().isoformat()
     try:
         with _changing(home) as data:
-            _row(data, _month(now))["provider_limit"] = now.astimezone(timezone.utc).date().isoformat()
+            _row(data, _month(now))["provider_limit"] = day
     except _UNREADABLE:
         pass  # an unreadable record stops the calls too
+    return _provider_spent(day)
 
 
 def forget_provider_limit(home: Path | str) -> None:
@@ -316,6 +321,25 @@ _NO_RECORD = ("Cannot read this month's record of API spending, so nothing may b
               "occasions folder of self-learn's cache.")
 
 
+def _provider_spent(day: str) -> str:
+    return (f"Anthropic refused the API key on {day}: its monthly limit is reached or its credit is gone. The reader "
+            "waits for the next month (UTC). To try sooner, raise the limit or add credit in the Claude Console, then "
+            f"set {CAP_SETTING} again.")
+
+
+def refused_words(detail: str) -> str:
+    """The sentence for a refusal nobody has described: what Anthropic said,
+    short, and with nothing of a key in it."""
+    from ..scan import redact
+
+    said = " ".join(detail.split())
+    if key := _key():
+        said = said.replace(key, "[key]")
+    said = redact(re.sub(r"\bsk-\S+", "[key]", said))[0]
+    return ("Anthropic refused a call on the API key, so this run stops here. It said: "
+            + (said[:297] + "..." if len(said) > 300 else said or "nothing"))
+
+
 def _no_price(model: str) -> str | None:
     if _family(model) is not None:
         return None
@@ -329,11 +353,9 @@ def _cap(home: Path | str) -> float:
 def _spent(home: Path | str, row: Mapping[str, Any], *, by_hand: bool = False, more: float = 0.0) -> str | None:
     cap, counted = _cap(home), _counted(row)
     if cap == 0:
-        return f"{CAP_SETTING} is 0, so nothing may be spent on the API key."
+        return f"{CAP_SETTING} is 0 or cannot be read, so nothing may be spent on the API key."
     if row.get("provider_limit") and not by_hand:
-        return (f"Anthropic refused the API key on {row['provider_limit']}: its monthly limit is reached or its credit "
-                "is gone. The reader waits for the next month (UTC). To try sooner, raise the limit or add credit in "
-                f"the Claude Console, then set {CAP_SETTING} again.")
+        return _provider_spent(row["provider_limit"])
     if counted >= cap:
         return (f"This month's limit for the API key is reached: about ${counted:.2f} of ${cap:.2f}. The reader waits "
                 f"for the next month (UTC), or until {CAP_SETTING} is raised.")
@@ -343,15 +365,32 @@ def _spent(home: Path | str, row: Mapping[str, Any], *, by_hand: bool = False, m
     return None
 
 
-def _refusal(home: Path | str, job: str, now: datetime, *, present: bool, by_hand: bool = False) -> str | None:
+def _elsewhere(home: Path | str, env: Mapping[str, str]) -> str | None:
+    """Why these calls would not go straight to Anthropic."""
     from .. import ask, provider
 
-    # The key is judged apart, so it is left out of the look at the environment.
-    env = {**os.environ, _CHILD_KEY: "", "ANTHROPIC_AUTH_TOKEN": ""}
-    if ask.billing_route(env, provider=provider.resolve(home, "ask").provider):
-        return "Finding when lessons applied cannot use Amazon Bedrock or Google Vertex AI, and one of them is switched on."
+    clouds = {**env, _CHILD_KEY: "", "ANTHROPIC_AUTH_TOKEN": ""}  # whose key it is comes later
+    if (ask.billing_route(clouds, provider=provider.resolve(home, "ask").provider)
+            or env.get("CLAUDE_CODE_USE_FOUNDRY", "").strip().lower() not in ask._FALSE_VALUES):  # noqa: SLF001
+        return ("Finding when lessons applied cannot use Amazon Bedrock, Google Vertex AI or Microsoft Foundry, and "
+                "one of them is switched on.")
+    if env.get("ANTHROPIC_BASE_URL"):
+        return "Finding when lessons applied needs a direct connection to Anthropic, and ANTHROPIC_BASE_URL is set."
+    return None
+
+
+def _refusal(home: Path | str, job: str, now: datetime, *, env: Mapping[str, str], present: bool,
+             by_hand: bool = False) -> str | None:
+    """*env* is the environment of the process that would make the call."""
+    if why := _elsewhere(home, env):
+        return why
     if route(home, job) != "api":
-        return None
+        from .. import ask
+
+        # As the seam leaves it: with a key of ours, an exported one is taken out.
+        left = {**env, _CHILD_KEY: ""} if present or _setting(home) == "api" else env
+        why = ask.billing_route(left)
+        return f"These calls are set to use the plan login, but {why}." if why else None
     if not present:
         return _NO_KEY
     why = _no_price(cast(str, settings.resolve_setting(home, settings.by_name("models.occasions"))[0]))
@@ -366,32 +405,33 @@ def _refusal(home: Path | str, job: str, now: datetime, *, present: bool, by_han
 def refusal(home: Path | str, job: str, now: datetime, *, by_hand: bool = False) -> str | None:
     """Why no call of *job* may start now, or None. A run started by hand
     may try a key Anthropic refused earlier this month."""
-    return _refusal(home, job, now, present=key_present(), by_hand=by_hand)
+    return _refusal(home, job, now, env=os.environ, present=key_present(), by_hand=by_hand)
 
 
 # ------------------------------------------------------------- what is shown
 
 
-def _host_has_key(home: Path | str) -> bool:
-    """Whether the process that runs the reader has the key. The host says so
-    in its heartbeat; with no host running, this process answers."""
+def _reader_process(home: Path | str) -> tuple[Mapping[str, str], bool]:
+    """The environment of the process that runs the reader, as far as this one
+    can tell, and whether it has the key. The host says in its heartbeat that
+    it has one; with no host running, this process answers."""
     from .. import serve
 
-    folder = names.home_cache_for(names.cache_root(), Path(home))
+    folder = _host_cache(home)
     beat = serve.read_heartbeat(folder) or {}
     if beat.get("pid") == os.getpid() or not serve.host_is_alive(folder):
-        return key_present()
-    return beat.get("api_key") is True
+        return os.environ, key_present()
+    return {}, beat.get("api_key") is True
 
 
 def status(home: Path | str, now: datetime) -> dict[str, Any]:
     """The reader's route and this month's estimate, for a person."""
-    present = _host_has_key(home)
+    env, present = _reader_process(home)
     try:
         usd: float | None = _counted(_row(_read(_path(home)), _month(now)))
     except _UNREADABLE:
         usd = None
-    why = _refusal(home, "reader", now, present=present)
+    why = _refusal(home, "reader", now, env=env, present=present)
     return {"route": route(home, "reader"), "key_present": present, "month": _month(now), "usd": usd,
             "cap": _cap(home), "stopped": why is not None, "why": why}
 

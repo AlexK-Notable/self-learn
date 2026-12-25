@@ -48,6 +48,7 @@ __all__ = [
     "API_KEY_FIX",
     "CREDIT_FIX",
     "hold_fix",
+    "is_refused_call",
     "is_spend_refusal",
 ]
 
@@ -71,7 +72,7 @@ _QUOTA = re.compile(
 #: documented errors (2026-12-24; /docs/en/api/rate-limits, /docs/en/api/errors).
 _SPEND = re.compile(
     r"\breached your (?:specified )?(?:workspace )?api usage limits?\b"
-    r"|\benforced_spend_limit_reached\b"
+    r"|_spend_limit_reached\b"
     r"|\bcredit balance is too low\b"
     r"|\binsufficient_quota\b"
     r"|\bbilling_error\b"
@@ -139,6 +140,30 @@ def is_spend_refusal(detail: str | None) -> bool:
     is reached or its credit is gone: nothing works until a person acts or
     the month turns."""
     return bool(_SPEND.search(detail or ""))
+
+
+#: The status Claude Code words into its message, when it gives none apart.
+_STATUS = re.compile(r"api error:? *(4[0-9][0-9])\b|request rejected \((4[0-9][0-9])\)", re.I)
+#: The work sent was too much: the next, different work may fit.
+_TOO_LONG = re.compile(
+    r"prompt is too long|input is too long|request[ _]too[ _]large|exceeds? (?:the )?context limit"
+    r"|too many total text bytes",
+    re.I,
+)
+
+
+def is_refused_call(outcome: object) -> bool:
+    """Whether the API turned a call away (a 4xx) for something other than the
+    work sent or the pace of the calls, whatever words it used: the next call
+    would be turned away too."""
+    detail = str(getattr(outcome, "detail", None) or "")
+    status = getattr(outcome, "api_status", None)
+    if status is None and (said := _STATUS.search(detail)):
+        status = int(said[1] or said[2])
+    return (
+        status is not None and 400 <= status < 500 and status != 413 and not _TOO_LONG.search(detail)
+        and outcome_class(outcome) not in ("transient", "safeguard", "content")
+    )
 
 
 def is_login_failure(detail: str | None) -> bool:

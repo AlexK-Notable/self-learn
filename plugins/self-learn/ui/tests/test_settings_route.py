@@ -444,9 +444,9 @@ class TestSettingsFind:
 
     def test_a_folded_groups_count_follows_the_search(self, tmp_path: Path) -> None:
         text = self._get(tmp_path, "sleeps")
-        assert "1 of 11 settings" in text
+        assert "1 of 13 settings" in text
         text = self._get(tmp_path, "")
-        assert 'data-total="11">11 settings' in text and "1 of 11 settings" not in text
+        assert 'data-total="13">13 settings' in text and "1 of 13 settings" not in text
 
     def test_show_all_only_when_a_search_is_on_the_page(self, tmp_path: Path) -> None:
         assert "data-settings-clear>Show all" in self._get(tmp_path, "sleeps")

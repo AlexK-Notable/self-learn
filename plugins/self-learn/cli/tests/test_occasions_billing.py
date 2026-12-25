@@ -15,10 +15,14 @@ from datetime import datetime, timezone
 
 import pytest
 
-from self_learn import cli, provider, serve, settings
+from claude_agent_sdk import ResultMessage
+
+from self_learn import ask, cli, provider, serve, settings
 from self_learn.invocation import failure_class
-from self_learn.invocation_sdk.backend import SdkBackend
-from self_learn.occasions import billing
+from self_learn.invocation.contract import LOG_TEMPLATES
+from self_learn.invocation_sdk.backend import SdkBackend, SdkOutcome, _map_result_message
+from self_learn.invocation_sdk.events import EventLog
+from self_learn.occasions import billing, call
 from self_learn.portrait.call import CallFailed
 
 from test_invocation_sdk import _FOUR_SURFACES, FAKE_CLI, _spec
@@ -38,12 +42,14 @@ MEASURED = {
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     for name in (billing.KEY_ENV, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
-                 "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "SELF_LEARN_OCCASIONS_MODEL"):
+                 "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_BASE_URL",
+                 "SELF_LEARN_OCCASIONS_MODEL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(billing, "_held", None)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     home = tmp_path / "home"
     home.mkdir()
+    subprocess.run(["git", "init", "-q", str(home)], check=True)
     monkeypatch.setenv("SELF_LEARN_HOME", str(home))
     return home
 
@@ -335,7 +341,7 @@ def test_setting_the_limit_again_lets_the_key_be_tried_again(paid, monkeypatch, 
     for marker in settings.AGENT_CALLER_MARKERS:
         monkeypatch.delenv(marker, raising=False)
     git = ["git", "-C", str(paid), "-c", "user.name=t", "-c", "user.email=t@example.com"]
-    for args in (["init", "-q"], ["add", "config.yaml"], ["commit", "-qm", "start"]):
+    for args in (["add", "config.yaml"], ["commit", "-qm", "start"]):
         subprocess.run([*git, *args], check=True)
     billing.note_provider_limit(paid, NOW)
     assert cli.main(["config", "set", "occasions.route", "api"]) == 0
@@ -398,3 +404,153 @@ def test_nothing_on_disk_holds_the_key(paid, session, tmp_path):
     assert child["ANTHROPIC_API_KEY"] == OURS and billing._path(paid) in files
     assert not [p for p in files if OURS.encode() in p.read_bytes()]
     assert billing._path(paid).stat().st_mode & 0o077 == 0
+
+
+# ------------------------------------------------------------ one whole call
+
+
+class Sessions:
+    """Stands in for the seam: hands back each outcome, and notes what was
+    booked while the session ran."""
+
+    def __init__(self, home, monkeypatch, *outcomes):
+        self.home, self.outcomes, self.specs, self.booked = home, list(outcomes), [], []
+        monkeypatch.setattr(ask, "_backend", self)
+
+    def write_session(self, spec):
+        self.specs.append(spec)
+        self.booked.append(billing.status(self.home, datetime.now(timezone.utc))["usd"])
+        return self.outcomes.pop(0)
+
+
+def said(text="An answer.", **more):
+    return SdkOutcome(ok=True, rc=0, stdout=text, detail="", failure=None, usage=MEASURED, **more)
+
+
+def failed(detail, failure="exit", **more):
+    return SdkOutcome(ok=False, rc=1, stdout="", detail=detail, failure=failure,
+                      failure_class=failure_class.classify(failure, detail), **more)
+
+
+#: What Claude Code reports for a call the API turned away.
+NOTHING = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+
+
+def ask_once(home, job="reader", **more):
+    return call.answer(home, job=job, name="n1", doctrine="d" * 100_000, prompt="p" * 100_000, **more)
+
+
+def total(home):
+    return billing.status(home, datetime.now(timezone.utc))["usd"]
+
+
+def journal(home):
+    return [json.loads(line) for line in billing._path(home).with_name("journal.jsonl").read_text().splitlines()]
+
+
+def test_a_paid_call_is_booked_settled_and_journalled(paid, monkeypatch):
+    sessions = Sessions(paid, monkeypatch, said(cost_usd=0.5), said(cost_usd=0.25))
+    answer = ask_once(paid)
+    assert (answer.text, answer.usage, answer.cost_usd) == ("An answer.", MEASURED, 0.5)
+    assert sessions.booked == [pytest.approx(1.48)] and total(paid) == 0.5
+    assert OURS not in repr(sessions.specs[0])
+    ask_once(paid, "search")
+    assert total(paid) == 0.5  # the search is on the plan login
+    first, second = journal(paid)
+    assert (first["job"], first["route"], first["usage"], first["estimated_usd"]) == ("reader", "api", MEASURED, 0.5)
+    assert (second["job"], second["route"]) == ("search", "subscription")
+    assert second["estimated_usd"] == pytest.approx(0.4440738)
+    assert OURS not in json.dumps([first, second]) and "ppp" not in json.dumps([first, second])
+
+
+def test_a_call_that_never_started_costs_nothing_and_a_silent_one_keeps_its_booking(paid, monkeypatch):
+    Sessions(paid, monkeypatch, failed("", "not-found"), failed("", "timeout"))
+    with pytest.raises(CallFailed):
+        ask_once(paid)
+    assert total(paid) == 0
+    with pytest.raises(CallFailed, match="did not answer within"):
+        ask_once(paid)
+    assert total(paid) == pytest.approx(1.48)
+
+
+@pytest.mark.parametrize("message", SPENT)
+def test_a_spent_key_ends_the_month_and_a_run_by_hand_may_try_once(paid, monkeypatch, message):
+    sessions = Sessions(paid, monkeypatch, failed(message, usage=NOTHING), failed(message, usage=NOTHING))
+    for by_hand, started in ((False, 1), (False, 1), (True, 2)):
+        with pytest.raises(CallFailed, match="its monthly limit is reached or its credit is gone") as why:
+            ask_once(paid, by_hand=by_hand)
+        assert why.value.environment and len(sessions.specs) == started
+    assert total(paid) == 0
+
+
+@pytest.mark.parametrize("outcome", [
+    failed("API Error: 400 This key may spend no more.", usage=NOTHING),
+    failed("API Error: Request rejected (429) · This key may spend no more.", usage=NOTHING),
+    failed("This key may spend no more.", usage=NOTHING, api_status=403),
+])
+def test_a_refusal_in_unknown_words_ends_the_run_but_not_the_month(paid, monkeypatch, outcome):
+    Sessions(paid, monkeypatch, outcome, said())
+    with pytest.raises(CallFailed, match="Anthropic refused a call on the API key.*This key may spend no more") as why:
+        ask_once(paid)
+    assert why.value.environment
+    assert ask_once(paid).text == "An answer."
+
+
+@pytest.mark.parametrize("outcome", [
+    failed("Prompt is too long", api_status=400),
+    failed("API Error: 413 Something about size."),
+    failed("API Error: Request rejected (429) · This request would exceed your organization's rate limit.", api_status=429),
+    failed("Something new went wrong.", api_status=500),
+    failed("claude exited 1"),
+])
+def test_trouble_with_one_call_does_not_end_the_run(paid, monkeypatch, outcome):
+    Sessions(paid, monkeypatch, outcome)
+    with pytest.raises(CallFailed, match="could not answer") as why:
+        ask_once(paid)
+    assert not why.value.environment
+
+
+def test_a_refusal_on_the_plan_login_does_not_speak_of_the_key(paid, monkeypatch):
+    Sessions(paid, monkeypatch, failed("API Error: 400 Unknown words."))
+    with pytest.raises(CallFailed) as why:
+        ask_once(paid, "search")
+    assert str(why.value) == "The model could not answer." and not why.value.environment
+
+
+def test_the_words_of_a_refusal_are_short_and_hold_no_key(paid, monkeypatch):
+    Sessions(paid, monkeypatch, failed(f"API Error: 400 {OURS} and sk-" + "x...y are bad.\n" + "word " * 200))
+    with pytest.raises(CallFailed) as why:
+        ask_once(paid)
+    assert "[key] and [key] are bad. word" in str(why.value)
+    assert OURS not in str(why.value) and "x...y" not in str(why.value) and len(str(why.value)) < 400
+
+
+def test_the_seam_passes_on_the_status_and_the_whole_usage(home):
+    result = ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=True, num_turns=1,
+                           session_id="s", result="This key may spend no more.", usage=MEASURED, api_error_status=400)
+    outcome = _map_result_message(_spec("analyst", home=home), result, "", LOG_TEMPLATES["analyst"], EventLog())
+    assert (outcome.api_status, outcome.usage) == (400, MEASURED)
+    assert failure_class.is_refused_call(outcome)
+
+
+@pytest.mark.parametrize("config", ["occasions:\n  api_monthly_usd: lots\n", "occasions:\n  api_monthly_usd: -5\n",
+                                    "occasions: [\n", "occasions: 3\n"])
+def test_a_limit_that_cannot_be_read_allows_nothing(home, config):
+    assert billing.status(home, NOW)["cap"] == 200
+    (home / "config.yaml").write_text(config)
+    assert billing.status(home, NOW)["cap"] == 0
+
+
+@pytest.mark.parametrize("name,words", [("ANTHROPIC_API_KEY", "plan login"), ("ANTHROPIC_AUTH_TOKEN", "plan login"),
+                                        ("ANTHROPIC_BASE_URL", "direct connection"), ("CLAUDE_CODE_USE_FOUNDRY", "Foundry")])
+def test_the_plan_login_route_never_bills_anything_else(home, monkeypatch, name, words):
+    sessions = Sessions(home, monkeypatch, said())
+    monkeypatch.setenv(name, "1")
+    with pytest.raises(CallFailed, match=words) as why:
+        ask_once(home)
+    assert why.value.environment and not sessions.specs
+    # What is set in this shell says nothing about a host that runs elsewhere.
+    assert billing.status(home, NOW)["stopped"]
+    monkeypatch.setattr(serve.procs, "pid_alive", lambda _pid: True)
+    serve.write_heartbeat(billing._path(home).parent.parent, pid=os.getpid() + 1, next_job=None)
+    assert not billing.status(home, NOW)["stopped"]

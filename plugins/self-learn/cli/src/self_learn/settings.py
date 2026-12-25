@@ -560,7 +560,11 @@ def _try_override(home: Path | str, setting: Setting) -> tuple[SettingValue, str
     return None
 
 
-def _embedding_cap(home: Path | str, setting: Setting) -> tuple[SettingValue, str] | None:
+#: Limits on real money (`_spending_limit`).
+_SPENDING_LIMITS = frozenset({"occasions.embed_monthly_usd", "occasions.api_monthly_usd"})
+
+
+def _spending_limit(home: Path | str, setting: Setting) -> tuple[SettingValue, str] | None:
     """Only an omitted spending limit may authorize the default amount."""
     from ruamel.yaml import YAMLError
 
@@ -570,11 +574,11 @@ def _embedding_cap(home: Path | str, setting: Setting) -> tuple[SettingValue, st
         data = yamlio.load_text(config.config_path(home).read_text(encoding="utf-8"))
         if data is None:
             return None
-        section = data.get("occasions", {}) if isinstance(data, dict) else None
+        section = data.get(setting.config_section, {}) if isinstance(data, dict) else None
         if isinstance(section, dict):
-            if "embed_monthly_usd" not in section:
+            if setting.config_key not in section:
                 return None
-            value = _parse_config_value(section["embed_monthly_usd"], setting.kind)
+            value = _parse_config_value(section[setting.config_key], setting.kind)
             if value is not None:
                 cap, _ = _apply_validate(value, setting.validate)
                 if cap is not None:
@@ -583,7 +587,7 @@ def _embedding_cap(home: Path | str, setting: Setting) -> tuple[SettingValue, st
         return None
     except (YAMLError, OSError, ValueError, OverflowError, RecursionError):
         pass
-    _warn(f"Cannot read a valid {setting.name} from config.yaml. Search embeddings are switched off.")
+    _warn(f"Cannot read a valid {setting.name} from config.yaml. It counts as 0, so nothing may be spent.")
     return 0.0, f"config:{setting.name}"
 
 
@@ -598,8 +602,8 @@ def _try_config(
     if setting.config_section is None:
         return None
     assert setting.config_key is not None  # invariant: paired at registration
-    if setting.name == "occasions.embed_monthly_usd":
-        return _embedding_cap(home, setting)
+    if setting.name in _SPENDING_LIMITS:
+        return _spending_limit(home, setting)
     found = config.settings_leaf(home, setting.config_section, setting.config_key)
     if found is not None and setting.kind == "str" and found[1] == "":
         # M-4 fold (review 2026-09-01): an empty config.yaml string is

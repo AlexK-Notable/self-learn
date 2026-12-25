@@ -76,8 +76,6 @@ def _valid_override(setting: settings.Setting) -> object:
     `validate` (every numeric `validate` in the registry either clamps
     to >= 0 or rejects only <= 0 — 999/999.0 survives both), and
     guaranteed to differ from the entry's own default."""
-    if setting.name == "occasions.route":
-        return "api"  # one of its two values; anything else reads as the default
     if setting.kind == "bool":
         return not _default_value(setting)
     if setting.kind == "int":
@@ -319,7 +317,7 @@ def test_malformed_config_warns_and_falls_back(name, tmp_path, capsys):
     setting = settings.by_name(name)
     _write_config(home, setting.config_section, setting.config_key, "not-a-real-value")
     value, source = settings.resolve_setting(home, setting)
-    if name == "occasions.embed_monthly_usd":
+    if name in ("occasions.embed_monthly_usd", "occasions.api_monthly_usd"):
         assert (value, source) == (0.0, f"config:{name}")
     else:
         assert value == _default_value(setting)

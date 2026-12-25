@@ -205,7 +205,7 @@ def test_routes_reject_other_billing_and_keep_the_key_local(logs, monkeypatch):
     for key in ("SELF_LEARN_PROVIDER", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
                 "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "SELF_LEARN_ANTHROPIC_API_KEY"):
         monkeypatch.delenv(key, raising=False)
-    fake = FakeBackend([Text("ok"), Text("paid"), Exits(1, "placeholder")])
+    fake = FakeBackend([Text("ok"), Text("searched"), Text("paid"), Exits(1, "placeholder")])
     monkeypatch.setattr(ask, "_backend", fake)
     kwargs = dict(name="first", doctrine="shared", prompt="private words")
     monkeypatch.setenv("SELF_LEARN_OVERRIDE_OCCASIONS_ROUTE", "api")
@@ -224,9 +224,10 @@ def test_routes_reject_other_billing_and_keep_the_key_local(logs, monkeypatch):
     with pytest.raises(call.CallFailed, match="Bedrock"):
         call.answer(home, job="reader", **kwargs)
     monkeypatch.delenv("CLAUDE_CODE_USE_BEDROCK")
-    with pytest.raises(call.CallFailed):
-        call.answer(home, job="search", **kwargs)
-    assert len(fake.specs) == 1
+    # The search stays on the plan login: neither key reaches it.
+    assert call.answer(home, job="search", **kwargs).text == "searched"
+    assert len(fake.specs) == 2 and not any(
+        backend.options_kwargs(fake.specs[-1])["env"][key] for key in ("ANTHROPIC_API_KEY", "SELF_LEARN_ANTHROPIC_API_KEY"))
     assert call.answer(home, job="checker", **kwargs).text == "paid"
     paid = fake.specs[-1]
     env = backend.options_kwargs(paid)["env"]
@@ -526,3 +527,19 @@ def test_nonhook_delivery_must_precede_the_moment(logs):
     source = rule_evidence.source_key(path)
     assert rule_evidence.delivered(home, source, "main", LESSON, AT) is False
     assert rule_evidence.delivered(home, source, "main", LESSON, AT.replace("Z", ".600Z")) is True
+
+
+def test_a_first_charge_is_not_mistaken_for_a_lost_record(logs):
+    """Two first charges at once: the second finds the lock file the first
+    has only just made. A record lost after a charge still stops the search."""
+    home, _ = logs
+    path = store.cache_dir(home) / "embedding-spend.json"
+    path.parent.mkdir(parents=True)
+    path.with_suffix(".lock").touch()
+    assert not spend.status(home, NOW)["stopped"]
+    spend.record(home, 100_000, NOW)
+    assert spend.remaining(home, NOW) == 9.98
+    path.unlink()
+    assert spend.status(home, NOW)["stopped"]
+    with pytest.raises(ValueError, match="missing"):
+        spend.record(home, 1, NOW)

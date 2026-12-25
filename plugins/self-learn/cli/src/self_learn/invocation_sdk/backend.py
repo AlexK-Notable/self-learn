@@ -217,6 +217,9 @@ class SdkOutcome(Outcome):
     #: S-NEXT-billing: the result message's whole ``usage``, output tokens and
     #: the length of each cache write included, from which a call is priced.
     usage: dict[str, Any] | None = None
+    #: S-NEXT-billing: the HTTP status of the API error that ended the
+    #: session, when Claude Code gives one.
+    api_status: int | None = None
     #: 2026-09-27 (fail-state audit finding 4): what kind of failure a
     #: failed call was -- ``transient``, ``safeguard``, ``environment``,
     #: ``content`` or ``unclassified`` (`invocation.failure_class`); ``None``
@@ -735,6 +738,7 @@ def _outcome(
     result_subtype: str | None = None,
     usage_session: dict[str, int] | None = None,
     usage: dict[str, Any] | None = None,
+    api_status: int | None = None,
 ) -> SdkOutcome:
     return SdkOutcome(
         failure_class=_failure_class.classify(failure, detail, result_subtype),
@@ -753,6 +757,7 @@ def _outcome(
         usage_first_response=events.first_usage,
         usage_session=usage_session,
         usage=usage,
+        api_status=api_status,
     )
 
 
@@ -803,6 +808,7 @@ def _map_result_message(
             result_subtype=subtype if isinstance(subtype, str) else None,
             usage_session=usage_session,
             usage=usage,
+            api_status=getattr(result_message, "api_error_status", None),
         )
 
     return _outcome(

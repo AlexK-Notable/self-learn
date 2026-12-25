@@ -412,9 +412,15 @@ text (02 §3a.13) and no `--again`, it makes no session at all.
 ### 1d. Who pays: the API key for the nightly reader *(S-NEXT-billing)*
 
 Every session runs on the plan login except, when `occasions.route` is `api`, the
-nightly reader's and its re-checker's. They name themselves in
-`SessionSpec.billing_job` (`reader`, `checker`). The spec never holds the key: the
-seam adds it as it builds the child's environment.
+nightly reader's and its re-checker's. Every occasions call names its job in
+`SessionSpec.billing_job` (`reader`, `checker` or `search`), and only the first two
+may use the key. The spec never holds the key: the seam adds it as it builds the
+child's environment.
+
+`billing.reserve` runs before every one of these calls and refuses, with a plain
+sentence, any that would be paid for otherwise than `occasions.route` says: on the
+plan login a key or token that Claude Code would bill first, and on either route
+Bedrock, Vertex AI, Foundry or another base URL.
 
 **The variable.** The key is read from `SELF_LEARN_ANTHROPIC_API_KEY` in the
 environment of the process that runs the reader, normally the host service, and
@@ -456,6 +462,13 @@ documents):
 | a billing problem (402) | `API Error: 402 ...` |
 
 An ordinary rate limit is also a 429 and stays `transient`.
+
+Anthropic does not document what it says when a limit on one key is reached. So on
+the key, any other 4xx (`failure_class.is_refused_call`, from the result's
+`api_error_status` or the status in its text) ends that run too, unless the work sent
+was too long or the call was a matter of pace. The sentence quotes what Anthropic
+said, clipped and with any key taken out. It does not stop the month: the next night
+tries again.
 
 **Seeing it.** `self-learn doctor` has a `reader-billing` row: the route, whether there
 is a key (yes or no), the month's estimate against the limit, and why the reader
