@@ -992,9 +992,9 @@ class Record:
         routing["follow_up"] = fu
 
     def set_hook_script(self, script: str) -> None:
-        """S-133: replace the stored warning-hook bytes
-        (``routing.hook.script``) of a lesson ALREADY routed to a hook --
-        ``verbs.refresh_warn_hooks``' one change. Like
+        """S-133: replace the stored script (``routing.hook.script``) of a
+        lesson ALREADY routed to a hook -- ``verbs.refresh_warn_hooks``' one
+        change, to a warning hook or to a deny guard's blank-input test. Like
         :meth:`set_follow_up`, a sibling of :meth:`set_routing` that
         rewrites one field of the routing block that is already there
         (status, destination and every other field unchanged): it never

@@ -103,12 +103,15 @@ from .primitives import chrono, fsops, names, text as text_mod
 from .hook_compiler import (
     MODE_MESSAGE_KEY,
     HookCompileError,
+    deny_guard_problem,
     hook_event,
     hook_mode,
+    previous_blank_test_script,
     replay_examples,
     script_for_hook,
     script_name,
     settings_snippet,
+    updated_deny_script,
 )
 from .normalize import sha_anchor
 from .skill_scaffold import (
@@ -2941,19 +2944,32 @@ def _refuse_broad_deny(hook: dict, examples: dict) -> None:
 
 
 def _replay_hook_examples(
-    script: str, examples: dict, hook: dict | None = None, record_id: str | None = None
+    script: str, examples: dict, hook: dict | None = None, record_id: str | None = None,
+    *, refresh: bool = False,
 ) -> None:
     """M3-12: replay the analyst's allow/deny examples against the exact
     bytes the route will commit — BEFORE anything commits. Any mismatch
     aborts. (The scratch copy lives in a TemporaryDirectory and is never
     committed anywhere.) S-73: *hook* is the block, so a warning hook
-    replays as one (allow prints nothing, warn prints its message)."""
+    replays as one (allow prints nothing, warn prints its message).
+    *refresh*: the script is a routed hook's new one, not a route's. The
+    error then names only what failed, and a deny guard, which may store no
+    examples, is proven by :func:`hook_compiler.deny_guard_problem` first."""
     with tempfile.TemporaryDirectory(prefix="self-learn-hook-replay-") as scratch:
         probe = Path(scratch) / "guard.sh"
         probe.write_text(script, encoding="utf-8", newline="\n")
         fsops.finish_mode(probe, 0o700)
-        mismatches = replay_examples(probe, examples, hook, record_id)
+        problem = (
+            deny_guard_problem(probe, record_id or "")
+            if refresh and hook_mode(hook or {}) != "warn" else None
+        )
+        mismatches = (
+            replay_examples(probe, examples, hook, record_id) if problem is None
+            else [f"the guard {problem}"]
+        )
     if mismatches:
+        if refresh:
+            raise VerbError("; ".join(mismatches))
         raise VerbError(
             "guard replay failed — aborting the route (M3-12; the record "
             "stays pending):\n  " + "\n  ".join(mismatches)
@@ -3213,14 +3229,20 @@ def _prepare_hook_route(
     # record_sha binds the RECORD, not the script bytes — a hand edit of
     # the stamped script (or its hook block) after `proposal validate`
     # would otherwise route bytes nobody re-generated. Generation is
-    # deterministic, so re-derive and compare.
+    # deterministic, so re-derive and compare. A deny guard stamped and
+    # approved before UI-B10 holds the older blank-input test and is still
+    # the generator's own: it routes verbatim, as approved (M3-2), and the
+    # next recompile or maintenance run replaces that one line. (One stamped
+    # before the locale pin is refused, as before: a fresh review pins it.)
     from .ledger_ops import _generate_hook_script  # same module family
 
     try:
         rederived = _generate_hook_script(record, data)
     except ProposalError as exc:
         raise NeedsPerson(str(exc)) from exc
-    if rederived != script:
+    if script != rederived and script != previous_blank_test_script(
+        rederived, record.id, hook_mode(data["hook"])
+    ):
         raise NeedsPerson(
             f"stamped script for {record.id} does not match its "
             "re-derived bytes — the proposal's script or hook block "
@@ -13056,15 +13078,17 @@ class RecompileResult:
     #: (:func:`_retired_target_gone`). Counted, never warned: there is no
     #: line left anywhere to take out.
     gone: list[str] = field(default_factory=list)
-    #: S-133: the warning hooks this run regenerated (record ids):
-    #: their stored bytes were not what the current compiler produces.
+    #: S-133: the hooks this run brought up to date (record ids): warning
+    #: hooks whose stored bytes were not what the current compiler produces,
+    #: and deny guards that held the older blank-input test (UI-B10).
+    #: :func:`split_hooks` tells them apart.
     hooks_regenerated: list[str] = field(default_factory=list)
     #: S-133 gate r1 F2: hooks regenerated in the ledger whose host write did
     #: not land this run (record id -> why); the next run places them.
     hooks_pending: dict[str, str] = field(default_factory=dict)
     #: Gate r2 G2: recorded pending hooks this run placed (record ids).
     hooks_placed: list[str] = field(default_factory=list)
-    #: Suite-fix gate r1 MINOR-2: the outdated warning hooks this run left,
+    #: Suite-fix gate r1 MINOR-2: the outdated hooks this run left,
     #: record id -> why (every refusal of :func:`refresh_warn_hooks`, at plan
     #: or at commit), so the maintenance job names each one.
     hooks_refused: dict[str, str] = field(default_factory=dict)
@@ -13472,12 +13496,16 @@ def _recompile_may_remove_rules(home: Path, spec: TargetSpec) -> bool:
     return compiled.verdict_for(entry, compiled.sha256_hex(region)) == "clean"
 
 
-#: S-133: the reason a regeneration leaves a warning hook whose
+#: S-133: the reason a regeneration leaves a hook whose
 #: file a person changed. ``recompile`` leaves the file alone too, as it
 #: does for every refused regeneration (it is kept out of the hook re-apply;
 #: lane w5-activation B1: before, only this prefix kept a file out).
 WARN_HOOK_HAND_EDITED = "hand-edited"
-#: S-133 suite-fix gate r1 MINOR-2: why a warning hook whose record file
+#: UI-B10 fix round: why a refreshed hook's file was not written after all.
+HOOK_FILE_CHANGED_LATE = (
+    "its file was changed or deleted after self-learn planned the write — left as it is"
+)
+#: S-133 suite-fix gate r1 MINOR-2: why an outdated hook whose record file
 #: trips P2-7's secret scan is left -- never the matched span, because this
 #: text reaches recompile's warnings and the maintenance cache file.
 WARN_HOOK_RECORD_SECRET = "its record file trips the secret scan (P2-7)"
@@ -13486,9 +13514,9 @@ WARN_HOOK_RECORD_SECRET = "its record file trips the secret scan (P2-7)"
 @dataclass
 class HookRefreshResult:
     """One :func:`refresh_warn_hooks` run. ``regenerated``: the record ids
-    whose stored script now holds the current compiler's bytes; ``refused``:
-    record id -> why its outdated script was left as it is; ``commit_subject``:
-    the ledger commit's subject, ``None`` when nothing was committed."""
+    whose stored script it replaced; ``refused``: record id -> why its
+    outdated script was left as it is; ``commit_subject``: the ledger
+    commit's subject, ``None`` when nothing was committed."""
 
     regenerated: list[str] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)
@@ -13496,22 +13524,62 @@ class HookRefreshResult:
     #: Gate r2 G2: record id -> sha256 of the stored bytes it replaced, i.e.
     #: the bytes self-learn had placed before this regeneration.
     previous: dict[str, str] = field(default_factory=dict)
+    #: The planned hooks whose placed file was already missing: a recompile
+    #: run by hand places those, and no other missing file.
+    missing: set[str] = field(default_factory=set)
+
+
+def _is_deny_guard(home: Path, record_id: str) -> bool:
+    """Whether the lesson's stored hook block is a deny guard's; an
+    unreadable record reads as a warning hook."""
+    try:
+        record = Record.from_path(ledger_ops.find_record_path(home, record_id))
+    except (LedgerOpsError, *ledger_ops.UNREADABLE_RECORD_ERRORS):
+        return False
+    return hook_mode((record.routing or {}).get("hook") or {}) != "warn"
+
+
+def split_hooks(home: Path | str, record_ids: Iterable[str]) -> tuple[list[str], list[str]]:
+    """*record_ids* as ``(warning hooks, deny guards)``, for a report that
+    must say which kind of hook it means."""
+    warn: list[str] = []
+    deny: list[str] = []
+    for rid in record_ids:
+        (deny if _is_deny_guard(Path(home), rid) else warn).append(rid)
+    return warn, deny
+
+
+def _refreshed_hook_script(record: Record, meta: dict) -> str:
+    """The script the hook's stored block should hold now. A warning hook:
+    whatever the current compiler makes from the block. A deny guard: its
+    own stored bytes, with the older blank-input test replaced if they hold
+    it (UI-B10), never a regeneration (08 §8.1 M3-2). Equal to the stored
+    script when nothing is outdated; raises :class:`HookCompileError`."""
+    if hook_mode(meta) == "warn":
+        return script_for_hook(record.id, record_title(record), meta)
+    return updated_deny_script(
+        meta["script"], record.id, Path(str(meta.get("script_path") or "")).name
+    )
 
 
 def _warn_refresh_refusal(
     home: Path, record: Record, meta: dict, stored: str, new: str
 ) -> str | None:
-    """Why an outdated warning hook must NOT be regenerated, or ``None``.
+    """Why an outdated hook must NOT be refreshed, or ``None``.
 
-    Read only. The checks, in order: both scripts are warning hooks for
-    this record (a deny guard is never regenerated, whatever its block
-    says); the Trigger still gives the placed file's name; the new bytes
-    pass the secret scan; the record's stored examples replay clean
-    against them (M3-12, as at the route); and the placed file holds the
+    Read only. The checks, in order: a warning hook's two scripts are
+    warning hooks for this record (a deny guard is never regenerated,
+    whatever its block says; a deny guard's own header was checked by
+    :func:`_refreshed_hook_script`); the Trigger still gives the placed
+    file's name; the new bytes pass the secret scan; a deny guard still
+    parses and fails closed (many store no examples); the record's stored
+    examples, which a warning hook must have, replay clean against the new
+    bytes (M3-12, as at the route); and the placed file holds the
     stored bytes, the new ones, or nothing -- anything else is a person's
     edit, which is left as it is."""
+    deny = hook_mode(meta) != "warn"
     marker = f"warning hook, generated by self-learn from {record.id}."
-    for label, text in (("stored", stored), ("regenerated", new)):
+    for label, text in () if deny else (("stored", stored), ("regenerated", new)):
         lines = text.splitlines()
         if len(lines) < 2 or marker not in lines[1]:
             return f"the {label} script is not a warning hook for {record.id} — never regenerated"
@@ -13526,17 +13594,23 @@ def _warn_refresh_refusal(
             "route the lesson again"
         )
     if secret_scan(new):
-        return "the regenerated script trips the secret scan"
+        return "the new script trips the secret scan"
     examples = meta.get("examples")
-    if not isinstance(examples, dict) or not examples.get("warn"):
+    if deny and not isinstance(examples, dict):
+        examples = {}
+    if not isinstance(examples, dict) or not (deny or examples.get("warn")):
         return "it stores no warn examples to replay against the new script"
     try:
         # the route's own replay (its scratch copy is never committed)
-        _replay_hook_examples(new, examples, meta, record.id)
+        _replay_hook_examples(new, examples, meta, record.id, refresh=True)
+    except OSError as exc:  # it cannot be started (a damaged first line), or no scratch copy
+        return f"the new script could not be run to check it ({exc.strerror or exc})"
     except VerbError as exc:
-        return "its stored examples do not replay against the new script: " + " ".join(
-            str(exc).split()
+        what = (
+            "the new script does not pass its check" if deny
+            else "its stored examples do not replay against the new script"
         )
+        return f"{what}: " + " ".join(str(exc).split())
     warnings: list[str] = []
     try:
         where = _hook_script_location(home, record, warnings)
@@ -13559,8 +13633,8 @@ def _warn_refresh_refusal(
         if on_disk not in (stored.encode("utf-8"), new.encode("utf-8")):
             return (
                 f"{WARN_HOOK_HAND_EDITED}: {script_abs} matches neither its approved "
-                "bytes nor the regenerated ones — left as it is; remove the file "
-                "(the next recompile writes the regenerated hook) or route the lesson again"
+                "bytes nor the new ones — left as it is; remove the file "
+                "(the next recompile writes the current hook) or route the lesson again"
             )
     return None
 
@@ -13579,7 +13653,7 @@ def _pending_verdicts(
     - ``left``: record id -> why. The file holds anything else, or was
       deleted afterwards: a person's change, left alone and reported.
     - ``done``: entries to forget -- the file already holds the stored
-      bytes, or the lesson is no longer a live warning hook.
+      bytes, or the lesson is no longer a live hook.
 
     A hook not recorded pending is never placed by this rule."""
     if os.name == "nt":  # hooks off: pending placements are left as recorded
@@ -13606,7 +13680,6 @@ def _pending_verdicts(
         if (
             (record.routing or {}).get("destination") != "hook"
             or not domain.is_canon_live(record)
-            or hook_mode(meta) != "warn"
             or not isinstance(stored, str)
         ):
             done.append(rid)
@@ -13659,12 +13732,14 @@ def pending_warn_hook_placements(
 def _plan_warn_hook_refresh(
     home: Path, only_records: Iterable[str] | None = None
 ) -> tuple[list[tuple[Path, Record, str]], dict[str, str]]:
-    """S-133, read only: every live warning-hook lesson whose
-    stored ``routing.hook.script`` is not what the current compiler makes
-    from the same stored hook block. Returns ``(todo, refused)``: ``todo``
+    """S-133, read only: every live hook lesson whose stored
+    ``routing.hook.script`` is outdated (:func:`_refreshed_hook_script`): a
+    warning hook the current compiler writes differently, or a deny guard
+    with the older blank-input test. Returns ``(todo, refused)``: ``todo``
     holds ``(record path, record, new script)`` for the hooks that may be
-    regenerated, ``refused`` the ones :func:`_warn_refresh_refusal` stops.
-    A deny guard (``hook_mode`` not ``warn``) is never looked at."""
+    refreshed, ``refused`` the ones :func:`_warn_refresh_refusal` stops. On
+    native Windows deny guards are left out: nothing runs their script there
+    (the rule evaluator decides), nor could Bash prove the new one."""
     wanted = set(only_records) if only_records is not None else None
     todo: list[tuple[Path, Record, str]] = []
     refused: dict[str, str] = {}
@@ -13683,15 +13758,18 @@ def _plan_warn_hook_refresh(
             if routing.get("destination") != "hook" or not domain.is_canon_live(record):
                 continue
             meta = routing.get("hook") or {}
-            if hook_mode(meta) != "warn":
-                continue  # a deny guard keeps its approved bytes (M3-2)
+            deny = hook_mode(meta) != "warn"
+            if deny and os.name == "nt":
+                continue
             stored = meta.get("script")
             if not isinstance(stored, str) or not stored:
                 continue
             try:
-                new = script_for_hook(record.id, record_title(record), meta)
+                new = _refreshed_hook_script(record, meta)
             except HookCompileError as exc:
-                refused[record.id] = f"the compiler refuses its stored hook block ({exc})"
+                refused[record.id] = (
+                    str(exc) if deny else f"the compiler refuses its stored hook block ({exc})"
+                )
                 continue
             if new == stored:
                 continue
@@ -13716,8 +13794,8 @@ def _plan_warn_hook_refresh(
 def stale_warn_hooks(
     home: Path | str, only_records: Iterable[str] | None = None
 ) -> tuple[list[str], dict[str, str]]:
-    """S-133, read only: the ids of the warning hooks a
-    :func:`refresh_warn_hooks` run would regenerate, and the outdated ones
+    """S-133, read only: the ids of the hooks (warning hooks and deny guards)
+    a :func:`refresh_warn_hooks` run would refresh, and the outdated ones
     it would leave, with why. The daily maintenance job reads it to know
     which lessons its recompile must cover.
 
@@ -13726,20 +13804,48 @@ def stale_warn_hooks(
     a recompile run by hand still regenerates and places it."""
     home = Path(home)
     todo, refused = _plan_warn_hook_refresh(home, only_records)
-    ids: list[str] = []
+    missing = _missing_hook_files(home, todo)
+    refused.update(missing)
+    return [record.id for _, record, _ in todo if record.id not in missing], refused
+
+
+def _missing_hook_files(
+    home: Path, todo: list[tuple[Path, Record, str]]
+) -> dict[str, str]:
+    """The planned hooks whose placed file is missing: record id -> why the
+    unattended job leaves it."""
+    missing: dict[str, str] = {}
     for _, record, _ in todo:
         try:
             where = _hook_script_location(home, record, [])
         except VerbError:
-            where = None
-        if where is not None and not where[1].exists() and not where[1].is_symlink():
-            refused[record.id] = (
-                f"{where[1]} is missing (a person's deletion) — left as it is; "
-                "a recompile run by hand writes the regenerated hook"
-            )
             continue
-        ids.append(record.id)
-    return ids, refused
+        if where is not None and not where[1].exists() and not where[1].is_symlink():
+            missing[record.id] = (
+                f"{where[1]} is missing (a person's deletion) — left as it is; "
+                "a recompile run by hand writes the current hook"
+            )
+    return missing
+
+
+def _placed_hook_state(script_abs: Path) -> str | None:
+    """What a placed hook's file is right now: the sha256 of its bytes,
+    ``None`` when there is no file, and a word no digest equals for a link
+    or a file that cannot be read. On native Windows a CRLF checkout reads
+    as the LF script it is one of (:func:`_native_script_bytes`)."""
+    if script_abs.is_symlink():
+        return "a link"
+    try:
+        data = script_abs.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "unreadable"
+    if os.name == "nt":
+        lf = data.replace(b"\r\n", b"\n")
+        if lf.replace(b"\n", b"\r\n") == data:
+            data = lf
+    return compiled.sha256_hex(data)
 
 
 def refresh_warn_hooks(
@@ -13748,6 +13854,7 @@ def refresh_warn_hooks(
     only_records: Iterable[str] | None = None,
     commit_note: str | None = None,
     earlier_commits: list[str] | None = None,
+    recreate_missing: bool = True,
 ) -> HookRefreshResult:
     """S-133 (the orchestrator's decision, amending 08 §8.1 M3-2
     for warning hooks): a placed warning hook whose stored script is not
@@ -13758,13 +13865,17 @@ def refresh_warn_hooks(
     and re-derived inside it. The host file is written by ``recompile``'s
     hook re-apply, which reads the record this commit leaves.
 
-    Never a deny guard; never a hook a check in
+    A deny guard is never regenerated. The one thing this replaces in it is
+    the older blank-input test (UI-B10, :func:`_refreshed_hook_script`), in
+    the same commit, whose subject and body name the two kinds apart. Never
+    a hook a check in
     :func:`_warn_refresh_refusal` stops (those are reported in
     ``refused``). Idempotent: once the stored bytes are the compiler's, a
     second run finds nothing and commits nothing. *commit_note* is the
     commit body's last paragraph (the maintenance job's ``By:
     maintenance``); the actor trailer is stamped as for every ledger
-    commit."""
+    commit. *recreate_missing* off (the maintenance job): a hook whose
+    placed file is missing is refused, as :func:`stale_warn_hooks` does."""
     home = Path(home)
     result = HookRefreshResult()
     if os.name == "nt":  # hooks off: no candidate is built, replayed or stored
@@ -13773,6 +13884,12 @@ def refresh_warn_hooks(
         if _win.hooks_off():
             return result
     todo, result.refused = _plan_warn_hook_refresh(home, only_records)
+    missing = _missing_hook_files(home, todo)
+    if recreate_missing:
+        result.missing = set(missing)
+    else:
+        result.refused.update(missing)
+        todo = [item for item in todo if item[1].id not in missing]
     if not todo:
         return result
     hold = sentinel.hold()  # the autosync pause every mutating verb takes
@@ -13804,19 +13921,22 @@ def _refresh_commit(
     with _ledger_write(home, earlier_commits=earlier_commits) as recovered:
         intents.announce_recovered(recovered)
         touched: list[Path] = []
-        lines: list[str] = []
+        warn_lines: list[str] = []
+        deny_lines: list[str] = []
         for path, planned, new in todo:
             current = Record.from_path(path)
             routing = current.routing or {}
             meta = dict(routing.get("hook") or {})
             # Re-derived under the lock: a record that changed since the
             # plan (another route, a retirement) is left for the next run.
+            planned_meta = (planned.routing or {}).get("hook") or {}
             if (
                 not domain.is_canon_live(current)
                 or routing.get("destination") != "hook"
-                or hook_mode(meta) != "warn"
-                or meta.get("script") != ((planned.routing or {}).get("hook") or {}).get("script")
-                or script_for_hook(current.id, record_title(current), meta) != new
+                or hook_mode(meta) != hook_mode(planned_meta)
+                or meta.get("script") != planned_meta.get("script")
+                or meta.get("script_path") != planned_meta.get("script_path")
+                or _refreshed_hook_script(current, meta) != new
             ):
                 continue
             try:
@@ -13836,14 +13956,31 @@ def _refresh_commit(
             current.write(path)
             touched.append(path)
             result.regenerated.append(current.id)
-            lines.append(f"{current.id}: {meta.get('script_path')}")
-        if touched:
-            subject = f"self-learn: regenerate warning hook(s) ({len(touched)})"
-            body = (
-                "The current hook compiler makes different bytes from the same "
-                "stored hook block (S-133); recompile writes them to "
-                "the host.\n\n" + "\n".join(lines)
+            (warn_lines if hook_mode(meta) == "warn" else deny_lines).append(
+                f"{current.id}: {meta.get('script_path')}"
             )
+        if touched:
+            did: list[str] = []
+            paragraphs: list[str] = []
+            if warn_lines:
+                did.append(f"regenerate warning hook(s) ({len(warn_lines)})")
+                paragraphs += [
+                    "The current hook compiler makes different bytes from the same "
+                    "stored hook block (S-133); recompile writes them to "
+                    "the host.",
+                    "\n".join(warn_lines),
+                ]
+            if deny_lines:
+                did.append(f"update the blank-input test of blocking guard(s) ({len(deny_lines)})")
+                paragraphs += [
+                    "One line of each approved script is replaced and every other byte "
+                    "kept (08 §8.1 M3-2, UI-B10): the older test rewrote the whole input, "
+                    "which took seconds on a large one; recompile writes the scripts to "
+                    "the host.",
+                    "\n".join(deny_lines),
+                ]
+            subject = "self-learn: " + ", ".join(did)
+            body = "\n\n".join(paragraphs)
             if commit_note:
                 body = f"{body}\n\n{commit_note}"
             _commit_ledger(home, touched, subject, body)
@@ -13859,6 +13996,7 @@ def recompile(
     only_records: Iterable[str] | None = None,
     moved_from: Iterable[tuple[str, Path]] = (),
     commit_note: str | None = None,
+    recreate_missing_hooks: bool = True,
 ) -> RecompileResult:
     """The doc-13 drift repair (H-2: recompile is always safe and repairs
     any two-phase interruption). For every ROUTED record, recompute each
@@ -13917,7 +14055,11 @@ def recompile(
     ``commit_note`` (L6 fix r1): the body of the resync ledger commit, for
     a job that runs recompile and stamps its own ``By:`` trailer (the
     host process's maintenance job: ``By: maintenance``). ``None`` (every
-    hand run) leaves the body empty, as before."""
+    hand run) leaves the body empty, as before.
+
+    ``recreate_missing_hooks`` (UI-B10 fix round): the maintenance job turns
+    it off, so an outdated hook whose file a person deleted is left even
+    when they deleted it after the job looked."""
     home = Path(home)
     result = RecompileResult()
     from . import skill_scripts
@@ -13939,8 +14081,9 @@ def recompile(
         only_records = list(only_records)  # read twice below
 
     # S-133: a placed warning hook whose stored bytes the current
-    # compiler no longer produces is regenerated first (ledger only, never a
-    # deny guard); the hook re-apply below writes the new bytes to the host.
+    # compiler no longer produces is regenerated first, and a deny guard's
+    # older blank-input test replaced (ledger only); the hook re-apply below
+    # writes the new bytes to the host.
     # An outdated one whose regeneration was refused, for ANY reason (a
     # person's edit, no examples, a failed replay, ...), is left: out of the
     # re-apply too (lane w5-activation, B1: a refused regeneration writes
@@ -13948,25 +14091,49 @@ def recompile(
     hand_edited_hooks: set[str] = set()
     regenerated_from: dict[str, str] = {}
     pending_place: list[str] = []
+    # Record id -> the states (:func:`_placed_hook_state`) of its file that
+    # this run may replace, for the hooks it refreshed or places as pending.
+    replaceable: dict[str, set[str | None]] = {}
     if not _adopt_list(adopt):
         refresh = refresh_warn_hooks(
             home,
             only_records=only_records,
             commit_note=commit_note,
             earlier_commits=span_commits,
+            recreate_missing=recreate_missing_hooks,
         )
         if refresh.commit_subject is not None:
             span_commits.append(refresh.commit_subject)
         result.hooks_regenerated = list(refresh.regenerated)
         result.hooks_refused = dict(refresh.refused)
         regenerated_from = dict(refresh.previous)
+        for rid in refresh.regenerated:
+            replaceable[rid] = {refresh.previous[rid]}
+            if rid in refresh.missing:
+                replaceable[rid].add(None)
         for rid, why in sorted(refresh.refused.items()):
-            result.warnings.append(f"{rid}: warning hook not regenerated — {why}")
+            left = (
+                "blocking guard not updated" if _is_deny_guard(home, rid)
+                else "warning hook not regenerated"
+            )
+            result.warnings.append(f"{rid}: {left} — {why}")
             hand_edited_hooks.add(rid)
         # Gate r2: hooks recorded pending by an earlier failed write.
         pending_place, pending_left, pending_done = _pending_verdicts(home, only_records)
+        if pending_place:
+            from . import hook_pending
+
+            recorded = hook_pending.read(home)
+            for rid in pending_place:
+                entry = recorded.get(rid, {})
+                states = replaceable.setdefault(rid, set())
+                if entry.get("placed_sha256"):
+                    states.add(entry["placed_sha256"])
+                if entry.get("missing"):
+                    states.add(None)
         for rid, why in sorted(pending_left.items()):
-            result.warnings.append(f"{rid}: pending warning hook not placed — {why}")
+            kind = "blocking guard" if _is_deny_guard(home, rid) else "warning hook"
+            result.warnings.append(f"{rid}: pending {kind} not placed — {why}")
             hand_edited_hooks.add(rid)
         if pending_done:
             from . import hook_pending
@@ -14876,9 +15043,33 @@ def recompile(
                         result.warnings.append(f"{script_abs}: {exc}")
                         continue
                 hook_snapshot = _snapshot_host_files([script_abs])
-                apply_result = _write_hook_script(
-                    script_abs, (record.routing or {})["hook"]["script"]
-                )
+                script_text = (record.routing or {})["hook"]["script"]
+                allowed = replaceable.get(record.id)
+                if allowed is not None and _placed_hook_state(script_abs) not in (
+                    *allowed, compiled.sha256_hex(script_text.encode("utf-8"))
+                ):
+                    # The plan's check is old by now (other hooks replayed,
+                    # a commit ran): a person got here first.
+                    result.entries.append(
+                        RecompileEntry(
+                            target=script_abs, changed=False, skipped=HOOK_FILE_CHANGED_LATE
+                        )
+                    )
+                    continue
+                try:
+                    apply_result = _write_hook_script(script_abs, script_text)
+                except OSError as exc:
+                    if allowed is None:
+                        raise
+                    # This hook stays pending (`_confirm_regenerated`); the
+                    # others are still placed.
+                    result.entries.append(
+                        RecompileEntry(
+                            target=script_abs, changed=False,
+                            skipped=f"cannot write {script_abs} ({exc.strerror or exc})",
+                        )
+                    )
+                    continue
                 if not apply_result.changed:
                     if hook_mode == "git":
                         _record_host_result(home, script_abs)
@@ -15029,9 +15220,21 @@ def recompile(
             # fallback takes the HOST's own lock inside push_with_retry.
             for host_repo in touched_hosts:
                 gitops.push_if_remote(host_repo)
+    except BaseException as exc:
+        # The ledger already holds the refreshed scripts. Record the ones
+        # this run did not place, or no later run would know to place them.
+        try:
+            _confirm_regenerated(
+                home, result, regenerated_from, pending_place, span_commits, replaceable
+            )
+        except Exception as second:  # noqa: BLE001 -- the first error is the one to raise
+            exc.add_note(f"the hooks still to place could not be recorded ({second})")
+        raise
     finally:
         hold.release()
-    _confirm_regenerated(home, result, regenerated_from, pending_place, span_commits)
+    _confirm_regenerated(
+        home, result, regenerated_from, pending_place, span_commits, replaceable
+    )
     if os.name == "nt":
         _refresh_rule_files(home, result, only_records, span_commits)
     return result
@@ -15043,6 +15246,7 @@ def _confirm_regenerated(
     previous: dict[str, str],
     pending_place: list[str],
     span_commits: list[str],
+    replaceable: dict[str, set[str | None]],
 ) -> None:
     """S-133 gate r1 F2 / r2 G2: keep in ``hooks_regenerated`` only the
     hooks whose placed file now holds the regenerated (stored) bytes. One
@@ -15050,9 +15254,11 @@ def _confirm_regenerated(
     a plain-host exclude error -- moves to ``hooks_pending`` with why and a
     warning, and is RECORDED pending (:mod:`hook_pending`: the bytes
     self-learn had placed before, and whether the file is missing), so the
-    next maintenance run or recompile places exactly it. The recorded
-    hooks this run set out to place (*pending_place*) are forgotten once
-    placed (``hooks_placed``), and stay recorded otherwise."""
+    next maintenance run or recompile places exactly it. A file missing now
+    is recorded so only if this run might have created it (*replaceable*):
+    a deletion made meanwhile is a person's, never leave to recreate it. The
+    recorded hooks this run set out to place (*pending_place*) are forgotten
+    once placed (``hooks_placed``), and stay recorded otherwise."""
     from . import hook_pending
 
     confirmed: list[str] = []
@@ -15087,13 +15293,18 @@ def _confirm_regenerated(
             (placed if rid in pending_place else confirmed).append(rid)
             continue
         result.hooks_pending[rid] = why
+        done = (
+            "blocking guard updated" if _is_deny_guard(home, rid) else "warning hook regenerated"
+        )
         result.warnings.append(
-            f"{rid}: warning hook regenerated in the ledger, host write pending — {why}; "
-            "the next maintenance run (or recompile) places it"
+            f"{rid}: {done} in the ledger, host write pending — {why}; "
+            "the next maintenance run (or recompile) places it, if its file is as "
+            "self-learn left it"
         )
         if rid in previous and where is not None:
             hook_pending.record(
-                home, rid, placed_sha256=previous[rid], missing=not where[1].exists(),
+                home, rid, placed_sha256=previous[rid],
+                missing=not where[1].exists() and None in replaceable.get(rid, set()),
                 script_path=str(where[2]), why=why, earlier_commits=span_commits,
             )
     result.hooks_regenerated = confirmed

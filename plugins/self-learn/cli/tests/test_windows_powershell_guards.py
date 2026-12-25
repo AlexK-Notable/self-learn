@@ -88,16 +88,18 @@ def test_registered_tools_adds_powershell_after_bash_only():
 
 #: The guard script and Linux settings entry master (eb6a71a6) generated
 #: for each fixture: script digest and snippet text.
+#: The deny digests re-measured 2026-12-24 (UI-B10): one line of every deny
+#: guard changed, the blank-input test.
 MASTER_GUARDS = {
-    "deny-bash": ("c2afbed6187285270ed2b12f7091e13bd114e03c0e6a1433bda92a1d380c2db4", "Bash", DENY),
+    "deny-bash": ("a9bbbac698a8d98ba98f205b44a74f371d62b980b1605f889904118c70ec8158", "Bash", DENY),
     "warn-bash": ("161a719cab7822f6c5c2855d4df464d4e8ea220e29a1695c79a6ae752e050c7a", "Bash", WARN_BASH),
-    "deny-edit-write": ("42b0344d8094da7eede5a3d404beb6a58b104ad3f9767e3ff09d5038b76fc5bf", "Edit|Write",
+    "deny-edit-write": ("c5cb3645767de0e09fbe9ddc66396125bf9caa41369ee72b7311bc959acc3dc0", "Edit|Write",
                         {"tools": ["Edit", "Write"], "path_regex": r"\.storage/",
                          "deny_message": "stop the HA container first"}),
     "warn-post-edit": ("a537b2ad809daf1a1140fd70431d285ff61baa0972a46a63ab392164652a6a35", "Edit|Write",
                        {"mode": "warn", "event": "PostToolUse", "tools": ["Edit", "Write"],
                         "path_regex": r"\.storage/", "warn_message": "HA rewrites .storage on shutdown"}),
-    "deny-bash-edit": ("1289cdf83420b3159378f8b9bc70253051a0a0d246e3f5705eb328019687ad43", "Bash|Edit",
+    "deny-bash-edit": ("fcdea5c3908efd131be1f297a1bd16139b5bdca3dad10e998140792f3b702b69", "Bash|Edit",
                        {"tools": ["Bash", "Edit"], "path_regex": r"secret", "deny_message": "no"}),
 }
 

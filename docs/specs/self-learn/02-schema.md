@@ -58,7 +58,9 @@ routing:                  # written on routing; null before
     script: "#!/usr/…"    #   the exact APPROVED script bytes (M3-2:
                           #   drift check + recompile re-APPLY these
                           #   bytes, never regenerate from changed
-                          #   inputs; --selftest byte-compares disk vs
+                          #   inputs, with the two exceptions in 08
+                          #   §8.1 (an outdated warning hook; a deny
+                          #   guard's older blank-input test); --selftest byte-compares disk vs
                           #   this field). Secret-scanned like all
                           #   record writes; ~2 KB per routed hook.
   new_skill: <name>       # 2026-07-16 (M3): `new-skill` destination ONLY —

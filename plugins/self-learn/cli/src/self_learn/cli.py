@@ -4266,15 +4266,22 @@ def _cmd_recompile(args: argparse.Namespace) -> int:
         print(f"recompile: WARNING {warning}", file=sys.stderr)
     if result.adopt_only:
         return _report_adopt_only(result)
-    if result.hooks_regenerated:
+    regenerated, updated = verbs.split_hooks(home, result.hooks_regenerated)
+    if regenerated:
         # S-133: the compiler changed; the stored bytes followed.
         print(
             "recompile: regenerated warning hook(s) from the current compiler: "
-            + ", ".join(result.hooks_regenerated)
+            + ", ".join(regenerated)
+        )
+    if updated:
+        # UI-B10: one line of each; the rest of the approved bytes is kept.
+        print(
+            "recompile: updated the blank-input test of blocking guard(s): "
+            + ", ".join(updated)
         )
     if result.hooks_placed:
         print(
-            "recompile: placed warning hook(s) an earlier failed write left pending: "
+            "recompile: placed hook(s) an earlier failed write left pending: "
             + ", ".join(result.hooks_placed)
         )
     if result.hooks_reapplied:
