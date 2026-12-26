@@ -52,6 +52,9 @@ _CENSUS: dict[tuple[str, str], str] = {
     ("intents", "ledger_write"): "wrapper",
     ("intents", "recover"): "ledger-exempt",
     ("intents", "clear_stopped"): "ledger-exempt",
+    # Read-only ledger snapshot. Keep registrations, routes and receipts
+    # stable until the host edit finishes. No ledger write or recovery.
+    ("empty_markers", "check"): "ledger-exempt",
     ("ledger", "init_home"): "ledger-exempt",
     ("gitops", "push_with_retry"): "host-repo",
     # G1 (2026-10-07): the repo is the work tree a plain HOST's file really

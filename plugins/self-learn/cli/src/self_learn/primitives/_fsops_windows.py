@@ -490,7 +490,7 @@ def replace_expected(target: Path, data: bytes, expected: fsops.FileVersion) -> 
     _refuse_links(target)
     if not expected.matches(target):
         raise OSError(f"{target} changed before the write")
-    tmp, backup = fsops._temp_path(target), fsops._temp_path(target)
+    tmp, backup = fsops._marker_temp_path(target), fsops._marker_temp_path(target)
     atomic_write(tmp, data)
     staged = fsops.FileVersion.read(tmp)
     replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW

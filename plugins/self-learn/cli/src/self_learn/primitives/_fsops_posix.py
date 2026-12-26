@@ -324,7 +324,7 @@ def replace_expected(target: Path, data: bytes, expected: fsops.FileVersion) -> 
         parent = os.fstat(directory.fd)
         if (parent.st_dev, parent.st_ino) != expected.parent or not expected.matches(target):
             raise OSError(f"{target} changed before the write")
-        tmp = fsops._temp_path(target)
+        tmp = fsops._marker_temp_path(target)
         fd = os.open(tmp.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory.fd)
         discard = True
         try:

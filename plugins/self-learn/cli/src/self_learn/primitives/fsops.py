@@ -228,6 +228,12 @@ def _temp_path(target: Path) -> Path:
     return target.parent / f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
 
 
+def _marker_temp_path(target: Path) -> Path:
+    """Only the marker job uses conditional replacement. Make displaced
+    files discoverable even if the process dies during the exchange."""
+    return _temp_path(target.with_name("self-learn-empty-markers"))
+
+
 class Directory(Protocol):
     """Operations relative to the directory held by safe_directory."""
 

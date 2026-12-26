@@ -774,13 +774,16 @@ two lines stay for at most one night. Only daily maintenance removes them.
 Each run checks the current plain registrations and their managed
 destinations on disk. These are the project's `CLAUDE.md`,
 `CLAUDE.local.md` and rules topics, and the skills root's `CLAUDE.md`
-and skill files. It follows a link only to a file inside the same host
-and git work tree. It leaves a shared `CLAUDE.md` alone when its two
-registrations use different modes. A project-only file still uses the
-project registration.
+and skill files. A link must stay in the same git work tree and the
+same host. The closest registered directory containing the real file
+owns it. Where the same root has two modes, destinations shared with
+the git registration stay untouched, including through links. A
+project-only file still uses the project registration.
 
 Under the ledger and host locks the job requires a tracked file with no
-routed lesson, one exact begin line and one exact end line. Between
+routed lesson and a managed compile receipt for that host and real file.
+An example pair without that evidence stays in place. The job looks
+for one exact begin line and one exact end line. Between
 them only blank lines are allowed, including spaces and tabs. The two
 marker lines alone go. Every other byte and the file itself stay. The
 job uses S-89's tracked snapshot and line checks and checks the file
@@ -788,8 +791,8 @@ version at replacement. A competing save or unavailable safe swap
 stops that edit. A later save is never rolled back to the old snapshot.
 
 The change stays unstaged and uncommitted. The job writes a line in
-the run's journal. It neither reads nor changes compile receipts for
-this work, leaves no separate notice and keeps no list to retry. A
+the run's journal. It reads receipts without changing them, leaves
+no separate notice and keeps no list to retry. A
 crash, discarded edit, branch switch, deletion or change of tracking
 is handled by inspecting the checkout afresh next night. Self-check
 reports pending pairs, current refusals with the file and reason, and
@@ -797,7 +800,10 @@ uncommitted marker removals visible against HEAD. A retired record
 owes no markers in a tracked plain file where the section is gone.
 
 **Limits.** A crash during a swap or overlapping saves can leave a
-displaced file beside the target. An editor still writing to the old
+temporary copy beside the target. Daily maintenance and self-check
+name copies with this job's distinctive `.self-learn-empty-markers`
+prefix in the managed folders. They leave those copies in place
+because one may hold an editor's save. An editor still writing to the old
 inode after replacement can lose that write. The existing retirement
 window also remains. Words added to the departing lesson itself after
 the hand-edit check but before regeneration can leave with that lesson.
@@ -1490,6 +1496,10 @@ repository; (b) it recurses — `intents.recover` itself takes
 `commit_lock(home)`, so a guard inside `commit_lock` that calls
 `recover` re-enters `commit_lock` and fires again. **Exempt ledger
 sites** (each a named entry of H-8's census, each with its reason):
+`empty_markers.check` (S-NEXT-marker-lines) holds the ledger lock for
+reading during the nightly host edit so the registration, routed lessons
+and compile receipt stay stable through the swap. It writes no ledger
+data and runs no recovery.
 `intents.recover` — it IS the recovery, and its own `commit_lock(home)`
 becomes a pass-through when reached through the wrapper;
 `intents.clear_stopped` — the §7.2a.6 clear leg, exempt for the same
