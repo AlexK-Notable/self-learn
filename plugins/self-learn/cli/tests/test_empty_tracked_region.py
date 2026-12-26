@@ -443,3 +443,425 @@ def test_a_clean_marker_removal_leaves_one_notice_until_committed(tmp_path):
     assert str(target) in _drift(home)
     git(host, "commit", "-qm", "reviewed", "--", "CLAUDE.md")
     assert str(target) not in _drift(home) and not notices.visible(home, host)
+
+
+RID = "lrn-9b000001"
+
+
+def _retire(home):
+    return verbs.retire(home, RID, covered_by="skill-md:canon", no_push=True)
+
+
+def _linked_host(home, tmp_path, *, legacy):
+    host = _plain_repo_host(home, tmp_path, track_claude_md=False)
+    target = host / "CLAUDE.md"
+    real = target.rename(host / "AGENTS.md")
+    target.symlink_to(real.name)
+    _lesson(home, host, RID)
+    verbs.route(home, RID, dest="claude-md", no_push=True)
+    assert RID in real.read_text()
+    if legacy:
+        _retire(home)
+    git(host, "add", "-f", "AGENTS.md", "CLAUDE.md")
+    git(host, "commit", "-qm", "track the link and its file")
+    assert "  AGENTS.md:" in _receipt(home, host).read_text()
+    return target, real
+
+
+def test_master_linked_last_lesson(tmp_path):
+    home = make_env(tmp_path).ledger
+    target, real = _linked_host(home, tmp_path, legacy=False)
+    head = _head(real.parent)
+    _retire(home)
+    assert target.is_symlink() and RID not in real.read_text()
+    assert _head(real.parent) == head and _status(real.parent) == " M AGENTS.md\n"
+
+
+def test_linked_legacy_pair_is_found_by_its_real_receipt(tmp_path):
+    home = make_env(tmp_path).ledger
+    target, real = _linked_host(home, tmp_path, legacy=True)
+    assert REGION in real.read_text()
+    assert str(target) in _drift(home)
+    _night(home, tmp_path)
+    assert target.is_symlink() and BEGIN_MARKER not in real.read_text()
+    assert "  AGENTS.md:" not in _receipt(home, real.parent).read_text()
+
+
+def test_master_mixed_registration_still_repairs_live_project(tmp_path, monkeypatch):
+    home = make_env(tmp_path).ledger
+    host = _plain_repo_host(home, tmp_path, track_claude_md=False)
+    hosts.save_hosts(home, replace(hosts.load_hosts(home), skills_root=host, skills_root_mode="git"))
+    target = host / "CLAUDE.md"
+    _lesson(home, host, RID)
+    verbs.route(home, RID, dest="claude-md", no_push=True)
+    second = _lesson(home, host, "lrn-9b000002")
+    with monkeypatch.context() as patch:
+        patch.setattr(verbs, "_apply_target", _refuse_write)
+        verbs.route(home, second, dest="claude-md", no_push=True)
+    assert RID in target.read_text() and second not in target.read_text()
+    verbs.recompile(home, no_push=True)
+    assert second in target.read_text()
+    assert "different modes" not in _drift(home)
+    assert str(target) not in _night(home, tmp_path).refused
+
+
+def _refuse_write(*args, **kwargs):
+    raise OSError("refused swap")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux atomic exchange")
+@pytest.mark.parametrize("failure", ["editor", "swap"])
+def test_master_retirement_preserves_other_lines_and_recovers(tmp_path, monkeypatch, failure):
+    from self_learn.primitives import _fsops_posix
+
+    home = make_env(tmp_path).ledger
+    host = _place(home, tmp_path, legacy=False)
+    target = host / "CLAUDE.md"
+    before = target.read_bytes()
+    saved = (b"new paragraph\n" if failure == "editor" else b"") + before
+    snapshot = verbs._snapshot_tracked_removals
+
+    def save(paths):
+        target.write_bytes(saved)
+        return snapshot(paths)
+
+    with monkeypatch.context() as patch:
+        if failure == "editor":
+            patch.setattr(verbs, "_snapshot_tracked_removals", save)
+        else:
+            patch.setattr(_fsops_posix, "_exchange", _refuse_write, raising=False)
+        _retire(home)
+    if RID in target.read_text():
+        assert saved == target.read_bytes()
+        assert str(target) in _drift(home)
+        assert _night(home, tmp_path).status == "ran"
+    assert RID not in target.read_text()
+    assert target.read_bytes().startswith(saved.split(BEGIN_MARKER.encode())[0])
+    assert _status(host) == " M CLAUDE.md\n"
+
+
+@pytest.mark.parametrize("cut", ["before", "after", "record", "commit"])
+@pytest.mark.parametrize("daily", [True, False])
+def test_interrupted_last_lesson_is_repaired(tmp_path, monkeypatch, cut, daily):
+    home = make_env(tmp_path).ledger
+    host = _place(home, tmp_path, legacy=False)
+    target = host / "CLAUDE.md"
+    before = target.read_bytes()
+    path = _receipt(home, host)
+    head = _head(host)
+    write = fsops.atomic_write
+    finish = intents.finish
+
+    def crash_at_write(file, data, **kwargs):
+        if file == target and cut == "before":
+            raise SystemExit("before")
+        result = write(file, data, **kwargs)
+        if file == target and cut == "after":
+            raise SystemExit("after")
+        if file == path and cut == "record" and "  CLAUDE.md:" not in path.read_text():
+            raise SystemExit("record")
+        return result
+
+    def crash_at_commit(intent):
+        if cut == "commit" and RID not in target.read_text():
+            raise SystemExit("commit")
+        return finish(intent)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fsops, "atomic_write", crash_at_write)
+        patch.setattr(intents, "finish", crash_at_commit)
+        with pytest.raises(SystemExit, match=cut):
+            _retire(home)
+    after = before.split(BEGIN_MARKER.encode())[0]
+    assert target.read_bytes() == (before if cut == "before" else after)
+    if cut in ("before", "after"):
+        entry = compiled.load_record(home, path.stem)["targets"]["CLAUDE.md"]
+        region = compiled.region_bytes(before.decode(), "managed")
+        assert entry["sha256"] == compiled.sha256_hex(region)
+        assert entry["retiring"] == {"id": RID, "registration": "project", "target": "CLAUDE.md"}
+        assert str(target) in _drift(home)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "fresh"))
+    if daily:
+        assert _night(home, tmp_path).status == "ran"
+    else:
+        result = verbs.recompile(home, no_push=True)
+        assert not [e for e in result.entries if e.target == target and e.skipped], result.warnings
+    assert target.read_bytes() == after
+    assert _head(host) == head and _status(host) == " M CLAUDE.md\n"
+    _check_ledger(home, host)
+    assert not list(intents.intents_dir(home).glob("*.json"))
+    assert _night(home, tmp_path, 1).status == "idle"
+
+
+def test_already_removed_lesson_can_retire(tmp_path):
+    home = make_env(tmp_path).ledger
+    host = _place(home, tmp_path, legacy=False)
+    target = host / "CLAUDE.md"
+    target.write_text("mine\n" + REGION)
+    commit_all(host, "remove lesson")
+    verbs.recompile(home, adopt=[target], no_push=True)
+    _retire(home)
+    assert target.read_text() == "mine\n"
+    _check_ledger(home, host)
+
+
+def test_adopted_blanks_recover_after_marker_write(tmp_path, monkeypatch):
+    home = make_env(tmp_path).ledger
+    host = _place(home, tmp_path)
+    target = host / "CLAUDE.md"
+    target.write_text(REGION.replace("\n", "\n \t\n", 1))
+    verbs.recompile(home, adopt=[target], no_push=True)
+    write = fsops.atomic_write
+
+    def stop(path, data, **kwargs):
+        write(path, data, **kwargs)
+        if path == target:
+            raise SystemExit("cut")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fsops, "atomic_write", stop)
+        with pytest.raises(SystemExit, match="cut"):
+            _night(home, tmp_path)
+    assert target.read_bytes() == b" \t\n"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "fresh"))
+    assert _night(home, tmp_path, 1).status == "ran"
+    _check_ledger(home, host)
+
+
+def test_retirement_cannot_cross_a_linked_rules_directory(tmp_path):
+    home = make_env(tmp_path).ledger
+    host = _plain_repo_host(home, tmp_path, track_claude_md=False)
+    _lesson(home, host, RID)
+    verbs.route(home, RID, dest="claude-md:rules:topic", no_push=True)
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    git(other, "init", "-q")
+    folder = host / ".claude"
+    moved = folder.rename(other / ".claude")
+    folder.symlink_to(moved, target_is_directory=True)
+    victim = moved / "rules" / "topic.md"
+    assert RID in victim.read_text()
+    git(other, "add", "-f", ".claude/rules/topic.md")
+    git(other, "commit", "-qm", "another project's tracked rules")
+    before = victim.read_bytes(), _head(home)
+    with pytest.raises(verbs.NeedsPerson, match="outside the registered host"):
+        _retire(home)
+    assert before == (victim.read_bytes(), _head(home)) and _status(other) == ""
+
+
+@pytest.mark.parametrize("change", ["before", "mode", "registration", "tracking", "live", "version"])
+def test_last_lesson_guards_each_write_boundary(tmp_path, monkeypatch, change):
+    home = make_env(tmp_path).ledger
+    host = _place(home, tmp_path, legacy=False)
+    target = host / "CLAUDE.md"
+    before = target.read_bytes()
+    original = verbs._host_phase
+    snapshot = verbs._snapshot_tracked_removals
+    ensure = verbs._ensure_plain_excludes
+    calls = []
+
+    def invalidate():
+        if change == "registration":
+            (home / "hosts.yaml").write_text("projects: []\n")
+        elif change in ("mode", "before"):
+            registry = home / "hosts.yaml"
+            registry.write_text(registry.read_text().replace("mode: plain", "mode: git"))
+        elif change == "tracking":
+            git(host, "rm", "-q", "--cached", "CLAUDE.md")
+            git(host, "commit", "-qm", "untrack it")
+        elif change == "live":
+            monkeypatch.setattr(verbs, "_compile_set", lambda *a: [object()])
+        else:
+            target.write_bytes(b"saved\n" + before)
+
+    def phase(*args, **kwargs):
+        if change == "before":
+            invalidate()
+        return original(*args, **kwargs)
+
+    def excludes(*args, **kwargs):
+        calls.append("exclude")
+        return ensure(*args, **kwargs)
+
+    def race(paths):
+        snap = snapshot(paths)
+        assert target in snap
+        if change != "before":
+            invalidate()
+        return snap
+
+    def attempted(*args, **kwargs):
+        pytest.fail("an invalidated removal reached the host writer")
+
+    monkeypatch.setattr(verbs, "_host_phase", phase)
+    monkeypatch.setattr(verbs, "_ensure_plain_excludes", excludes)
+    monkeypatch.setattr(verbs, "_snapshot_tracked_removals", race)
+    monkeypatch.setattr(verbs, "_apply_target", attempted)
+    result = _retire(home)
+    assert calls == ([] if change == "before" else ["exclude"])
+    assert target.read_bytes() == (b"saved\n" if change == "version" else b"") + before
+    assert any(str(target) in w for w in result.warnings)
+
+
+@pytest.mark.parametrize("change", ["registration", "live", "file"])
+def test_daily_revalidates_before_entering_host_phase(tmp_path, monkeypatch, change):
+    home = make_env(tmp_path).ledger
+    host = _place(home, tmp_path)
+    target = host / "CLAUDE.md"
+    work = verbs.leftover_markers(home)
+    assert isinstance(work[target], verbs.TargetSpec)
+    if change == "registration":
+        hosts.save_hosts(home, replace(hosts.load_hosts(home), skills_root=host, skills_root_mode="git"))
+    elif change == "live":
+        monkeypatch.setattr(verbs, "_compile_set", lambda *a: [object()])
+    else:
+        target.write_bytes(b"changed\n" + target.read_bytes())
+    before = target.read_bytes(), _receipt(home, host).read_bytes()
+
+    def attempted(*args, **kwargs):
+        pytest.fail("an obsolete discovery reached the host phase")
+
+    monkeypatch.setattr(verbs, "_host_phase", attempted)
+    result = verbs.recompile(home, only_records=[], marker_work=work, no_push=True)
+    assert any(e.target == target and e.skipped for e in result.entries)
+    assert before == (target.read_bytes(), _receipt(home, host).read_bytes())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux atomic exchange")
+@pytest.mark.parametrize("when", ["entry", "staged"])
+def test_pre_swap_checks_stop_before_staging_or_exchange(tmp_path, monkeypatch, when):
+    from self_learn.primitives import _fsops_posix
+
+    target = tmp_path / "CLAUDE.md"
+    target.write_bytes(REGION.encode())
+    expected = fsops.FileVersion.read(target)
+    save = b"editor save\n" + expected.data
+    if when == "entry":
+        target.write_bytes(save)
+        monkeypatch.setattr(fsops, "_temp_path", lambda *a: pytest.fail("started staging"))
+    else:
+        sync = _fsops_posix.os.fsync
+
+        def race(fd):
+            target.write_bytes(save)
+            sync(fd)
+
+        monkeypatch.setattr(_fsops_posix.os, "fsync", race)
+    monkeypatch.setattr(_fsops_posix, "_exchange", lambda *a: pytest.fail("attempted exchange"))
+    with pytest.raises(OSError, match="changed before"):
+        fsops.atomic_write(target, b"", expected=expected)
+    assert target.read_bytes() == save
+
+
+def test_retirement_retry_cannot_remove_an_edited_lesson(tmp_path, monkeypatch):
+    home = make_env(tmp_path).ledger
+    host = _place(home, tmp_path, legacy=False)
+    target = host / "CLAUDE.md"
+    old = target.read_bytes()
+    saved = old.replace(b"\n- ", b"\n- my own words ", 1)
+    assert saved != old and RID.encode() in saved
+    with monkeypatch.context() as patch:
+        def save(*args, **kwargs):
+            target.write_bytes(saved)
+            raise OSError("editor saved")
+        patch.setattr(verbs, "_apply_target", save)
+        _retire(home)
+    receipt = _receipt(home, host).read_bytes()
+    reason = _drift(home)
+    assert str(target) in reason and "no drift possible" not in reason
+    assert "no longer matches" in reason
+    assert str(target) in _night(home, tmp_path).refused
+    verbs.recompile(home, no_push=True)
+    assert (saved, receipt) == (target.read_bytes(), _receipt(home, host).read_bytes())
+    target.write_bytes(old)
+    assert _night(home, tmp_path, 1).status == "ran"
+    assert RID not in target.read_text()
+    _check_ledger(home, host)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_successful_removal_owes_no_marker_in_selfcheck(tmp_path, legacy):
+    home = make_env(tmp_path).ledger
+    host = _place(home, tmp_path, legacy=legacy)
+    if legacy:
+        _night(home, tmp_path)
+    else:
+        _retire(home)
+    assert BEGIN_MARKER not in (host / "CLAUDE.md").read_text()
+    verdict, detail = selfcheck._check_markers(selfcheck._section_targets(home))
+    assert verdict == selfcheck.Verdict.PASS, detail
+
+
+def test_all_guards_keep_a_moved_rules_tree_in_the_other_repo_intact(tmp_path, monkeypatch):
+    """Move the directory intact so the file and parent identities still match."""
+    home = make_env(tmp_path).ledger
+    host = _plain_repo_host(home, tmp_path, track_claude_md=False)
+    _lesson(home, host, RID)
+    verbs.route(home, RID, dest="claude-md:rules:topic", no_push=True)
+    folder = host / ".claude"
+    target = folder / "rules/topic.md"
+    before = target.read_bytes()
+    assert RID.encode() in before
+    git(host, "add", "-f", ".claude/rules/topic.md")
+    git(host, "commit", "-qm", "track the rules")
+    other = tmp_path / "neighbor"
+    other.mkdir()
+    git(other, "init", "-q")
+    victim = other / ".claude/rules/topic.md"
+    phase = verbs._host_phase
+
+    def move(*args, **kwargs):
+        real = folder.rename(other / ".claude")
+        folder.symlink_to(real, target_is_directory=True)
+        git(other, "add", "-f", ".claude/rules/topic.md")
+        git(other, "commit", "-qm", "moved here")
+        assert target.samefile(victim) and _status(other) == ""
+        return phase(*args, **kwargs)
+
+    monkeypatch.setattr(verbs, "_host_phase", move)
+    result = _retire(home)
+    assert victim.read_bytes() == before and _status(other) == ""
+    assert any("outside the registered host" in message for message in result.warnings)
+    assert str(target) in _drift(home)
+
+
+def test_retry_cannot_borrow_the_other_plain_registration(tmp_path, monkeypatch):
+    home = make_env(tmp_path).ledger
+    host = _place(home, tmp_path, legacy=False)
+    target = host / "CLAUDE.md"
+    before = target.read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(verbs, "_apply_target", _refuse_write)
+        _retire(home)
+    assert target.read_bytes() == before
+    registry = hosts.load_hosts(home)
+    hosts.save_hosts(home, replace(registry, project_modes={}, skills_root=host, skills_root_mode="plain"))
+    commit_all(home, "project now uses git, skills root uses plain")
+    assert hosts.host_mode(home, host, registration="project") == "git"
+    assert hosts.host_mode(home, host, registration="skills-root") == "plain"
+    result = _night(home, tmp_path)
+    assert target.read_bytes() == before and _status(host) == ""
+    assert str(target) in result.refused and str(target) in _drift(home)
+
+
+def test_mixed_registration_finishes_known_project_retirement(tmp_path, monkeypatch):
+    home = make_env(tmp_path).ledger
+    host = _place(home, tmp_path, legacy=False)
+    hosts.save_hosts(home, replace(hosts.load_hosts(home), skills_root=host, skills_root_mode="git"))
+    commit_all(home, "add git skills root")
+    target = host / "CLAUDE.md"
+    write = fsops.atomic_write
+
+    def stop(path, data, **kwargs):
+        write(path, data, **kwargs)
+        if path == target:
+            raise SystemExit("cut")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fsops, "atomic_write", stop)
+        with pytest.raises(SystemExit, match="cut"):
+            _retire(home)
+    assert BEGIN_MARKER not in target.read_text()
+    result = _night(home, tmp_path)
+    assert str(target) in result.recorded and not result.refused
+    _check_ledger(home, host)

@@ -315,7 +315,9 @@ revert). Doc 13 promotes that to the general rule:
    file back and unstages it, as above. `recompile` removes a file
    emptied before this change only when its region is exactly what the
    compile record says self-learn wrote (`clean`). `CLAUDE.md` and
-   `CLAUDE.local.md` keep their marker pair.
+   `CLAUDE.local.md` keep their marker pair except in tracked files in
+   plain hosts (S-NEXT-marker-lines, §5). In those files the last lesson
+   takes the pair with it. A tracked rules file also stays on disk.
    *Amended 2026-10-31 (S-119):* `recompile` revisits a retired
    lesson's target so a stale line leaves it; when that target is gone from
    disk there is no line left anywhere, and the run no longer warns about it
@@ -771,15 +773,36 @@ use the compile records to find the files, even without live lessons.
 The ordinary S-89 removal checks, locks, warning and project notice apply.
 Only a single exact pair qualifies. Spaces and tabs on an otherwise blank
 line between the markers are harmless. Those lines, all surrounding bytes
-and the file itself stay. A changed marker, any other content, a link out
-of the host or a competing save stops that file alone. The drift row names
-pending and refused files and uncommitted removals. Self-learn never stages
-or commits the host edit. It drops the managed receipt in the retirement
-commit or, for an old pair, in a recoverable ledger transaction after the
-edit. A targeted recovery or adoption cannot sweep unrelated files.
-When a project and skills root share a file but use different modes,
-the automatic sweep leaves that file alone. A project-only file still
-uses the project registration.
+and the file itself stay. A pair already missing its lesson line can leave
+when the person has adopted that edit. A link from `CLAUDE.md` to a file
+tracked in the same host stays a link. Self-learn edits the real file.
+A changed marker, other content, a linked directory or a link out of the
+host stops that file alone. Self-learn never stages or commits the host edit.
+
+The resolution commit keeps a receipt for the checked region and records
+the departing lesson ID, registration and target in `retiring`. After the
+host edit a separate journalled ledger commit clears the receipt. An old pair uses the same
+second step. If an editor saves between the removal check and the swap,
+or the filesystem refuses the swap, the job leaves the file alone. The
+next full recompile or daily run checks again against the current file.
+It can finish a pending retirement only while the region matches the
+receipt and no live lesson uses the file. A save outside the region is
+therefore kept. If the markers have already gone, it finishes the ledger
+step without another host edit. The drift row names pending and refused
+files and uncommitted removals. An interrupted retirement or refusal
+fails that check. A tracked plain file with no live lessons owes no
+marker pair once the section has gone.
+
+A targeted recovery or adoption cannot sweep unrelated files. When a
+project and skills root share a file but use different modes, the sweep
+leaves an old tracked pair of uncertain origin alone. Live repairs and
+project-only files keep their usual registration rules.
+
+**Limits.** As before, words added to the departing lesson itself between
+the hand-edit check and the read that plans its removal can leave with
+the lesson. The swap cannot protect a write through an editor's open
+handle to the old file after replacement. Where the filesystem cannot
+exchange files safely the job reports the refusal and keeps the receipt.
 
 The host process’s two cache writes (the marker file and the re-exec rows) are
 `NOT_REPO_TRUTH`.

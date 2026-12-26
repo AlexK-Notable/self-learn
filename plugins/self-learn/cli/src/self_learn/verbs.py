@@ -1046,7 +1046,7 @@ def _write_compile_record_entry(
     if region_kind is None or spec.target is None:
         return None
     try:
-        if predict_removal and (spec.marker_removal or _rules_file_goes(home, spec)):
+        if predict_removal and spec.marker_removal is None and _rules_file_goes(home, spec):
             return _resync_region_entry(
                 home,
                 host_path=spec.host_path,
@@ -1061,13 +1061,18 @@ def _write_compile_record_entry(
                 intent=intent,
                 strict=receipt_retries is not None,
             )
-        if region_kind == "managed":
+        plan = spec.marker_removal if predict_removal else None
+        if plan is not None:
+            # The checked region is still on disk. Keep its receipt in
+            # the resolution commit and authorize only this retirement.
+            expected = plan.region
+        elif region_kind == "managed":
             expected = _expected_managed_region(home, spec)
         else:
             return None
         if expected is None:
             return None
-        key = compiled.region_key(spec.host_path, spec.target, region_kind)
+        key = compiled.region_key(spec.host_path, plan.real if plan else spec.target, region_kind)
         slug = host_slug(home, spec.host_path, scope_kind=spec.scope_kind)
         host_label = "(user scope — ~/.claude)" if spec.scope_kind == "user" else str(spec.host_path)
         intents.add_step(intent, compiled.compiled_record_path(home, slug))
@@ -1077,8 +1082,9 @@ def _write_compile_record_entry(
             key,
             region=region_kind,
             sha256=compiled.sha256_hex(expected),
-            based_on_sha256=observed_hash,
+            based_on_sha256=None if plan else observed_hash,
             nbytes=len(expected),
+            retiring=_pending_retirement(spec) if plan else None,
             by=by,
             host=host_label,
             mode=spec.mode,
@@ -1857,7 +1863,21 @@ def _all_bucket_dirs(home: Path) -> list[Path]:
 class _MarkerRemoval:
     before: fsops.FileVersion
     after: bytes
-    markers_only: bool
+    real: Path
+    retiring: str | None
+
+    @property
+    def region(self) -> bytes:
+        # Like read_text(), with universal newlines, but from the exact
+        # checked version, never a second read that could approve a save.
+        text = self.before.data.decode().replace("\r\n", "\n").replace("\r", "\n")
+        region = compiled.region_bytes(text, "managed")
+        assert region is not None
+        return region
+
+    @property
+    def markers_only(self) -> bool:
+        return self.retiring is None
 
 
 @dataclass(frozen=True)
@@ -5046,7 +5066,7 @@ def _apply_target(
         assert spec.target is not None
         plan = spec.marker_removal
         text = plan.after.decode("utf-8")
-        fsops.atomic_write(spec.target, plan.after, expected=plan.before)
+        fsops.atomic_write(plan.real, plan.after, expected=plan.before)
         return SectionResult(text, True, False, 0, 0), []
     if spec.destination == "new-skill":
         compile_result, host_paths = _apply_new_skill(home, spec, owner=scaffold_owner)
@@ -5853,6 +5873,18 @@ def _refuse_unsafe_plain_paths(
     )
 
 
+def _pending_retirement(spec: TargetSpec) -> dict[str, str] | None:
+    plan = spec.marker_removal
+    if plan is None or plan.retiring is None:
+        return None
+    assert spec.target is not None
+    return {
+        "id": plan.retiring,
+        "registration": "project" if spec.scope_kind == "project" else "skills-root",
+        "target": spec.target.relative_to(spec.host_path).as_posix(),
+    }
+
+
 def _guard_marker_host(home: Path, spec: TargetSpec) -> None:
     """Check the registration, the host marker and the actual destination again under lock."""
     host, target = spec.host_path, spec.target
@@ -5864,9 +5896,11 @@ def _guard_marker_host(home: Path, spec: TargetSpec) -> None:
     if not registered or host_mode(home, host, registration=registration) != "plain":
         raise NeedsPerson(f"{target} no longer belongs to this plain registration")
     _gate_host(home, host, registration)
+    real = target.resolve()
     if (host.resolve() != host or fsops.is_link(host_marker_path(host))
-            or not target.is_relative_to(host) or target.resolve() != target
-            or any(fsops.is_link(p) for p in (target, *target.parents) if p.is_relative_to(host))):
+            or not target.is_relative_to(host) or not real.is_relative_to(host)
+            or any(fsops.is_link(p) for p in target.parents if p.is_relative_to(host))
+            or (spec.marker_removal is not None and real != spec.marker_removal.real)):
         raise NeedsPerson(f"{target} is linked or outside the registered host")
     repo = gitops.work_tree_of(target)
     if repo is None or not host.is_relative_to(repo) or not _git_tracked(target):
@@ -5879,13 +5913,14 @@ def _marker_removal(home: Path, spec: TargetSpec, leaving: str | None) -> _Marke
     target = spec.target
     assert target is not None
     _guard_marker_host(home, spec)
-    before = fsops.FileVersion.read(target)
+    real = target.resolve()
+    before = fsops.FileVersion.read(real)
     raw = before.data
     try:
         raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise NeedsPerson(f"{target} is not UTF-8") from exc
-    markers_only = leaving is None
+    retiring = leaving
     begin, end = BEGIN_MARKER.encode(), END_MARKER.encode()
     lines = re.findall(rb"[^\n]*\n|[^\n]+$", raw)
     bodies = [line.removesuffix(b"\r\n").removesuffix(b"\n") for line in lines]
@@ -5903,12 +5938,10 @@ def _marker_removal(home: Path, spec: TargetSpec, leaving: str | None) -> _Marke
             leaving = None
             continue
         raise NeedsPerson(f"{target} has other text between the marker lines")
-    if leaving is not None:
-        raise NeedsPerson(f"{target} does not contain the expected lesson line")
     after = b"".join(line for i, line in enumerate(lines) if i not in remove)
     if not _only_lines_removed(raw, after):
         raise NeedsPerson(f"{target} would change other lines")
-    return _MarkerRemoval(before, after, markers_only)
+    return _MarkerRemoval(before, after, real, retiring)
 
 
 def _refuse_unsafe_tracked_removal(
@@ -6085,9 +6118,9 @@ def _pending_receipt_retry(
 def _receipt_retry_ledger_lock(
     home: Path, spec: TargetSpec, receipt_retries: dict[Path, _CompileReceiptRetry] | None,
 ):
-    """The ledger lock a receipt retry needs, taken before the host lock
+    """The ledger lock a receipt retry or marker removal needs, before the host lock
     (ledger→host order); a no-op when no receipt is owed."""
-    if _pending_receipt_retry(spec, receipt_retries) is None:
+    if spec.marker_removal is None and _pending_receipt_retry(spec, receipt_retries) is None:
         return contextlib.nullcontext()
     return _ledger_write(home)
 
@@ -6108,7 +6141,7 @@ def _retry_compile_receipt(
         if not isinstance(result, SectionResult):
             raise CompileError("host compiler did not return the managed bytes")
         expected = compiled.region_bytes(result.text, "managed")
-        removed = spec.marker_removal is not None or (
+        removed = (
             spec.variant == "rules" and result.text == "" and not spec.target.is_file()
         )
         if expected is None and not removed:
@@ -6146,6 +6179,7 @@ def _host_phase(
     user_push: bool = True,
     removal: bool = False,
     keep_empty_rules: bool = False,
+    marker_commit_note: str | None = None,
     receipt_retries: dict[Path, _CompileReceiptRetry] | None = None,
 ) -> tuple[object | None, str | None]:
     """Steps (e): compile + HOST commit under the sentinel hold. On ANY
@@ -6210,7 +6244,7 @@ def _host_phase(
                 _guard_marker_host(home, spec)
                 if (not removal or target not in tracked or _compile_set(home, spec)
                         or tracked[target][0] != spec.marker_removal.before.data
-                        or not spec.marker_removal.before.matches(target)):
+                        or not spec.marker_removal.before.matches(spec.marker_removal.real)):
                     raise NeedsPerson(f"{target} changed since the removal check")
             snapshot = (
                 _snapshot_host_files(_host_write_candidates(spec))
@@ -6290,17 +6324,22 @@ def _host_phase(
                 # commit's undo removed the stamped scaffold, and no row
                 # may name a folder that is not there.
                 compile_result = _own_routed_scaffold(home, spec, compile_result, warnings)
-            if retry is not None:
+            if spec.marker_removal is not None:
+                _finish_marker_removal(home, spec, marker_commit_note)
+            elif retry is not None:
                 _retry_compile_receipt(home, spec, record_id, compile_result, retry, warnings)
         return compile_result, host_sha
     except gitops.HalfWrittenError:
         # The ledger receipt commit failed after the host write landed.
         raise
-    except _HOST_PHASE_ERRORS as exc:
-        if spec.marker_removal and spec.marker_removal.markers_only:
+    except (*_HOST_PHASE_ERRORS, compiled.CompiledRecordError) as exc:
+        if spec.marker_removal and record_id == "recompile":
             raise  # recompile reports the refusal before any ledger commit
+        detail = str(exc)
+        if spec.marker_removal and str(spec.target) not in detail:
+            detail = f"{spec.target}: {detail}"
         warning = (
-            f"HOST PHASE FAILED after the ledger commit ({exc}) — canon is "
+            f"HOST PHASE FAILED after the ledger commit ({detail}) — canon is "
             "stale, never lost (H-2); run `self-learn recompile` to repair"
         )
         print(f"self-learn: {warning}", file=sys.stderr)
@@ -14355,16 +14394,7 @@ def _marker_spec(home: Path, host: Path, key: str, registration: str) -> TargetS
     variant = topic = None
     destination = "claude-md"
     scope = "project" if registration == "project" else "skill-root"
-    if key == "CLAUDE.md":
-        # A shared file cannot be attributed to the plain registration
-        # after the fact if one of the two registrations uses git.
-        hosts = load_hosts(home)
-        if host in hosts.projects and host == hosts.skills_root and (
-            host_mode(home, host, registration="project") !=
-            host_mode(home, host, registration="skills-root")
-        ):
-            raise NeedsPerson("the project and skills root use different modes for this file")
-    elif registration == "project" and key == "CLAUDE.local.md":
+    if registration == "project" and key == "CLAUDE.local.md":
         variant = "local"
     elif registration == "project" and (
         match := re.fullmatch(r"\.claude/rules/([a-z0-9][a-z0-9-]*)\.md", key)
@@ -14376,13 +14406,24 @@ def _marker_spec(home: Path, host: Path, key: str, registration: str) -> TargetS
         if skill_dir_for(load_hosts(home), match[1]) != (host / key).parent:
             return None
         scope, destination = "skill", "skill-md"
-    else:
+    elif key != "CLAUDE.md":
         return None
     mode = host_mode(home, host, registration=registration)
     if mode != "plain":
         return None
     return TargetSpec(destination, scope, home / "projects" / slug_for(host),
                       host / key, host, variant=variant, rules_topic=topic, mode=mode)
+
+
+def _mixed_marker_modes(home: Path, spec: TargetSpec) -> bool:
+    """Only ambiguous *old pairs* are refused. S-82 allows a retirement
+    through the known registration. Live repairs keep their ordinary path."""
+    host = spec.host_path
+    hosts = load_hosts(home)
+    return (spec.target == host / "CLAUDE.md" and host in hosts.projects
+            and host == hosts.skills_root and
+            host_mode(home, host, registration="project") !=
+            host_mode(home, host, registration="skills-root"))
 
 
 def _marker_receipt(home: Path, spec: TargetSpec) -> Path:
@@ -14394,7 +14435,13 @@ def _marker_receipt(home: Path, spec: TargetSpec) -> Path:
     slug = host_slug(home, spec.host_path, scope_kind=spec.scope_kind)
     key = compiled.region_key(spec.host_path, target)
     entry = compiled.entry_for(compiled.load_record(home, slug), key, region="managed")
-    observed = _observe_region_hash(spec)
+    plan = spec.marker_removal
+    observed = compiled.sha256_hex(plan.region) if plan else _observe_region_hash(spec)
+    if plan is not None and plan.retiring is not None and (
+        entry is None or entry.get("retiring") != _pending_retirement(spec)
+        or entry.get("sha256") != observed
+    ):
+        raise NeedsPerson("the retiring lesson no longer matches its compile receipt")
     if entry is None or (
         compiled.refuses(compiled.verdict_for(entry, observed), spec.mode)
         and compiled.refuses(compiled.verdict_for(entry, _EMPTY_HASH), spec.mode)
@@ -14427,16 +14474,51 @@ def leftover_markers(home: Path) -> _MarkerWork:
         for key, entry in targets.items():
             if not isinstance(key, str) or entry.get("region") != "managed":
                 continue
+            if Path(key).is_absolute() or ".." in Path(key).parts:
+                continue
             target = host / key
             try:
-                spec = _marker_spec(home, host, key, registration)
-                if spec is None or target in found or target.resolve() != target or not target.is_file():
+                pending = entry.get("retiring")
+                if pending is not None:
+                    # Never borrow the other registration when the old
+                    # one goes away or changes mode between attempts.
+                    if (not isinstance(pending, dict)
+                            or pending.get("registration") not in ("project", "skills-root")
+                            or not isinstance(pending.get("id"), str)
+                            or not RECORD_ID_RE.fullmatch(pending["id"])
+                            or not isinstance(pending.get("target"), str)):
+                        raise NeedsPerson("invalid retirement in the compile receipt")
+                    spec = _marker_spec(home, host, pending["target"], pending["registration"])
+                    if spec is None or spec.target is None:
+                        raise NeedsPerson("the original plain registration or target changed")
+                    target = spec.target
+                    retiring = pending["id"]
+                else:
+                    # Older receipts only name the real file. Recover its
+                    # logical name from a known managed link, never by
+                    # treating an arbitrary receipt key as a destination.
+                    name = key
+                    for alias in ("CLAUDE.md", "CLAUDE.local.md"):
+                        link = host / alias
+                        if link.is_symlink() and compiled.region_key(host, link) == key:
+                            name = alias
+                            break
+                    spec = _marker_spec(home, host, name, registration)
+                    if spec is None or spec.target is None:
+                        continue
+                    target = spec.target
+                    retiring = None
+                if target in found or (pending is None and (not target.is_file() or not _git_tracked(target))):
                     continue
-                if not _git_tracked(target) or _compile_set(home, spec):
+                if _compile_set(home, spec):
                     continue
+                if compiled.region_key(host, target) != key:
+                    raise NeedsPerson("the link no longer points to the recorded file")
+                if retiring is None and _mixed_marker_modes(home, spec):
+                    raise NeedsPerson("the project and skills root use different modes for this file")
                 _guard_marker_host(home, spec)
                 _refuse_unsafe_plain_write(spec, removal=True)
-                before = fsops.FileVersion.read(target)
+                before = fsops.FileVersion.read(target.resolve())
                 if BEGIN_MARKER.encode() not in before.data and END_MARKER.encode() not in before.data:
                     # Recovery before intents.complete restores the YAML.
                     # The file is still present, the pair has gone and there
@@ -14444,27 +14526,57 @@ def leftover_markers(home: Path) -> _MarkerWork:
                     text = before.data.decode("utf-8")
                     if "self-learn:begin" in text or "self-learn:end" in text:
                         raise NeedsPerson("the marker lines do not match exactly")
-                    if entry.get("sha256") == _EMPTY_HASH:
-                        found[target] = spec
+                    # An adopted pair can include any number of blanks,
+                    # so its old digest need not equal the empty digest.
+                    found[target] = spec
                     continue
-                plan = _refuse_unsafe_tracked_removal(home, spec, None)
+                plan = _refuse_unsafe_tracked_removal(home, spec, retiring)
                 if plan is not None:
                     if plan.before != before:
                         raise NeedsPerson("the file changed during the removal check")
+                    spec = replace(spec, marker_removal=plan)
                     _marker_receipt(home, spec)
-                    found[target] = replace(spec, marker_removal=plan)
+                    found[target] = spec
             except (OSError, ValueError, VerbError, HostsError, gitops.GitOpsError,
                     compiled.CompiledRecordError) as exc:
                 found[target] = str(exc)
     return found
 
 
+_MARKER_SUBJECT = "self-learn: recompile resync record(s) (empty markers)"
+
+
+def _finish_marker_removal(home: Path, spec: TargetSpec, commit_note: str | None) -> None:
+    """Inside both locks, after the host write (or its recovery). Only
+    absence permits dropping the receipt. Journal the ledger change."""
+    target = spec.target
+    assert target is not None
+    plan = spec.marker_removal
+    path = _marker_receipt(home, replace(spec, marker_removal=None))
+    if path.resolve() != path or gitops.paths_dirty(home, path):
+        raise NeedsPerson(f"compile receipt {path} is linked or has uncommitted changes")
+    if _holds_empty_region(target) is not None or (
+        plan is not None and (target.resolve() != plan.real or target.read_bytes() != plan.after)
+    ):
+        raise NeedsPerson(f"{target} changed during the removal")
+    intent = intents.begin(home, _MARKER_OP, [path], _MARKER_SUBJECT, commit_body=commit_note)
+    _resync_region_entry(
+        home, host_path=spec.host_path, scope_kind=spec.scope_kind,
+        mode=spec.mode, target=target, region_kind="managed",
+        expected=None, observed_hash=None, by="recompile", delete=True,
+        intent=intent, strict=True,
+    )
+    intents.complete(intent)
+    _commit_ledger(home, [path], _MARKER_SUBJECT, commit_note)
+    intents.finish(intent)
+
+
 def _recompile_markers(
     home: Path, work: _MarkerWork, result: RecompileResult,
     span_commits: list[str], commit_note: str | None,
 ) -> None:
-    """Run the same host phase as retirement. With no lesson resolution
-    to carry a receipt, journal its deletion immediately after success."""
+    """Retry a tracked retirement or remove an old empty pair. Use the
+    retirement host phase, including its journalled receipt deletion."""
     for target, spec in work.items():
         try:
             if isinstance(spec, str):
@@ -14475,7 +14587,10 @@ def _recompile_markers(
                 registration = "project" if spec.scope_kind == "project" else "skills-root"
                 key = target.relative_to(spec.host_path).as_posix()
                 current = _marker_spec(home, spec.host_path, key, registration)
-                if current != replace(spec, marker_removal=None):
+                plan = spec.marker_removal
+                if current != replace(spec, marker_removal=None) or (
+                    plan is not None and plan.markers_only and _mixed_marker_modes(home, spec)
+                ):
                     raise NeedsPerson("the registration or file changed during the removal check")
                 _guard_marker_host(home, spec)
                 path = _marker_receipt(home, spec)
@@ -14483,29 +14598,17 @@ def _recompile_markers(
                     raise NeedsPerson(f"compile receipt {path} is linked or has uncommitted changes")
                 if _compile_set(home, spec):
                     raise NeedsPerson("a lesson now uses this file")
-                subject = "self-learn: recompile resync record(s) (empty markers)"
-                if spec.marker_removal is not None:
-                    if _marker_removal(home, spec, None) != spec.marker_removal:
+                if plan is not None:
+                    if _marker_removal(home, spec, plan.retiring) != plan:
                         raise NeedsPerson("the file changed during the removal check")
                     _host_phase(
                         home, spec, "recompile", routed_record=None, note=None,
-                        message=subject, warnings=result.warnings, removal=True, user_push=False,
+                        message=_MARKER_SUBJECT, warnings=result.warnings, removal=True,
+                        user_push=False, marker_commit_note=commit_note,
                     )
-                if _holds_empty_region(target) is not None or (
-                    spec.marker_removal is not None and target.read_bytes() != spec.marker_removal.after
-                ):
-                    raise NeedsPerson("file changed during the removal")
-                intent = intents.begin(home, _MARKER_OP, [path], subject, commit_body=commit_note)
-                _resync_region_entry(
-                    home, host_path=spec.host_path, scope_kind=spec.scope_kind,
-                    mode=spec.mode, target=target, region_kind="managed",
-                    expected=None, observed_hash=None, by="recompile", delete=True,
-                    intent=intent, strict=True,
-                )
-                intents.complete(intent)
-                _commit_ledger(home, [path], subject, commit_note)
-                intents.finish(intent)
-                span_commits.append(subject)
+                else:
+                    _finish_marker_removal(home, spec, commit_note)
+                span_commits.append(_MARKER_SUBJECT)
                 result.entries.append(RecompileEntry(target, spec.marker_removal is not None))
         except (gitops.HalfWrittenError, intents.LedgerStoppedError):
             raise

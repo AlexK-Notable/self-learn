@@ -560,7 +560,8 @@ def _section_targets(
     person may delete it. It is left out (:func:`_rules_target_owes_nothing`).
     A rules file with one live record still owes its section, so its
     absence still fails; a ``CLAUDE.md`` / ``CLAUDE.local.md`` / skill
-    target keeps the old rule.
+    target keeps the old rule except for a retired section taken out
+    of a tracked file in a plain host (S-NEXT-marker-lines).
 
     Skill- and user-scope targets resolve via hosts.yaml (unresolvable
     records are skipped here; the drift check reports them). A PROJECT
@@ -617,6 +618,18 @@ def _section_targets(
                 # A dormant project skill owes no marker in a new mode,
                 # nor an empty private file someone already removed.
                 continue
+            if bucket.scope != "user" and not domain.is_canon_live(record):
+                # S-89 leaves the tracked file in place, without either
+                # marker. Never excuse broken markers or a live record.
+                from . import verbs
+                host = _managed_host_for(home, bucket, record)
+                registration = "skills-root" if bucket.scope == "skill" else "project"
+                try:
+                    if (host is not None and host_mode(home, host, registration=registration) == "plain"
+                            and verbs._holds_empty_region(target) is None and verbs._git_tracked(target)):
+                        continue
+                except (HostsError, OSError, gitops.GitOpsError):
+                    pass  # Keep checking when the exemption cannot be established.
             targets.setdefault(target, []).append(record)
         if bucket_skipped and skipped is not None:
             skipped.append(bucket.name)
@@ -760,7 +773,7 @@ def _unrecorded_advice(home: Path, unknown_targets: list[str]) -> str:
     return words
 
 
-def _leftover_note(home: Path) -> str:
+def _leftover_note(home: Path, failures: list[str]) -> str:
     """The drift row's words for a file git tracks that still holds
     self-learn's empty marker pair (:func:`verbs.leftover_markers`)."""
     from . import maintenance, notices, verbs
@@ -769,10 +782,15 @@ def _leftover_note(home: Path) -> str:
     refused = maintenance.last_refusals(home)
     for target, work in verbs.leftover_markers(home).items():
         if isinstance(work, str):
-            notes.append(f"self-learn left {target} alone because {work}")
+            failures.append(f"self-learn left {target} alone because {work}")
         elif str(target) in refused:
-            notes.append(f"last maintenance left {target} alone ({refused[str(target)]})")
-        elif work.marker_removal is not None:
+            failures.append(f"last maintenance left {target} alone ({refused[str(target)]})")
+        elif work.marker_removal is None:
+            notes.append(f"the marker lines are gone from {target}, the next run will clear its receipt")
+        elif work.marker_removal.retiring:
+            failures.append(f"retirement of {work.marker_removal.retiring} in {target} was interrupted, "
+                            "the next recompile or daily maintenance will retry it")
+        else:
             notes.append(f"the next recompile or daily maintenance will remove the empty marker lines in {target}")
     for item in notices.uncommitted_removals(home)["items"]:
         what = "empty marker lines" if item.get("markers") else "lines"
@@ -1011,14 +1029,14 @@ def _check_drift(
                                 "automated repair, the human retargets the "
                                 "pattern"
                             )
-    note = _inactive_note(inactive) + _leftover_note(home)
+    note = _inactive_note(inactive) + _leftover_note(home, failures)
     checked -= len(inactive)
     if failures:
         return Verdict.FAIL, "; ".join(failures) + note
     if not checked:
         if inactive:
             return Verdict.PASS, "no other routed managed-destination records" + note
-        return Verdict.PASS, "no routed managed-destination records — no drift possible" + note
+        return Verdict.PASS, "no routed managed-destination records" + (note or " — no drift possible")
     ok_message = f"{checked} routed record(s) present in their compiled targets" + note
     if unknown_targets:
         # S-102 (M2.3): `recompile --adopt` takes a TARGET (the
