@@ -7095,7 +7095,8 @@ prediction's or the rethink's.
   - `{op: placed, id: tie-<8 hex>, at, by: you, of, reads, mark, under, under_reads, under_mark, how: supports | limits |
     none, why, cancels}`: what the person decided about one pair; `none` is "not there". `cancels` names the earlier
     decisions it takes the place of, which never count again. `under_mark` is null when that principle no longer stood.
-  - A row that does not have this shape is left out.
+  - A row that does not have exactly this shape is left out, and the one before it counts: every field there, also one that may be null, the
+    author, the flag of its kind and not the other, no principle twice and no more than two of a kind.
 - **What counts is worked out when it is read** (`links.now`), so nothing that ends, rewords or puts back an entry has to
   know of ties.
   - *One of the job's* counts while both entries stand and give the digests it was stored with. A new wording is another

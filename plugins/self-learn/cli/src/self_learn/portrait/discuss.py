@@ -263,10 +263,11 @@ def splits(home: Path) -> dict[str, list[list[str]]]:
     that was. The entry itself names only the first of several."""
     found: dict[str, list[list[str]]] = {}
     for rows in _files(home):
-        drafts = {r.get("n"): r.get("draft") or {} for r in _of(rows, "draft")}
         for applied in _of(rows, "applied"):
+            draft = next((r.get("draft") for r in _of(rows, "draft") if r.get("n") == applied.get("draft")), None)
+            entries, new = _parts(draft, "entries"), _ids(applied, "made")
             into: dict[str, list[str]] = {}
-            for e, made in zip(drafts.get(applied.get("draft"), {}).get("entries") or [], applied.get("made") or []):
+            for e, made in zip(entries, new) if len(entries) == len(new) else ():  # a damaged one does not say which is which
                 for source in _ids(e, "from"):
                     into.setdefault(source, []).append(made)
             for source, made in into.items():

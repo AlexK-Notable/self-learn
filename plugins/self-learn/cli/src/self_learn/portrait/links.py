@@ -55,23 +55,35 @@ def principle_mark(entry: dict) -> str:
     return _mark(entry, "title", "limits")
 
 
+def _texts(row: dict, *keys: str) -> bool:
+    return all(isinstance(row.get(k), str) for k in keys)
+
+
 def _is_tie(t: Any) -> bool:
-    return (isinstance(t, dict) and all(isinstance(t.get(k), str) for k in ("id", "reads", "mark", "why"))
-            and (t.get("how") == "supports" and isinstance(t.get("stretch"), bool)
-                 or t.get("how") == "limits" and isinstance(t.get("said"), bool)))
+    if not isinstance(t, dict) or not _texts(t, "id", "reads", "mark", "why", "how"):
+        return False
+    flag, other = ("stretch", "said") if t["how"] == "supports" else ("said", "stretch")
+    return t["how"] in HOWS and isinstance(t.get(flag), bool) and other not in t
 
 
 def _is_answer(row: dict) -> bool:
-    to, alone = row.get("to"), row.get("alone")
-    return (all(isinstance(row.get(k), str) for k in ("of", "reads", "mark", "at")) and isinstance(row.get("among"), dict)
-            and isinstance(to, list) and all(map(_is_tie, to)) and (alone is None if to else isinstance(alone, str)))
+    """Whether *row* is whole: everything that is read of it later is looked for
+    here, also what may be null, so that a damaged one takes nothing else along."""
+    to, among = row.get("to"), row.get("among")
+    if row.get("by") != "self-learn" or not _texts(row, "of", "reads", "mark", "at") or "alone" not in row:
+        return False
+    if not isinstance(to, list) or not all(map(_is_tie, to)) or not isinstance(among, dict) or not _texts(among, *among):
+        return False
+    return (len({t["id"] for t in to}) == len(to) and all(sum(t["how"] == how for t in to) <= MOST for how in HOWS)
+            and (row["alone"] is None if to else isinstance(row["alone"], str) and bool(row["alone"])))
 
 
 def _is_decision(row: dict) -> bool:
-    return (ID_RE.match(str(row.get("id"))) is not None and row.get("how") in (*HOWS, "none")
-            and all(isinstance(row.get(k), str) for k in ("of", "reads", "mark", "under", "under_reads", "at"))
-            and all(row.get(k) is None or isinstance(row[k], str) for k in ("why", "under_mark"))
-            and isinstance(row.get("cancels"), list) and all(isinstance(i, str) for i in row["cancels"]))
+    cancels = row.get("cancels")
+    return (row.get("by") == "you" and _texts(row, "id", "how", "of", "reads", "mark", "under", "under_reads", "at")
+            and ID_RE.match(row["id"]) is not None and row["how"] in (*HOWS, "none")
+            and all(k in row and (row[k] is None or isinstance(row[k], str)) for k in ("why", "under_mark"))
+            and isinstance(cancels, list) and all(isinstance(i, str) for i in cancels))
 
 
 def _rows(home: Path) -> tuple[dict[str, dict], list[dict]]:

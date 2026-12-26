@@ -176,6 +176,54 @@ def test_what_counts_is_worked_out_when_it_is_read(home, stored, since, ties, lo
     assert shown(home) == (ties, loose, told)
 
 
+def current(home, title):  # noqa: F811
+    return next(i for i, e in held(home).items() if e["title"] == title and e["status"] == "CURRENT")
+
+
+def without(row, key):
+    return {k: v for k, v in row.items() if k != key}
+
+
+def test_one_wrong_field_costs_only_its_own_row(home, monkeypatch):  # noqa: F811
+    x = World(home)
+    more = [principle(home, f"You keep tools {n}") for n in range(2)]
+    good, theirs = night(home, x.c, (x.p, "supports")), mine(home, 1, x.c, x.q)
+    answer, alone = night(home, x.c, (x.q, "limits")), night(home, x.c, alone="Nothing fits.")
+    (tie,), decision = answer["to"], mine(home, 2, x.c, x.q, "none", cancels=[1])
+    three = night(home, x.c, *((p, "limits") for p in (x.p, x.q, more[0])))
+    bad = [*(without(answer, k) for k in answer if k != "op"), *(without(alone, k) for k in alone if k != "op"),
+           *({**answer, k: 7} for k in answer if k != "op"), {**answer, "by": "you"}, {**answer, "alone": "And alone."}, {**alone, "alone": ""},
+           {**answer, "among": {x.p: 7}}, three, *({**answer, "to": [t]} for t in (
+               *(without(tie, k) for k in tie), *({**tie, k: 7} for k in tie), {**tie, "said": "false"}, {**tie, "stretch": False},
+               {**tie, "how": "supports"}, {**tie, "how": "supports", "stretch": "false"}, {**tie, "how": ["limits"]})),
+           {**answer, "to": [tie, tie]},
+           *(without(decision, k) for k in decision if k != "op"), *({**decision, k: 7} for k in decision if k != "op"),
+           {**decision, "by": "self-learn"}, {**decision, "how": "sideways"}, {**decision, "cancels": [7]}, {**decision, "id": "tie-1"}]
+    whole = {(C, "supports", P, "self-learn"), (C, "supports", Q, "you")}
+    store(home, good, theirs)
+    for row in bad:
+        store(home, row)
+        assert shown(home) == (whole, {}, []), row
+    sorter(monkeypatch)
+    assert links.refresh(home, at=1e9)["calls"] == 0
+    store(home, decision, night(home, x.c, *((p, "limits") for p in (x.p, more[0])), *((p, "supports") for p in more[1:])))  # the same without a fault
+    assert shown(home)[0] == {(C, "limits", P, "self-learn"), (C, "limits", "You keep tools 0", "self-learn"),
+                              (C, "supports", "You keep tools 1", "self-learn")}
+    assert "will not put this back" in page.take_off(home, x.c, x.p)["message"]
+
+
+@pytest.mark.parametrize("broken", [{"draft": "x"}, {"draft": {"entries": "x"}}, {"draft": {"entries": [7, {"from": 7}]}}, {"n": [1]}], ids=repr)
+def test_a_damaged_draft_does_not_hide_what_another_split(home, broken):  # noqa: F811
+    x = World(home)
+    store(home, mine(home, 1, x.c, x.p))
+    disc = discuss.start(home, "entry", x.q)["discussion"]
+    discuss._append(home, disc, {"op": "draft", "n": 1, "draft": {}, **broken}, {"op": "applied", "draft": 1, "made": [x.q]}, {"op": "applied"},
+                    subject="seed")
+    split(home, x.p, "principle", "You fix books", "You fix toys")
+    assert discuss.splits(home)[x.p] == [[current(home, "You fix books"), current(home, "You fix toys")]]
+    assert links.now(home, user_model.show(home)["containers"]).ties == []
+
+
 def test_a_choice_of_theirs_says_when_the_words_have_changed_since(home):  # noqa: F811
     x = World(home)
     store(home, mine(home, 1, x.c, x.p, why="Binding is the cause here."), mine(home, 2, x.c, x.q, "limits"))
@@ -604,10 +652,6 @@ def test_a_move_stays_made_when_the_old_line_is_put_back(home, change_mind):  # 
     assert held(home, q)["status"] == "LAPSED" and held(home, x.p)["status"] == "CURRENT"
     store(home, night(home, x.c, (x.p, "supports")))  # nor may the job bring it up again
     assert shown(home) == ({(C, "supports", Q, "you")}, {}, [])
-
-
-def current(home, title):  # noqa: F811
-    return next(i for i, e in held(home).items() if e["title"] == title and e["status"] == "CURRENT")
 
 
 def test_what_they_took_off_stays_off_whatever_becomes_of_the_older_line(home, monkeypatch):  # noqa: F811
