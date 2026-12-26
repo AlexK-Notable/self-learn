@@ -501,7 +501,7 @@ def _carry_out(a: dict, containers: dict[str, list[dict]], doc: dict, *, home: P
         found["touched"] = _make(containers, a["changes"], known, hold, strict=True).did
         for new in [t["id"] for t in found["touched"] if t["did"] == "wrote"]:
             for old in [t["id"] for t in found["touched"] if t.get("by") == new]:
-                challenge.swap(containers, doc, old, new)  # a principle takes the place of the one it replaces
+                challenge.redirect(containers, old, new)  # places.current handles all sources together
     elif a["same_as"] is not None:
         other = settled.get(a["same_as"])
         lines = [t["id"] for t in other["touched"] if t["did"] in ("wrote", "replaced", "dropped")] if other else []
@@ -570,6 +570,22 @@ def still_asked(unsure: list[dict], containers: dict[str, list[dict]], confirmed
     entries = by_id(containers)
     return [u for u in unsure if not u.get("misses") or all(
         i != confirmed and entries.get(i, {}).get("status") == "CURRENT" for i in u.get("beliefs") or [""])]
+
+
+def reopen(home: Path, doc: dict, wording: str, containers: dict[str, list[dict]]) -> None:
+    """Undo just the closures made by this reword. Another subject may
+    have ended, or the same question may already be open or answered."""
+    waiting = still_asked(doc.get("unsure") or [], containers)
+    closed = next((r.get("closed") for r in moments.jsonl(challenge.path(home))
+                   if r.get("op") == "reword" and r.get("new") == wording), None)
+    questions = [q for q in closed if isinstance(q, dict) and isinstance(q.get("text"), str)
+                 and q.get("misses") and isinstance(q.get("beliefs"), list)
+                 and all(isinstance(i, str) for i in q["beliefs"])] if isinstance(closed, list) else []
+    for question in still_asked(questions, containers):
+        if not any(_asks_the_same(question["text"], u["text"]) for u in [*waiting, *(doc.get("settled") or [])]):
+            waiting.append(question)
+    if waiting or "unsure" in doc:
+        doc["unsure"] = waiting
 
 
 def _asks_the_same(one: str, other: str) -> bool:

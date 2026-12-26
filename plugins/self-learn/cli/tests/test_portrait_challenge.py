@@ -76,13 +76,14 @@ def test_a_won_case_changes_it_and_they_can_put_it_back_for_good(confirmed, monk
     assert shown["why"] == "Six times since, you patched." and len(shown["moments"]) == 6
     assert page.data(home)["principles"][0]["standing"] == "unreviewed"
 
+    replacement = page.data(home)["principles"][0]["id"]
     page.restore(home, shown["id"])
     assert titles(home) == ["You would rather fix the cause"] and page.data(home)["argued"] == []
     assert page.data(home)["argued_past"] == [{
         "id": shown["id"], "at": shown["at"], "was": shown["was"], "upheld": True,
         "answered": "put back", "why": "Six times since, you patched.",
     }]
-    assert places.ids(view.portrait(home)["order"]) == [entry]
+    assert places.ids(view.portrait(home)["order"]) == [replacement, entry]
     containers, known = user_model.show(home)["containers"], moments.load(home).moments
     settled = challenge.settled(containers, {}, set(), [])[entry]
     assert settled["since"] == containers["F"][0]["confirmed_at"]

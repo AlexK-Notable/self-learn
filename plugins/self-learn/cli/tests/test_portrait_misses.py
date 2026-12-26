@@ -144,9 +144,12 @@ def test_a_line_of_theirs_is_asked_about_and_the_question_waits_for_them(home, m
     assert question["text"] in prompts[0].split("ASKED BECAUSE OF A WRONG GUESS")[1]
     (asked,) = page.data(home)["unsure"]
     assert (asked["text"], asked["id"]) == (question["text"], view.portrait(home)["unsure"][0]["id"])
-    page.answer(home, line, words="I sew everything now")
+    new = page.answer(home, line, words="I sew everything now")["entry"]
     assert page.data(home)["unsure"] == [] and shown(home, i)["question"]["state"] == "closed"
     assert shown(home, i)["conclusions"][0]["now"]["standing"] == "yours"
+    page.restore(home, line, undo_reword=new)
+    assert shown(home, i)["question"] == got["question"]
+    assert page.data(home)["unsure"] == [asked]
 
 
 @pytest.mark.parametrize("verdict, standing", [("changes", ["replaced", "unreviewed"]), ("stays", ["confirmed"])])
@@ -530,3 +533,18 @@ def test_the_session_is_told_what_the_person_calls_a_line_and_a_principle(home, 
     assert "Name self-learn when you say what was guessed, believed or learned" in words
     told = " ".join(doctrines[0].split())
     assert "has learned this since, and what the conclusion says now" in told and "what the line says now" not in told
+
+
+def test_a_miss_records_the_implicit_order_before_and_after_changes(home, monkeypatch):
+    ids = seed(home)
+    a, b = user_model.revise(home, lambda c: [
+        user_model.fresh_entry(c, "F", title=t, because="b", moments=ids, judged=ids, **ACTS)["id"]
+        for t in ("You sew", "You glue")], by="distiller", message="seed")
+    assert not view.portrait_path(home).exists()
+    (i,) = missed(home, went_by=[b])
+    model(monkeypatch, ruling(ruled(i, "changed", WHY, changes=[
+        {**NEW, "do": "principle", "moments": ids}, {"do": "drop", "id": a, "why": "You never sew."}])))
+    misses.look(home)
+    second, new = page.data(home)["principles"]
+    assert second["id"] == b and new["title"] == NEW["title"]
+    assert json.loads(view.portrait_path(home).read_text())["order"] == [a, b, new["id"]]

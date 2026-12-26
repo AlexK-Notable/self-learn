@@ -31,7 +31,7 @@ def test_the_order_and_remaining_questions_are_saved_together(home):  # noqa: F8
     user_model.revise(home, lambda _: None, by="human", message="order",
                       also=lambda _: {view.portrait_path(home): json.dumps(doc)})
     new = page.answer(home, p, words=MINE)["entry"]
-    assert view.portrait(home) == {"order": [{"id": i, "fixed": True} for i in (new, q)],
+    assert view.portrait(home) == {"order": [{"id": i, "fixed": True} for i in (new, p, q)],
                                   "portrait": doc["portrait"], "unsure": [keep]}
     assert {"user-model.md", "user-portrait.json"} <= set(git(home, "show", "--name-only", "--format=", "HEAD").stdout.split())
     rows = held(home)
@@ -47,7 +47,7 @@ def test_a_won_case_against_the_new_words_still_writes_a_principle(home, monkeyp
     p, q = principle(home, P), principle(home, Q)
     new = page.answer(home, p, words=MINE)["entry"]
     assert [e["id"] for e in page.data(home)["principles"]] == [new, q]  # even before the first explicit order
-    assert places.ids(view.portrait(home)["order"]) == [new, q]
+    assert places.ids(view.portrait(home)["order"]) == [new, p, q]
     model(monkeypatch, answers({"id": new, **ACTS}))
     assert fit.refresh(home, only={new})["phrased"] == 1
     ids = later(home, 6, 50)
@@ -57,7 +57,7 @@ def test_a_won_case_against_the_new_words_still_writes_a_principle(home, monkeyp
     assert f"PRINCIPLES IN THEIR OWN WORDS (do not add evidence to these)\n- {new}" in prompts[0]
     won, second = page.data(home)["principles"]
     assert (won["title"], won["standing"], second["id"]) == (NEW["title"], "unreviewed", q)
-    assert places.ids(view.portrait(home)["order"]) == [won["id"], q] and user_model.went_into(held(home, new)) == won["id"]
+    assert places.ids(view.portrait(home)["order"]) == [won["id"], new, p, q] and user_model.went_into(held(home, new)) == won["id"]
 
 
 @pytest.mark.parametrize("change", ["replaced", "restored", "title"])
@@ -192,7 +192,7 @@ def test_undo_of_the_first_chosen_order_leaves_none_chosen(home, monkeypatch):  
     assert shown_order == [new, q, r] and places.ids(view.portrait(home)["order"], fixed=True) == []
     prompts = model(monkeypatch, rethink(order=shown_order))
     distil.distil(home)
-    assert len(prompts) == 1 and places.ids(view.portrait(home)["order"]) == shown_order
+    assert len(prompts) == 1 and places.ids(view.portrait(home)["order"]) == [new, p, q, r]
 
 
 @pytest.mark.parametrize("confirm", [False, True])
@@ -212,8 +212,10 @@ def test_new_principle_in_front_does_not_displace_a_late_answer(home, ordered, m
     assert distil.distil(home)["principles"] == 1 and len(prompts) == 1
     first, *rest = page.data(home)["principles"]
     assert first["title"] == plan["changes"][0]["title"]
-    assert [e["id"] for e in rest] == places.ids(view.portrait(home)["order"], fixed=True) == [p, answered[0], r]
-    assert places.ids(view.portrait(home)["order"]) == [first["id"], p, answered[0], r]
+    assert [e["id"] for e in rest] == [p, answered[0], r]
+    fixed = [p, q, r] if confirm else [p, answered[0], q, r]
+    assert places.ids(view.portrait(home)["order"], fixed=True) == fixed
+    assert places.ids(view.portrait(home)["order"]) == [first["id"], *fixed]
 
 
 @pytest.mark.parametrize("change", ["drop", "replace"])

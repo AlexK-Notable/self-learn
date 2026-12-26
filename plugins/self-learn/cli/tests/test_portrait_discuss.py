@@ -72,6 +72,7 @@ def test_applying_makes_it_theirs_and_undo_puts_it_back(learned, monkeypatch):
     discuss.say(home, disc, "two things")
     discuss.apply(home, disc, 1)
     assert standing(home) == ["You rebind books", "You patch toys"]
+    split_rows = [p["id"] for p in page.data(home)["principles"]]
     assert {p["standing"] for p in page.data(home)["principles"]} == {"confirmed"}
     assert view.portrait(home)["portrait"] == ["You fix things once.", "You like linen, for books."]
     assert view.portrait(home)["unsure"] == []
@@ -83,7 +84,9 @@ def test_applying_makes_it_theirs_and_undo_puts_it_back(learned, monkeypatch):
         discuss.apply(home, disc, 1)
 
     discuss.undo(home, disc)
-    assert standing(home) == ["You would rather fix the cause"] and view.portrait(home) == before
+    assert standing(home) == ["You would rather fix the cause"]
+    hidden = [{"id": i, "fixed": False} for i in split_rows]
+    assert view.portrait(home) == {**before, "order": hidden + before["order"]}
     shown = discuss.data(home, disc)
     assert shown["draft"]["n"] == 1 and shown["draft"]["fits"] and not shown["can_undo"]
     discuss.apply(home, disc, 1)

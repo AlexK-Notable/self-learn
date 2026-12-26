@@ -149,8 +149,10 @@ def for_agents(home: Path, *, predictions: bool = True) -> str:
         parts.append("NOT SURE\n" + "\n".join(
             f"- {t if len(t) <= QUESTION_CHARS else t[:QUESTION_CHARS].rstrip() + '...'}" for t in unsure[-QUESTIONS:])
             + (f"\n({len(unsure) - QUESTIONS:,} more are not shown.)" if len(unsure) > QUESTIONS else ""))
+    titles = [e["title"] for c in containers.values() for e in c if e["status"] == "CURRENT"]
     gone = [e for c in containers.values() for e in c if e.get("status") == "LAPSED"
-            and not str(e.get("changed_condition")).startswith("consolidated-into:")]
+            and not str(e.get("changed_condition")).startswith("consolidated-into:")
+            and not any(user_model.reads_the_same(e["title"], t) for t in titles)]
     if gone:
         parts.append("NO LONGER HELD (do not act on these)\n" + "\n".join(
             f"{e['id']}@r{e['r']}  {e['title']}: {e.get('changed_condition')}" for e in gone[-20:]))

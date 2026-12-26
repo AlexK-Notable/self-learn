@@ -695,18 +695,21 @@ def _undoable(rows: list[dict], containers: dict[str, list[dict]]) -> bool:
     return set(applied["made"]) <= {e["id"] for e in entries if e["status"] == "CURRENT"} - went
 
 
-def _unapplied(now: dict, old: dict, new: dict, successors: dict[str, str], restored: dict[str, list[str]]) -> dict:
+def _unapplied(now: dict, old: dict, new: dict, containers: dict[str, list[dict]],
+               restored: dict[str, list[str]]) -> dict:
     """The portrait *now* with the step from *old* to *new* taken back, and
     everything settled or rewritten since left as it is."""
+    successors = places.successors(containers)
     before, after = places.read(old, successors), places.read(new, successors)
+    order = places.unapply(places.read(now, successors), before, after, restored, containers["F"])
     if view.stored(now) == new:
-        return {**{k: v for k, v in old.items() if k != "order_kept"}, "order": before}
+        return {**{k: v for k, v in old.items() if k != "order_kept"}, "order": order}
     doc = dict(now)
     for key in ("kept", "gone", "settled"):
         was, became = old.get(key) or [], new.get(key) or []
         doc[key] = [x for x in now.get(key) or [] if x in was or x not in became]
         doc[key] += [x for x in was if x not in became and x not in doc[key]]
-    doc["order"] = places.unapply(places.read(now, successors), before, after, restored)
+    doc["order"] = order
     asked = {misses.name_of(u) for u in [*(new.get("unsure") or []), *(now.get("unsure") or [])]}
     doc["unsure"] = list(now.get("unsure") or []) + [u for u in old.get("unsure") or [] if misses.name_of(u) not in asked]
     prose, was, became = list(now.get("portrait") or []), old.get("portrait") or [], new.get("portrait") or []
@@ -756,8 +759,7 @@ def undo(home: Path, disc: str) -> dict:
             _c, entry = user_model._find(containers, entry_id)  # noqa: SLF001
             if entry is not None and entry["status"] == "CURRENT" and set(entry.get("yields_to") or []) <= {*was, *last["made"]}:
                 entry["yields_to"] = was
-        doc = _unapplied(view.portrait(home), last["before"]["portrait"], last["after"],
-                         user_model.became(containers), restored)
+        doc = _unapplied(view.portrait(home), last["before"]["portrait"], last["after"], containers, restored)
         file_after["doc"] = view.render(doc)
         file_after["log"] = path.read_text(encoding="utf-8") + json.dumps(
             {"op": "undone", "at": chrono.now_iso(), "draft": last["draft"]}) + "\n"

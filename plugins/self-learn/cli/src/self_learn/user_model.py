@@ -486,6 +486,7 @@ def _text_list(name: str, value: object) -> list[str]:
 
 
 _INTO = "consolidated-into:"
+UNDID_REWORD = "You undid your wording."
 
 
 def went_into(entry: dict) -> str:

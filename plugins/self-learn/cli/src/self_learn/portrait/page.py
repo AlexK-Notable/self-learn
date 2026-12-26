@@ -359,11 +359,10 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
         def replace(containers: dict[str, list[dict]]) -> dict:
             current, entry = _entry(containers, entry_id)
             because = f"You wrote this in place of: {entry['title'].rstrip('.')}."
-            doc = None
             if entry["status"] != "CURRENT" or entry["r"] != old["r"] or entry["title"] != old["title"]:
                 raise PageError(_OVERTAKEN)
+            doc = view.portrait(home)
             if current == "F":
-                doc = view.portrait(home)
                 doc["order"] = places.current(doc, containers)
                 known = moments.load(home).moments
                 # Pass both sides through fresh_entry so exclusions for the new title apply.
@@ -388,8 +387,13 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
                     if entry.get(key):
                         new[key] = entry[key]
             new["rewrote"] = entry_id
+            closed = [u for u in doc.get("unsure") or [] if u.get("misses") and entry_id in (u.get("beliefs") or [])]
+            if closed:
+                path = challenge.path(home)
+                files[path] = moments.with_rows(path, [{"op": "reword", "new": new["id"], "closed": closed}])
             user_model.lapsed(entry, f"consolidated-into:{new['id']}")
-            files.update(_questions_settled(home, containers, reordered=doc))
+            if current == "F" or closed:
+                files.update(_questions_settled(home, containers, reordered=doc))
             return new
 
         made = user_model.revise(home, replace, by="human", message=f"self-learn: user-model {entry_id} reworded", also=lambda _e: files)
@@ -490,12 +494,15 @@ def _restore_place(containers: dict[str, list[dict]], doc: dict, entry: dict) ->
         _, line = user_model._find(containers, successor)  # noqa: SLF001
         if line is None:
             return
-        if successor in places.ids(order):
-            doc["order"] = places.place(order, replace={successor: [successor, entry["id"]]})
-            if line["status"] != "CURRENT":
-                challenge.redirect(containers, successor, entry["id"])
-            return
-        successor = user_model.went_into(line)
+        if successor in places.ids(order) and entry["id"] not in places.ids(order):
+            # Older files kept only the successor.
+            order = doc["order"] = places.place(order, replace={successor: [successor, entry["id"]]})
+        # Links followed the chain all the way to its end. A hidden row
+        # in the middle is a place to return to, not the link target.
+        following = user_model.went_into(line)
+        if not following and line["status"] != "CURRENT":
+            challenge.redirect(containers, successor, entry["id"])
+        successor = following
 
 
 def restore(home: Path, entry_id: str, *, undo_reword: str | None = None, receipt: _Receipt = _none) -> dict:
@@ -529,8 +536,8 @@ def restore(home: Path, entry_id: str, *, undo_reword: str | None = None, receip
                     and (not undo or newer.get("recorded_by") == "human")
                     and not any(user_model.went_into(e) == into for held in containers.values() for e in held if e["id"] != entry_id)
                     and into not in discuss.on_the_table(home)):
-                user_model.lapsed(newer, "You undid your wording." if undo else "you put back what it had replaced")
-                challenge.swap(containers, doc, into, entry_id)
+                user_model.lapsed(newer, user_model.UNDID_REWORD if undo else "you put back what it had replaced")
+                challenge.redirect(containers, into, entry_id)
             elif undo:
                 raise PageError(_OVERTAKEN)
             elif now is not None:
@@ -538,7 +545,7 @@ def restore(home: Path, entry_id: str, *, undo_reword: str | None = None, receip
                     raise PageError("That line still stands, in the same words, and says more than this one did. Put that one in other "
                                     "words first, and then put this one back.")
                 beside.append(now["title"].rstrip(" ."))
-            if letter == "F" and entry_id not in places.ids(doc.get("order") or []):
+            if letter == "F":
                 _restore_place(containers, doc, entry)
             entry.update(r=int(entry["r"]) + 1, status="CURRENT")
             if not undo:
@@ -548,7 +555,9 @@ def restore(home: Path, entry_id: str, *, undo_reword: str | None = None, receip
                     entry["provisional"] = False
             entry.pop("lapsed_at", None)
             entry.pop("changed_condition", None)
-            if doc.get("unsure"):
+            if undo:
+                misses.reopen(home, doc, into, containers)
+            elif doc.get("unsure"):
                 doc["unsure"] = misses.still_asked(doc["unsure"], containers)
         return entry
 

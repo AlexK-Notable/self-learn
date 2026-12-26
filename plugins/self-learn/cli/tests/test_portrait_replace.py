@@ -215,7 +215,10 @@ def test_a_place_they_chose_passes_to_what_takes_the_line_over(home, chosen, end
     write(home, change, order=right)
     new = became(home, old[0])["id"]
     want = [new if i == "new" else i for i in right]
-    assert places.ids(view.portrait(home)["order"]) == places.ids(view.portrait(home)["order"], fixed=True) == want
+    stored = [p, q, r]
+    stored.insert(stored.index(old[0]), new)
+    assert places.ids(view.portrait(home)["order"]) == places.ids(view.portrait(home)["order"], fixed=True) == stored
+    assert [e["id"] for e in page.data(home)["principles"]] == want
     assert "THE ORDER THEY CHOSE for these principles, which stays: " + ", ".join(want) + "\n" in distil._prompt(home, *state(home), None) + "\n"
     assert "they chose this order" in faults(home, order=want[::-1])  # and so the next night
 
@@ -238,7 +241,7 @@ def test_a_chosen_order_that_lost_a_line_before_finds_it_again(home, chosen):  #
     assert f"{new}, {q}, {r}" in distil._prompt(home, *state(home), None).split("THE ORDER THEY CHOSE")[1].split("\n")[0]
     assert "they chose this order" in faults(home, order=[q, new, r])
     write(home, order=[new, q, r])
-    assert places.ids(view.portrait(home)["order"], fixed=True) == [new, q, r]
+    assert places.ids(view.portrait(home)["order"], fixed=True) == [new, p, q, r]
 
 
 def test_a_dropped_principle_keeps_its_place_for_when_it_is_put_back(home, chosen):  # noqa: F811
@@ -533,8 +536,8 @@ def test_a_principle_that_stays_costs_nothing_else_and_keeps_its_place(home, cho
         page.answer(home, q, verdict="right")
     done = write(home, *changes, order=["s", "t", r])
     new = became(home, p)["id"]
-    assert places.ids(view.portrait(home)["order"]) == [new, q, r] and held(home, q)["status"] == "CURRENT"
-    assert places.ids(view.portrait(home)["order"], fixed=True) == ([new, q, r] if pinned else [])
+    assert places.ids(view.portrait(home)["order"]) == [new, p, q, r] and held(home, q)["status"] == "CURRENT"
+    assert places.ids(view.portrait(home)["order"], fixed=True) == ([new, p, q, r] if pinned else [])
     assert ids[4] in held(home, r)["moments"] and len(done["left_out"]) == 1 and q in done["left_out"][0]
 
 
@@ -560,7 +563,7 @@ def test_a_principle_that_stays_keeps_the_chosen_order_among_others(home, chosen
     assert not faults(home, s, t, order=["s", "t", r, loose])
     write(home, s, t, order=["s", "t", r, loose])
     new, order = became(home, q)["id"], places.ids(view.portrait(home)["order"])
-    assert [i for i in order if i != loose] == [p, new, r] and set(order) == {p, new, r, loose}
+    assert [i for i in order if i != loose] == [p, new, q, r] and set(order) == {p, new, q, r, loose}
 
 
 @COUNTS

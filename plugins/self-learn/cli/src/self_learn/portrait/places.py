@@ -25,14 +25,14 @@ def _in_slots(order: list[str], sequence: list[str]) -> list[str]:
 
 def place(rows: list[Row], *, replace: dict[str, list[str]] | None = None,
           extra: Iterable[str] = (), proposed: list[str] | None = None, choose: bool = False) -> list[Row]:
-    """Substitute in place, then fit the old places around a proposed order.
+    """Insert replacements beside their sources, then fit the old places around a proposed order.
 
     Only a choice by the person can move fixed rows past one another. A split
     passes the mark to both parts. A merge inherits the first fixed place,
-    even if an unfixed source came earlier. Empty substitutions undo additions.
+    even if an unfixed source came earlier. No source loses its own row.
     """
     changes = replace or {}
-    inherited = [(i, r["fixed"]) for r in rows for i in changes.get(r["id"], [r["id"]])]
+    inherited = [(i, r["fixed"]) for r in rows for i in [*changes.get(r["id"], []), r["id"]]]
     fixed = list(dict.fromkeys(i for i, kept in inherited if kept))
     marks = set(fixed)
     names = [i for i, kept in inherited if kept or i not in marks]
@@ -63,32 +63,54 @@ def place(rows: list[Row], *, replace: dict[str, list[str]] | None = None,
 
 
 def read(doc: dict, successors: dict[str, str]) -> list[Row]:
-    """Also read old discussion snapshots. The chosen order takes precedence
-    if the two lists disagreed. Follow a replacement before comparing them."""
+    """Combine saved ids and marks, also for old discussion snapshots.
+    A missing successor inherits once. When both ids already have places,
+    the hidden predecessor must never pull its successor back to it."""
     order = doc.get("order") or []
     if order and isinstance(order[0], dict):
         rows = [Row(id=r["id"], fixed=bool(r.get("fixed"))) for r in order if isinstance(r, dict) and isinstance(r.get("id"), str)]
-        return place(rows, replace={i: [j] for i, j in successors.items()})
-    chosen = [Row(id=successors.get(i, i), fixed=True) for i in doc.get("order_kept") or [] if isinstance(i, str)]
-    return place(chosen, proposed=[successors.get(i, i) for i in order if isinstance(i, str)])
+    else:
+        order = [i for i in order if isinstance(i, str)]
+        chosen = [Row(id=i, fixed=True) for i in doc.get("order_kept") or [] if isinstance(i, str)]
+        # An old job may have updated only the display list.
+        heirs = {i: [j] for i, j in successors.items() if i not in order and j in order and j not in ids(chosen)}
+        rows = place(place(chosen, replace=heirs), proposed=order)
+    present = set(ids(rows))
+    return place(rows, replace={i: [j] for i, j in successors.items() if j not in present})
+
+
+def successors(containers: dict[str, list[dict]]) -> dict[str, str]:
+    principles = {e["id"] for e in containers["F"] if e["status"] == "CURRENT"}
+    return {i: j for i, j in user_model.became(containers).items() if j in principles}
 
 
 def current(doc: dict, containers: dict[str, list[dict]]) -> list[Row]:
     """Follow the surviving principles and include implicit file order."""
     principles = [e["id"] for e in containers["F"] if e["status"] == "CURRENT"]
-    successors = {i: j for i, j in user_model.became(containers).items() if j in principles}
-    return place(read(doc, successors), extra=principles)
+    return place(read(doc, successors(containers)), extra=principles)
 
 
-def unapply(current: list[Row], before: list[Row], after: list[Row], restored: dict[str, list[str]]) -> list[Row]:
+def unapply(current: list[Row], before: list[Row], after: list[Row],
+            restored: dict[str, list[str]], principles: list[dict]) -> list[Row]:
     """Take back a draft in today's names. Compare its rows only, so adding
     a new perspective need not keep an order the person is undoing."""
     prior = ids(before)
     # A merge can restore several names. Use their original order, not JSON key order.
     for group in restored.values():
         group.sort(key=lambda i: prior.index(i) if i in prior else len(prior))
-    later = place(current, replace=restored)
     known = set(ids(after))
-    if [r for r in current if r["id"] in known] != after or ids(current, fixed=True) != ids(after, fixed=True):
-        return later  # someone moved them again
-    return place(before, proposed=_in_slots(ids(later), prior))
+    if ([i for i in ids(current) if i in known] != ids(after)
+            or [i for i in ids(current, fixed=True) if i in known] != ids(after, fixed=True)):
+        # Keep a later order. Older drafts did not leave hidden source rows.
+        return place(current, replace={i: [i, *group] for i, group in restored.items()})
+    # Restore only the slots the draft knew. Even a reword whose source
+    # came back keeps the source's pre-draft mark. Its forward link is
+    # gone by then, but the new wording still records what it rewrote.
+    result = place(before, proposed=_in_slots(ids(current), prior))
+    fixed = set(ids(before, fixed=True))
+    fixed.update(made for made, group in restored.items() if fixed.intersection(group))
+    later_marks = set(ids(current, fixed=True)) - known
+    for e in principles:  # entries are appended in creation order
+        if e["id"] in later_marks and (not e.get("rewrote") or e["rewrote"] in fixed):
+            fixed.add(e["id"])
+    return [Row(id=i, fixed=i in fixed) for i in ids(result)]

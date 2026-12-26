@@ -174,7 +174,7 @@ def _off_limits(home: Path, containers: dict[str, list[dict]], hold: Iterable[st
         ("PRINCIPLES IN THEIR OWN WORDS (do not add evidence to these)",
          [f"- {e['id']}" for e in containers["F"] if e["status"] == "CURRENT" and user_model.own_words("F", e)]),
         ("THE PERSON SAID THIS IS NOT THEM", [f"- {t}" for t in sorted(not_them)]),
-        ("THE PERSON REPLACED THESE WITH THE LINES ABOVE (do not bring them back, in any wording)", [f"- {t}" for t in sorted(replaced)]),
+        ("THE PERSON REPLACED THESE OR TOOK THEM BACK (do not bring them back, in any wording)", [f"- {t}" for t in sorted(replaced)]),
         ("MOMENTS FOUND TO SAY NOTHING ABOUT AN ENTRY (do not add them to it again)",
          [f"- {e['id']}: {', '.join(ids)}" for entries in containers.values() for e in entries
           if e["status"] == "CURRENT" and (ids := user_model.taken_off(e))]),
@@ -228,10 +228,11 @@ def _prompt(home: Path, containers: dict[str, list[dict]], known: dict[str, dict
     everything = [e for c in containers.values() for e in c]
     cited = {m for e in everything if e["status"] == "CURRENT" for m in (e.get("moments") or []) + (e.get("against") or [])}
     evidence, left_out = _evidence(known, cited & known.keys(), upto)
+    withdrawn = {e.get("ref") for e in everything if e.get("changed_condition") == user_model.UNDID_REWORD}
     said = [f"{str(s.get('at'))[:10]}: {json.dumps(s['verbatim'], ensure_ascii=False)}"
             + (f" (answering: {s['answers']['text']})" if (s.get("answers") or {}).get("text") else "")
             for s in statements.list_statements(home)
-            if isinstance(s.get("verbatim"), str) and (not upto or str(s.get("at")) <= upto)]
+            if s.get("id") not in withdrawn and isinstance(s.get("verbatim"), str) and (not upto or str(s.get("at")) <= upto)]
     from . import discuss  # it builds on this module
 
     doc, hold = _pinned(home)
@@ -454,8 +455,9 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
 
 def _refused(containers: dict[str, list[dict]]) -> tuple[set[str], set[str]]:
     """Titles no job may bring back: what the person said is not them, and
-    what they replaced with a line of their own."""
+    what they replaced or took back."""
     held = {e["id"]: e for c in containers.values() for e in c}
+    standing = [e["title"] for e in held.values() if e["status"] == "CURRENT"]
     not_them, replaced = set(), set()
     for e in held.values():
         why = str(e.get("changed_condition"))
@@ -463,6 +465,9 @@ def _refused(containers: dict[str, list[dict]]) -> tuple[set[str], set[str]]:
             continue
         if why.startswith(NOT_THEM):
             not_them.add(e["title"])
+        elif why == user_model.UNDID_REWORD:
+            if not any(user_model.reads_the_same(e["title"], title) for title in standing):
+                replaced.add(e["title"])
         elif not e.get("joined_because") and user_model.vouched(held.get(why.removeprefix("consolidated-into:"), {})):
             replaced.add(e["title"])
     return not_them, replaced

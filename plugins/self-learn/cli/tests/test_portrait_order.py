@@ -69,7 +69,7 @@ def test_rethink_moves_the_unfixed_neighbor_first(home, ordered, monkeypatch, co
     monkeypatch.setattr(distil, "answer", meanwhile)
     distil.distil(home)
     assert len(prompts) == 1 and shown(home) == [x, a, kept[0], b]
-    assert stored(home) == [(x, False), (a, True), (kept[0], True), (b, True)]
+    assert stored(home) == [(x, False), (a, True), *([] if confirm else [(kept[0], True)]), (n, True), (b, True)]
 
 
 def test_owner_moves_a_perspective_between_validation_and_write(home, ordered, monkeypatch):  # noqa: F811
@@ -98,7 +98,7 @@ def test_read_old_order_without_writing_then_save_one_order(home, ordered):  # n
     before = path.read_bytes()
     assert shown(home) == [b, n, a] and path.read_bytes() == before
     new = page.answer(home, n, words="I collect stamps")["entry"]
-    assert stored(home) == [(b, True), (new, False), (a, True)]
+    assert stored(home) == [(b, True), (new, False), (n, False), (a, True)]
     assert shown(home) == [b, new, a]
 
 
@@ -183,11 +183,11 @@ def test_undo_an_old_draft_after_rewording_and_a_new_perspective(home, ordered, 
     proposed = [x, r, new, q] if first else [r, new, q, x]
     model(monkeypatch, rethink(order=proposed))
     distil.distil(home)
-    assert stored(home) == [(i, i != x) for i in proposed]
+    assert stored(home) == [(j, j != x) for i in proposed for j in ([new, p] if i == new else [i])]
     discuss.undo(home, disc)
     expected = [x, new, q, r] if first else [new, q, r, x]
     assert shown(home) == expected
-    assert stored(home) == [(i, False) for i in expected]
+    assert stored(home) == [(j, False) for i in expected for j in ([new, p] if i == new else [i])]
 
 
 def test_conclusion_returns_to_the_same_perspective(home):  # noqa: F811
@@ -226,4 +226,4 @@ def test_old_lists_can_both_name_the_previous_wording(home, ordered):  # noqa: F
     keep(home, order=ordered, order_kept=ordered)
     assert shown(home) == [new, q, r]
     next_wording = page.answer(home, r, words="I collect coins")["entry"]
-    assert stored(home) == [(i, True) for i in [new, q, next_wording]]
+    assert stored(home) == [(i, True) for i in [new, p, q, next_wording, r]]
