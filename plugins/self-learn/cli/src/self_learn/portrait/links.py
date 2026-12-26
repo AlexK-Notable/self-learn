@@ -416,6 +416,10 @@ def _sentence(what: str, value: Any) -> tuple[str, list[str]]:
     text = user_model.one_line(value) if isinstance(value, str) else ""
     if not text:
         return "", [f"{what} is needed, one sentence"]
+    try:
+        text.encode()
+    except UnicodeEncodeError:  # half of a sign, which JSON can spell and no file can hold
+        return "", [f"{what} holds a sign that cannot be written down"]
     return text, ([f"{what} is longer than {WHY_MAX} characters"] if len(text) > WHY_MAX else []) + voice.faults(what, text)
 
 
@@ -432,7 +436,7 @@ def _read(c: str, given: list[dict], state: State) -> tuple[dict, list[str]]:
         p, how = t.get("id"), t.get("how")
         what = f"{c}: {p}"
         if not isinstance(p, str) or p not in state.principles:
-            wrong.append(f"{what} is not one of the principles")
+            wrong.append(f"{c}: names something that is not one of the principles")  # and not what: that is not our text
             continue
         if (c, p) in state.decided:
             wrong.append(f"{what}: the person decided about that pair; leave it out")

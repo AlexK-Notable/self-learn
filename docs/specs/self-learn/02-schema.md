@@ -7127,7 +7127,7 @@ prediction's or the rethink's.
     conclusions a principle has, nor which has none: the session would even that out. Standing alone is said to be a good answer.
   - *Checked in code*, each conclusion by itself: answered once; standing principles only, none twice and none the person decided about; at most
     two of a kind; `supports` or `limits` exactly; `stretch` and `said` real booleans; ties or `alone`, not both; every sentence there,
-    at most 200 characters and fit for the person to read (`voice.faults`, which looks for secrets too). Good answers are kept, in one commit a call, and under the ledger lock only where
+    at most 200 characters, one that a file can hold, and fit for the person to read (`voice.faults`, which looks for secrets too). Good answers are kept, in one commit a call, and under the ledger lock only where
     both entries still read as they did and the person has not decided about the pair meanwhile.
   - *What fails.* A conclusion without a usable answer counts one failure a night (`link-tries.json` in the cache). After three
     it is left alone, and the page says `could_not`, until its own text changes; a new principle does not start the count again.

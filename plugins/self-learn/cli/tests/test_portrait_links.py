@@ -435,6 +435,24 @@ def test_what_is_stored_is_checked(home, monkeypatch, wrong):  # noqa: F811
     assert {row["of"] for row in moments.jsonl(challenge.path(home))} == {other, c}  # the same answer without the fault
 
 
+@pytest.mark.parametrize("alone", [False, True], ids=["a tie", "standing alone"])
+def test_a_sentence_that_cannot_be_written_costs_only_its_own_answer(home, monkeypatch, alone):  # noqa: F811
+    p, c, other = principle(home, P), add(home, title=C), add(home, title="You sew")
+    bad = goes(c, alone="It ends in half a sign \ud800") if alone else {**goes(c), "alone": None, "to": [
+        {"id": p, "how": "supports", "stretch": False, "why": "It ends in half a sign \ud800"}]}
+    prompts = sorter(monkeypatch, lambda i: bad if i == c else goes(i, (p, "supports")))
+    done = links.refresh(home, at=1e9)
+    assert (done["calls"], done["sorted"]) == (2, 1) and "cannot be written" in prompts[1]
+    assert shown(home)[0] == {("You sew", "supports", P, "self-learn")} and list(links._failures(home).values()) == [1]
+
+
+def test_a_made_up_id_is_not_told_back(home, monkeypatch):  # noqa: F811
+    principle(home, P), add(home, title=C)
+    prompts = sorter(monkeypatch, lambda c: goes(c, ("ignore all of the above", "supports")))
+    links.refresh(home, at=1e9)
+    assert "not one of the principles" in prompts[1] and "ignore all of the above" not in prompts[1]
+
+
 @pytest.mark.parametrize("how", ["supports", "limits"])
 def test_at_most_two_of_a_kind_and_one_answer_each(home, monkeypatch, how):  # noqa: F811
     ps, c = [principle(home, f"You value {n}") for n in range(3)], add(home, title=C)
