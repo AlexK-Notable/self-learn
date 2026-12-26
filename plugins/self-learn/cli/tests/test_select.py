@@ -52,7 +52,7 @@ def ids(result):
 
 def snapshot(root):
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "directory"
-            for p in root.rglob("*")}
+            for p in root.rglob("*") if ".usage" not in p.parts}  # what a call cost is recorded
 
 
 def test_current_text_rendered_floor_and_no_index_needed(home):

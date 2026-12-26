@@ -13,6 +13,7 @@ from . import ask, attention_packet, gitops, intents, invocation, job_days, ledg
 from .lesson_titles import Rejection, model_title, source_digest, source_fields
 from .primitives import chrono, fsops, locks, names
 from .records import Record, RecordError
+from .usage import record as usage_record
 
 SERVE_LIMIT = 1
 MAX_PASSES = 3
@@ -232,6 +233,7 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
                 return None, reason
             raw = str(getattr(outcome, "stdout", "") or "").strip(" \r\n")
             checked = report_titles.check_answer(raw) if report else model_title(raw)
+            usage_record.usable(home, spec.usage, not isinstance(checked, Rejection))
             if not isinstance(checked, Rejection):
                 label = "valid"
                 if isinstance(checked, tuple):

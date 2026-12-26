@@ -1951,6 +1951,17 @@ def _stopping(cache_dir: Path) -> bool:
     return stop.is_set()
 
 
+def _work_date(home: Path | None, now: float) -> str:
+    """The night or day a job started at *now* is meant for: that of the
+    newest time the nightly work was due, so that one made up for after
+    midnight still counts for the evening before."""
+    try:
+        due = _target_for(now, home)
+        return time.strftime("%Y-%m-%d", time.localtime(due if due <= now else _day_target(now, -1, home)))
+    except Exception:  # noqa: BLE001 -- only the usage record asks
+        return time.strftime("%Y-%m-%d", time.localtime(now))
+
+
 def run_one_job(
     cache_dir: Path, job: Job, *, pid: int | None = None, tick_secs: float | None = None,
     home: Path | None = None,
@@ -1969,7 +1980,7 @@ def run_one_job(
     actor = _JOB_ACTORS.get(job.name)
     with _RunningHeartbeat(cache_dir, pid=beat_pid, job=job.name, tick_secs=tick_secs) as heartbeat, (
         attribution.job(actor) if actor is not None else contextlib.nullcontext()
-    ), usage.run(job.name, started_by="host") as here:
+    ), usage.run(job.name, home=home, started_by="host", work_date=_work_date(home, started)) as here:
         # L6: counted while it runs, so the re-exec on new code can never
         # replace this process in the middle of a job.
         _jobs_in_flight += 1

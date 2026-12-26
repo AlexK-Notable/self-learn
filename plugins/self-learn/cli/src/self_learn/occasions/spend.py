@@ -9,6 +9,8 @@ from ..primitives import fsops, locks
 from .store import cache_dir
 
 _USD_PER_MILLION = 0.20
+#: The day that price was read.
+PRICE_OF = "2026-12-24"
 #: What the lock file holds once a charge is finished. An empty one was only
 #: just made: no charge has been recorded yet, so no record is missing.
 _DONE = b"1"

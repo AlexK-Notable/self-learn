@@ -201,9 +201,10 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
 
     def tries(task: Any) -> list[Any]:
         out: list[Any] = []
+        request = usage.new_request()
         while True:
             try:
-                with usage.trying(len(out) + 1):
+                with usage.trying(len(out) + 1, request=request):
                     return [*out, ask(task)]
             except CallFailed as exc:
                 out.append(exc)
@@ -241,6 +242,8 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
                             usable = take(task, outcome) is not False
                         finally:
                             tally.add(outcome, usable)
+                            if (say := getattr(outcome, "used", None)) is not None:
+                                say(usable)
                 except Exception as exc:  # noqa: BLE001 -- raised below
                     error = error or exc
                     halt.set()

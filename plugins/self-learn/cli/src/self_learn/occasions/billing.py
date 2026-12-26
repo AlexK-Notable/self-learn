@@ -40,7 +40,8 @@ _API_JOBS = ("reader", "checker")
 
 #: USD per million tokens: input, 5-minute cache write, 1-hour cache write,
 #: cache read, output. The one price table; from
-#: https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-24.
+#: https://platform.claude.com/docs/en/about-claude/pricing, read on the day below.
+PRICES_OF = "2026-12-24"
 _PRICES = {
     "sonnet": (2.0, 2.5, 4.0, 0.10, 10.0),
     "opus": (4.0, 5.0, 8.0, 0.20, 20.0),
@@ -172,6 +173,11 @@ def _rates(model: str, prompt_tokens: int) -> tuple[float, ...]:
         raise ValueError(f"no price is known for the model {model}")
     over, times = _LONG_PROMPT.get(family, (math.inf, 1))
     return tuple(rate * (times if prompt_tokens > over else 1) for rate in _PRICES[family])
+
+
+def long_prompt(model: str) -> float:
+    """The length of a prompt past which *model* costs more."""
+    return _LONG_PROMPT.get(_family(model) or "", (math.inf, 1))[0]
 
 
 def _tokens(usage: Mapping[str, Any]) -> tuple[int, ...]:

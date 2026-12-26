@@ -107,6 +107,7 @@ from .ledger_ops import (
 from .records import Record, RecordError
 from .teach import add_teach_parser, run_teach
 from .telemetry import DECLINE_REASONS
+from .usage import report as usage_report
 from .verbs import DISMISS_REASONS
 
 EXIT_OK = 0
@@ -1400,6 +1401,10 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_grant_parser(sub)
     _add_user_model_parser(sub)
     _add_occasions_parser(sub)
+    usage_p = sub.add_parser("usage", help="the record of what self-learn's model work uses (02 §3a.12)")
+    usage_status = usage_p.add_subparsers(dest="usage_command", metavar="<verb>").add_parser(
+        "status", help="how much is recorded for each job, since when, and what is missing")
+    usage_status.add_argument("--json", action="store_true", dest="as_json")
 
     sub.add_parser("push", help="publish pending local commits (pinned retry)")
 
@@ -1449,6 +1454,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "premises",
         help="the premise check: written probes that are broken, placement "
         "premises failing, lessons with no premises yet, when the sweep last ran",
+    )
+    doctor_sub.add_parser(
+        "usage", help="the usage database: what is recorded, and what is missing from it",
     )
     # Bare `doctor` (no <verb>) behaves exactly as `doctor invocation` —
     # there is only one verb today, and forcing operators to spell it out
@@ -2754,6 +2762,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         return _cmd_doctor_miner(home)
     if args.doctor_command == "premises":
         return _cmd_doctor_premises(home)
+    if args.doctor_command == "usage":
+        for verdict, name, detail in usage_report.doctor_rows(home):
+            print(f"doctor: {verdict} {name} — {detail}")
+        return EXIT_OK
     if args.doctor_command != "invocation":
         print("usage: self-learn doctor invocation", file=sys.stderr)
         return EXIT_USAGE
@@ -6030,7 +6042,7 @@ def _main(argv: list[str] | None = None) -> int:
     # service's listener answers it, and the listener starts no mining run.
     # `skill script run` (S-261): a helper script is run in the middle of an
     # agent's work, and must not start a mining run beside it.
-    if (args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance", "title", "user-model", "occasions")
+    if (args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance", "title", "user-model", "occasions", "usage")
             and getattr(args, "script_command", None) != "run"):
         try:
             # no_push is passed EXPLICITLY (BLOCKER D): this tick runs
@@ -6169,6 +6181,14 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.command == "occasions":
         return _cmd_occasions(args)
+
+    if args.command == "usage":
+        if args.usage_command != "status":
+            print("usage: self-learn usage status [--json]", file=sys.stderr)
+            return EXIT_USAGE
+        home = resolve_home()
+        code = _home_gate(home)
+        return usage_report.render(home, as_json=args.as_json) if code is None else code
 
     if args.command == "doctor":
         return _cmd_doctor(args)

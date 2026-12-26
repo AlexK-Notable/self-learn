@@ -4156,7 +4156,7 @@ def run(
     the push policy data, not ambience (BLOCKER D,
     ``test_round3_fixes.TestNoPushSurvivesSpawns``)."""
     # Only `_spawn_window` asks for *coalesce*: a kick or an earlier run led to it.
-    with attribution.job("worker"), usage.run("worker", started_by="chain" if coalesce else None) as here:
+    with attribution.job("worker"), usage.run("worker", home=home, started_by="chain" if coalesce else None) as here:
         result = _run_job(home, coalesce=coalesce, no_push=no_push, manage_window=manage_window)
         here.result(result)
         return result
@@ -4300,8 +4300,9 @@ def _run_job(
                 snap0 = _proposal_snapshot(home)  # S1 — Install-1's baseline now
                 model = provider.model_for("worker", home=home)
                 outcomes: list[invocation.Outcome] = []
+                request = usage.new_request()
                 for attempt in range(2):
-                    with usage.trying(attempt + 1, len(batch)):
+                    with usage.trying(attempt + 1, len(batch), request):
                         _invoke_claude(
                             prompt, invoke_timeout_secs(home), home, label="",
                             containment=invocation.containment_for(

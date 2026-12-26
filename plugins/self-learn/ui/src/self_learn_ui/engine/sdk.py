@@ -95,6 +95,7 @@ from self_learn.sdksession import session as sdk_session_lib
 from self_learn.sdksession import teardown as sdk_teardown
 
 from .. import uilog
+from ..chat_usage import ChatUsage
 from ..proposals import PROPOSAL_SERVER_NAME, PROPOSAL_TOOL_NAME, PROPOSAL_TOOL_QUALIFIED_NAME
 from ..store import CacheSdkSessionStore
 from .base import BlockStart, FileChanged, PaneContext, PaneEngine, PaneEvent, Result, TextDelta, ToolUse
@@ -237,26 +238,43 @@ class SdkPaneEngine(PaneEngine):
         self._client: ClaudeSDKClient | None = None
         self._session_active = False
         self._pending_tool_uses: dict[str, tuple[str, str | None]] = {}
+        #: For the usage database (S-NEXT-usage).
+        self._usage: ChatUsage | None = None
 
     # -- PaneEngine ---------------------------------------------------
 
     async def start(self, ctx: PaneContext) -> AsyncIterator[PaneEvent]:
         options = self._build_options(ctx)
-        client = ClaudeSDKClient(options=options)
-        await client.connect()
-        self._client = client
-        self._pending_tool_uses = {}
-        await client.query(ctx.first_message)
-        async for event in self._drain():
-            yield event
+        self._usage = ChatUsage(ctx.self_learn_home, self._model, options.env)
+        with self._usage.turn(ctx.first_message) as call:
+            await self._usage.launch(call, resumes=options.resume)
+            client = ClaudeSDKClient(options=options)
+            await client.connect()
+            self._client = client
+            self._pending_tool_uses = {}
+            call.sent = True
+            await client.query(ctx.first_message)
+            async for event in self._drain():
+                yield event
 
     async def send(self, text: str) -> AsyncIterator[PaneEvent]:
         if self._client is None:
             raise RuntimeError("SdkPaneEngine.send() called before start()")
         self._session_active = True
-        await self._client.query(text)
-        async for event in self._drain():
-            yield event
+        if self._usage is None:  # a client that `start` did not make
+            await self._client.query(text)
+            async for event in self._drain():
+                yield event
+            return
+        with self._usage.turn(text) as call:
+            await self._usage.launch(call)
+            if self._client is None:
+                yield Result(status="error", cost_usd=None, error="the session was closed")
+                return
+            call.sent = True
+            await self._client.query(text)
+            async for event in self._drain():
+                yield event
 
     async def interrupt(self) -> None:
         if self._client is None or not self._session_active:
@@ -310,6 +328,8 @@ class SdkPaneEngine(PaneEngine):
     async def close(self) -> None:
         client, self._client = self._client, None
         self._session_active = False
+        if self._usage is not None:
+            self._usage.close()
         if client is None:
             return
         # `teardown.run_kill_ladder` (spec Sec 4.2) -- SHIELD-and-abandon,
@@ -470,10 +490,14 @@ class SdkPaneEngine(PaneEngine):
         session = sdk_session_lib.SdkSession(self._client)
         try:
             async for message in session.drive():
+                if self._usage is not None:
+                    self._usage.heard(message)
                 for event in self._map_message(message):
                     yield event
             self._session_active = False
         except Exception as exc:  # noqa: BLE001 - a dead/crashed session, not a bug here
+            if self._usage is not None:
+                self._usage.broke(exc)
             uilog.log(f"pane engine: session ended abnormally ({type(exc).__name__}): {exc}")
             self._session_active = False
             yield Result(status="error", cost_usd=None, error=str(exc))

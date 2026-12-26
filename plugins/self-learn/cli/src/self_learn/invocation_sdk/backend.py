@@ -55,6 +55,7 @@ from ..occasions import billing
 from ..sdksession import policy as sdk_policy
 from ..sdksession import result as sdk_result
 from ..sdksession import session as sdk_session_lib
+from ..usage import record as usage_record
 from . import charter, lifecycle
 from .charter import CharterPatternUnsupported
 from .events import EventLog, new_run_id, prune_event_logs, write_event_log
@@ -957,6 +958,7 @@ async def _run_session(
     note_session_id: Callable[[str], None] | None = None,
     model_observations: list[tuple[str, str | None]] | None = None,
     review_messages: list[dict[str, Any]] | None = None,
+    call: usage_record.Call | None = None,
 ) -> tuple[ResultMessage | None, str]:
     # `session.py` -- the transport loop, not the vocabulary: `SdkSession`
     # does nothing except call the same `connect`/`query`/
@@ -988,6 +990,8 @@ async def _run_session(
             spec.surface, child_pid, str(options.cli_path or ""), session_key=spec.sidecar_key
         )
 
+    if call is not None:
+        call.sent = True
     await session.query(spec.prompt)
 
     final: ResultMessage | None = None
@@ -995,6 +999,8 @@ async def _run_session(
     # 2026-10-31: streaming, only for a producer that asked for it.
     relay = _EventRelay(spec) if spec.on_event is not None else None
     async for message in session.drive():
+        if call is not None:
+            call.heard(message)
         if review_messages is not None:
             if isinstance(message, SystemMessage) and message.subtype == "init":
                 review_messages.append({"type": "init", "model": message.data.get("model"), "session": message.data.get("session_id")})
@@ -1049,7 +1055,7 @@ async def _run_session(
     return final, last_assistant_text
 
 
-async def _drive(spec: SessionSpec) -> SdkOutcome:
+async def _drive(spec: SessionSpec, call: usage_record.Call | None = None) -> SdkOutcome:
     if os.name == "nt":
         # S-180: a log that cannot fail a session (start-up, the
         # sweep, teardown and containment lines all go through it).
@@ -1092,6 +1098,8 @@ async def _drive(spec: SessionSpec) -> SdkOutcome:
             ok=False, rc=None, stdout="", detail=str(exc), failure="unavailable", events=events, exc=exc
         )
 
+    if call is not None:
+        call.launch(options.model, options.env, resumes=options.resume)
     client = ClaudeSDKClient(options=options)
     if os.name == "nt":
         # S-180: the one place every CLI model-backed command passes
@@ -1110,7 +1118,7 @@ async def _drive(spec: SessionSpec) -> SdkOutcome:
         result_message, last_assistant_text = await asyncio.wait_for(
             _run_session(
                 spec, client, options, events, child_pid_holder.append,
-                session_id_holder.append, model_observations, review_messages,
+                session_id_holder.append, model_observations, review_messages, call,
             ),
             timeout=spec.timeout,
         )
@@ -1201,6 +1209,8 @@ async def _drive(spec: SessionSpec) -> SdkOutcome:
                 spec, result_message, last_assistant_text, templates, events
             )
     finally:
+        if call is not None:
+            call.over()
         child_pid = child_pid_holder[-1]
         await lifecycle.run_kill_ladder(client, child_pid, spec.log)
         if spec.sidecar_key is None:
@@ -1290,4 +1300,11 @@ class SdkBackend:
         return self._run(spec)
 
     def _run(self, spec: SessionSpec) -> Outcome:
-        return run_sync(lambda: _drive(spec))
+        call = usage_record.Call.of(spec.usage, spec.settings_home, model_asked=spec.model, prompt_chars=len(spec.prompt))
+        try:
+            outcome = run_sync(lambda: _drive(spec, call))
+        except BaseException as exc:
+            call.finish(raised=exc)
+            raise
+        call.finish(outcome)
+        return outcome

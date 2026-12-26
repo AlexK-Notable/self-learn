@@ -591,7 +591,7 @@ def test_e6_cursors_advance_once_for_judged_sessions_and_not_for_failed(home, ro
 
 def _tree_hashes(base: Path) -> dict[str, str]:
     return {str(p.relative_to(base)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(base.rglob("*")) if p.is_file() and ".git" not in p.parts}
+            for p in sorted(base.rglob("*")) if p.is_file() and not {".git", ".usage"} & set(p.parts)}  # what a preview cost is recorded
 
 
 def test_e7_preview_leaves_the_ledger_cursors_and_uuid_store_byte_identical(home, root, backend, tmp_path):

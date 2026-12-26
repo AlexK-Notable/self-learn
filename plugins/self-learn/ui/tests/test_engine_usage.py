@@ -1,0 +1,141 @@
+"""S-NEXT-usage: each message in the chat beside a lesson is a call in the usage database."""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+import subprocess
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
+
+from self_learn.sdksession.fake import FakeSdkClient
+from self_learn.usage import db
+from self_learn_ui.engine import sdk
+from self_learn_ui.engine.base import PaneContext
+
+SID = "0b0b0b0b-1c1c-2d2d-3e3e-4f4f4f4f4f4f"
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK"):
+        monkeypatch.delenv(name, raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    subprocess.run(["git", "init", "-q", str(home)], check=True)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    return home
+
+
+def rows(home, table, columns):
+    with closing(db.read_only(home)) as base:
+        return base.execute(f"SELECT {columns} FROM {table} ORDER BY rowid").fetchall()
+
+
+def answer(total):
+    return [AssistantMessage(content=[TextBlock(text="x")], model="claude-opus-5-6", message_id=str(total), session_id=SID,
+                             usage={"input_tokens": 3, "output_tokens": 1}),
+            ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id=SID,
+                          total_cost_usd=total, usage={"input_tokens": 3, "output_tokens": 9},
+                          model_usage={"claude-opus-5-6": {"inputTokens": 3, "outputTokens": 9, "cacheReadInputTokens": 0,
+                                                           "cacheCreationInputTokens": 0, "costUSD": total}})]  # type: ignore[arg-type]
+
+
+class Client(FakeSdkClient):
+    """One list of messages for each turn; an exception in it is raised."""
+
+    def __init__(self, home: Path, *turns: list, hang: bool = False) -> None:
+        super().__init__(pid=None)
+        self.home, self.turns, self.hang, self.seen = home, iter(turns), hang, []
+
+    async def query(self, prompt):
+        self.seen.append(rows(self.home, "calls", "ending")[-1][0])
+
+    async def receive_response(self):
+        for message in next(self.turns):
+            if isinstance(message, BaseException):
+                raise message
+            yield message
+        if self.hang:
+            await asyncio.sleep(30)
+
+
+def chat(home, monkeypatch, client, script):
+    monkeypatch.setattr(sdk, "ClaudeSDKClient", lambda options: client)
+    engine = sdk.SdkPaneEngine(model="opus", max_turns=5, max_budget_usd=1.0)
+    context = PaneContext(record_id="abc123", bucket_root=home, self_learn_home=home, system_prompt="d", first_message="hello")
+    asyncio.run(script(engine, context))  # waits for the saves going on beside it
+
+
+async def heard(events):
+    return [event async for event in events]
+
+
+def test_each_message_is_a_call_with_its_own_part_of_the_running_total(home, monkeypatch):
+    async def script(engine, context):
+        await heard(engine.start(context))
+        await heard(engine.send("and then?"))
+        await engine.close()
+
+    client = Client(home, answer(0.25), answer(0.75))
+    chat(home, monkeypatch, client, script)
+    assert client.seen == [None, None]  # each row was there before its message was sent
+    assert rows(home, "runs", "job, started_by, ending") == [("chat", rows(home, "runs", "started_by")[0][0], "ok")]
+    assert rows(home, "calls", "step, ending, payer, resumed, session_total_usd, reported_usd, prompt_chars") == [
+        ("chat.turn", "answered", "plan", 0, 0.25, 0.25, 5), ("chat.turn", "answered", "plan", 1, 0.75, 0.5, 9)]
+
+
+@pytest.mark.parametrize("turn, ending", [([RuntimeError("gone")], "failed"), ([], "interrupted")])
+def test_a_turn_without_an_answer_still_ends(home, monkeypatch, turn, ending):
+    async def script(engine, context):
+        await heard(engine.start(context))
+        await engine.close()
+
+    chat(home, monkeypatch, Client(home, turn), script)
+    assert rows(home, "calls", "ending, reported_usd") == [(ending, None)]
+
+
+def test_a_page_that_goes_away_in_the_middle_ends_the_turn(home, monkeypatch):
+    async def script(engine, context):
+        task = asyncio.create_task(heard(engine.start(context)))
+        while not client.seen:
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    client = Client(home, answer(0.25)[:1], hang=True)
+    chat(home, monkeypatch, client, script)
+    assert rows(home, "calls", "ending, tokens_known") == [("interrupted", "partial")]
+
+
+def test_a_chat_goes_on_when_nothing_can_be_recorded(home, monkeypatch):
+    def broken(*_a, **_k):
+        raise sqlite3.OperationalError("no")
+
+    monkeypatch.setattr(db, "save", broken)
+    client = Client(home, answer(0.25))
+    client.query = FakeSdkClient(pid=None).query  # type: ignore[method-assign]
+    got = []
+
+    async def script(engine, context):
+        got.extend(await heard(engine.start(context)))
+
+    chat(home, monkeypatch, client, script)
+    assert got[-1].cost_usd == 0.25
+
+
+def test_a_chat_whose_claude_code_does_not_start_was_never_sent(home, monkeypatch):
+    class Missing(Client):
+        async def connect(self):
+            raise OSError("no claude here")
+
+    async def script(engine, context):
+        with pytest.raises(OSError):
+            await heard(engine.start(context))
+
+    chat(home, monkeypatch, Missing(home), script)
+    assert rows(home, "calls", "ending") == [("not-started",)]

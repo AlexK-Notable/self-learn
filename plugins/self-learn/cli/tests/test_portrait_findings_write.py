@@ -1052,7 +1052,8 @@ def test_a_run_by_hand_waits_for_the_reading_under_any_name_of_the_ledger(world,
 
 def test_a_dry_run_stores_nothing(world):
     def everything():
-        return {str(p): p.read_bytes() for p in world.home.rglob("*") if p.is_file() and not p.name.endswith(".lock")}
+        return {str(p): p.read_bytes() for p in world.home.rglob("*")
+                if p.is_file() and not p.name.endswith(".lock") and ".usage" not in p.parts}  # what it cost is recorded
 
     before = everything()
     assert any(p.endswith("user-moments.jsonl") for p in before)

@@ -276,7 +276,7 @@ def analyze(
         doctrine=doctrine_text,
         usage=usage.Tag("analyst.suggest", items=1),
     )
-    with usage.run("analyst") as run:
+    with usage.run("analyst", home=home) as run:
         outcome = invocation.text_session(spec)
         run.result(0 if outcome.ok else 1)
     if charter_denials is not None:

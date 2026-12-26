@@ -3076,7 +3076,7 @@ def run(
     signature -- the parameter that makes the push policy data, not
     ambience (BLOCKER D, ``test_round3_fixes.TestNoPushSurvivesSpawns``)."""
     started_by = _STARTED_BY.get(trigger) or usage.by_hand()
-    with attribution.job("miner"), usage.run("mine", started_by=started_by) as here:
+    with attribution.job("miner"), usage.run("mine", home=home, started_by=started_by) as here:
         result = _run_job(
             home, trigger=trigger, since=since, no_push=no_push,
             engine=engine, preview=preview, sessions=sessions,

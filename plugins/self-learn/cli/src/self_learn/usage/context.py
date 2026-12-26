@@ -13,12 +13,14 @@ from __future__ import annotations
 import dataclasses
 import functools
 import os
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, NamedTuple, ParamSpec, TypeVar
 
 _P = ParamSpec("_P")
@@ -46,6 +48,7 @@ JOBS: dict[str, str] = {
     "premises": "Checks the facts that rules rest on. Calls no model.",
     "maintenance": "Rebuilds files whose record is missing. Calls no model.",
     "hosts": "Keeps each project's registration as you set it. Calls no model.",
+    "unknown": "Work whose job was not named.",
 }
 
 
@@ -104,7 +107,13 @@ STEPS: dict[str, Step] = {
     "index.embed-lessons": Step("index", "Embed new and changed lessons for the index."),
     "index.embed-text": Step("index", "Embed one text to find the lessons nearest to it."),
     "select.embed-task": Step("select", "Embed a task to find the lessons that bear on it."),
+    "unknown": Step("unknown", "Work whose step was not named."),
 }
+
+#: The steps that belong to no job alone: whichever job needs lessons found
+#: by meaning asks for them. A script is reviewed in the weekly check too.
+SHARED = frozenset({"mine.embed-stretches", "index.embed-lessons", "index.embed-text", "select.embed-task",
+                    "scripts.review", "unknown"})
 
 #: Who started a run, and whether that was by hand.
 STARTERS: dict[str, tuple[bool | None, str]] = {
@@ -125,6 +134,8 @@ class Tag:
     step: str
     attempt: int = 1
     items: int | None = None
+    #: The same for every attempt at one piece of work.
+    request: str = field(default_factory=lambda: uuid.uuid4().hex, compare=False)
 
 
 @dataclass
@@ -143,6 +154,9 @@ class Run:
     status: str | None = None
     #: The class of the exception that ended it.
     raised: str | None = None
+    #: The ledger it is about, and the night or day it was meant for.
+    home: Path | None = None
+    work_date: str = field(default_factory=lambda: time.strftime("%Y-%m-%d"))
 
     def result(self, value: Any) -> None:
         """Take the job's status and own id from what it returned: an object
@@ -161,8 +175,13 @@ class Run:
 
 _RUN: ContextVar[Run | None] = ContextVar("self_learn_usage_run", default=None)
 _STEP: ContextVar[str | None] = ContextVar("self_learn_usage_step", default=None)
-#: The attempt, and how many items it is given.
-_TRY: ContextVar[tuple[int, int | None]] = ContextVar("self_learn_usage_try", default=(1, None))
+#: The attempt, how many items it is given, and the request it is one of.
+_TRY: ContextVar[tuple[int, int | None, str | None]] = ContextVar("self_learn_usage_try", default=(1, None, None))
+
+
+def fits(step: str, job: str) -> bool:
+    """Whether *step* may happen in a run of *job*."""
+    return step in SHARED or step in STEPS and STEPS[step].job == job
 
 
 def current() -> Run | None:
@@ -175,7 +194,8 @@ def current_step() -> str | None:
 
 def tag(step: str) -> Tag:
     """The tag of a call whose attempt and items its caller gave to :func:`trying`."""
-    return Tag(step, *_TRY.get())
+    number, items, request = _TRY.get()
+    return Tag(step, number, items, request) if request else Tag(step, number, items)
 
 
 def by_hand() -> str:
@@ -185,8 +205,22 @@ def by_hand() -> str:
     return "agent" if settings.agent_caller() else "person"
 
 
+def _path(home: Path | str | None) -> Path | None:
+    return None if home is None else Path(home)
+
+
+def _record(here: Run) -> None:
+    try:
+        from . import record  # late: it needs modules that import this one
+
+        record.run_row(here)
+    except Exception:  # noqa: BLE001 -- recording never fails a job
+        pass
+
+
 @contextmanager
-def run(job: str, *, started_by: str | None = None, alone: bool = True) -> Iterator[Run]:
+def run(job: str, *, home: Path | str | None = None, started_by: str | None = None, alone: bool = True,
+        work_date: str | None = None) -> Iterator[Run]:
     """The run of *job* that everything inside belongs to. Inside a run of the
     same job it is that run: the host opens one for each job it starts, and the
     job's own entry point then says who really asked for it. *alone* False:
@@ -195,10 +229,14 @@ def run(job: str, *, started_by: str | None = None, alone: bool = True) -> Itera
     if outer is not None and (outer.job == job or not alone):
         if outer.job == job and started_by is not None and outer.started_by == "host":
             outer.started_by = started_by
+        outer.home = outer.home or _path(home)
         yield outer
         return
-    here = Run(job, started_by or by_hand(), parent_id=outer.id if outer else None)
+    here = Run(job, started_by or by_hand(), parent_id=outer.id if outer else None,
+               home=_path(home) or (outer.home if outer else None))
+    here.work_date = work_date or here.work_date
     token = _RUN.set(here)
+    _record(here)
     try:
         yield here
     except BaseException as exc:
@@ -207,14 +245,21 @@ def run(job: str, *, started_by: str | None = None, alone: bool = True) -> Itera
     finally:
         _RUN.reset(token)
         here.ended_at = datetime.now(timezone.utc)
+        _record(here)
 
 
 def as_run(job: str, *, alone: bool = True) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
-    """:func:`run` around a job's entry point, ended as its result says."""
+    """:func:`run` around a job's entry point, whose first argument is the
+    ledger, ended as its result says."""
     def wrap(fn: Callable[_P, _R]) -> Callable[_P, _R]:
         @functools.wraps(fn)
         def inner(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-            with run(job, alone=alone) as here:
+            home = kwargs.get("home", args[0] if args else None)
+            if home is None:
+                from ..ledger import resolve_home  # late: it is above this module
+
+                home = resolve_home()  # as the job itself will
+            with run(job, home=home if isinstance(home, (str, Path)) else None, alone=alone) as here:
                 value = fn(*args, **kwargs)
                 if here.job == job:
                     here.result(value)
@@ -236,10 +281,10 @@ def step(name: str) -> Iterator[None]:
 
 
 @contextmanager
-def trying(number: int, items: int | None = None) -> Iterator[None]:
-    """Which attempt at the same request the calls inside are, and how many
-    items each is given."""
-    token = _TRY.set((number, items))
+def trying(number: int, items: int | None = None, request: str | None = None) -> Iterator[None]:
+    """Which attempt at *request* the calls inside are, and how many items
+    each is given."""
+    token = _TRY.set((number, items, request))
     try:
         yield
     finally:
@@ -263,6 +308,10 @@ def carry(fn: Callable[_P, _R]) -> Callable[_P, _R]:
             _TRY.reset(tokens[2])
 
     return inner
+
+
+def new_request() -> str:
+    return uuid.uuid4().hex
 
 
 def again(spec: _S) -> _S:

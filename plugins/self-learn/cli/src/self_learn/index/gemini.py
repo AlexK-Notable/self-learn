@@ -55,6 +55,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Sequence
 
 from .. import usage
+from ..usage import record as usage_record
 
 _log = logging.getLogger(__name__)
 
@@ -173,6 +174,23 @@ def _l2_normalize(vector: list[float]) -> list[float]:
     if norm == 0.0:
         return vector
     return [v / norm for v in vector]
+
+
+def _prompt_tokens(payload: dict, n_inputs: int) -> tuple[list[int], bool, bool]:
+    """The token counts of a response, whether there is one for each input
+    (else one for all), and whether every input is counted."""
+    counts = [
+        item["usageMetadata"]["promptTokenCount"]
+        for item in (payload.get("embeddings") or [])
+        if isinstance(item, dict) and isinstance(item.get("usageMetadata"), dict)
+        and isinstance(item["usageMetadata"].get("promptTokenCount"), int)
+    ]
+    if len(counts) < n_inputs or not counts:  # partial per-item coverage: prefer the aggregate
+        top = payload.get("usageMetadata")
+        if isinstance(top, dict) and (isinstance(top.get("promptTokenCount"), int) or counts):
+            count = top.get("promptTokenCount")
+            return ([count], False, True) if isinstance(count, int) else ([], False, False)
+    return counts, True, len(counts) >= n_inputs
 
 
 class GeminiEmbedder:
@@ -318,6 +336,8 @@ class GeminiEmbedder:
               before_attempt: Callable[[], None] | None = None) -> dict:
         delay = profile.base_delay
         last: Exception | None = None
+        request, sizes = usage.new_request(), [
+            sum(len(part["text"]) for part in item["content"]["parts"]) for item in body["requests"]]
 
         for attempt in range(1, profile.max_attempts + 1):
             if profile.paced:
@@ -328,12 +348,15 @@ class GeminiEmbedder:
                 before_attempt()
             with self._stats_lock:
                 self.stats["requests"] += 1
+            call = usage_record.embedding(self._model, request, attempt, len(sizes), sum(sizes))
             try:
-                return self._transport(action, body, timeout=profile.timeout)
-            except GeminiEmbedError:
-                raise
+                payload = self._transport(action, body, timeout=profile.timeout)
+                counts, _each, whole = _prompt_tokens(payload, len(sizes))
+                call.answer(input_tokens=sum(counts) if counts else None, whole=whole)
+                return payload
             except urllib.error.HTTPError as exc:
                 last = exc
+                call.fail("http", http_status=exc.code)
                 if exc.code == 429:
                     with self._stats_lock:
                         self.stats["http_429"] += 1
@@ -351,6 +374,11 @@ class GeminiEmbedder:
                     raise GeminiEmbedError(f"Gemini returned HTTP {exc.code}")
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 last = exc
+                late = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+                call.fail("timeout" if late else "network")
+            except BaseException as exc:
+                call.fail("network", raised=exc)
+                raise
 
             if attempt < profile.max_attempts:
                 with self._stats_lock:
@@ -380,22 +408,8 @@ class GeminiEmbedder:
         entries. Coverage is judged by usable counts, not by the presence of
         a usageMetadata dict.
         """
-        top = payload.get("usageMetadata")
-        aggregate = top if isinstance(top, dict) else None
-        per_item = [
-            item["usageMetadata"]
-            for item in (payload.get("embeddings") or [])
-            if isinstance(item, dict) and isinstance(item.get("usageMetadata"), dict)
-        ]
-        counts = [
-            u.get("promptTokenCount")
-            for u in per_item
-            if isinstance(u.get("promptTokenCount"), int)
-        ]
-        if counts and len(counts) < n_inputs and aggregate is not None:
-            counts = []  # partial per-item coverage: prefer the aggregate
-
-        if counts:
+        counts, each, _whole = _prompt_tokens(payload, n_inputs)
+        if counts and each:
             truncated = sum(1 for c in counts if c > MAX_INPUT_TOKENS)
             with self._stats_lock:
                 self.stats["prompt_tokens"] += sum(counts)
@@ -405,18 +419,17 @@ class GeminiEmbedder:
                     "gemini SILENTLY TRUNCATED %d of %d inputs (> %d-token cap)",
                     truncated, n_inputs, MAX_INPUT_TOKENS,
                 )
-        elif aggregate is not None:
-            count = aggregate.get("promptTokenCount")
-            if isinstance(count, int):
+        elif counts:
+            count = counts[0]
+            with self._stats_lock:
+                self.stats["prompt_tokens"] += count
+            if count > MAX_INPUT_TOKENS and n_inputs == 1:
                 with self._stats_lock:
-                    self.stats["prompt_tokens"] += count
-                if count > MAX_INPUT_TOKENS and n_inputs == 1:
-                    with self._stats_lock:
-                        self.stats["truncated_inputs"] += 1
-                    _log.warning(
-                        "gemini input SILENTLY TRUNCATED: %d tokens > %d cap",
-                        count, MAX_INPUT_TOKENS,
-                    )
+                    self.stats["truncated_inputs"] += 1
+                _log.warning(
+                    "gemini input SILENTLY TRUNCATED: %d tokens > %d cap",
+                    count, MAX_INPUT_TOKENS,
+                )
 
     def _embed_requests(self, texts: list[str], *, profile: _Profile,
                         before_attempt: Callable[[], None] | None = None) -> list[list[float]]:

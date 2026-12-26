@@ -38,7 +38,10 @@ places the recorded hooks whose file still matches that observation
 person changed or deleted since. Nothing is placed because of a file's
 state alone.
 
-What it writes. The ledger only through ``recompile`` (which takes its own
+Before that it makes the day's checked copy of the usage database
+(``usage.db.snapshot``), which the backups take instead of the live file.
+
+What it writes. That copy; the ledger only through ``recompile`` (which takes its own
 locks), and one cache file, ``<cache>/maintenance/recompile.json``: when the
 last attempt began, the targets it found, the ones it recorded and the ones
 it could not, with why. ``--selftest`` reads that file to say what is left,
@@ -175,6 +178,11 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     )
     _store_state(cache_dir, {"last_attempt_at": stamp, "status": "started"})
     from . import script_box, skill_scripts
+    from .usage import db as usage_db
+    try:
+        usage_db.snapshot(home)  # S-NEXT-usage: the whole copy the backups take
+    except Exception as exc:  # noqa: BLE001 -- yesterday's copy is still there
+        print(f"serve: maintenance could not copy the usage database ({type(exc).__name__})", file=sys.stderr)
     for notice in skill_scripts.audit(home):
         print("serve: maintenance " + notice, file=sys.stderr)
     script_box.prune(cache_dir, now=now)
