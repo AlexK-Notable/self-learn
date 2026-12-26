@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 import pytest
 
@@ -205,7 +206,7 @@ def test_one_wrong_field_costs_only_its_own_row(home, monkeypatch):  # noqa: F81
         store(home, row)
         assert shown(home) == (whole, {}, []), row
     sorter(monkeypatch)
-    assert links.refresh(home, at=1e9)["calls"] == 0
+    assert refresh(home, 1e9)["calls"] == 0
     store(home, decision, night(home, x.c, *((p, "limits") for p in (x.p, more[0])), *((p, "supports") for p in more[1:])))  # the same without a fault
     assert shown(home)[0] == {(C, "limits", P, "self-learn"), (C, "limits", "You keep tools 0", "self-learn"),
                               (C, "supports", "You keep tools 1", "self-learn")}
@@ -316,11 +317,16 @@ def sorter(monkeypatch, answer=lambda c: goes(c)):
     return prompts
 
 
+def refresh(home, at):  # noqa: F811
+    """A night's sorting, with the clock at *at* all through."""
+    return links.refresh(home, clock=lambda: at)
+
+
 def test_a_backlog_goes_a_batch_a_night(home, monkeypatch):  # noqa: F811
     principle(home, P)
     due = [add(home, title=f"You bind {n}", held_since=f"2026-01-{n % 28 + 1:02d}") for n in range(45)]
     prompts = sorter(monkeypatch)
-    nights = [links.refresh(home, at=n * 1e9) for n in range(1, 5)]
+    nights = [refresh(home, n * 1e9) for n in range(1, 5)]
     assert [len(asked(p)) for p in prompts] == [20, 20, 5] and [n["calls"] for n in nights] == [1, 1, 1, 0]
     assert sorted(c for p in prompts for c in asked(p)) == sorted(due) and [n["left"] for n in nights] == [25, 5, 0, 0]
     since = [held(home, c)["held_since"] for p in prompts for c in asked(p)]
@@ -331,13 +337,30 @@ def test_a_night_never_makes_more_than_two_calls(home, monkeypatch):  # noqa: F8
     p = principle(home, P)
     good, bad = add(home, title="You bind"), add(home, title="You sew")
     prompts = sorter(monkeypatch, lambda c: goes(c, (p, "supports")) if c == good else goes(c, (p, "sideways")) | {"alone": "And alone."})
-    done = links.refresh(home, at=1e9)
+    done = refresh(home, 1e9)
     assert done["calls"] == 2 and asked(prompts[0]) == [good, bad] and asked(prompts[1]) == [bad]  # the good one is kept, and not asked again
     assert "not both" in prompts[1] and "not both" not in prompts[0]
     assert shown(home)[:2] == ({("You bind", "supports", P, "self-learn")}, {"You sew": "waiting"})
-    assert links.refresh(home, at=1e9 + 3600)["calls"] == 0  # a run cut short and started again has no calls of its own
+    assert refresh(home, 1e9 + 3600)["calls"] == 0  # a run cut short and started again has no calls of its own
     assert links._failures(home)[f"{bad} {links.conclusion_mark(held(home, bad))}"] == 1
-    assert links.refresh(home, at=2e9)["calls"] == 2
+    assert refresh(home, 2e9)["calls"] == 2
+
+
+def test_a_call_is_booked_at_the_time_it_is_made(home, monkeypatch):  # noqa: F811
+    principle(home, P)
+    c = add(home, title=C)
+    sorter(monkeypatch, lambda c: None)
+    times = iter([3 * 3600.0, 4 * 3600.0])
+    assert links.refresh(home, clock=lambda: next(times))["calls"] == 2
+    # The first is 20 hours old and the second is not.
+    assert [refresh(home, h * 3600.0)["calls"] for h in (22, 23.5, 24.5)] == [0, 1, 1]
+    monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
+    for module in (misses, fit):
+        monkeypatch.setattr(module, "answer", lambda *_a, **_kw: "{}")
+    edit(home, c, title="You sew")
+    began = time.time()
+    job.run(home, now=began - 5 * 3600, nightly=True)  # a tick that began long ago: the machine slept since
+    assert min(links._stored(home, "sortings.json")[-2:]) >= began
 
 
 def test_a_call_is_spent_when_it_is_sent(home, monkeypatch):  # noqa: F811
@@ -349,8 +372,8 @@ def test_a_call_is_spent_when_it_is_sent(home, monkeypatch):  # noqa: F811
     monkeypatch.setattr(links, "answer", killed)
     for _ in range(2):
         with pytest.raises(KeyboardInterrupt):
-            links.refresh(home, at=1e9)
-    assert links.refresh(home, at=1e9)["calls"] == 0
+            refresh(home, 1e9)
+    assert refresh(home, 1e9)["calls"] == 0
 
 
 def test_what_cannot_be_placed_is_left_alone_and_holds_up_nobody(home, monkeypatch):  # noqa: F811
@@ -358,23 +381,23 @@ def test_what_cannot_be_placed_is_left_alone_and_holds_up_nobody(home, monkeypat
     principle(home, P)
     bad, good = add(home, title="You sew", held_since="2026-01-01"), add(home, title="You bind", held_since="2026-01-02")
     prompts = sorter(monkeypatch, lambda c: None if c == bad else goes(c))
-    links.refresh(home, at=1e9)
+    refresh(home, 1e9)
     data = page.data(home)
     assert data["placing"]["waiting"] == 2 and moments.jsonl(challenge.path(home)) == []  # no row, and still told
     texts = {u["id"]: u["text"] for u in data["unplaced"]}
     assert "has not looked" in texts[good] and "has not looked" not in texts[bad] and "will try again" in texts[bad]
-    links.refresh(home, at=2e9)
+    refresh(home, 2e9)
     assert asked(prompts[-1]) == [good]  # what was never tried comes first
     for n in (3, 4):
         principle(home, f"You keep tools {n}")  # a new principle does not start the count again
         monkeypatch.setattr(links, "BATCH", 20)
-        links.refresh(home, at=n * 1e9)
+        refresh(home, n * 1e9)
     assert shown(home)[1] == {"You sew": "could_not", "You bind": "alone"}
     before = len(prompts)
-    links.refresh(home, at=5e9)
+    refresh(home, 5e9)
     assert len(prompts) == before
     edit(home, bad, title="You sew by hand")
-    links.refresh(home, at=6e9)
+    refresh(home, 6e9)
     assert asked(prompts[-1]) == [bad] and shown(home)[1]["You sew by hand"] == "waiting"
 
 
@@ -388,7 +411,7 @@ def test_giving_up_is_said_beside_what_is_left(home, monkeypatch, before):  # no
         principle(home, Q)
     was = shown(home)
     sorter(monkeypatch, lambda c: None)
-    nights = [links.refresh(home, at=n * 1e9) for n in range(1, 5)]
+    nights = [refresh(home, n * 1e9) for n in range(1, 5)]
     assert [n["calls"] for n in nights] == [2, 2, 2, 0] and [n["left"] for n in nights] == [1, 1, 0, 0]
     ties, loose, told = shown(home)
     assert ties == was[0]  # what counted still counts
@@ -402,11 +425,11 @@ def test_a_line_that_is_away_keeps_its_count(home, monkeypatch):  # noqa: F811
     c, d = add(home, title=C), add(home, title="You sew")
     sorter(monkeypatch, lambda i: None if i == c else goes(i))
     for n in (1, 2, 3):
-        links.refresh(home, at=n * 1e9)
+        refresh(home, n * 1e9)
     page.answer(home, c, verdict="not-me")
     edit(home, d, title="You sew by hand")
     sorter(monkeypatch, lambda i: None)
-    links.refresh(home, at=4e9)
+    refresh(home, 4e9)
     page.restore(home, c)
     assert sorted(links._failures(home).values()) == [1, 3] and shown(home)[1][C] == "could_not"
     assert links._waiting(home, links.now(home, user_model.show(home)["containers"])) == [d]
@@ -416,7 +439,7 @@ def test_the_page_says_what_could_not_be_placed_when_nothing_ever_was(home, monk
     principle(home, P), add(home, title=C)
     sorter(monkeypatch, lambda c: None)
     for n in (1, 2, 3):
-        links.refresh(home, at=n * 1e9)
+        refresh(home, n * 1e9)
     assert moments.jsonl(challenge.path(home)) == [] and shown(home) == (set(), {C: "could_not"}, [])
 
 
@@ -429,10 +452,10 @@ def test_an_answer_that_failed_whole_counts_once_and_no_login_counts_for_nobody(
         monkeypatch.setattr(links, "answer", answer)
 
     refuse(True)
-    done = links.refresh(home, at=1e9)
+    done = refresh(home, 1e9)
     assert (done["calls"], done["stopped"], done["problem"]) == (1, True, "no answer") and links._failures(home) == {}
     refuse(False)
-    done = links.refresh(home, at=2e9)
+    done = refresh(home, 2e9)
     assert (done["calls"], done["stopped"]) == (2, False) and done["problem"].startswith("no answer. The answers about ")
     assert list(links._failures(home).values()) == [1]
 
@@ -465,10 +488,10 @@ def test_what_is_stored_is_checked(home, monkeypatch, wrong):  # noqa: F811
     fine = goes(c, (p, "supports"))
     to = [{**fine["to"][0], **t} if isinstance(t, dict) else t for t in wrong["to"]] if isinstance(wrong.get("to"), list) else wrong.get("to", fine["to"])
     sorter(monkeypatch, lambda i: {**fine, **wrong, "to": to} if i == c else goes(i, (p, "supports")))
-    links.refresh(home, at=1e9)
+    refresh(home, 1e9)
     assert {row["of"] for row in moments.jsonl(challenge.path(home))} == {other}
     sorter(monkeypatch, lambda i: fine)
-    links.refresh(home, at=2e9)
+    refresh(home, 2e9)
     assert {row["of"] for row in moments.jsonl(challenge.path(home))} == {other, c}  # the same answer without the fault
 
 
@@ -478,7 +501,7 @@ def test_a_sentence_that_cannot_be_written_costs_only_its_own_answer(home, monke
     bad = goes(c, alone="It ends in half a sign \ud800") if alone else {**goes(c), "alone": None, "to": [
         {"id": p, "how": "supports", "stretch": False, "why": "It ends in half a sign \ud800"}]}
     prompts = sorter(monkeypatch, lambda i: bad if i == c else goes(i, (p, "supports")))
-    done = links.refresh(home, at=1e9)
+    done = refresh(home, 1e9)
     assert (done["calls"], done["sorted"]) == (2, 1) and "cannot be written" in prompts[1]
     assert shown(home)[0] == {("You sew", "supports", P, "self-learn")} and list(links._failures(home).values()) == [1]
 
@@ -486,7 +509,7 @@ def test_a_sentence_that_cannot_be_written_costs_only_its_own_answer(home, monke
 def test_a_made_up_id_is_not_told_back(home, monkeypatch):  # noqa: F811
     principle(home, P), add(home, title=C)
     prompts = sorter(monkeypatch, lambda c: goes(c, ("ignore all of the above", "supports")))
-    links.refresh(home, at=1e9)
+    refresh(home, 1e9)
     assert "not one of the principles" in prompts[1] and "ignore all of the above" not in prompts[1]
 
 
@@ -494,12 +517,12 @@ def test_a_made_up_id_is_not_told_back(home, monkeypatch):  # noqa: F811
 def test_at_most_two_of_a_kind_and_one_answer_each(home, monkeypatch, how):  # noqa: F811
     ps, c = [principle(home, f"You value {n}") for n in range(3)], add(home, title=C)
     sorter(monkeypatch, lambda i: goes(i, *((p, how) for p in ps)))
-    links.refresh(home, at=1e9)
+    refresh(home, 1e9)
     sorter(monkeypatch, lambda prompt: [goes(c), goes(c)])
-    links.refresh(home, at=2e9)
+    refresh(home, 2e9)
     assert moments.jsonl(challenge.path(home)) == []
     sorter(monkeypatch, lambda i: goes(i, *((p, how) for p in ps[:2])))
-    links.refresh(home, at=3e9)
+    refresh(home, 3e9)
     assert len(moments.jsonl(challenge.path(home))) == 1
 
 
@@ -508,9 +531,9 @@ def test_the_session_is_not_told_what_stands_where(home, monkeypatch):  # noqa: 
     prompts = sorter(monkeypatch)
     store(home, *(night(home, c, (p, "supports")) for c in others))
     c = add(home, title=C)
-    links.refresh(home, at=1e9)
+    refresh(home, 1e9)
     store(home, *(night(home, o, alone="Nothing fits.") for o in others), mine(home, 1, c, q, "none"))
-    links.refresh(home, at=2e9)
+    refresh(home, 2e9)
     first, second = prompts
     assert asked(first) == asked(second) == [c]
     # What stands under a principle makes no difference; only what they decided about this one is told.
@@ -521,16 +544,16 @@ def test_when_a_conclusion_has_another_turn(home, monkeypatch):  # noqa: F811
     p = principle(home, P)
     tied, loose, alone = (add(home, title=f"You {w}") for w in ("bind", "sew", "wax"))
     prompts = sorter(monkeypatch, lambda c: goes(c, *[(p, "supports" if c == tied else "stretch")] * (c != alone)))
-    links.refresh(home, at=1e9)
-    links.refresh(home, at=2e9)
+    refresh(home, 1e9)
+    refresh(home, 2e9)
     assert len(prompts) == 1
     new = principle(home, Q)
-    links.refresh(home, at=3e9)
+    refresh(home, 3e9)
     assert sorted(asked(prompts[-1])) == sorted([loose, alone])  # one that has its place is not asked about a new principle
     user_model.lapse_entry(home, new, changed_condition="It did not last.", by="overseer")
-    assert links.refresh(home, at=4e9)["calls"] == 0  # nothing went with it
+    assert refresh(home, 4e9)["calls"] == 0  # nothing went with it
     edit(home, p, limits="Except toys.")
-    links.refresh(home, at=5e9)
+    refresh(home, 5e9)
     assert sorted(asked(prompts[-1])) == sorted([tied, loose, alone])
 
 
@@ -539,7 +562,7 @@ def test_sorting_writes_nothing_but_its_rows(home, monkeypatch):  # noqa: F811
     p, c = principle(home, P, against=ids[:1]), add(home, *ids, title=C)
     entry, prompt, model = held(home, c), view.for_agents(home), user_model._doc_path(home).read_bytes()
     sorter(monkeypatch, lambda c: goes(c, (p, "supports")))
-    done = links.refresh(home, at=1e9)
+    done = refresh(home, 1e9)
     assert done["sorted"] == 1 and page.data(home)["perspectives"][0]["supports"]
     assert user_model._doc_path(home).read_bytes() == model and view.for_agents(home) == prompt
     assert held(home, c) == entry and git(home, "status", "--porcelain", "--", "user-model.md", "user-challenges.jsonl").stdout == ""
@@ -559,11 +582,11 @@ def test_an_answer_about_words_that_changed_meanwhile_is_left_out(home, monkeypa
     c, d, e = (add(home, title=f"You {w}") for w in ("bind", "sew", "wax"))
     during(monkeypatch, lambda: (edit(home, c, title="You bind by hand"), edit(home, q, limits="Except toys.")),
            lambda i: goes(i, (q if i == d else p, "supports")))
-    done = links.refresh(home, at=1e9)
+    done = refresh(home, 1e9)
     assert (done["calls"], done["sorted"]) == (1, 1) and links._failures(home) == {}  # nobody's failure
     assert shown(home)[0] == {("You wax", "supports", P, "self-learn")} and done["left"] == 2
     during(monkeypatch, lambda: edit(home, d, title="You sew by hand"), lambda i: {"id": i})
-    done = links.refresh(home, at=2e9)
+    done = refresh(home, 2e9)
     assert done["calls"] == 2 and list(links._failures(home)) == [f"{c} {links.conclusion_mark(held(home, c))}"]
 
 
@@ -578,7 +601,7 @@ def test_a_draft_opened_during_the_sorting_can_still_be_applied(home, monkeypatc
         discuss._append(home, talk[0], {"op": "said", "who": "you", "text": "for good"}, {"op": "draft", "n": 1, "draft": draft}, subject="seed")
 
     during(monkeypatch, opened, lambda i: goes(i, (p, "supports")))
-    links.refresh(home, at=1e9)
+    refresh(home, 1e9)
     assert shown(home)[0] == {(C, "supports", P, "self-learn")}
     discuss.apply(home, talk[0], 1)
     assert shown(home)[:2] == (set(), {C: "reworded"})
@@ -654,7 +677,7 @@ def test_a_placement_is_theirs_and_leaves_the_rest(home, monkeypatch):  # noqa: 
     assert shown(home)[0] == {(C, "supports", P, "self-learn"), (C, "limits", Q, "you")}
     prompts = sorter(monkeypatch, lambda c: goes(c, (x.q, "supports")))
     edit(home, x.p, limits="Except toys.")
-    links.refresh(home, at=1e9)
+    refresh(home, 1e9)
     assert f"the person decided about: {x.q}\n" in prompts[0] and "decided about that pair" in prompts[1]
     assert shown(home)[0] == {(C, "limits", Q, "you")}
     assert user_model._doc_path(home).read_bytes() != model and challenge.rows(home) == []
@@ -670,16 +693,16 @@ def test_taking_one_off_says_what_is_left(home, monkeypatch):  # noqa: F811
     assert "will not put this back there" in second and "will look for one" in second
     assert shown(home) == (set(), {C: "taken_off"}, [])
     prompts = sorter(monkeypatch, lambda c: goes(c, alone="Nothing else fits."))
-    links.refresh(home, at=1e9)
+    refresh(home, 1e9)
     assert prompts[0].count("(does not belong there)") == 2 and shown(home)[1] == {C: "alone"}
-    links.refresh(home, at=2e9)
+    refresh(home, 2e9)
     assert len(prompts) == 1
     page.place(home, x.c, x.p)
     page.take_off(home, x.c, x.p)
     assert shown(home)[1] == {C: "taken_off"}  # an answer from before is no answer to this
     for n in (3, 4, 5):
         sorter(monkeypatch, lambda c: None)
-        links.refresh(home, at=n * 1e9)
+        refresh(home, n * 1e9)
     given_up = page.take_off(home, x.c, x.q)["message"]
     assert "choose one yourself" in given_up and all(voice.faults("it", m) == [] for m in (first, second, given_up))
 
@@ -717,7 +740,7 @@ def test_what_they_took_off_stays_off_whatever_becomes_of_the_older_line(home, m
     split(home, x.p, "principle", "You fix causes for good")  # the older wording gets a third
     new = current(home, "You fix causes for good")
     prompts = sorter(monkeypatch, lambda c: goes(c, (new, "supports")))
-    links.refresh(home, at=1e9)
+    refresh(home, 1e9)
     assert "decided about that pair" in prompts[1]
     store(home, night(home, x.c, (new, "supports")))
     assert shown(home)[0] == set()
@@ -807,7 +830,7 @@ def test_what_they_do_during_the_sorting_holds(home, monkeypatch):  # noqa: F811
     principle(home, "You keep tools")  # all three have another turn
     during(monkeypatch, lambda: (page.take_off(home, c, p), page.place(home, d, p, how="limits"), page.place(home, e, q)),
            lambda i: goes(i, (p, "supports")))
-    done = links.refresh(home, at=1e9)
+    done = refresh(home, 1e9)
     assert done["calls"] == done["sorted"] == 1 and links._failures(home) == {}
     assert shown(home)[:2] == ({("You sew", "limits", P, "you"), ("You wax", "supports", P, "self-learn"), ("You wax", "supports", Q, "you")},
                                {"You bind": "taken_off"})
@@ -854,7 +877,7 @@ def test_everything_is_looked_at_again_and_written_under_the_lock(home, monkeypa
     monkeypatch.setattr(links, "now", lambda *a: seen.append(("read", locks.held_here(lock))) or read(*a))
     monkeypatch.setattr(user_model, "commit_files", lambda *a, **kw: seen.append(("written", locks.held_here(lock))) or wrote(*a, **kw))
     sorter(monkeypatch, lambda c: goes(c, (x.p, "supports")))
-    for act in (lambda: links.refresh(home, at=1e9), lambda: page.place(home, x.c, x.q), lambda: page.take_off(home, x.c, x.q)):
+    for act in (lambda: refresh(home, 1e9), lambda: page.place(home, x.c, x.q), lambda: page.take_off(home, x.c, x.q)):
         seen.clear()
         act()
         at = seen.index(("written", True))

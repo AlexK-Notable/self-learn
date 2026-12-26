@@ -7122,7 +7122,7 @@ prediction's or the rethink's.
     lost of; one whose last clean tie the person took off; and one that stands alone or has only a stretch, when a principle is new or reads
     differently since. Those that failed least come first, then in this order, the longest held first.
   - *How much.* Twenty conclusions in one call, and one more call for those the first answered badly: at most two calls in 20 hours,
-    booked in `sortings.json` in the cache before they are sent, so a run cut short has spent them.
+    each booked in `sortings.json` in the cache at the time it is made and before it is sent, so a run cut short has spent them.
   - *What it is given.* Each principle and conclusion with its reason and limits, and the pairs the person decided about. Not how many
     conclusions a principle has, nor which has none: the session would even that out. Standing alone is said to be a good answer.
   - *Checked in code*, each conclusion by itself: answered once; standing principles only, none twice and none the person decided about; at most

@@ -145,7 +145,7 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
                     _catch_up(home, done, say)
                 done["problem"] = done["problem"] or untested
                 if nightly and distilling is not False and not _cut_off(done):
-                    done["links"] = links.refresh(home, at=now, say=say)
+                    done["links"] = links.refresh(home, say=say)
                     done["problem"] = done["problem"] or done["links"]["problem"]
         except CallFailed as exc:
             done["problem"] = str(exc)

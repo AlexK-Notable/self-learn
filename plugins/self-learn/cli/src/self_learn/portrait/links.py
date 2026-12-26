@@ -516,7 +516,7 @@ def _store(home: Path, name: str, what: Any) -> None:
 
 
 def _reserve(home: Path, at: float) -> bool:
-    """Take one of the night's calls, before it is sent: one that fails, or whose
+    """Take one of the night's calls at the time *at*, before it is sent: one that fails, or whose
     run is cut short, is spent all the same. False when there is none left."""
     found = _stored(home, "sortings.json")
     sent = [t for t in found if isinstance(t, (int, float)) and t > at - NIGHT] if isinstance(found, list) else []
@@ -570,22 +570,24 @@ def _waiting(home: Path, state: State) -> list[str]:
                   key=lambda c: (failed.get(c, 0), state.due[c], str(state.conclusions[c].get("held_since"))))
 
 
-def refresh(home: Path, *, at: float | None = None, say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
+def refresh(home: Path, *, clock: Callable[[], float] | None = None, say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
     """One night's sorting: the conclusions whose turn it is, asked about in one
     call, and once more about those the answer was no good for. ``problem`` says
     what was left without a usable answer; ``stopped``, that no model could be
-    asked (no login, no quota), which counts against no conclusion. A failed call never raises here."""
-    at = time.time() if at is None else at
+    asked (no login, no quota), which counts against no conclusion. Each call is
+    booked at the time *clock* gives then: a run can start long before it gets here. A failed call never raises here."""
+    clock = clock or time.time
+    stamp = f"{int(time.time()):x}"
     done: dict[str, Any] = {"calls": 0, "sorted": 0, "left": 0, "problem": None, "stopped": False}
     state = now(home, user_model.show(home)["containers"])
     ask = _waiting(home, state)[:BATCH] if state.principles else []
     wrong: dict[str, list[str]] = {}
     try:
-        while ask and done["calls"] < A_NIGHT and _reserve(home, at):
+        while ask and done["calls"] < A_NIGHT and _reserve(home, clock()):
             done["calls"] += 1
             failed: str | None = None
             try:
-                found = as_json(answer(home, task="user_distiller", name=f"links-{int(at):x}-{done['calls']}", doctrine=SORT,
+                found = as_json(answer(home, task="user_distiller", name=f"links-{stamp}-{done['calls']}", doctrine=SORT,
                                        prompt=_prompt(state, ask, wrong), timeout=TIMEOUT)).get("conclusions")
                 if not isinstance(found, list):
                     raise CallFailed("The answer held no list of conclusions.")
