@@ -101,8 +101,8 @@ On the cases:
   decision is not a moment: "moments" can only name moments you are shown, that bear on what you change.
 - Agents read the whole model before each decision, so a line that says what another says costs attention and adds
   nothing. Before you write a new line, look through all the lines you are shown. When a standing one says already
-  what the case shows, add the case to it as "evidence", or write a better wording that "replaces" it. Write a new
-  line only for what no line says yet.
+  what the case shows, add the case to it as "evidence", or write a better wording that "replaces" it. Write an
+  additional line only for what no line says yet.
 - How many lines there are is never a reason to change one, or a reason to give.
 """
 

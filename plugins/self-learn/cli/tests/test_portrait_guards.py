@@ -628,21 +628,21 @@ def test_a_night_whose_rest_does_not_pass_fails_whole(beside, monkeypatch, wrong
     assert stored(home) == before
 
 
-@pytest.mark.parametrize("change", [
-    lambda entry, line, new: belief(line, new, replaces=[line, "um-0000"]),
-    lambda entry, line, new: belief(line, new, title=""),
-    lambda entry, line, new: belief(line, new, replaces=[line, entry]),
-    lambda entry, line, new: belief(line, "mo-ffffffff"),
-    lambda entry, line, new: {**drop(line), "why": ""},
+@pytest.mark.parametrize("change, fault", [
+    (lambda entry, line, new: belief(line, new, replaces=[line, "um-0000"], why="Both say so."), "no such entry um-0000"),
+    (lambda entry, line, new: belief(line, new, title=""), "title and because are needed"),
+    (lambda entry, line, new: belief(line, new, replaces=[line, entry], why="Both say so."), "the person wrote or confirmed it"),
+    (lambda entry, line, new: belief(line, "mo-ffffffff"), "no such moment"),
+    (lambda entry, line, new: {**drop(line), "why": ""}, "say why"),
 ], ids=["a line that is not there", "no title", "a line they confirmed", "a moment that is not there", "no reason"])
-def test_a_change_with_another_fault_is_not_left_out(beside, monkeypatch, change):
+def test_a_change_with_another_fault_is_not_left_out(beside, monkeypatch, change, fault):
     """It would be refused without the draft too, so the night fails as it did."""
     home, entry, line, new = beside
     before = stored(home)
     model(monkeypatch, *[night(entry, changes=[{"do": "evidence", "id": entry, "against": [new]}, change(entry, line, new)])] * 3)
-    with pytest.raises(distil.CallFailed, match="could not be used"):
+    with pytest.raises(distil.CallFailed, match="could not be used") as failed:
         distil.distil(home)
-    assert stored(home) == before
+    assert stored(home) == before and fault in str(failed.value) and ("say why" in str(failed.value)) == (fault == "say why")
 
 
 def test_a_line_in_a_draft_that_they_also_confirmed_is_not_left_out(beside, monkeypatch):

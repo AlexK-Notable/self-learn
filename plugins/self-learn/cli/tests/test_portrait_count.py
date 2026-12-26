@@ -324,7 +324,7 @@ def test_a_case_that_would_turn_a_moment_round_by_the_way_goes_back(home, monkey
     both = {**BOTH, "moments": [i, m], "replaces": [line, twin], "why": WHY}
     prompts = model(monkeypatch, changed(i, both), changed(i, {**both, "moments": [i]}))
     misses.look(home)
-    assert "speak against it or a line it replaces" in prompts[1] and left(home) == []
+    assert "speaks against it or a line it replaces" in prompts[1] and left(home) == []
     new = held(home, user_model.went_into(held(home, twin)))
     assert m in new["against"] and m not in new["moments"]
 
@@ -392,17 +392,14 @@ def test_one_line_for_several_brings_what_the_case_before_left_out(home, monkeyp
     assert d["status"] == "CURRENT" and set(d["moments"]) == {m, n, p, r} and before <= standing(home)
 
 
-def test_a_line_they_settled_meanwhile_stays_and_the_other_is_replaced(home):  # noqa: F811
+def test_a_line_they_settled_meanwhile_stays_and_so_does_the_other(home):  # noqa: F811
     ids = seed(home)
     a, b = add(home, ids[0], title="You sew"), add(home, ids[1], against=[ids[3]], title="You stitch")
     page.answer(home, a, verdict="right")
-    change = {**BOTH, "moments": [ids[2]], "replaces": [b, a], "why": WHY}
+    change, before = {**BOTH, "moments": [ids[2]], "replaces": [b, a], "why": WHY}, held(home)
     assert f"{a}: the person wrote or confirmed it" in faults(home, change)
     distil._apply(home, rethink(changes=[change]), state(home)[1], "2026")
-    (new,) = [e for e in held(home).values() if e["title"] == BOTH["title"]]
-    assert (held(home, a)["status"], held(home, b)["status"], new["moments"], new["against"]) == ("CURRENT", "LAPSED", [ids[2], ids[1]], [ids[3]])
-    page.restore(home, b)  # it was written for more than this one
-    assert held(home, new["id"])["status"] == "CURRENT"
+    assert held(home) == before
 
 
 @pytest.mark.parametrize("into", ["another", "itself", "none there", "argued against"])
@@ -495,7 +492,7 @@ def test_a_look_at_a_case_is_told_how_many_stand_and_to_use_what_is_there(home, 
     prompts = model(monkeypatch, ruling(ruled(i)))
     misses.look(home)
     assert "0 principles (the aim is six to twelve) and 1 beliefs (the aim is about 7)" in prompts[0]
-    assert "Write a new line only for what no line says yet" in " ".join(doctrines[0].split("On the cases:")[1].split())
+    assert "Write an additional line only for what no line says yet" in " ".join(doctrines[0].split("On the cases:")[1].split())
 
 
 def test_putting_back_what_a_case_brought_together_costs_no_other_line(home, monkeypatch, line):  # noqa: F811
