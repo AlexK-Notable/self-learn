@@ -16,7 +16,6 @@ from .records import Record, RecordError
 from .usage import record as usage_record
 
 SERVE_LIMIT = 1
-MAX_PASSES = 3
 # Bump when the lesson or report generation contract changes. A cap belongs
 # to the prompt that spent the attempts, including the scheduler's idle memo.
 PROMPT_VERSION = "2"
@@ -110,8 +109,8 @@ def _retry_state(state: dict, candidate: TitleCandidate, model: str) -> dict:
     return {}
 
 
-def _cooling_down(row: dict, now: float) -> bool:
-    return row.get("passes", 0) >= MAX_PASSES or row.get("retry_at", 0) > now
+def _cooling_down(row: dict, now: float, tries: int) -> bool:
+    return row.get("passes", 0) >= tries or row.get("retry_at", 0) > now
 
 
 # The host services one ledger. An empty or cooling inventory remains valid
@@ -137,7 +136,8 @@ def serve_due(home: Path, *, now: float) -> bool:
     except FileNotFoundError:
         changed = None
     model = _model(home)
-    stamp = (home.resolve(), head, model, PROMPT_VERSION, changed)
+    tries = settings.resolve_int(home, "titles.tries")
+    stamp = (home.resolve(), head, model, PROMPT_VERSION, changed, tries)
     if head and _idle and _idle[0] == stamp and now < _idle[1]:
         return False
     state = _object(path)
@@ -147,9 +147,9 @@ def serve_due(home: Path, *, now: float) -> bool:
     earliest = float("inf")
     for candidate in candidates:
         row = _retry_state(state, candidate, model)
-        if not _cooling_down(row, now):
+        if not _cooling_down(row, now, tries):
             return True
-        if row["passes"] < MAX_PASSES:
+        if row["passes"] < tries:
             earliest = min(earliest, row["retry_at"])
     _idle = (stamp, earliest)
     return False
@@ -303,7 +303,7 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: boo
         rid = candidate.id
         prior = _retry_state(state, candidate, model)
         passes = int(prior.get("passes", 0))
-        if automatic and _cooling_down(prior, now):
+        if automatic and _cooling_down(prior, now, settings.resolve_int(home, "titles.tries")):
             skipped[rid] = prior["reason"]
             continue
         if attempted >= limit:

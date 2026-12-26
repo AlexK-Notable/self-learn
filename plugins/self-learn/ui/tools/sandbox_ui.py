@@ -1043,23 +1043,27 @@ def free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def serve(port: int) -> int:
-    import uvicorn
-
-    from self_learn_ui.app import create_app
+def server_env(port: int):
+    """What the walked server runs with."""
     from self_learn_ui.env import EnvConfig
-    from self_learn_ui.middleware import mint_token, write_token_file
 
-    env = EnvConfig(
+    return EnvConfig(
         self_learn_home=Path(os.environ["SELF_LEARN_HOME"]),
         ui_port=port,
         ui_browser=None,
         pane_model="sandbox-model",
-        pane_budget_usd=1.0,
-        pane_max_turns=5,
         pane_engine="sdk",
         ui_idle_exit_seconds=0,  # never idle-exit out from under a walk
     )
+
+
+def serve(port: int) -> int:
+    import uvicorn
+
+    from self_learn_ui.app import create_app
+    from self_learn_ui.middleware import mint_token, write_token_file
+
+    env = server_env(port)
     # Claim the port BEFORE minting. write_token_file() overwrites a single
     # well-known path, and uvicorn does not bind until run() — so a second
     # `up` against a busy port used to mint, clobber the LIVE server's token

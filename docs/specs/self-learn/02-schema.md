@@ -5260,7 +5260,7 @@ oldest overdue, reviewed in the last 30 days, or `off`).
   precedent for a str setting with an `auto` value.
 - No money budget (the user's 2026-09-13 ruling for the steward and the
   overseer). The sweep makes no model call; model calls grow only with real
-  changes (10 a night at most), with the backfill
+  changes (`premises.changed_per_night`, 10 a night by default, tier C, S-290), with the backfill
   (`premises.backfill_per_night`, 10 a night by default, for about two
   weeks), and with the rotation (about 1.7 lessons a night at 149 lessons
   and 90 days, roughly $25 a month of subscription usage, riding in packets
@@ -6686,7 +6686,7 @@ from and the times it did not hold.
     is looked at for the first time or again.
   - *In vain.* Each time a miss is asked about without an outcome being written counts, whether the call failed, the answer was
     unusable or it was refused under the lock (`miss-tries.json` in the cache). One that failed comes after the others and is asked about
-    alone. After two, the nights leave it for six days; a run by hand asks at once. It never leaves the line.
+    alone. After two (`user_model.miss_tries`), the nights leave it for six days; a run by hand asks at once. It never leaves the line.
   - *Questions.* Every question under `unsure` has an `id` (`ask-<8 hex>`), and is told apart by that; one from before has only its
     text. One asked because of a miss names entries that are the person's in `beliefs`, and carries `misses` (their moments) and
     `asked`. No two that wait or were answered may read the same; a later miss joins a waiting one by its id. They stay
@@ -6698,7 +6698,7 @@ from and the times it did not hold.
   principles (container F; at least three moments, from two conversations or
   more), beliefs (container D), evidence for or against an entry, and drops; it
   orders the principles and writes the portrait and what is unsure. Code checks
-  the proposal and returns it with the faults, twice at most, before applying it
+  the proposal and returns it with the faults, twice at most (`user_model.rethink_tries`, one less), before applying it
   in one commit with actor `distiller`. Neither this job nor the session about a miss
   may add evidence to A, E or an `own-words` principle in F (`user_model.own_words`).
   A confirmed reading may still gain evidence. A job can drop or replace an entry the
@@ -6830,13 +6830,14 @@ from and the times it did not hold.
     guess and its comparison, go on using the row's own. A new prediction is told to them when it is made, above; this is for
     older ones and for what failed the check then.
 - **When.** Each distil checks the links it added, right after its own commit.
-  Before it, the night looks at the misses in line, in at most three model calls, the hearings of cases it argues included,
-  so that one of its four is left. Without a login or quota it stops there, and what was answered before that is kept.
+  Before it, the night looks at the misses in line, in at most three model calls
+  (`user_model.miss_calls_per_night`), the hearings of cases it argues included. They are some of the night's four below, so one is left. Without a login or quota it stops there, and what was answered before that is kept.
   The nightly job then goes on with whatever is still missing anywhere, of any
   kind, the oldest need first (the day an entry is held since, or of the moment
   or prediction), but not
   with a batch that already failed twice that night, and not at all when there is
-  no login or quota. All of these share four model calls a night. `self-learn user-model refresh-words [--json]`
+  no login or quota. All of these share four model calls a night
+  (`user_model.upkeep_calls_per_night`). `self-learn user-model refresh-words [--json]`
   does all of it at once, by hand, the misses first, with real model calls: one for every five misses, and an estimated eight for the
   phrases and the fit of 75 entries and 1,200 moments, and nine more for the
   rewrites. An entry's phrases come before its fit, an entry is never
@@ -6846,7 +6847,7 @@ from and the times it did not hold.
   about each piece is kept in the cache until its commit lands, whatever else a later run asks
   about with it, so an interruption never pays for it
   twice. Two answers that cannot be used are a problem like a failed call: the
-  page says so and the night's result is `failed`, the third time too. What failed on three runs is left
+  page says so and the night's result is `failed`, the third time too. What failed on three runs (`user_model.tries`) is left
   as it is (`given_up` counts it, and evidence that waits for it is not called
   work to do) until somebody runs the verb, or the instructions for that kind of work
   change: then the nights try it again, three times at most (S-270). The message of
@@ -6974,13 +6975,36 @@ from and the times it did not hold.
   whether they have seen it. Of the open questions, the latest twenty, 300 characters of each, and how many more there
   are. Nothing waits for them to look.
 - **Read:** `user-model` (§3a.10b), the pages under `/you/model` (09 §2.8). **Job:** `user-model`, once
-  a night before the steward, at most four stretches. A night that fails, for
+  a night before the steward, at most four stretches (`user_model.stretches_per_night`; all numbers of this section that a
+  person can change are under *How much a night does*, below). A night that fails, for
   any reason, says why on the page, and its result is `failed` or a crash (`ok`
   otherwise), which the inbox reads (§3a.11). `self-learn user-model
   learn` reads a whole history by hand. Settings: `user_model.enabled` (tier C,
   on), `models.user_reader`, `models.user_distiller`. The findings (§3a.20) run
   last in a night, and not when a part of the reading was passed over. Their
   problems are kept in `findings-state.json` and do not fail the night.
+- **How much a night does** *(S-290)*. Each limit on what the job asks of a model is a tier A setting, read when it is
+  needed, so a change counts from the next night on. In a count, 0 means none.
+
+  | `user_model.…` | Default | What it limits |
+  |---|---|---|
+  | `stretches_per_night` | 4 | Stretches of about 80,000 characters read. `user-model learn` reads all there are. |
+  | `predictions_per_night` | 12 | The newest decisions predicted before they are learned from. The others wait, and are closed as not tested once the model has learned from them, which is mostly the same night. |
+  | `miss_calls_per_night` | 3 | Calls about wrong predictions and reversed decisions, hearings included. Never more than the next. |
+  | `upkeep_calls_per_night` | 4 | Calls for phrases, the fit check and the rewrites, those about wrong predictions included. |
+  | `miss_tries` | 2 | Failed tries at one wrong prediction before the nights leave it for six days; then the count starts anew. The second try in one session is a try too. |
+  | `cases_per_night` | 3 | Cases against what the person settled (§3a.16), in 20 hours, whichever job makes them. |
+  | `rethink_after_moments`, `rethink_after_days` | 8, 7 | New moments that make a rethink due, and the days after which one new moment does. |
+  | `rethink_tries` | 3 | Versions with faults before a rethink is given up for the night. |
+  | `sorted_per_night`, `sorting_calls_per_night` | 20, 2 | Conclusions sorted under principles, and the calls for that in 20 hours (§3a.19). |
+  | `tries` | 3 | Failed tries at one stretch, prediction, wording or sorting before it is left alone. |
+  | `findings_…` | | The four of the findings (§3a.20, *What it costs*). |
+
+  Each has a lowest and a highest value that the job can work with. One outside them is refused when it is set, and one
+  written into `config.yaml` by hand is passed over with a warning, like any other value that is none.
+
+  What stays fixed is no choice of a person's: the size of a prompt, how many cases one session reads (five), one second
+  answer about what the first left out, and the pauses.
 
 ### 3a.15 Talking the model through *(S-254)*
 
@@ -7125,7 +7149,7 @@ self-learn kept the current order on undo).
 What the person confirmed, wrote, applied, put back or turned down ("not me"),
 and the paragraphs they settled, stands against ordinary changes, but not for
 ever. The distiller may make a case against one (`portrait/challenge.py`), at
-most three a night, whichever session makes them. A hearing is counted before it is sent (`hearings.json` in the cache), so one that
+most three a night (`user_model.cases_per_night`), whichever session makes them. A hearing is counted before it is sent (`hearings.json` in the cache), so one that
 fails is spent too. The kept order and the answered questions are not open to
 this. The entries an open draft would change are also protected for as long as it is open, and
 the paragraphs it would change for the 14 days of its hold (§3a.15).
@@ -7193,8 +7217,10 @@ embedding stops.
 The positive tier A settings are `occasions.calls_per_night` (12, for the
 reader, and at most as many again for the second look),
 `occasions.pieces_per_call` (40), `occasions.search_calls` (6 per week),
-`occasions.parallel` (4, used within 1–8) and `occasions.timeout_secs` (900
-seconds per call). They follow the usual sizing precedence. `models.occasions`
+`occasions.parallel` (4, used within 1–8), `occasions.timeout_secs` (900
+seconds per call) and, since S-290, `occasions.wait_days` (7: work that waited
+longer is given up unread; pieces are kept 30 days) and
+`occasions.checks_per_call` (20 findings in one call of the second look). They follow the usual sizing precedence. `models.occasions`
 defaults to `sonnet`, with `SELF_LEARN_OCCASIONS_MODEL` ahead of config like
 the other model choices.
 
@@ -7300,7 +7326,8 @@ prediction's or the rethink's.
   - *Whose turn it is.* A conclusion no night answered about; one that reads differently since, or that a tie of the job's was
     lost of; one whose last clean tie the person took off; and one that stands alone or has only a stretch, when a principle is new or reads
     differently since. Those that failed least come first, then in this order, the longest held first.
-  - *How much.* Twenty conclusions in one call, and one more call for those the first answered badly: at most two calls in 20 hours,
+  - *How much.* Twenty conclusions in one call (`user_model.sorted_per_night`), and one more call for those the first answered badly:
+    at most two calls in 20 hours (`user_model.sorting_calls_per_night`),
     each booked in `sortings.json` in the cache at the time it is made and before it is sent, so a run cut short has spent them.
   - *What it is given.* Each principle and conclusion with its reason and limits, and the pairs the person decided about. Not how many
     conclusions a principle has, nor which has none: the session would even that out. Standing alone is said to be a good answer.
@@ -7309,7 +7336,7 @@ prediction's or the rethink's.
     at most 200 characters, one that a file can hold, and fit for the person to read (`voice.faults`, which looks for secrets too). Good answers are kept, in one commit a call, and under the ledger lock only where
     both entries still read as they did and the person has not decided about the pair meanwhile.
   - *What fails.* A conclusion without a usable answer counts one failure a night (`link-tries.json` in the cache). After three
-    it is left alone, and the page says `could_not` as long as it would have its turn, also beside a tie that is left (as a notice) or an earlier
+    (`user_model.tries`) it is left alone, and the page says `could_not` as long as it would have its turn, also beside a tie that is left (as a notice) or an earlier
     `alone` (as the reason, with that one as a notice), until its own text changes. A new principle does not start the count again, nor does a drop and a
     put-back. The night's result says how many answers could not be used, and how many of those for the last time.
     Without a login or quota nothing is counted against any. When any earlier step of that night found neither, also one that went on without
@@ -7393,8 +7420,8 @@ never sorted under a type, and a missed prediction is told as a single case with
   1. *Look.* Findings whose evidence is gone or different are to be ended, and settled ones leave the page. One with rows added
      is due for a check, unless the person is talking about it or an open draft holds a conclusion it rests on.
   2. *Write* (`models.user_distiller`, 360,000 characters). Only when the model changed since the last writing run and a place
-     is free, or held by an unprotected finding at least 14 days old, and at most twice in seven days, nights and runs by hand
-     together. The session gets every conclusion and principle that no open draft would change, with its moments by id, the moments, the decisions with their
+     is free, or held by an unprotected finding at least 14 days old, and at most twice in seven days
+     (`user_model.findings_runs_per_week`), nights and runs by hand together. The session gets every conclusion and principle that no open draft would change, with its moments by id, the moments, the decisions with their
      results, the predictions with what came of them, the waiting questions and one line for each earlier finding, and no
      totals. Past the limit the oldest moments are left out and it is told how many. It is told how many places are free, those
      that can be made counted in, and may offer two more than that, the one most worth telling first. When more pass than there
@@ -7414,8 +7441,13 @@ never sorted under a type, and a missed prediction is told as a single case with
      check of the same run; a finding that no call could hold, here, for the judge or for the repair, is refused.
   5. *Repair* (`models.user_distiller`, 160,000), only in a run that writes or goes on with what waited, then check again. It
      may drop a reading and may not add or change one. An optional sentence that fails is cut. What the check says of a fault is
-     cut to 600 characters before it goes in. A finding gets up to three repairs, and after the first one only while the last
-     check faulted fewer sentences than the one before it. The answers about the whole are reasons to mend, and are not counted.
+     cut to 600 characters before it goes in. A finding is repaired again for as long as the last
+     check faulted fewer sentences than the one before it, and until the calls are used up (S-290; before, three times at most).
+     That count decides wherever a check read the mended text, also when code finds a slip in it beside: one that is too long,
+     say, is still checked. A text that cannot be put together, or that holds something no author may write, gets no check, so
+     nothing is counted: such a round has helped unless its slip is of a kind that an earlier text of the finding had in the same
+     part. The kind says which field broke and which lookup failed, and holds nothing of the text: the same slot broken under another
+     name is the same slip, and a broken quote after a broken count is another. The answers about the whole are reasons to mend, and are not counted.
      When that is over and its headline, consequence or lead still fails, it is refused or, when it stood, withdrawn; a repair
      whose text code refuses says nothing against one that stands. One that repeats a closed finding or is not worth reading
      ends at once.
@@ -7451,7 +7483,7 @@ never sorted under a type, and a missed prediction is told as a single case with
   answer, or a call that failed, leaves a new offer waiting in `findings-pending.json`, as one does that the judge or the
   first check had no room for. It keeps its id from the moment it is written, and waits as it was offered, with nothing beside
   it but the events its moments did not show. The next run that stores goes on with these before anything new is written. An
-  offer is tried again on at most three later nights, whatever it was that kept it from being finished, a run that died
+  offer is tried again on at most three later nights (`user_model.findings_tries`), whatever it was that kept it from being finished, a run that died
   included. It is tried once a night: in another run of the same night nothing is sent for it, it stays as it is, and nothing
   new is written while it waits. After the last of these nights it is let go; the run row says so under `let_go`, and that run
   does not count as having read the model. A run with fewer than two calls left does not try it. A finding that stands is
@@ -7459,16 +7491,20 @@ never sorted under a type, and a missed prediction is told as a single case with
   often, and an unusable answer about one finding touches no other. A login, a quota, an earlier step, a lack of room, a
   failed repair and the ceilings count against none that stands. A finding that stands off a full page holds no place and is
   checked once it has one.
-- **What it costs.** The nights may make at most nine calls in 20 hours, and runs by hand, dry runs included, at most twelve.
-  Nine is what a run that writes needs at most: write, judge, check, and three times repair and check. A finding is finished
-  within one run, so a night has to have room for all of it. Writing happens at most twice in seven days. A night that goes on
-  with offers that waited writes nothing new and takes at most eight. So with one run a night, the offers of one writing run
-  take at most 9 + 3 × 8 = 33 calls before they are kept, refused or let go, and the worst week takes 2 × 9 + 5 × 8 = 58. That
-  week needs a last check that fails every night; without such nights, two writing runs take at most eighteen. The ceilings are what
-  holds whoever starts how many runs: in any seven days at most 81 calls for the nights and 108 by hand. A run that neither
-  writes nor goes on with what waited, and only rechecks findings that stand, makes at most three, and one with nothing
-  changed makes none. `--check-only` takes as many as the findings in its file need, up to the twelve; what it did not get to
-  has no verdict. Each call is booked before it is sent, and a writing run before its first call, so a run cut short has spent
+- **What it costs** *(numbers as of S-290)*. The nights may make at most twenty calls in 20 hours
+  (`user_model.findings_calls_per_night`), and runs by hand, dry runs included, at most twenty of their own
+  (`user_model.findings_calls_by_hand`). A run never sends more than were left when it began, however long it takes. One that
+  writes needs three as a rule: write, judge, check, and does not begin with fewer left. A round of mending takes two more,
+  repair and check, or one where code refuses the mended text, so twenty leave room for eight whole rounds. A finding is finished within one run, and one that the
+  ceiling cuts short is refused. Writing happens at most twice in seven days. A night that goes on with offers that waited
+  writes nothing new and has the same ceiling. So with one run a night, the offers of one writing run take at most
+  4 × 20 = 80 calls before they are kept, refused or let go, and a week of nights at most 140. That week needs findings that
+  get a little better in every round, and a last check that fails every night; a night whose findings need no mending takes three, or a few more
+  when the texts do not fit into one check, and fewer when no offer has a reading to judge.
+  The ceilings are what holds whoever starts how many runs: in any seven days at most 180 calls for the nights and as
+  many by hand. A run that neither writes nor goes on with what waited, and only rechecks findings that stand, makes at most
+  three, and one with nothing changed makes none. `--check-only` takes as many as the findings in its file need, up to the
+  ceiling by hand; what it did not get to has no verdict. All four numbers are the person's, tier A. Each call is booked before it is sent, and a writing run before its first call, so a run cut short has spent
   them. Only a call known not to have started is given back. No call is made while the ledger lock is held. All run on the
   plan login.
 - **How long one stays.** The first of these that holds says what a finding is:

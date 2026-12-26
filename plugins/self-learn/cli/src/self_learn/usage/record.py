@@ -22,6 +22,9 @@ from .context import STEPS, Run, Tag, by_hand, current, current_step, fits, new_
 __all__ = ["Call", "call", "embedding", "nothing", "payer", "payer_of", "refused", "run_row", "usable"]
 
 _P = ParamSpec("_P")
+#: What `ask.payer` calls whoever pays when the plan does not.
+_PAYERS = {"Amazon Bedrock": "bedrock", "Google Vertex AI": "vertex", "Microsoft Foundry": "foundry",
+           "ANTHROPIC_API_KEY": "api-key", "ANTHROPIC_AUTH_TOKEN": "auth-token", "ANTHROPIC_CUSTOM_HEADERS": "header"}
 _COUNTS = ("input_tokens", "cache_write_5m", "cache_write_1h", "cache_write_other", "cache_read", "output_tokens")
 
 
@@ -52,18 +55,14 @@ def run_row(run: Run) -> None:
         db.save(run.home, [("runs", _of(run))], soon=run.ended_at is None)
 
 
-def payer(env: Mapping[str, str]) -> str:
-    """Who is billed for a session started with *env*, its whole environment:
-    in the order Claude Code itself goes by (`ask.billing_route`)."""
-    from ..ask import _FALSE_VALUES  # noqa: PLC2701
+def payer(env: Mapping[str, str], provider: str = "anthropic") -> str:
+    """Who is billed for a session started with *env*, its whole environment,
+    by the one decision of `ask.payer`. *provider*: the one that is set, where
+    its switches are not in *env* yet."""
+    from .. import ask
 
-    for name, who in (("CLAUDE_CODE_USE_BEDROCK", "bedrock"), ("CLAUDE_CODE_USE_VERTEX", "vertex"),
-                      ("CLAUDE_CODE_USE_FOUNDRY", "foundry")):
-        if str(env.get(name) or "").strip().lower() not in _FALSE_VALUES:
-            return who
-    if str(env.get("ANTHROPIC_API_KEY") or "").strip():
-        return "api-key"
-    return "auth-token" if str(env.get("ANTHROPIC_AUTH_TOKEN") or "").strip() else "plan"
+    found = ask.payer(env, provider)
+    return "plan" if found is None else _PAYERS.get(found.name, "unknown")
 
 
 def payer_of(spec: Any) -> str:
@@ -405,8 +404,11 @@ def call(tag: Tag | None, home: Path | str, **more: Any) -> Call:
 def refused(spec: Any, *, model: str | None = None, who: str | None = None) -> None:
     """The session of *spec* was turned down before anything was sent. *who*
     would have paid, where that is not what its environment says."""
-    here = Call.of(spec.usage, spec.settings_home, model_asked=model or spec.model, payer=who or payer_of(spec),
-                   prompt_chars=len(spec.prompt))
+    turned_down(spec.usage, spec.settings_home, model=model or spec.model, who=who or payer_of(spec), chars=len(spec.prompt))
+
+
+def turned_down(tag: Tag | None, home: Path | str, *, model: str | None, who: str, chars: int) -> None:
+    here = Call.of(tag, home, model_asked=model, payer=who, prompt_chars=chars)
     here._save({"ending": "not-started", "failure": "unavailable", "failure_class": "environment"})  # noqa: SLF001
 
 

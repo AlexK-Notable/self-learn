@@ -1839,7 +1839,7 @@ def _premise_moved_inputs(
     rewrote or retired it, not parked) opened on a later day than the
     closing takes a closed follow-up out of the list
     (:func:`steward_inputs.last_decision`). At most
-    `steward_inputs.PREMISE_MOVED_PER_RUN` UNITS (one lesson, or one whole
+    `premises.changed_per_night` UNITS (one lesson, or one whole
     `@intact` group, below), the longest-moved first; a unit is never cut.
     Off when `premises.enabled` is false. *manifests*: the committed steward
     manifests the caller has already read (the due check reads them once
@@ -1862,7 +1862,7 @@ def _premise_moved_inputs(
     input of the run takes one of them, or the overseer holds one, the
     whole group waits -- and counted as one against the nightly cap."""
     units, _undecided = _premise_moved_unit_lists(home, exclude, manifests=manifests)
-    kept = units[: steward_inputs.PREMISE_MOVED_PER_RUN] if capped else units
+    kept = units[: steward_inputs.premise_changed_per_night(home)] if capped else units
     return [row for unit in kept for row in unit]
 
 
@@ -1978,7 +1978,7 @@ def _premise_moved_units(
     units -- one lesson, or one `@intact` group (every placed lesson whose
     `@intact` mover names the same managed block, offered or not as one) --
     oldest first, each unit a list of rows; the caller applies the cap of
-    `steward_inputs.PREMISE_MOVED_PER_RUN` units. A
+    `premises.changed_per_night` units. A
     group any lesson of which another input of the run takes (*exclude*) or
     the overseer holds (*held*) waits whole. Each `@intact` mover names the
     group's other lessons (`members`), which its brief lists, and says when
@@ -2408,7 +2408,7 @@ def _premise_inputs(home: Path, exclude: set[str]) -> list[dict]:
     be written (02 §3a.10.7) nor to be re-read: its move is decided first,
     and that decision writes or re-records them."""
     units, waiting = _premise_moved_unit_lists(home, exclude)
-    taken = [row for unit in units[: steward_inputs.PREMISE_MOVED_PER_RUN] for row in unit]
+    taken = [row for unit in units[: steward_inputs.premise_changed_per_night(home)] for row in unit]
     extract = _premise_extract_inputs(home, exclude=set(exclude) | waiting)
     review = _premise_review_inputs(
         home, exclude=set(exclude) | waiting | {row["record"] for row in extract}

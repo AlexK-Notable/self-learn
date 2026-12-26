@@ -131,8 +131,6 @@ def _env_config(idle: int | None) -> EnvConfig:
         ui_port=7357,
         ui_browser=None,
         pane_model="m",
-        pane_budget_usd=1.0,
-        pane_max_turns=5,
         pane_engine="sdk",
         ui_idle_exit_seconds=idle,
     )

@@ -42,5 +42,6 @@ def settings_page(
     return routes._render(request, "settings.html", {
         "groups": groups, "selected": selected, "query": query,
         "shown": sum(g["shown"] for g in groups), "total": len(rows),
+        "paid_by": settings_view.paid_by(rows),
         "class_options": options, "settings_error": error,
     })

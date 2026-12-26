@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Any, Callable, ContextManager
+from typing import Any, Callable, ContextManager, Literal
 
 from .. import attribution, intents, miner, settings, usage, user_model
 from ..primitives import fsops, locks
@@ -19,14 +19,6 @@ from .distil import distil
 from .page import _state
 
 EVERY = 22 * 3600
-#: A night's reading, so a long backlog cannot hold up the other jobs; about
-#: twenty ordinary days of typing. The first reading of the history is
-#: `self-learn user-model learn`, which has no such limit.
-CHUNKS_A_NIGHT = 4
-GUESSES_A_NIGHT = 12
-#: New moments worth rethinking the model for, or this many days with any.
-ENOUGH = 8
-WEEK = 7 * 86400
 
 
 class Busy(Exception):
@@ -35,6 +27,10 @@ class Busy(Exception):
 
 def enabled(home: Path) -> bool:
     return bool(settings.resolve_setting(home, settings.by_name("user_model.enabled"))[0])
+
+
+def _number(home: Path, name: str) -> int:
+    return settings.resolve_int(home, f"user_model.{name}")
 
 
 def is_due(home: Path, now: float) -> bool:
@@ -59,7 +55,9 @@ def worth_distilling(home: Path, now: float) -> bool:
     new = sum(str(m["at"]) > doc["learned"] for m in moments.load(home).moments.values())
     fm = user_model.show(home)["frontmatter"]
     answered = _epoch(fm.get("answered_at")) > _epoch(doc.get("at"))
-    return new >= ENOUGH or answered or discuss.talked_since(home, str(doc.get("heard") or doc.get("at"))) or (new > 0 and now - _epoch(doc.get("at")) >= WEEK)
+    waited = now - _epoch(doc.get("at")) >= 86400 * _number(home, "rethink_after_days")
+    return (new >= _number(home, "rethink_after_moments") or answered
+            or discuss.talked_since(home, str(doc.get("heard") or doc.get("at"))) or (new > 0 and waited))
 
 
 def _alone(home: Path) -> ContextManager[Any]:
@@ -91,7 +89,7 @@ def _not_reached(home: Path, reason: str, say: Callable[[str], Any]) -> None:
 def _catch_up(home: Path, done: dict[str, Any], say: Callable[[str], Any]) -> None:
     """Whatever still lacks its words or its check (S-264), oldest first, with the
     calls the others left of the night's share."""
-    words = done["words"] = fit.refresh(home, calls=_calls_left(done), after=(done["distilled"] or {}).get("fit"), say=say)
+    words = done["words"] = fit.refresh(home, calls=_calls_left(home, done), after=(done["distilled"] or {}).get("fit"), say=say)
     done["problem"] = words["problem"] or done["looked"]["problem"]
 
 
@@ -103,8 +101,8 @@ def _cut_off(done: dict[str, Any]) -> bool:
                 or (distilled.get("fit") or {}).get("stopped") or (done["words"] or {}).get("stopped"))
 
 
-def _calls_left(done: dict[str, Any]) -> int:
-    return max(0, fit.A_NIGHT - done["looked"]["calls"])
+def _calls_left(home: Path, done: dict[str, Any]) -> int:
+    return max(0, fit.a_night(home) - done["looked"]["calls"])
 
 
 @attribution.as_job("distiller")
@@ -131,12 +129,15 @@ def refresh_words(home: Path, *, say: Callable[[str], Any] = lambda _line: None)
 
 @attribution.as_job("distiller")
 @usage.as_run("user-model")
-def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_NIGHT,
-        guesses: int = GUESSES_A_NIGHT, distilling: bool | None = None, nightly: bool = False,
+def run(home: Path, *, now: float | None = None, chunks: int | None | Literal["night"] = "night",
+        distilling: bool | None = None, nightly: bool = False,
         say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
     """One run. *distilling* None lets the evidence decide. Only the *nightly*
     one, which the host starts, sorts conclusions under principles (`links.py`)
-    and then looks at the findings (`findings_write.py`), or says that it did not get to them."""
+    and then looks at the findings (`findings_write.py`), or says that it did not get to them.
+    *chunks* are the stretches it may read: a ``night``'s number
+    (``user_model.stretches_per_night``), so a long backlog cannot hold up the
+    other jobs, or None for all there are, as `self-learn user-model learn` does."""
     now = time.time() if now is None else now
     folder = cache_dir(home)
     folder.mkdir(parents=True, exist_ok=True)
@@ -147,12 +148,12 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
                                 "links": None, "findings": None, "cut_off": False, "problem": None}
         reached = False
         try:
-            done["read"] = reader.read(home, limit=chunks, say=say)
+            done["read"] = reader.read(home, limit=_number(home, "stretches_per_night") if chunks == "night" else chunks, say=say)
             done["problem"] = done["read"]["problem"]
             if done["problem"] is None:
                 untested = None
                 try:
-                    done["guessed"] = foresight.guess(home, limit=guesses, done=done)
+                    done["guessed"] = foresight.guess(home, limit=_number(home, "predictions_per_night"), done=done)
                     say(f"guessed {done['guessed']} decisions" + "".join(
                         f"; {n} not guessed: {why}" for why, n in (done.get("not_guessed") or {}).items()))
                 except CallFailed as exc:  # a missed test never stops the learning
@@ -160,12 +161,12 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
                     done["cut_off"] = exc.environment
                     say(untested)
                 if distilling is not False:
-                    done["looked"] = misses.look(home, calls=min(misses.A_NIGHT, fit.A_NIGHT), say=say)
+                    done["looked"] = misses.look(home, calls=misses.a_night(home), say=say)
                     if done["looked"]["stopped"]:
                         raise CallFailed(done["looked"]["problem"], environment=True)
                 if worth_distilling(home, now) if distilling is None else distilling:
                     say("rethinking the model")
-                    done["distilled"] = distil(home, calls=_calls_left(done))
+                    done["distilled"] = distil(home, calls=_calls_left(home, done))
                     for line in done["distilled"].get("left_out", []):
                         say(f"left out, {line}")
                     framing.settle(home)  # what it learned from cannot be tested any more

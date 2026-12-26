@@ -207,6 +207,17 @@ def test_a_chat_goes_on_when_nothing_can_be_recorded(home, monkeypatch):
     assert got[-1].cost_usd == 0.25
 
 
+def test_a_chat_refused_over_who_pays_is_recorded_as_never_sent(home, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+
+    async def script(engine, context):
+        assert engine.refusal(context)
+
+    chat(home, monkeypatch, Client(home), script)
+    assert rows(home, "calls", "step, ending, payer, prompt_chars") == [("chat.turn", "not-started", "api-key", 5)]
+    assert rows(home, "runs", "job, ending") == [("chat", "failed")]
+
+
 def test_a_chat_whose_claude_code_does_not_start_was_never_sent(home, monkeypatch):
     class Missing(Client):
         async def connect(self):

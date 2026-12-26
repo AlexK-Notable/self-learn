@@ -14,7 +14,7 @@ minutes. A click on an option must never wait behind a model call (design
 r2 critique 17), so ask turns and ``attention check-login`` run here:
 
 - at most one turn per item (a second start is refused: the route's 409);
-- at most :data:`MAX_TURNS_IN_FLIGHT` across the UI;
+- at most ``ask.at_once`` across the UI (S-290), questions and summaries together;
 - a watchdog: the turn's own ``ask.timeout_secs`` plus 30 s, then SIGTERM
   to the verb's process group, then SIGKILL after 5 s;
 - Stop: the person's Stop leaves the verb's stop marker
@@ -40,8 +40,9 @@ from asyncio import subprocess as asyncio_subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from self_learn import settings
 from self_learn.primitives import procs
 
 from . import uilog
@@ -55,7 +56,6 @@ __all__ = [
     "FAKE_ASK_ENV",
     "FakeAskRunner",
     "LoginCheck",
-    "MAX_TURNS_IN_FLIGHT",
     "RealAskRunner",
     "SANDBOX_SCRIPT",
     "build_ask_runner",
@@ -63,9 +63,6 @@ __all__ = [
 
 #: §4.7 "Sandbox switch": the walk world sets it; nothing else may.
 FAKE_ASK_ENV = "SELF_LEARN_UI_FAKE_ASK"
-#: §3.3: at most two turns in flight across the UI (questions and
-#: summaries together, humane UI lane 5).
-MAX_TURNS_IN_FLIGHT = 2
 #: Humane UI lane 5: a summary turn's key in the runner, never an item id.
 SUMMARY_PREFIX = "summary:"
 
@@ -172,8 +169,9 @@ class AskRunner(ABC):
     """The seam both runners satisfy. ``publish`` relays one SSE envelope
     (the app's ``AppEventHub.publish_nowait``)."""
 
-    def __init__(self, *, publish: Publish) -> None:
+    def __init__(self, *, publish: Publish, home: Path | None = None) -> None:
         self._publish = publish
+        self.home = Path(home) if home is not None else None
         self._turns: dict[str, AskTurn] = {}
 
     # -- state
@@ -196,13 +194,19 @@ class AskRunner(ABC):
             return ("A summary of this report is already being written." if summary
                     else "Still answering your last question.")
         live = sum(1 for t in self._turns.values() if not t.finished)
-        if live >= MAX_TURNS_IN_FLIGHT:
+        if live >= (most := self._at_once()):
+            many = {2: "Two", 3: "Three", 4: "Four", 5: "Five", 6: "Six"}.get(most, str(most))
             if summary:
-                return ("Two answers or summaries are already being written; try again when "
-                        "one finishes.")
-            return ("Two questions are already being answered on other items; ask again "
-                    "when one finishes.")
+                return ("An answer or summary is already being written; try again when it is finished." if most == 1
+                        else f"{many} answers or summaries are already being written; try again when one finishes.")
+            return ("A question is already being answered on another item; ask again when it is finished." if most == 1
+                    else f"{many} questions are already being answered on other items; ask again when one finishes.")
         return None
+
+    def _at_once(self) -> int:
+        """How many turns the UI may have in flight, asked anew each time."""
+        name = "ask.at_once"
+        return settings.resolve_int(self.home, name) if self.home is not None else cast(int, settings.by_name(name).default)
 
     def summary_view(self, key: str) -> dict[str, Any] | None:
         """Humane UI lane 5: the summary turn under *key*, for the page:
@@ -293,7 +297,7 @@ class RealAskRunner(AskRunner):
         watchdog_grace: float = WATCHDOG_GRACE_SECS,
         kill_grace: float = KILL_GRACE_SECS,
     ) -> None:
-        super().__init__(publish=publish)
+        super().__init__(publish=publish, home=home)
         self._home = Path(home)
         self._argv_prefix = argv_prefix if argv_prefix is not None else resolve_self_learn_argv_prefix(env)
         self._env = env
@@ -313,8 +317,6 @@ class RealAskRunner(AskRunner):
         if self._ask_timeout is not None:
             return self._ask_timeout
         try:
-            from self_learn import settings
-
             value, _source = settings.resolve_setting(self._home, settings.by_name("ask.timeout_secs"))
             if isinstance(value, (int, float)) and value > 0:
                 return float(value)
@@ -722,12 +724,11 @@ class FakeAskRunner(AskRunner):
         home: Path | None = None,
         seal: bool = False,
     ) -> None:
-        super().__init__(publish=publish)
+        super().__init__(publish=publish, home=home)
         self.script = list(script) if script is not None else list(SANDBOX_SCRIPT)
         self.hold = hold
         self.login = login if login is not None else LoginCheck(
             0, "attention check-login: the login works; held jobs run on their next schedule")
-        self.home = Path(home) if home is not None else None
         self.seal = seal
         self.calls: list[tuple[str, str]] = []
         #: Humane UI lane 5: every summary start, ``(kind, ref, again)``.

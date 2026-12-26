@@ -68,7 +68,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import IO, Any, TextIO
+from typing import IO, Any, Literal, NamedTuple, TextIO
 
 from . import attention, attention_packet, invocation, model_failures, settings, usage, workspace
 from .invocation import failure_class
@@ -85,6 +85,8 @@ __all__ = [
     "billing_route",
     "build_toolset",
     "check_login",
+    "env_billing",
+    "payer",
     "read_roots",
     "run_ask",
     "spec_billing",
@@ -232,24 +234,80 @@ _backend: Any = None
 _FALSE_VALUES = frozenset({"", "0", "false", "no", "off"})
 
 
+_CLOUDS = {"CLAUDE_CODE_USE_BEDROCK": "Amazon Bedrock", "CLAUDE_CODE_USE_VERTEX": "Google Vertex AI",
+           "CLAUDE_CODE_USE_FOUNDRY": "Microsoft Foundry"}
+
+
+class Payer(NamedTuple):
+    """What a session would be paid by when it is not the person's subscription."""
+
+    kind: str    #: "key", "header" or "cloud"
+    name: str    #: the variable that holds the key or header, never its value, or the cloud
+    reason: str  #: why, for a refusal
+
+
 def billing_route(env: Mapping[str, str], *, provider: str = "anthropic") -> str | None:
     """``None`` when a session started with environment *env* would run on
     the person's Claude subscription; otherwise the reason it would bill
     money, naming what would bill. *env* is the session's FINAL
     environment (:func:`spec_billing` builds it); *provider* is the
     resolved provider, ``anthropic`` when the caller has none."""
+    found = payer(env, provider)
+    return found.reason if found else None
+
+
+def payer(env: Mapping[str, str], provider: str) -> Payer | None:
+    """The one decision of what pays for a session started with *env*, or
+    ``None`` for the person's subscription (S-290). Ask, the chat, the settings
+    page, the nightly reader (`occasions.billing`) and the usage database all go
+    by it. A cloud's switch comes before a key, as it does in Claude Code."""
     if provider != "anthropic":
-        return (f"the model provider is {provider}, which bills an account, not your Claude "
-                "subscription")
+        return Payer("cloud", "Amazon Bedrock" if provider == "bedrock" else provider,
+                     f"the model provider is {provider}, which bills an account, not your Claude subscription")
+    for key, who in _CLOUDS.items():
+        if str(env.get(key) or "").strip().lower() not in _FALSE_VALUES:
+            return Payer("cloud", who, f"{key} is set, so Claude Code would bill {who}")
     for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         if str(env.get(key) or "").strip():
-            return (f"{key} is set, and Claude Code bills that key before it uses your "
-                    "subscription login")
-    for key, who in (("CLAUDE_CODE_USE_BEDROCK", "Amazon Bedrock"),
-                     ("CLAUDE_CODE_USE_VERTEX", "Google Vertex AI")):
-        if str(env.get(key) or "").strip().lower() not in _FALSE_VALUES:
-            return f"{key} is set, so Claude Code would bill {who}"
+            return Payer("key", key, f"{key} is set, and Claude Code bills that key before it uses your subscription login")
+    if re.search(r"(?im)^\s*(x-api-key|authorization)\s*:", str(env.get("ANTHROPIC_CUSTOM_HEADERS") or "")):
+        return Payer("header", "ANTHROPIC_CUSTOM_HEADERS",
+                     "ANTHROPIC_CUSTOM_HEADERS holds a key or token that every call is signed in with, in place of your subscription login")
     return None
+
+
+def who_pays(home: Path | str, *, by: Literal["service", "command", "web-ui"] = "command") -> str | None:
+    """Who pays for a session started from this process, in one sentence for the
+    settings page, by :func:`payer` (S-290). It speaks of the calls *by* whose
+    environment this is: the background service, which runs the jobs; a command;
+    or the web UI, for a page that got no answer from the service. ``None`` when
+    the provider cannot be read."""
+    from . import provider as provider_mod
+    from .occasions import billing
+
+    try:
+        provider = provider_mod.resolve(home, "ask").provider
+        found = payer({**os.environ, **billing.child_env(home)}, provider)
+    except Exception:  # noqa: BLE001 -- nothing is said rather than something wrong
+        return None
+    plan = "use your Claude plan, except where a setting is marked as costing real money."
+    if by == "service":
+        whose, every = "the background service's", "all calls made by the background service"
+        said = f"Calls made by the background service {plan}"
+        cloud = "Calls made by the background service are paid for through"
+    elif by == "command":
+        whose, every = "self-learn's", "every call self-learn makes to Claude"
+        said, cloud = f"Self-learn's calls to Claude {plan}", "Every call self-learn makes to Claude is paid for through"
+    else:
+        whose, every = "its", "every call it makes to Claude"
+        said, cloud = "its calls to Claude use your Claude plan.", "every call it makes to Claude is paid for through"
+    if found is not None and found.kind == "cloud":
+        said = f"{cloud} {found.name}."
+    elif found is not None:
+        held = (f"is set in {whose} environment and" if found.kind == "key" else
+                f"in {whose} environment holds a key or token that")
+        said = f"{found.name} {held} would be charged for {every}, in place of your Claude plan."
+    return said if by != "web-ui" else f"The background service could not be asked, so this is about the web UI only: {said}"
 
 
 def spec_billing(spec: invocation.SessionSpec) -> str | None:
@@ -265,11 +323,20 @@ def spec_billing(spec: invocation.SessionSpec) -> str | None:
         policy_env = sdk_backend.CliSessionPolicy(spec).env()
     except provider_mod.ProviderRefused as exc:
         return f"the model provider is bedrock ({exc})"
+    return env_billing(spec.settings_home, policy_env, surface=spec.surface)
+
+
+def env_billing(home: Path | str, env: Mapping[str, str], *, surface: str = "ask") -> str | None:
+    """:func:`billing_route` for a session that lays *env* over this process's
+    environment, with the provider set for the ledger at *home*. For the web
+    UI's chat, which starts its sessions without the seam (S-290)."""
+    from . import provider as provider_mod
+
     try:
-        resolved = provider_mod.resolve(spec.settings_home, spec.surface).provider
+        resolved = provider_mod.resolve(home, surface).provider
     except Exception:  # noqa: BLE001 -- an unreadable provider is not a subscription
         return "the model provider could not be read, so the bill could not be checked"
-    return billing_route({**os.environ, **policy_env}, provider=resolved)
+    return billing_route({**os.environ, **env}, provider=resolved)
 
 
 # ===================================================================== #

@@ -194,6 +194,7 @@ def test_a_crash_that_reports_zeros_is_not_a_free_call(home, monkeypatch):
     ({}, "plan"), ({"ANTHROPIC_API_KEY": "x"}, "api-key"), ({"ANTHROPIC_AUTH_TOKEN": "x"}, "auth-token"),
     ({"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_API_KEY": "x"}, "bedrock"), ({"CLAUDE_CODE_USE_BEDROCK": "0"}, "plan"),
     ({"CLAUDE_CODE_USE_VERTEX": "true"}, "vertex"), ({"CLAUDE_CODE_USE_FOUNDRY": "1"}, "foundry"),
+    ({"ANTHROPIC_CUSTOM_HEADERS": "x-api-key: x"}, "header"), ({"ANTHROPIC_CUSTOM_HEADERS": "x-team: x"}, "plan"),
 ])
 def test_who_pays_is_read_from_the_sessions_own_environment(env, who):
     assert record.payer(env) == who

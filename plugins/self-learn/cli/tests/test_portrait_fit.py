@@ -386,7 +386,7 @@ def test_the_distil_and_the_backlog_share_one_nights_calls(home, monkeypatch):  
     for n in range(4):
         add(home, *ids, title=f"You sew {n}", **ACTS)
     monkeypatch.setattr(fit, "BATCH_CHARS", 1)
-    monkeypatch.setattr(fit, "A_NIGHT", 3)
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_UPKEEP_CALLS_PER_NIGHT", "3")
     sent = model(monkeypatch, proposal(ids))
     done = job.run(home, now=1e9)
     assert (len(sent), len(sent.judged)) == (1, 3) and done["words"]["left"]["moments"] == 8
@@ -423,7 +423,7 @@ def test_a_night_has_a_bound_and_the_next_one_goes_on(home, monkeypatch):  # noq
     ids = seed(home, 3)
     entries = [add(home, *ids, title=f"You rebind {n}") for n in range(3)]
     monkeypatch.setattr(fit, "BATCH_CHARS", 1)
-    monkeypatch.setattr(fit, "A_NIGHT", 2)
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_UPKEEP_CALLS_PER_NIGHT", "2")
     monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
     assert job.run(home, now=1e9, distilling=False)["words"] is None  # "leave the model as it is"
     prompts = model(monkeypatch, *[answers({"id": i, **ACTS}) for i in entries])

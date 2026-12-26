@@ -122,13 +122,13 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   appears in this repository, exactly like every other lesson.
 - Agents set `overseer.skill_writing` or `overseer.skill_discovery`
   (skill writing, S-107), `premises.enabled`,
-  `premises.backfill_per_night`, `premises.rotation_days` or
-  `premises.rotation_per_night` (the premise check) only under the user's
-  standing grant, with a reason, and report it. All six are tier C
+  `premises.changed_per_night`, `premises.backfill_per_night`,
+  `premises.rotation_days` or `premises.rotation_per_night` (the premise check) only under the user's
+  standing grant, with a reason, and report it. All seven are tier C
   and ship working: `skill_writing` as `on` (writing from the first
   overseer run; `auto`, the old default, reads as on; `off` is the
   rollback, drafts only), `skill_discovery` and `premises.enabled` on,
-  `backfill_per_night` at 10, `rotation_days` at 90 (0 turns the rotation
+  `changed_per_night` and `backfill_per_night` at 10, `rotation_days` at 90 (0 turns the rotation
   off) and `rotation_per_night` at `auto`.
 - `user_model.enabled` (S-253, tier C, ships on) is the nightly job that reads the
   user's conversations and keeps the model of them; off is the rollback. `user-model

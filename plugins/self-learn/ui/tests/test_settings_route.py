@@ -19,6 +19,7 @@ mutation in this app -- `FakeRunner` for argv/rendering assertions, one
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from pathlib import Path
@@ -73,7 +74,7 @@ def _write_config(home: Path, section: str, dotted_key: str, value: object) -> N
 def test_settings_get_and_readback_use_the_pure_config_transport(tmp_path, monkeypatch):
     from self_learn_ui import ledger
 
-    row = dict(name="sample.limit", group="limits", label="Sample limit", value=8, default=8,
+    row = dict(name="sample.limit", group="nightly", plain="Self-learn reads this many.", cost="may", label="Sample limit", value=8, default=8,
                source="config:sample.limit", kind="int", tier="A", description="Sample details")
     sb = make_env(tmp_path)
     calls = []
@@ -91,16 +92,20 @@ def test_settings_get_and_readback_use_the_pure_config_transport(tmp_path, monke
     monkeypatch.setattr(ledger, "_invoke_json", read)
     client, runner = make_client(sb)
     monkeypatch.setattr(runner, "run", deny_write)
-    page = client.get("/settings?group=limits")
+    page = client.get("/settings?group=nightly")
     assert page.status_code == 200
-    assert 'data-settings-group="limits">' in page.text
+    assert 'data-settings-group="nightly">' in page.text
     fragment = client.get("/settings?setting=sample.limit")
     assert fragment.status_code == 200
     assert 'id="setting-row-sample-limit"' in fragment.text
     assert 'name="value" aria-label="Sample limit" value="8"' in fragment.text
     assert "Set in config.yaml" in fragment.text
-    # The default is a hover tooltip on the value, never visible row text.
-    assert 'class="setting-control settings-value" title="Default 8"' in fragment.text
+    # What it does stands under the name, and again with the default in the tooltip of the name and of the
+    # value (S-290). The default is never visible row text.
+    assert '<p class="setting-plain">Self-learn reads this many.</p>' in fragment.text
+    for part in ('class="setting-control settings-value"', 'class="setting-label"'):
+        assert f'{part} title="Self-learn reads this many. Default 8."' in fragment.text
+    assert '<span class="badge badge-cost">Can cost real money</span>' in fragment.text
     assert ">Default 8<" not in fragment.text and "Built-in default" not in fragment.text
     assert "Saved." not in fragment.text
     assert len(calls) == 2
@@ -207,9 +212,9 @@ class TestSettingsPageRender:
         assert positions == sorted(positions)
         assert len(set(positions)) == len(GROUPS)
         # A row sits inside its own group's block: "Read my sessions
-        # overnight" is under "What runs on its own", not under "Limits".
+        # overnight" is under "What runs on its own", not under the next one.
         runs = text.index('id="group-runs"')
-        limits = text.index('id="group-limits"')
+        limits = text.index('id="group-nightly"')
         assert runs < text.index('id="setting-row-miner-enabled"') < limits
         assert limits < text.index('id="setting-row-miner-max_run_usd"') < text.index('id="group-models"')
 
@@ -227,7 +232,7 @@ class TestSettingsPageRender:
 
         row_html = _row_html(text, "setting-row-miner-enabled")
         words = plain_for("miner.enabled")
-        assert f'<p class="setting-label">{escape(words.label)}</p>' in row_html
+        assert f'>{escape(words.label)}</p>' in row_html
         assert f'<p class="setting-plain">{escape(words.plain)}</p>' in row_html
         assert '<code class="setting-key">miner.enabled</code>' in row_html
         # The technical note is folded away, not the row's main text.
@@ -444,9 +449,9 @@ class TestSettingsFind:
 
     def test_a_folded_groups_count_follows_the_search(self, tmp_path: Path) -> None:
         text = self._get(tmp_path, "sleeps")
-        assert "1 of 13 settings" in text
+        assert "1 of 11 settings" in text
         text = self._get(tmp_path, "")
-        assert 'data-total="13">13 settings' in text and "1 of 13 settings" not in text
+        assert 'data-total="11">11 settings' in text and "1 of 11 settings" not in text
 
     def test_show_all_only_when_a_search_is_on_the_page(self, tmp_path: Path) -> None:
         assert "data-settings-clear>Show all" in self._get(tmp_path, "sleeps")
@@ -493,7 +498,7 @@ class TestSettingsSetRoute:
         assert "Saved." in r.text
         assert "data-setting-dismiss" in r.text  # a message the person can dismiss
         # a row from a CLI without the plain words still reads: its key is the name
-        assert '<p class="setting-label">worker.no_notify</p>' in r.text
+        assert '>worker.no_notify</p>' in r.text
 
     def test_renders_the_warn_line_when_an_override_masks_the_write(
         self, tmp_path: Path
@@ -740,8 +745,99 @@ def test_the_page_shows_how_the_reader_is_paid_for(tmp_path: Path, monkeypatch) 
     _write_config(sb.ledger, "occasions", "route", "api")
     monkeypatch.setenv("SELF_LEARN_ANTHROPIC_API_KEY", "placeholder-ours")
     client, _ = make_client(sb)
-    r = client.get("/settings?group=limits")
+    r = client.get("/settings?group=occasions")
     row = _row_html(r.text, "setting-row-occasions-route")
     assert "In use: the API key. API key present: yes. Spent on the key this month: about $0.00 of $200.00." in row
     assert "placeholder-ours" not in r.text
     assert "data-setting-now" not in _row_html(r.text, "setting-row-occasions-api_monthly_usd")
+
+
+def test_only_what_can_cost_real_money_is_marked(tmp_path: Path) -> None:
+    client, _ = make_client(make_env(tmp_path))
+    text = client.get("/settings").text
+    mark = {name: ("Costs real money" in row, "Can cost real money" in row) for name in (
+        "occasions-embed_monthly_usd", "occasions-calls_per_night", "user_model-findings_calls_per_night", "miner-max_run_usd")
+        if (row := _row_html(text, f"setting-row-{name}").split("setting-more")[0].split("setting-meta-line")[1])}
+    assert mark == {"occasions-embed_monthly_usd": (True, False), "occasions-calls_per_night": (False, True),
+                    "user_model-findings_calls_per_night": (False, False), "miner-max_run_usd": (False, True)}
+
+
+#: What a session is started with, and what pays for it then: nothing but the plan, a variable or a cloud.
+PAYS = [
+    ({}, {}, None),
+    ({}, {"ANTHROPIC_API_KEY": "placeholder-theirs"}, "ANTHROPIC_API_KEY"),
+    ({}, {"ANTHROPIC_AUTH_TOKEN": "placeholder-theirs"}, "ANTHROPIC_AUTH_TOKEN"),
+    ({}, {"ANTHROPIC_CUSTOM_HEADERS": "x-api-key: placeholder-theirs"}, "ANTHROPIC_CUSTOM_HEADERS"),
+    ({}, {"ANTHROPIC_CUSTOM_HEADERS": "X-Team: reading"}, None),
+    ({"occasions": ("route", "api")}, {"ANTHROPIC_API_KEY": "placeholder-theirs"}, None),  # taken out then
+    ({"provider": ("name", "bedrock")}, {}, "Amazon Bedrock"),
+    ({}, {"CLAUDE_CODE_USE_BEDROCK": "1"}, "Amazon Bedrock"),
+    ({}, {"CLAUDE_CODE_USE_VERTEX": "1"}, "Google Vertex AI"),
+    ({}, {"CLAUDE_CODE_USE_FOUNDRY": "1"}, "Microsoft Foundry"),
+]
+
+
+def _by_the_service(payer: str | None) -> str:
+    if payer is None:
+        return "Calls made by the background service use your Claude plan, except where a setting is marked as costing real money."
+    if not payer.startswith("ANTHROPIC_"):
+        return f"Calls made by the background service are paid for through {payer}."
+    held = ("in the background service's environment holds a key or token that" if payer.endswith("HEADERS") else
+            "is set in the background service's environment and")
+    return f"{payer} {held} would be charged for all calls made by the background service, in place of your Claude plan."
+
+
+def _by_the_web_ui(payer: str | None) -> str:
+    if payer is None:
+        said = "its calls to Claude use your Claude plan."
+    elif not payer.startswith("ANTHROPIC_"):
+        said = f"every call it makes to Claude is paid for through {payer}."
+    else:
+        held = "in its environment holds a key or token that" if payer.endswith("HEADERS") else "is set in its environment and"
+        said = f"{payer} {held} would be charged for every call it makes to Claude, in place of your Claude plan."
+    return "The background service could not be asked, so this is about the web UI only: " + said
+
+
+_PAY_NAMES = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_USE_BEDROCK",
+              "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+
+
+@pytest.mark.parametrize("config, env, payer", PAYS)
+@pytest.mark.parametrize("asked", ["the service", "the web UI"])
+def test_the_top_of_the_page_says_who_pays_and_who_was_asked(tmp_path: Path, monkeypatch, config, env, payer, asked) -> None:
+    """The service answers with what its own environment gives, whatever the web UI's holds. Without
+    an answer the page says so, and speaks of the web UI alone, whatever the service's holds (S-290)."""
+    from self_learn import cli, reads, reads_wire
+    from self_learn_ui import ledger
+
+    sb = make_env(tmp_path)
+    for section, (key, value) in config.items():
+        _write_config(sb.ledger, section, key, value)
+    other = {"ANTHROPIC_API_KEY": "placeholder-other"} if payer is None else {}
+
+    def rows(environment):
+        with monkeypatch.context() as process:
+            for name in _PAY_NAMES:
+                process.delenv(name, raising=False)
+            for name, value in environment.items():
+                process.setenv(name, value)
+            token = reads.answering.set(True)
+            try:
+                return cli.config_rows(sb.ledger)
+            finally:
+                reads.answering.reset(token)
+    client, _ = make_client(sb)
+    service, ui = (env, other) if asked == "the service" else (other, env)
+    answer = reads_wire.Answer(data=json.loads(json.dumps(rows(service))))
+    for name in _PAY_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in ui.items():
+        monkeypatch.setenv(name, value)
+    if asked == "the service":
+        monkeypatch.setattr(ledger, "_ask_host", lambda *_a, **_k: answer)
+    text = client.get("/settings").text
+    top = html.unescape(text.split('class="astra-deck">')[1].split("</p>")[0])
+    assert "placeholder" not in text.replace('placeholder="', "")
+    says = _by_the_service(payer) if asked == "the service" else _by_the_web_ui(payer)
+    assert top.endswith(" groups. " + says)
+    assert says in html.unescape(_row_html(text, "setting-row-provider-name"))  # the same there

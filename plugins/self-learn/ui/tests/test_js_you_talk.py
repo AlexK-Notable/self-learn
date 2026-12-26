@@ -73,7 +73,7 @@ def world(tmp_path, monkeypatch):
     listener = socket.create_server(("127.0.0.1", 0))
     port = listener.getsockname()[1]
     env = EnvConfig(self_learn_home=home, ui_port=port, ui_browser=None, pane_model="m",
-                    pane_budget_usd=1.0, pane_max_turns=5, pane_engine="sdk")
+                    pane_engine="sdk")
     hub = AppEventHub()
     ask = FakeAskRunner(publish=hub.publish_nowait, hold=True)
     ask.command_script = [{"ev": "done", "text": ""}]

@@ -509,7 +509,7 @@ def test_a_call_is_spent_when_it_is_sent(home, monkeypatch):  # noqa: F811
 
 
 def test_what_cannot_be_placed_is_left_alone_and_holds_up_nobody(home, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(links, "BATCH", 1)
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_SORTED_PER_NIGHT", "1")
     principle(home, P)
     bad, good = add(home, title="You sew", held_since="2026-01-01"), add(home, title="You bind", held_since="2026-01-02")
     prompts = sorter(monkeypatch, lambda c: None if c == bad else goes(c))
@@ -522,7 +522,7 @@ def test_what_cannot_be_placed_is_left_alone_and_holds_up_nobody(home, monkeypat
     assert asked(prompts[-1]) == [good]  # what was never tried comes first
     for n in (3, 4):
         principle(home, f"You keep tools {n}")  # a new principle does not start the count again
-        monkeypatch.setattr(links, "BATCH", 20)
+        monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_SORTED_PER_NIGHT", "20")
         refresh(home, n * 1e9)
     assert shown(home)[1] == {"You sew": "could_not", "You bind": "alone"}
     before = len(prompts)

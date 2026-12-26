@@ -51,6 +51,44 @@ def test_every_registry_entry_has_plain_words_in_a_known_group():
         assert words.label.strip() and words.plain.strip(), setting.name
 
 
+#: What S-290 made settings: the value each had as a constant, the two limits
+#: on the findings' calls apart, which were 9 and 12.
+LIMITS = {
+    "ask.at_once": 2, "miner.failed_runs_per_night": 2, "miner.tasks_checked_per_night": 8, "miner.tasks_tries": 3,
+    "occasions.checks_per_call": 20, "occasions.wait_days": 7, "pane.max_budget_usd": 1.0, "pane.max_turns": 15,
+    "premises.changed_per_night": 10, "titles.tries": 3, "user_model.cases_per_night": 3,
+    "user_model.findings_calls_by_hand": 20, "user_model.findings_calls_per_night": 20,
+    "user_model.findings_runs_per_week": 2, "user_model.findings_tries": 3, "user_model.miss_calls_per_night": 3,
+    "user_model.miss_tries": 2, "user_model.predictions_per_night": 12, "user_model.rethink_after_days": 7,
+    "user_model.rethink_after_moments": 8, "user_model.rethink_tries": 3, "user_model.sorted_per_night": 20,
+    "user_model.sorting_calls_per_night": 2, "user_model.stretches_per_night": 4, "user_model.tries": 3,
+    "user_model.upkeep_calls_per_night": 4, "worker.tries_per_lesson": 3,
+}
+
+
+def test_the_limits_on_model_use_keep_the_values_they_had():
+    assert {name: settings.by_name(name).default for name in LIMITS} == LIMITS
+    from self_learn.mining import tasks
+
+    assert (tasks.CHECK_BATCH, tasks.MAX_CHECKS) == (LIMITS["miner.tasks_checked_per_night"], LIMITS["miner.tasks_tries"])
+
+
+def test_every_setting_that_can_cost_real_money_says_so():
+    """A sum of dollars that carries no mark says what it is counted in, and that the top of the
+    page says who pays. No text promises by itself that nobody is charged."""
+    words = {s.name: settings_plain.plain_for(s.name) for s in settings.REGISTRY}
+    marked = {name for name, w in words.items() if w.cost}
+    assert {"occasions.api_monthly_usd", "occasions.embed_monthly_usd", "occasions.route", "sdk.max_budget_usd",
+            "provider.name"} <= marked
+    assert {name for name in words if name.endswith("_usd") and name not in marked} == {"pane.max_budget_usd"}
+    for name in ("pane.max_budget_usd", "miner.max_run_usd", "sdk.max_budget_usd"):
+        assert "counted at API prices" in words[name].plain and "The top of the settings page says who pays" in words[name].plain
+    assert not [name for name, w in words.items() if "not charged" in w.plain]
+    for name, w in words.items():
+        if name in marked:
+            assert any(told in w.plain for told in ("API key", "charge", "money", "who pays")), name
+
+
 def test_the_import_check_refuses_a_registry_entry_without_words(monkeypatch):
     """Positive control for the import-time check: a registry entry with
     no plain words must stop the import, not reach the page as a blank."""

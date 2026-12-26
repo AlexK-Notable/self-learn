@@ -541,7 +541,8 @@ def test_doctor_and_the_settings_say_the_route_and_the_estimate(home, monkeypatc
     assert (doctor_row(home).verdict, doctor_row(home).detail) == ("PASS", line)
     assert line in next(r.detail for r in settings.preflight(home) if r.name == "occasions.route")
     rows = {row["name"]: row["now"] for row in cli.config_rows(home)}
-    assert rows.pop("occasions.route") == line and not any(rows.values())
+    assert rows.pop("occasions.route") == line
+    assert "use your Claude plan" in rows.pop("provider.name") and not any(rows.values())
     for command in (["doctor", "invocation"], ["doctor", "settings"], ["config", "get", "--json"]):
         cli.main(command)
     said = capsys.readouterr()

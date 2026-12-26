@@ -680,7 +680,7 @@ def test_the_job_says_what_a_night_left_out(beside, monkeypatch):
     monkeypatch.setattr(job.reader, "read", lambda *_a, **_kw: {"problem": None})
     monkeypatch.setattr(job, "_catch_up", lambda *_a: None)
     said = []
-    done = job.run(home, guesses=0, distilling=True, say=said.append)
+    done = job.run(home, distilling=True, say=said.append)
     assert done["status"] == "ok" and [f"left out, {x}" for x in done["distilled"]["left_out"]] == [x for x in said if "left out" in x] != []
 
 

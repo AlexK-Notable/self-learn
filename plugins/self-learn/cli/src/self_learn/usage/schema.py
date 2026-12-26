@@ -53,7 +53,7 @@ CREATE TABLE starters (
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE payers (
-  payer      TEXT PRIMARY KEY,           -- plan api-key auth-token bedrock vertex foundry gemini unknown
+  payer      TEXT PRIMARY KEY,           -- plan api-key auth-token header bedrock vertex foundry gemini unknown
   {_flag('real_money', needed=False)},   -- NULL: not known
   words      TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;

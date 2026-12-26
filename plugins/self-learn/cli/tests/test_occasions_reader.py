@@ -580,8 +580,7 @@ def test_the_second_look_sees_the_whole_lesson(desk):
 
 
 def test_the_second_look_is_bounded_and_takes_the_oldest_first(desk, monkeypatch):
-    settle(desk, calls_per_night=2, parallel=1)
-    monkeypatch.setattr(checker, "CLAIMS_PER_CALL", 2)
+    settle(desk, calls_per_night=2, parallel=1, checks_per_call=2)
     built = []
     prompt = checker._prompt
     monkeypatch.setattr(checker, "_prompt", lambda *a: built.append(1) or prompt(*a))
@@ -944,3 +943,14 @@ def test_the_miner_picks_no_rules_while_the_reader_is_on(desk, monkeypatch):
     settle(desk, reader_enabled="true")
     flags, mode, why = engine._flags(*args)
     assert (flags, mode, picked) == ((), "reader", [1]) and "nightly reader" in why
+
+
+@pytest.mark.parametrize("days, state", [(None, "expired"), (10, "waiting"), (2, "expired"), (1_000_000, "expired")])
+def test_how_long_work_waits_is_a_setting(desk, days, state):
+    """A number that no calendar holds is not used, and the night goes on."""
+    if days:
+        settle(desk, wait_days=days)
+    desk.log("old", "paint the shed", at=NOW - timedelta(days=8))
+    with store.Store.open(desk.home) as db:
+        cut(desk, db)
+        assert [p.session for p in db.pieces(states=[state])] == ["old"]

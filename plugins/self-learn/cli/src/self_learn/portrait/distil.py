@@ -15,7 +15,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .. import statements, user_model
+from .. import settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
 from . import challenge, fit, foresight, misses, moments, outcomes, places, view, voice
@@ -742,14 +742,15 @@ def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> 
     prompt = _prompt(home, containers, known, upto)
     wrong: list[str] = []
     left_out: list[str] = []
-    for attempt in (1, 2, 3):
+    tries = settings.resolve_int(home, "user_model.rethink_tries")
+    for attempt in range(1, tries + 1):
         text = answer(home, task="user_distiller", name=f"distil-{stamp}-{attempt}", doctrine=DOCTRINE,
                       prompt=prompt, timeout=TIMEOUT)
         try:
             proposed = as_json(text)
             doc, hold = _pinned(home)
             wrong = check(proposed, containers, seen, doc, hold) or challenge.faults(home, proposed, containers, seen)
-            if wrong and attempt == 3:
+            if wrong and attempt == tries:
                 rest, left_out = _without_held(proposed, containers, hold)
                 # What is left out may have no fault but the draft: without one, each change must pass.
                 if left_out and not (_change_faults([c for c in proposed["changes"] if isinstance(c, dict)], containers, seen, ())[0]
@@ -767,7 +768,7 @@ def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> 
                     counts["unheard"] = ended[0]
                 if left_out:
                     counts["left_out"] = [*left_out, *counts.get("left_out", [])]
-                counts["fit"] = fit.refresh(home, only=touched, calls=fit.A_NIGHT if calls is None else calls)
+                counts["fit"] = fit.refresh(home, only=touched, calls=fit.a_night(home) if calls is None else calls)
                 return counts
         prompt = (f"{_prompt(home, containers, known, upto)}\n\nYOUR LAST ANSWER\n{text}\n\nIt cannot be used "
                   "yet:\n" + "\n".join(f"- {w}" for w in wrong[:40])

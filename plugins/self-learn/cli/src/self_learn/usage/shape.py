@@ -20,6 +20,7 @@ PAYERS: dict[str, tuple[bool | None, str]] = {
     "plan": (False, "Your Claude plan. Any dollars given are what the same work costs on an API key."),
     "api-key": (True, "An Anthropic API key."),
     "auth-token": (None, "A token set in ANTHROPIC_AUTH_TOKEN; whom it bills is not known here."),
+    "header": (None, "A key or token in ANTHROPIC_CUSTOM_HEADERS; whom it bills is not known here."),
     "bedrock": (True, "Amazon Bedrock."),
     "vertex": (True, "Google Vertex AI."),
     "foundry": (True, "Microsoft Foundry."),

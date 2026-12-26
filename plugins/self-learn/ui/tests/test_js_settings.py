@@ -49,7 +49,7 @@ ROWS = [
     _row("overseer.enabled", "runs", "Weekly check", "Once a week, re-check decisions."),
     _row("worker.retry", "runs", "Retry drafts", "Retry interrupted drafts.", kind="int", value=2),
     _row("steward.enabled", "runs", "Nightly review", "Review waiting decisions.", tier="C"),
-    _row("miner.max_run_usd", "limits", "Most one overnight read may use", "No new session starts past this.",
+    _row("miner.max_run_usd", "nightly", "Most one overnight read may use", "No new session starts past this.",
          kind="float", value=8.0),
     _row("models.miner", "models", "Overnight read", "The model that reads your sessions.",
          kind="str", value="sonnet"),
@@ -100,7 +100,7 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Server]:
     listener = socket.create_server(("127.0.0.1", 0))
     port = listener.getsockname()[1]
     env = EnvConfig(self_learn_home=home, ui_port=port, ui_browser=None, pane_model="m",
-                    pane_budget_usd=1.0, pane_max_turns=5, pane_engine="sdk")
+                    pane_engine="sdk")
     app = create_app(env=env, token=TOKEN, runner=FakeRunner(), start_watcher=False)
     uv_server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
                                               log_level="warning", lifespan="on"))
@@ -205,7 +205,7 @@ def test_save_shows_only_once_a_value_changed(page):
     shows on a fresh page); `update` only ever shows, never hides again ->
     red (changing back leaves Save showing)."""
     save = "#setting-row-miner-max_run_usd [data-setting-save]"
-    page.click('[data-settings-chip="limits"]')
+    page.click('[data-settings-chip="nightly"]')
     assert page.is_hidden(save)
     page.fill("#setting-row-miner-max_run_usd input[name=value]", "9")
     assert page.is_visible(save)
@@ -237,7 +237,7 @@ def test_a_saved_row_comes_back_with_its_save_button_hidden_and_says_saved(page,
     row says it was saved, and its new Save button is hidden again.
     Mutation: the `htmx:load` watcher removed -> red (the swapped row's
     Save button shows)."""
-    page.click('[data-settings-chip="limits"]')
+    page.click('[data-settings-chip="nightly"]')
     _queue_saved(server, "miner.max_run_usd", 9.0)
     page.fill("#setting-row-miner-max_run_usd input[name=value]", "9")
     page.click("#setting-row-miner-max_run_usd [data-setting-save]")
@@ -264,7 +264,7 @@ def _queue_saved(server, name, value):
 
 
 def _save(page, server, *, value="9", result=None):
-    page.click('[data-settings-chip="limits"]')
+    page.click('[data-settings-chip="nightly"]')
     if result:
         server.runner.queue_result(result)
     else:

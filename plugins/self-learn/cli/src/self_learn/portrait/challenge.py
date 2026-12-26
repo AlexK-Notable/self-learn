@@ -26,7 +26,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from .. import user_model
+from .. import settings, user_model
 from ..primitives import chrono, fsops
 from ..scan import scan as secret_scan
 from . import fit, moments, places, view, voice
@@ -37,7 +37,6 @@ ID_RE = re.compile(r"^chal-[0-9a-f]{8}$")
 QUOTES, TALKS, DAYS, SPAN = 5, 3, 3, 14
 #: A case that lost is heard again only with this many quotes it did not have.
 FRESH = 3
-A_NIGHT = 3
 TIMEOUT = 900.0
 
 _BAR = f"""\
@@ -158,10 +157,11 @@ def _sent(home: Path) -> list[float]:
 
 
 def left_tonight(home: Path) -> int:
-    """How many cases may still be heard, of the :data:`A_NIGHT` that all jobs share."""
+    """How many cases may still be heard, of the night's number
+    (``user_model.cases_per_night``) that all jobs share."""
     day = datetime.now(UTC) - timedelta(hours=20)
     kept = sum((at := chrono.to_dt(r.get("at"))) is not None and at > day for r in rows(home))
-    return max(0, A_NIGHT - max(kept, len(_sent(home))))
+    return max(0, settings.resolve_int(home, "user_model.cases_per_night") - max(kept, len(_sent(home))))
 
 
 def arguable(home: Path, containers: dict[str, list[dict]], known: dict[str, dict], only: set[str] | None = None) -> dict[str, dict]:

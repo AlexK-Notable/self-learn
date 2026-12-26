@@ -31,8 +31,6 @@ from .answers import Tally, ask_all, check_items, label, occasion
 from .pieces import Piece
 from .store import Store
 
-#: Work this old is not read any more; it counts as due and missed.
-KEPT = timedelta(days=7)
 #: A piece's keyword score is the mean of its best few lessons'.
 BEST = 5
 SITUATION_MAX = 330
@@ -151,7 +149,8 @@ def _scores(lessons: Lessons, pieces: Sequence[Piece], corpus: Sequence[Piece]) 
 def rank(home: Path, store: Store, now: datetime) -> dict[str, int]:
     """Settle what is due to be read, with code only: all the work of sessions
     a person typed in, and of the rest the half that sounds most like a
-    lesson. What nobody read within a week is given up."""
+    lesson. What nobody read within ``occasions.wait_days`` is
+    given up: it counts as due and missed."""
     fresh = store.pieces(states=["new"])
     rest = _newest_first([p for p in fresh if p.kind != "typed"])
     due = [p.id for p in fresh if p.kind == "typed"]
@@ -167,7 +166,8 @@ def rank(home: Path, store: Store, now: datetime) -> dict[str, int]:
         store.db.executemany("UPDATE pieces SET state=?, changed=? WHERE id=? AND state='new'",
                              [(state, chrono.now_iso(now), key)
                               for state, ids in (("waiting", due), ("skipped", skipped)) for key in ids])
-    old = [p.id for p in store.pieces(states=["waiting", "failed"]) if _when(p) < now - KEPT]
+    kept = timedelta(days=settings.resolve_int(home, "occasions.wait_days"))
+    old = [p.id for p in store.pieces(states=["waiting", "failed"]) if _when(p) < now - kept]
     store.set_state(old, "expired", now=now)
     return {"due": len(due), "skipped": len(skipped), "expired": len(old)}
 

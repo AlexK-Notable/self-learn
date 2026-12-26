@@ -26,7 +26,6 @@ from .pieces import Piece
 from .reader import _LONG_AGO, Lessons
 from .store import Occasion, Store
 
-CLAIMS_PER_CALL = 20
 CHARS_PER_CALL = 150_000
 #: After this long without a usable check a finding is kept as unclear.
 GIVE_UP = timedelta(days=7)
@@ -90,12 +89,12 @@ def _prompt(findings: Sequence[str]) -> str:
 
 
 def _batches(store: Store, claims: Sequence[tuple[Occasion, Piece]],
-             lessons: Lessons) -> Iterator[tuple[list[Occasion], str]]:
+             lessons: Lessons, most: int) -> Iterator[tuple[list[Occasion], str]]:
     """The findings of each call with its prompt, made when it is asked for."""
     batch, texts = [], []
     for claim, piece in claims:
         text = _finding(store, claim, piece, lessons)
-        if batch and (len(batch) == CLAIMS_PER_CALL or sum(map(len, texts)) + len(text) > CHARS_PER_CALL):
+        if batch and (len(batch) == most or sum(map(len, texts)) + len(text) > CHARS_PER_CALL):
             yield batch, _prompt(texts)
             batch, texts = [], []
         batch.append(claim)
@@ -204,7 +203,7 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
             done["refuted" if result is None else "confirmed" if result == batch[k].result else "changed"] += 1
         return True
 
-    tally = ask_all(enumerate(islice(_batches(store, claims, lessons), limit)), ask, take,
+    tally = ask_all(enumerate(islice(_batches(store, claims, lessons, settings.resolve_int(home, "occasions.checks_per_call")), limit)), ask, take,
                     parallel=settings.resolve_int(home, "occasions.parallel"))
     still = {(row.lesson, row.piece_id) for row in store.occasions(status="needs-check")}
     failed = {(row.lesson, row.piece_id): row for row in tried if (row.lesson, row.piece_id) in still}

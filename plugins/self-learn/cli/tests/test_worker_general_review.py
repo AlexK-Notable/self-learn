@@ -474,3 +474,17 @@ def test_an_old_ownerless_child_of_another_parent_is_left(tmp_path, monkeypatch)
     killed, kept, _pid = _ownerless_sweep(
         tmp_path, monkeypatch, parent_is_manager=False, age_secs=25 * 3600)
     assert killed == [] and kept
+
+
+def test_how_many_refusals_a_lesson_gets_is_a_setting(env, sdk_fake_worker, monkeypatch):
+    from test_repair import _dump, _valid_trace
+
+    rid = seed_pending(env)
+    draft = env.proposals / f"{rid}.yaml"
+    draft.parent.mkdir(exist_ok=True)
+    draft.write_text(_dump(_valid_trace(env)))
+    monkeypatch.setenv("CLAUDE_SHIM_SCRIPT", shim_writes(env, rid))
+    assert draft.name in worker.run(env.home).not_installed
+    assert "analysis_backoff" not in worker.fast_status(env.home)["buckets"][0] and worker._enumerate(env.home)[0]
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_WORKER_TRIES_PER_LESSON", "1")
+    assert worker.fast_status(env.home)["buckets"][0]["analysis_backoff"] == [rid] and worker._enumerate(env.home)[0] == []

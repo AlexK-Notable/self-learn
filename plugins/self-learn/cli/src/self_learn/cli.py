@@ -5414,7 +5414,7 @@ def _user_model_person(home: Path, args: argparse.Namespace) -> int:
     verb = args.user_model_command
     try:
         if verb == "learn":
-            result = job.run(home, chunks=args.chunks, distilling=False if args.no_distil else None,
+            result = job.run(home, chunks=args.chunks or None, distilling=False if args.no_distil else None,
                              say=lambda line: print(line, file=sys.stderr, flush=True))
         elif verb == "refresh-words":
             result = job.refresh_words(home, say=lambda line: print(line, file=sys.stderr, flush=True))

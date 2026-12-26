@@ -89,11 +89,11 @@ __all__ = [
     "covering_cases",
     "extract_rank",
     "premise_backfill_per_night",
+    "premise_changed_per_night",
     "render_premise_extract",
     "routed_without_premises",
     "LessonBrief",
     "MovedFollowup",
-    "PREMISE_MOVED_PER_RUN",
     "PacketPlan",
     "build_briefs",
     "fires_version",
@@ -154,9 +154,6 @@ INPUT_KINDS = (
     INPUT_PREMISE_EXTRACT, INPUT_PREMISE_REVIEW,
 )
 
-#: Design D7.5: at most this many ``premise-moved`` inputs in one run, oldest
-#: first; the rest wait for the next run (the backlog carries over).
-PREMISE_MOVED_PER_RUN = 10
 #: Design D10: the backfill offers at most this many lessons a night by
 #: default; ``premises.backfill_per_night`` (tier C) is what a run reads
 #: (:func:`premise_backfill_per_night`).
@@ -1901,6 +1898,15 @@ def render_premise_moved(
 # _premise_extract_problem`): a lesson found false here is written with a
 # premise whose first value contradicts its claim, and comes back the next
 # night as a `premise-moved` input, where the authority to change it is.
+
+
+def premise_changed_per_night(home: Path) -> int:
+    """Design D7.5: at most this many ``premise-moved`` inputs in one run,
+    oldest first; the rest wait for the next run (the backlog carries over).
+    The tier C setting ``premises.changed_per_night`` (S-290)."""
+    from . import settings  # late: settings is a registry module, not an input
+
+    return settings.resolve_int(home, "premises.changed_per_night")
 
 
 def premise_backfill_per_night(home: Path) -> int:

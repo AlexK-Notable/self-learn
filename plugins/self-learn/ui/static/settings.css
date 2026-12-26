@@ -66,6 +66,7 @@ body[data-page=settings] main#self-learn-ui-content { padding-inline: 0; }
 .settings-page .setting-meta .badge { color: var(--ink); background: var(--selection); }
 .settings-page .setting-meta .badge-source-default { background: var(--panel); }
 .settings-page .setting-meta .badge-source-override { color: var(--warning); background: var(--warning-surface); }
+.settings-page .setting-meta .badge-cost { color: var(--warning); background: var(--warning-surface); }
 .settings-page .setting-current { display: none; }
 .settings-page form[data-setting-dirty] + .setting-current { display: block; }
 .settings-page .setting-message p { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }

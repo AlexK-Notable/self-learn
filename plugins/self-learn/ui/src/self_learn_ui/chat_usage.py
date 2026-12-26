@@ -5,6 +5,7 @@ end of a save, and nothing here fails a turn or its cleaning up."""
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -13,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from self_learn import usage
+from self_learn import provider, usage
 from self_learn.usage import record
 
 __all__ = ["ChatUsage"]
@@ -41,6 +42,18 @@ class ChatUsage:
         #: What broke a turn that nothing was raised for, and how the last one ended.
         self._broke: BaseException | None = None
         self._ended = "ok"
+
+    @staticmethod
+    def refused(home: Path | str, model: str, env: Mapping[str, str], text: str) -> None:
+        """A chat that was turned down over who would pay, before anything was sent."""
+        def save() -> None:
+            try:
+                who = record.payer({**os.environ, **env}, provider.resolve(home, "ask").provider)
+                record.turned_down(usage.Tag("chat.turn"), home, model=model, who=who, chars=len(text))
+            except Exception:  # noqa: BLE001 -- see the module
+                pass
+
+        _aside(save)
 
     def _next(self, text: str) -> record.Call:
         """The call of the next message. It goes on with the turn before,

@@ -146,10 +146,10 @@ def test_service_bounds_attempts_and_retries_failed_lesson_later(home, monkeypat
 
 def test_service_caps_failed_passes_but_a_manual_pass_can_retry(home, monkeypatch):
     path = capture(home)
-    backend = use_fake(monkeypatch, *[Exits(1, "test failed")] * job.MAX_PASSES, Text(ANSWER))
-    for i in range(job.MAX_PASSES + 1):
-        job.run_serve_step(home, now=i * job.RETRY_SECONDS * job.MAX_PASSES)
-    assert len(backend.specs) == job.MAX_PASSES and Record.from_path(path).display_title is None
+    backend = use_fake(monkeypatch, *[Exits(1, "test failed")] * 3, Text(ANSWER))
+    for i in range(3 + 1):
+        job.run_serve_step(home, now=i * job.RETRY_SECONDS * 3)
+    assert len(backend.specs) == 3 and Record.from_path(path).display_title is None
     assert job.backfill(home, limit=1)["remaining"] == 0
 
 
@@ -536,17 +536,17 @@ def test_title_switch_controls_only_unattended_work(home, monkeypatch):
 def test_retry_is_reserved_before_call_and_capped_after_record_error(home, monkeypatch):
     from self_learn.records import RecordError
     capture(home)
-    backend = use_fake(monkeypatch, *(Text(ANSWER) for _ in range(job.MAX_PASSES)))
+    backend = use_fake(monkeypatch, *(Text(ANSWER) for _ in range(3)))
     def fail(*args, **kwargs):
         reserved = job._object(job.cache_dir(home) / "retry.json")[RID]
         assert reserved["passes"] == reserved["calls"] == len(backend.specs)
         raise RecordError("bad record")
     monkeypatch.setattr(ledger_ops, "_write_title", fail)
-    for n in range(job.MAX_PASSES):
+    for n in range(3):
         assert "RecordError" in job.run_serve_step(home, now=n * 10000)["skipped"][RID]
     assert not job.serve_due(home, now=999999)
     assert "RecordError" in job.backfill(home)["skipped"][RID]
-    assert len(backend.specs) == job.MAX_PASSES
+    assert len(backend.specs) == 3
 
 
 def test_idle_inventory_is_reused_until_head_changes(home, monkeypatch):
@@ -726,18 +726,18 @@ def test_prompt_change_releases_a_capped_source_and_preserves_new_cap(home, monk
     candidate, = job._inventory(home, reports=reports)[0]
     folder = job.cache_dir(home)
     folder.mkdir(parents=True)
-    old = {"key": candidate.key, "model": job._model(home), "passes": job.MAX_PASSES,
+    old = {"key": candidate.key, "model": job._model(home), "passes": 3,
            "calls": 6, "retry_at": 999999, "reason": "The model returned an invalid title twice."}
     if old_version is not None:
         old["prompt_version"] = old_version
     (folder / "retry.json").write_text(json.dumps({rid: old}), encoding="utf-8", newline="\n")
-    backend = use_fake(monkeypatch, *[Text("short")] * (2 * job.MAX_PASSES), Text(good))
+    backend = use_fake(monkeypatch, *[Text("short")] * (2 * 3), Text(good))
     assert job.serve_due(home, now=0)
-    for n in range(job.MAX_PASSES):
+    for n in range(3):
         assert job.run_serve_step(home, now=n * 10000)["remaining"] == 1
     row = job._object(folder / "retry.json")[rid]
-    assert row["prompt_version"] and row["passes"] == job.MAX_PASSES
-    assert row["calls"] == len(backend.specs) == 2 * job.MAX_PASSES
+    assert row["prompt_version"] and row["passes"] == 3
+    assert row["calls"] == len(backend.specs) == 2 * 3
     assert not job.serve_due(home, now=999999)
     monkeypatch.setattr(job, "PROMPT_VERSION", "next")
     assert job.serve_due(home, now=999999)
@@ -780,3 +780,16 @@ def test_the_journal_names_the_model_that_answered(home, monkeypatch):
     assert job.backfill(home, limit=1)["updated"]
     row, = [json.loads(line) for line in (job.cache_dir(home) / "journal.jsonl").read_text(encoding="utf-8").splitlines()]
     assert row["models"] == {"asked": row["model"], "answered": ["m-1"]}
+
+
+def test_how_often_one_title_is_tried_is_a_setting(home, monkeypatch):
+    path = capture(home)
+    backend = use_fake(monkeypatch, *[Exits(1, "test failed")] * 2, Text(ANSWER))
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_TITLES_TRIES", "1")
+    job.run_serve_step(home, now=0)
+    assert not job.serve_due(home, now=99999) and len(backend.specs) == 1
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_TITLES_TRIES", "3")
+    assert job.serve_due(home, now=99999)  # nothing else changed, and what was idle is looked at again
+    for now in (99999, 199999):
+        job.run_serve_step(home, now=now)
+    assert Record.from_path(path).display_title == ANSWER
