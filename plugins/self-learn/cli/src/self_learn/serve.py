@@ -2200,7 +2200,7 @@ def _run_user_model_job(home: Path, now: float) -> dict[str, Any] | None:
     """One night of :mod:`portrait`; None when a reading started by hand
     is still going."""
     try:
-        result = user_model_job.run(home, now=now)
+        result = user_model_job.run(home, now=now, nightly=True)
     except user_model_job.Busy:
         return None
     if result.get("problem") is not None:

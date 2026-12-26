@@ -7094,9 +7094,26 @@ prediction's or the rethink's.
   each conclusion with no tie, `{id, reason, text, under}`; every current conclusion is either there or under a
   perspective. `tie_notices`, the same shape, says what else happened to one: a tie that stopped counting, or a choice of
   the person's that sleeps, also when the conclusion has another. The reasons are `waiting`, `reworded`,
-  `perspective_gone`, `taken_off`, `yours_sleeps` and `alone`. `placing` counts the conclusions: `placed`, `loosely`
-  (only a stretch), `alone`, `waiting`. With nothing stored the four are null, empty, empty and null, and
+  `perspective_gone`, `taken_off`, `yours_sleeps`, `alone` and `could_not`. `placing` counts the conclusions: `placed`, `loosely`
+  (only a stretch), `alone`, `waiting`, `could_not`. With nothing stored and no failure counted the four are null, empty, empty and null, and
   everything else the read gives is the same with ties and without.
+- **The sorting** (`links.refresh`) is the last step of the nightly run the host starts (`job.run(nightly=True)`), after the words are
+  caught up. A run by hand does none of it, nor does one that leaves the model as it is. It uses `models.user_distiller`.
+  - *Whose turn it is.* A conclusion no night answered about; one that reads differently since, or that a tie of the job's was
+    lost of; one whose last clean tie the person took off; and one that stands alone or has only a stretch, when a principle is new or reads
+    differently since. Those that failed least come first, then in this order, the longest held first.
+  - *How much.* Twenty conclusions in one call, and one more call for those the first answered badly: at most two calls in 20 hours,
+    booked in `sortings.json` in the cache before they are sent, so a run cut short has spent them.
+  - *What it is given.* Each principle and conclusion with its reason and limits, and the pairs the person decided about. Not how many
+    conclusions a principle has, nor which has none: the session would even that out. Standing alone is said to be a good answer.
+  - *Checked in code*, each conclusion by itself: answered once; standing principles only, none twice and none the person decided about; at most
+    two of a kind; `supports` or `limits` exactly; `stretch` and `said` real booleans; ties or `alone`, not both; every sentence there,
+    at most 200 characters and fit for the person to read (`voice.faults`, which looks for secrets too). Good answers are kept, in one commit a call, and under the ledger lock only where
+    both entries still read as they did and the person has not decided about the pair meanwhile.
+  - *What fails.* A conclusion without a usable answer counts one failure a night (`link-tries.json` in the cache). After three
+    it is left alone, and the page says `could_not`, until its own text changes; a new principle does not start the count again.
+    Without a login or quota nothing is counted against any. When any earlier step of that night found neither, also one that went on without
+    (the predictions, a hearing, the look right after the rethink), the sorting is not begun.
 
 ## 4. Managed sections (the compile targets' contract)
 

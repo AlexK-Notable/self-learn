@@ -12,10 +12,13 @@ import re
 
 import pytest
 
-from self_learn import user_model
-from self_learn.portrait import challenge, discuss, links, moments, page, view, voice
-from test_portrait import home, seed  # noqa: F401  (home is a fixture)
+from self_learn import cli, serve, user_model
+from self_learn.portrait import call, challenge, discuss, distil, fit, foresight, job, links, misses, moments, page, view, voice
+from support import git
+from test_portrait import ACTS, home, seed  # noqa: F401  (home is a fixture)
+from test_portrait_challenge import case, later
 from test_portrait_fit import add, held
+from test_portrait_misses import WHY, missed, rethink, ruled, ruling
 
 NEW = ("perspectives", "unplaced", "tie_notices", "placing")
 
@@ -34,7 +37,7 @@ def store(home, *rows):  # noqa: F811
     moments.append(home, challenge.path(home), list(rows), subject="ties")
 
 
-def job(home, of, *to, alone=None, **extra):  # noqa: F811
+def night(home, of, *to, alone=None, **extra):  # noqa: F811
     """What a night answered about *of*: ``(principle, "supports" | "limits" | "stretch")``."""
     containers = user_model.show(home)["containers"]
     now = {e["id"]: e for c in containers.values() for e in c}
@@ -80,31 +83,31 @@ C, P, Q, R = "You rebind", "You fix causes", "You use good tools", "You repair t
 #: What was stored, what happened since, and what the page then shows: the ties, what has none and why, what else is told.
 #: ``c``, ``p`` and ``q`` are the conclusion and two principles; ``r`` is what ``p`` became.
 READING = {
-    "a support": (lambda h, x: [job(h, x.c, (x.p, "supports"))], None, {(C, "supports", P, "self-learn")}, {}, []),
-    "a limit": (lambda h, x: [job(h, x.c, (x.p, "limits"))], None, {(C, "limits", P, "self-learn")}, {}, []),
+    "a support": (lambda h, x: [night(h, x.c, (x.p, "supports"))], None, {(C, "supports", P, "self-learn")}, {}, []),
+    "a limit": (lambda h, x: [night(h, x.c, (x.p, "limits"))], None, {(C, "limits", P, "self-learn")}, {}, []),
     "a stretch is never support": (
-        lambda h, x: [job(h, x.c, (x.p, "stretch"))], None, {(C, "stretches", P, "self-learn")}, {}, []),
-    "alone": (lambda h, x: [job(h, x.c, alone="Nothing here is about binding.")], None, set(), {C: "alone"}, []),
+        lambda h, x: [night(h, x.c, (x.p, "stretch"))], None, {(C, "stretches", P, "self-learn")}, {}, []),
+    "alone": (lambda h, x: [night(h, x.c, alone="Nothing here is about binding.")], None, set(), {C: "alone"}, []),
     "never asked about": (lambda h, x: [mine(h, 1, x.c, x.p, "none")], None, set(), {C: "taken_off"}, []),
     "the later answer counts": (
-        lambda h, x: [job(h, x.c, (x.p, "supports")), job(h, x.c, (x.q, "limits"))], None, {(C, "limits", Q, "self-learn")}, {}, []),
+        lambda h, x: [night(h, x.c, (x.p, "supports")), night(h, x.c, (x.q, "limits"))], None, {(C, "limits", Q, "self-learn")}, {}, []),
     "the conclusion was reworded": (
-        lambda h, x: [job(h, x.c, (x.p, "supports"))], lambda h, x: edit(h, x.c, title="You sew"), set(), {"You sew": "reworded"}, []),
+        lambda h, x: [night(h, x.c, (x.p, "supports"))], lambda h, x: edit(h, x.c, title="You sew"), set(), {"You sew": "reworded"}, []),
     "an answer of alone was about other words": (
-        lambda h, x: [job(h, x.c, alone="Nothing fits.")], lambda h, x: edit(h, x.c, limits="Except toys."), set(), {C: "reworded"}, []),
+        lambda h, x: [night(h, x.c, alone="Nothing fits.")], lambda h, x: edit(h, x.c, limits="Except toys."), set(), {C: "reworded"}, []),
     "the principle got a limit, one of two": (
-        lambda h, x: [job(h, x.c, (x.p, "limits"), (x.q, "supports"))], lambda h, x: edit(h, x.p, limits="Except toys."),
+        lambda h, x: [night(h, x.c, (x.p, "limits"), (x.q, "supports"))], lambda h, x: edit(h, x.p, limits="Except toys."),
         {(C, "supports", Q, "self-learn")}, {}, [(C, "reworded")]),
     "only a capital changed": (
-        lambda h, x: [job(h, x.c, (x.p, "supports"))], lambda h, x: edit(h, x.p, title="You fix Causes."),
+        lambda h, x: [night(h, x.c, (x.p, "supports"))], lambda h, x: edit(h, x.p, title="You fix Causes."),
         {(C, "supports", "You fix Causes.", "self-learn")}, {}, []),
     "the principle was dropped": (
-        lambda h, x: [job(h, x.c, (x.p, "supports"))], lambda h, x: x.drop(x.p), set(), {C: "perspective_gone"}, []),
+        lambda h, x: [night(h, x.c, (x.p, "supports"))], lambda h, x: x.drop(x.p), set(), {C: "perspective_gone"}, []),
     "the principle was dropped, one of two": (
-        lambda h, x: [job(h, x.c, (x.p, "supports"), (x.q, "supports"))], lambda h, x: x.drop(x.p),
+        lambda h, x: [night(h, x.c, (x.p, "supports"), (x.q, "supports"))], lambda h, x: x.drop(x.p),
         {(C, "supports", Q, "self-learn")}, {}, [(C, "perspective_gone")]),
     "a replacement is another line to the job": (
-        lambda h, x: [job(h, x.c, (x.p, "supports"))], lambda h, x: x.replace(x.p, R), set(), {C: "reworded"}, []),
+        lambda h, x: [night(h, x.c, (x.p, "supports"))], lambda h, x: x.replace(x.p, R), set(), {C: "reworded"}, []),
     "theirs follows to the one replacement": (
         lambda h, x: [mine(h, 1, x.c, x.p)], lambda h, x: x.replace(x.p, R), {(C, "supports", R, "you")}, {}, []),
     "theirs follows the conclusion too": (
@@ -112,18 +115,18 @@ READING = {
     "theirs sleeps when the principle is dropped": (
         lambda h, x: [mine(h, 1, x.c, x.p)], lambda h, x: x.drop(x.p), set(), {C: "yours_sleeps"}, []),
     "theirs sleeps beside another tie, and says so": (
-        lambda h, x: [mine(h, 1, x.c, x.p), job(h, x.c, (x.q, "supports"))], lambda h, x: x.drop(x.p),
+        lambda h, x: [mine(h, 1, x.c, x.p), night(h, x.c, (x.q, "supports"))], lambda h, x: x.drop(x.p),
         {(C, "supports", Q, "self-learn")}, {}, [(C, "yours_sleeps")]),
     "a placement leaves the job's other ties": (
-        lambda h, x: [job(h, x.c, (x.p, "supports")), mine(h, 1, x.c, x.q)], None,
+        lambda h, x: [night(h, x.c, (x.p, "supports")), mine(h, 1, x.c, x.q)], None,
         {(C, "supports", P, "self-learn"), (C, "supports", Q, "you")}, {}, []),
     "a placed pair is as they put it": (
-        lambda h, x: [mine(h, 1, x.c, x.p, "limits"), job(h, x.c, (x.p, "supports"))], None, {(C, "limits", P, "you")}, {}, []),
+        lambda h, x: [mine(h, 1, x.c, x.p, "limits"), night(h, x.c, (x.p, "supports"))], None, {(C, "limits", P, "you")}, {}, []),
     "a pair they ruled out never shows": (
-        lambda h, x: [mine(h, 1, x.c, x.p, "none"), job(h, x.c, (x.p, "supports"), (x.q, "supports"))], None,
+        lambda h, x: [mine(h, 1, x.c, x.p, "none"), night(h, x.c, (x.p, "supports"), (x.q, "supports"))], None,
         {(C, "supports", Q, "self-learn")}, {}, []),
     "nor under what the principle became": (
-        lambda h, x: [mine(h, 1, x.c, x.p, "none"), x.replace(x.p, R), job(h, x.c, (x.r, "supports"))][::2], None, set(), {C: "taken_off"}, []),
+        lambda h, x: [mine(h, 1, x.c, x.p, "none"), x.replace(x.p, R), night(h, x.c, (x.r, "supports"))][::2], None, set(), {C: "taken_off"}, []),
     "a cancelled placement stays cancelled": (
         lambda h, x: [mine(h, 1, x.c, x.p), mine(h, 2, x.c, x.q, "none", cancels=[1])], None, set(), {C: "taken_off"}, []),
     "nor does what a changed mind took the place of": (
@@ -137,7 +140,7 @@ READING = {
     "the conclusion became a principle": (
         lambda h, x: [mine(h, 1, x.c, x.p)], lambda h, x: x.join(x.c, x.q), set(), {}, [(C, "yours_sleeps")]),
     "a damaged row": (
-        lambda h, x: [job(h, x.c, (x.p, "supports")), job(h, x.c, (x.q, "supports"), to=[{"id": x.q}]), job(h, x.c, to="x"),
+        lambda h, x: [night(h, x.c, (x.p, "supports")), night(h, x.c, (x.q, "supports"), to=[{"id": x.q}]), night(h, x.c, to="x"),
                       mine(h, 1, x.c, x.p, "none") | {"id": 7}, mine(h, 2, x.c, x.p, "sideways")], None,
         {(C, "supports", P, "self-learn")}, {}, []),
 }
@@ -196,7 +199,7 @@ def split(home, entry, kind, *titles):  # noqa: F811
 
 def test_nobody_chooses_for_them_when_a_line_is_split(home):  # noqa: F811
     x = World(home)
-    store(home, mine(home, 1, x.c, x.p), mine(home, 2, x.c, x.q, "none"), job(home, x.c, alone="Nothing else fits."))
+    store(home, mine(home, 1, x.c, x.p), mine(home, 2, x.c, x.q, "none"), night(home, x.c, alone="Nothing else fits."))
     whole = {(C, "supports", P, "you")}
     assert shown(home) == (whole, {}, [])
     disc = split(home, x.p, "principle", "You fix books", "You fix toys")
@@ -208,7 +211,7 @@ def test_nobody_chooses_for_them_when_a_line_is_split(home):  # noqa: F811
     discuss.undo(home, disc)
     assert shown(home) == (whole, {}, [(C, "yours_sleeps")])
     disc = split(home, x.q, "principle", "You use good glue", "You use good thread")
-    store(home, job(home, x.c, *((e["id"], "supports") for e in user_model.show(home)["containers"]["F"] if "You use good " in e["title"]
+    store(home, night(home, x.c, *((e["id"], "supports") for e in user_model.show(home)["containers"]["F"] if "You use good " in e["title"]
                                  and e["status"] == "CURRENT" and e["id"] != x.q)))
     assert shown(home)[0] == whole  # what they ruled out stays out in both halves
     discuss.undo(home, disc)
@@ -219,7 +222,7 @@ def test_nobody_chooses_for_them_when_a_line_is_split(home):  # noqa: F811
 def test_the_page_says_when_a_support_also_speaks_against(home):  # noqa: F811
     ids = seed(home)
     c, p = add(home, *ids[:3], title=C), principle(home, P, against=ids[1:])
-    store(home, job(home, c, (p, "supports")))
+    store(home, night(home, c, (p, "supports")))
     assert page.data(home)["perspectives"][0]["supports"][0]["counts_against"] == 2
 
 
@@ -228,9 +231,305 @@ def test_without_rows_nothing_is_different(home):  # noqa: F811
     before, prompt = page.data(home), view.for_agents(home)
     assert [before[k] for k in NEW] == [None, [], [], None]
     model = user_model._doc_path(home).read_bytes()
-    store(home, job(home, x.c, (x.p, "supports")), mine(home, 1, x.c, x.q))
+    store(home, night(home, x.c, (x.p, "supports")), mine(home, 1, x.c, x.q))
     after = page.data(home)
     assert after["perspectives"]  # the rows are read
     assert {k: v for k, v in after.items() if k not in NEW} == {k: v for k, v in before.items() if k not in NEW}
     assert view.for_agents(home) == prompt and user_model._doc_path(home).read_bytes() == model
     assert challenge.rows(home) == []
+
+
+# ------------------------------------------------------------- the nightly sorting
+
+
+def asked(prompt):
+    """The conclusions a session was asked about, in order."""
+    return re.findall(r"^(um-\w+)  ", prompt.split("THE CONCLUSIONS")[1], re.M)
+
+
+def goes(c, *to, alone=None):
+    """An answer about *c*: ``(principle, "supports" | "limits" | "stretch")``."""
+    return {"id": c, "alone": alone if to else alone or "This is about something else.",
+            "to": [{"id": p, "why": "Both are about binding.",
+                    **({"how": "limits", "said": False} if how == "limits" else {"how": "supports", "stretch": how == "stretch"})} for p, how in to]}
+
+
+def sorter(monkeypatch, answer=lambda c: goes(c)):
+    """The sorting session answers *answer* about each conclusion it is given; returns its prompts."""
+    prompts = []
+
+    def session(_home, *, prompt, **_kw):
+        prompts.append(prompt)
+        found = answer(prompt) if answer.__code__.co_varnames[0] == "prompt" else [answer(c) for c in asked(prompt)]
+        return json.dumps({"conclusions": [a for a in found if a is not None]})
+
+    monkeypatch.setattr(links, "answer", session)
+    return prompts
+
+
+def test_a_backlog_goes_a_batch_a_night(home, monkeypatch):  # noqa: F811
+    principle(home, P)
+    due = [add(home, title=f"You bind {n}", held_since=f"2026-01-{n % 28 + 1:02d}") for n in range(45)]
+    prompts = sorter(monkeypatch)
+    nights = [links.refresh(home, at=n * 1e9) for n in range(1, 5)]
+    assert [len(asked(p)) for p in prompts] == [20, 20, 5] and [n["calls"] for n in nights] == [1, 1, 1, 0]
+    assert sorted(c for p in prompts for c in asked(p)) == sorted(due) and [n["left"] for n in nights] == [25, 5, 0, 0]
+    since = [held(home, c)["held_since"] for p in prompts for c in asked(p)]
+    assert since == sorted(since)
+
+
+def test_a_night_never_makes_more_than_two_calls(home, monkeypatch):  # noqa: F811
+    p = principle(home, P)
+    good, bad = add(home, title="You bind"), add(home, title="You sew")
+    prompts = sorter(monkeypatch, lambda c: goes(c, (p, "supports")) if c == good else goes(c, (p, "sideways")) | {"alone": "And alone."})
+    done = links.refresh(home, at=1e9)
+    assert done["calls"] == 2 and asked(prompts[0]) == [good, bad] and asked(prompts[1]) == [bad]  # the good one is kept, and not asked again
+    assert "not both" in prompts[1] and "not both" not in prompts[0]
+    assert shown(home)[:2] == ({("You bind", "supports", P, "self-learn")}, {"You sew": "waiting"})
+    assert links.refresh(home, at=1e9 + 3600)["calls"] == 0  # a run cut short and started again has no calls of its own
+    assert links._failures(home)[f"{bad} {links.conclusion_mark(held(home, bad))}"] == 1
+    assert links.refresh(home, at=2e9)["calls"] == 2
+
+
+def test_a_call_is_spent_when_it_is_sent(home, monkeypatch):  # noqa: F811
+    principle(home, P), add(home, title=C)
+
+    def killed(*_a, **_kw):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(links, "answer", killed)
+    for _ in range(2):
+        with pytest.raises(KeyboardInterrupt):
+            links.refresh(home, at=1e9)
+    assert links.refresh(home, at=1e9)["calls"] == 0
+
+
+def test_what_cannot_be_placed_is_left_alone_and_holds_up_nobody(home, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(links, "BATCH", 1)
+    principle(home, P)
+    bad, good = add(home, title="You sew", held_since="2026-01-01"), add(home, title="You bind", held_since="2026-01-02")
+    prompts = sorter(monkeypatch, lambda c: None if c == bad else goes(c))
+    links.refresh(home, at=1e9)
+    assert page.data(home)["placing"]["waiting"] == 2 and moments.jsonl(challenge.path(home)) == []  # no row, and still told
+    links.refresh(home, at=2e9)
+    assert asked(prompts[-1]) == [good]  # what was never tried comes first
+    for n in (3, 4):
+        principle(home, f"You keep tools {n}")  # a new principle does not start the count again
+        monkeypatch.setattr(links, "BATCH", 20)
+        links.refresh(home, at=n * 1e9)
+    assert shown(home)[1] == {"You sew": "could_not", "You bind": "alone"}
+    before = len(prompts)
+    links.refresh(home, at=5e9)
+    assert len(prompts) == before
+    edit(home, bad, title="You sew by hand")
+    links.refresh(home, at=6e9)
+    assert asked(prompts[-1]) == [bad] and shown(home)[1]["You sew by hand"] == "waiting"
+
+
+def test_the_page_says_what_could_not_be_placed_when_nothing_ever_was(home, monkeypatch):  # noqa: F811
+    principle(home, P), add(home, title=C)
+    sorter(monkeypatch, lambda c: None)
+    for n in (1, 2, 3):
+        links.refresh(home, at=n * 1e9)
+    assert moments.jsonl(challenge.path(home)) == [] and shown(home) == (set(), {C: "could_not"}, [])
+
+
+def test_an_answer_that_failed_whole_counts_once_and_no_login_counts_for_nobody(home, monkeypatch):  # noqa: F811
+    principle(home, P), add(home, title=C)
+
+    def refuse(environment):
+        def answer(*_a, **_kw):
+            raise call.CallFailed("no answer", environment=environment)
+        monkeypatch.setattr(links, "answer", answer)
+
+    refuse(True)
+    done = links.refresh(home, at=1e9)
+    assert (done["calls"], done["stopped"], done["problem"]) == (1, True, "no answer") and links._failures(home) == {}
+    refuse(False)
+    done = links.refresh(home, at=2e9)
+    assert (done["calls"], done["stopped"], done["problem"]) == (2, False, "no answer")
+    assert list(links._failures(home).values()) == [1]
+
+
+BAD = {
+    "a word that is not true or false": {"to": [{"stretch": "false"}]},
+    "no word on the stretch": {"to": [{"stretch": None}]},
+    "a yes for a limit in words": {"to": [{"how": "limits", "said": "false"}]},
+    "another kind": {"to": [{"how": "Supports"}]},
+    "a kind that is a list": {"to": [{"how": ["supports"]}]},
+    "a principle that is none": {"to": [{"id": "um-0000"}]},
+    "a principle that is a list": {"to": [{"id": ["um-0000"]}]},
+    "no sentence": {"to": [{"why": " "}]},
+    "a sentence about them": {"to": [{"why": "They want it to last."}]},
+    "a sentence with an id": {"to": [{"why": "This is a case of um-1234."}]},
+    "a long sentence": {"to": [{"why": "You bind. " * 30}]},
+    "a secret": {"to": [{"why": "You said password: hunter2222."}]},
+    "the same one twice": {"to": [{}, {}]},
+    "both": {"alone": "And alone."},
+    "neither": {"to": []},
+    "ties that are no list": {"to": "um-0000"},
+    "a tie that is no object": {"to": ["um-0000"]},
+    "a reason that is no sentence": {"to": [], "alone": True},
+}
+
+
+@pytest.mark.parametrize("wrong", BAD.values(), ids=BAD)
+def test_what_is_stored_is_checked(home, monkeypatch, wrong):  # noqa: F811
+    p, c, other = principle(home, P), add(home, title=C), add(home, title="You sew")
+    fine = goes(c, (p, "supports"))
+    to = [{**fine["to"][0], **t} if isinstance(t, dict) else t for t in wrong["to"]] if isinstance(wrong.get("to"), list) else wrong.get("to", fine["to"])
+    sorter(monkeypatch, lambda i: {**fine, **wrong, "to": to} if i == c else goes(i, (p, "supports")))
+    links.refresh(home, at=1e9)
+    assert {row["of"] for row in moments.jsonl(challenge.path(home))} == {other}
+    sorter(monkeypatch, lambda i: fine)
+    links.refresh(home, at=2e9)
+    assert {row["of"] for row in moments.jsonl(challenge.path(home))} == {other, c}  # the same answer without the fault
+
+
+@pytest.mark.parametrize("how", ["supports", "limits"])
+def test_at_most_two_of_a_kind_and_one_answer_each(home, monkeypatch, how):  # noqa: F811
+    ps, c = [principle(home, f"You value {n}") for n in range(3)], add(home, title=C)
+    sorter(monkeypatch, lambda i: goes(i, *((p, how) for p in ps)))
+    links.refresh(home, at=1e9)
+    sorter(monkeypatch, lambda prompt: [goes(c), goes(c)])
+    links.refresh(home, at=2e9)
+    assert moments.jsonl(challenge.path(home)) == []
+    sorter(monkeypatch, lambda i: goes(i, *((p, how) for p in ps[:2])))
+    links.refresh(home, at=3e9)
+    assert len(moments.jsonl(challenge.path(home))) == 1
+
+
+def test_the_session_is_not_told_what_stands_where(home, monkeypatch):  # noqa: F811
+    p, q, *others = principle(home, P), principle(home, Q), *(add(home, title=f"You bind {n}") for n in range(4))
+    prompts = sorter(monkeypatch)
+    store(home, *(night(home, c, (p, "supports")) for c in others))
+    c = add(home, title=C)
+    links.refresh(home, at=1e9)
+    store(home, *(night(home, o, alone="Nothing fits.") for o in others), mine(home, 1, c, q, "none"))
+    links.refresh(home, at=2e9)
+    first, second = prompts
+    assert asked(first) == asked(second) == [c]
+    # What stands under a principle makes no difference; only what they decided about this one is told.
+    assert second.replace(f"\n  the person decided about: {q} (does not belong there)", "") == first != second
+
+
+def test_when_a_conclusion_has_another_turn(home, monkeypatch):  # noqa: F811
+    p = principle(home, P)
+    tied, loose, alone = (add(home, title=f"You {w}") for w in ("bind", "sew", "wax"))
+    prompts = sorter(monkeypatch, lambda c: goes(c, *[(p, "supports" if c == tied else "stretch")] * (c != alone)))
+    links.refresh(home, at=1e9)
+    links.refresh(home, at=2e9)
+    assert len(prompts) == 1
+    new = principle(home, Q)
+    links.refresh(home, at=3e9)
+    assert sorted(asked(prompts[-1])) == sorted([loose, alone])  # one that has its place is not asked about a new principle
+    user_model.lapse_entry(home, new, changed_condition="It did not last.", by="overseer")
+    assert links.refresh(home, at=4e9)["calls"] == 0  # nothing went with it
+    edit(home, p, limits="Except toys.")
+    links.refresh(home, at=5e9)
+    assert sorted(asked(prompts[-1])) == sorted([tied, loose, alone])
+
+
+def test_sorting_writes_nothing_but_its_rows(home, monkeypatch):  # noqa: F811
+    ids = seed(home)
+    p, c = principle(home, P, against=ids[:1]), add(home, *ids, title=C)
+    entry, prompt, model = held(home, c), view.for_agents(home), user_model._doc_path(home).read_bytes()
+    sorter(monkeypatch, lambda c: goes(c, (p, "supports")))
+    done = links.refresh(home, at=1e9)
+    assert done["sorted"] == 1 and page.data(home)["perspectives"][0]["supports"]
+    assert user_model._doc_path(home).read_bytes() == model and view.for_agents(home) == prompt
+    assert held(home, c) == entry and git(home, "status", "--porcelain", "--", "user-model.md", "user-challenges.jsonl").stdout == ""
+
+
+def during(monkeypatch, act, reply):
+    """*act* happens while the sorting session is thinking."""
+    def session(_home, *, prompt, **_kw):
+        act()
+        return json.dumps({"conclusions": [reply(c) for c in asked(prompt)]})
+
+    monkeypatch.setattr(links, "answer", session)
+
+
+def test_an_answer_about_words_that_changed_meanwhile_is_left_out(home, monkeypatch):  # noqa: F811
+    p, q = principle(home, P), principle(home, Q)
+    c, d, e = (add(home, title=f"You {w}") for w in ("bind", "sew", "wax"))
+    during(monkeypatch, lambda: (edit(home, c, title="You bind by hand"), edit(home, q, limits="Except toys.")),
+           lambda i: goes(i, (q if i == d else p, "supports")))
+    done = links.refresh(home, at=1e9)
+    assert (done["calls"], done["sorted"]) == (1, 1) and links._failures(home) == {}  # nobody's failure
+    assert shown(home)[0] == {("You wax", "supports", P, "self-learn")} and done["left"] == 2
+    during(monkeypatch, lambda: edit(home, d, title="You sew by hand"), lambda i: {"id": i})
+    done = links.refresh(home, at=2e9)
+    assert done["calls"] == 2 and list(links._failures(home)) == [f"{c} {links.conclusion_mark(held(home, c))}"]
+
+
+def test_a_draft_opened_during_the_sorting_can_still_be_applied(home, monkeypatch):  # noqa: F811
+    p, c = principle(home, P), add(home, *seed(home), title=C)
+    draft = {"entries": [{"key": "a", "from": [p], "kind": "principle", "title": "You fix causes for good", "because": "So it lasts.",
+                          "limits": None, "about": "quality", "moments": [], "against": []}]}
+    talk = []
+
+    def opened():
+        talk.append(discuss.start(home, "entry", p)["discussion"])
+        discuss._append(home, talk[0], {"op": "said", "who": "you", "text": "for good"}, {"op": "draft", "n": 1, "draft": draft}, subject="seed")
+
+    during(monkeypatch, opened, lambda i: goes(i, (p, "supports")))
+    links.refresh(home, at=1e9)
+    assert shown(home)[0] == {(C, "supports", P, "self-learn")}
+    discuss.apply(home, talk[0], 1)
+    assert shown(home)[:2] == (set(), {C: "reworded"})
+    discuss.undo(home, talk[0])
+    assert shown(home)[0] == {(C, "supports", P, "self-learn")}
+
+
+# --------------------------------------------------------- its place in the night
+
+
+def test_only_the_nightly_run_sorts(home, monkeypatch):  # noqa: F811
+    principle(home, P), add(home, title=C)
+    prompts = sorter(monkeypatch)
+    monkeypatch.setattr(job, "worth_distilling", lambda *_a: False)
+    for module in (misses, fit):
+        monkeypatch.setattr(module, "answer", lambda *_a, **_kw: "{}")
+    assert job.run(home, now=1e9)["links"] is None and job.run(home, now=2e9, distilling=False, nightly=True)["links"] is None
+    job.refresh_words(home)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    assert cli.main(["user-model", "learn"]) in (0, 1) and prompts == []
+    assert serve._run_user_model_job(home, 3e9)["links"]["sorted"] == 1 == len(prompts)
+
+
+@pytest.mark.parametrize("login", [False, True], ids=["another failure", "no login"])
+@pytest.mark.parametrize("where", ["the prediction", "a hearing for a miss", "a hearing in the rethink", "the look after the rethink"])
+def test_a_stop_anywhere_in_the_night_stops_the_sorting(home, monkeypatch, where, login):  # noqa: F811
+    ids = seed(home)
+    entries = [add(home, *ids, title=t) for t in ("You sew", "You bind")]
+    for e in entries:
+        page.answer(home, e, verdict="right")
+    since = later(home, 6, 90)
+    p = principle(home, P)
+    if where == "a hearing for a miss":
+        missed(home, start=60, went_by=entries[:1])
+    prompts, kinds = sorter(monkeypatch), []
+
+    def fail(*_a, **_kw):
+        raise call.CallFailed("it ended", environment=login)
+
+    def answer(_home, *, name, prompt, **_kw):
+        kinds.append(name.split("-")[0])
+        if kinds[-1] == "case" or (kinds[-1] == "fit" and where == "the look after the rethink"):
+            fail()
+        if kinds[-1] == "distil":
+            made = [{"do": "belief", "key": "new", "title": "You press", "because": "You said so.", "about": "quality", "moments": ids[:1], **ACTS}]
+            return json.dumps({**rethink(changes=made if where == "the look after the rethink" else [], order=[p]),
+                               "cases": [case(entries[0], since)] if where == "a hearing in the rethink" else []})
+        if kinds[-1] == "misses":
+            return json.dumps(ruling(*(ruled(i, "asked", WHY, case=case(entries[0], since)) for i in re.findall(r"^CASE (mo-\w+)", prompt, re.M))))
+        return "{}"
+
+    for module in (misses, challenge, distil, fit):
+        monkeypatch.setattr(module, "answer", answer)
+    monkeypatch.setattr(foresight, "guess", fail if where == "the prediction" else lambda *_a, **_kw: 0)
+    monkeypatch.setattr(job, "worth_distilling", lambda *_a: "rethink" in where)
+    done = job.run(home, now=1e9, nightly=True)
+    assert where == "the prediction" or {"a hearing for a miss": "case", "a hearing in the rethink": "case"}.get(where, "fit") in kinds
+    assert (done["links"] is None, len(prompts), links._failures(home)) == (login, int(not login), {})

@@ -798,12 +798,15 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
         asked.update(r["moment"] for r in put)
         heard: dict[str, dict] = {}
         unheard: set[str] = set()
+        ended: list[str] = []
         for a in [g for g in good if g["case"]]:
             done["calls"] += 1  # counted before it is sent: a hearing that fails was made all the same
-            if case := challenge.hear(home, {"cases": [a["case"]]}, containers, known, f"{int(time.time()):x}-{done['calls']}"):
+            if case := challenge.hear(home, {"cases": [a["case"]]}, containers, known, f"{int(time.time()):x}-{done['calls']}", ended):
                 heard[a["id"]] = case[0]
             else:
                 unheard.add(a["id"])  # nothing the next try could put right
+        if ended:
+            done["unheard"] = ended[0]
         ready = [g for g in good if g["id"] not in unheard]
         faults |= _store(home, ready, heard, settled, known, copy.deepcopy(by_id(containers)), later) if ready else {}
         named = named.union(*(_touches(g) for g in ready if g["id"] in settled))
@@ -818,7 +821,8 @@ def look(home: Path, *, calls: int | None = None, again: bool = False,
     calls, the hearings of cases it argues included. Each is put to a session
     once here; *again* also takes up those the nights leave alone for a while.
     ``problem`` says why some got no outcome: they stay in line. ``stopped``
-    says that every other call would fail too (no login, no quota)."""
+    says that every other call would fail too (no login, no quota); ``unheard``
+    is there when that is why a case was not heard."""
     done: dict[str, Any] = {"calls": 0, "looked_at": 0, "left": 0, "problem": None, "stopped": False}
     tries, now, put, vain = _tries(home), time.time(), set(), set()
     skip = set() if again else {i for i, t in tries.items() if t["n"] >= FAILURES and 0 <= now - t["at"] < AGAIN}
