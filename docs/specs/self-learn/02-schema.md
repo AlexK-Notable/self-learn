@@ -7337,7 +7337,9 @@ never sorted under a type, and a missed prediction is told as a single case with
 - **The file** is `user-findings.jsonl`, ledger content, append only. A row that cannot be read, or has a shape this version
   does not know, is left out, and the highest sound `version` of an id counts. Ids are `find-`, `fend-` and `frun-`, each with 8
   hex digits. Only `findings.commit` writes it: under the ledger lock, on a fresh look at the model, everything of one run in
-  one commit.
+  one commit. A finding is sound only with its three template texts and its exhibits, and when each stored exhibit shows what
+  the row's own frozen sets hold: the kinds in their order, the sides of a pie of moments and how many there are of each, and
+  how many cases or predictions. That is held against the row itself and never against the model as it is today.
   - `{op: finding, id, version, at, first_at, run, issue, text, sets, ranks, readings, exhibits, question, rests_on, inputs,
     filled, shown}`. `issue` is the point in one sentence, for the record. `text` has `headline`, `consequence`, `lead` and
     `settle` with their slots, `filled` what each slot became, and `shown` the finished finding. The page prints `shown`;
@@ -7369,9 +7371,12 @@ never sorted under a type, and a missed prediction is told as a single case with
   | `{share:r}` | of how many moments reading `r` is true: "three of the four", "all nine", "none of the nine" |
   | `{rank:p}` | where a conclusion stands, always with what it is compared with and the days: "more than by any of the other 41 conclusions and perspectives between 5 October and 9 November" |
   | `{title:um-...}`, `{quote:mo-...}` | the stored words, in quotation marks |
+  | `{reason:um-...}`, `{limits:um-...}` | the reason stored with a conclusion or principle, and its limits, in quotation marks |
 
-  Counts and days come from complete sets, whatever part a session saw. A slot that cannot be filled, an id, and a quotation
-  mark or a mark of the code's own outside a slot are refused.
+  Counts and days come from complete sets, whatever part a session saw. A slot that cannot be filled, limits that a conclusion
+  does not have, an id, and a quotation mark or a mark of the code's own outside a slot are refused. Stored words are brought in
+  by slot and never retold, and a conclusion named by its title is "that conclusion" afterwards. No code can tell a retold
+  reason from a sentence of the writer's own: the check judges it like any other.
 - **The evidence** is one to four exhibits. A pie shows both sides of one conclusion, with a row on each and four in all, or all
   three results of the predictions, and then says how many of them were put into words by a session that had seen the answer. A
   conclusion with moments on one side only is told in words. Cases show one to three predictions, each with its outcome; a
@@ -7386,8 +7391,9 @@ never sorted under a type, and a missed prediction is told as a single case with
      is free, or held by an unprotected finding at least 14 days old, and at most twice in seven days, nights and runs by hand
      together. The session gets every conclusion and principle that no open draft would change, with its moments by id, the moments, the decisions with their
      results, the predictions with what came of them, the waiting questions and one line for each earlier finding, and no
-     totals. Past the limit the oldest moments are left out and it is told how many. It offers at most three findings, six the
-     first time.
+     totals. Past the limit the oldest moments are left out and it is told how many. It is told how many places are free, those
+     that can be made counted in, and may offer two more than that, the one most worth telling first. When more pass than there
+     are places, the first ones take them.
   3. *Judge* (`models.user_reader`, 80,000). Each reading, against every moment of its set: yes, no or cannot tell; and each
      event it names, whether that moment shows that it happened. The session gets no headline, count, purpose or conclusion.
      Code first refuses a reading that would give any of these away. The exceptions are printed under the reading. One true of
@@ -7399,26 +7405,66 @@ never sorted under a type, and a missed prediction is told as a single case with
      holds, says more than the rows do, or is wrong, and lists every fact that stands outside a slot; and of the whole, whether
      it speaks to the person, repeats a closed finding and is worth reading. Code checks the lengths (180 characters for the
      headline, 320 for the consequence, 900 for the lead, 320 for `settle`, 200 for a reading), the wording (`voice.faults`) and
-     secrets.
-  5. *Repair* (`models.user_distiller`, 160,000), once and only in a run that writes, then check again. It may drop a reading
-     and may not add or change one. An optional sentence that still fails is cut. A finding whose headline, consequence or lead
-     fails is refused or, when it stood, withdrawn. One that repeats a closed finding or is not worth reading ends at once. The
-     words that passed the last check are the words stored.
+     secrets. The 40,000 are measured on all that is sent about the finding. What does not fit into one call goes into the next
+     check of the same run; a finding that no call could hold, here, for the judge or for the repair, is refused.
+  5. *Repair* (`models.user_distiller`, 160,000), only in a run that writes or goes on with what waited, then check again. It
+     may drop a reading and may not add or change one. An optional sentence that fails is cut. What the check says of a fault is
+     cut to 600 characters before it goes in. A finding gets up to three repairs, and after the first one only while the last
+     check faulted fewer sentences than the one before it. The answers about the whole are reasons to mend, and are not counted.
+     When that is over and its headline, consequence or lead still fails, it is refused or, when it stood, withdrawn; a repair
+     whose text code refuses says nothing against one that stands. One that repeats a closed finding or is not worth reading
+     ends at once.
   6. *Store*, through one function that asks everything again under the ledger lock: code and the check found nothing wrong with
-     exactly these sentences, whatever was stopped or refused before; the id is not in the ledger yet; and the person has not put
-     the finding away or opened a conversation about it meanwhile.
+     exactly these sentences, whatever was stopped or refused before; the ledger as it is then gives, to the letter, the ground
+     and the sentences of the last check; the id is not in the ledger yet; and the person has not put the finding away or
+     opened a conversation about it meanwhile.
+- **When a verdict stands.** The *ground* of a finding is everything that was authored for it except its sentences (each set
+  with its rule, each ranking, reading and exhibit, and the question, exactly as given), all members of every set, also those
+  the check is shown only as a count, and all that the check is shown about it except its sentences: the rows with the exact
+  stored words, votes, events, what came of the predictions, and the closed findings. In a later check a sentence is `HELD`
+  only if the ground is the same in every byte and the sentence is, one to one and in order, one that held before, with the
+  same words filled in. One comparison of all the sentences before with all those now decides what is `HELD` and what is
+  listed as no longer there, so nothing is both. A sentence that is added, said again, moved, or that also failed elsewhere in
+  the text gets a verdict of its own. If a repair changes anything but sentences, every sentence does. Which slots the text
+  uses is no part of the ground, so taking a sentence out leaves the others held. No verdict on a `HELD` sentence is asked for
+  or taken. The check can only list it, once, under `undone`, with its reason, when a change elsewhere in the text has made it
+  untrue. An answer without that list, or with any other number in it, is no answer. A mark of the code's own or a line break
+  inside stored words is shown to the check as JSON escapes it (`\u27e6`, `\n`).
+- **No verdict comes into the ledger on other rows than it was given on**, good or bad. Under the ledger lock the ground is
+  worked out again. Where it is not what the check saw, a finding is not stored, and one that stands is not ended for what the
+  check or the repair said of it: it is left for another check. What a repair is shown of an offer is all of the offer as it
+  is after any cut. When it drops one, the ground of what it was shown has to be the same still, and so has the ground of the
+  check whose faults it was given, which may have seen the part that was cut. An ending because its evidence is gone does not
+  depend on a verdict. It asks only whether the evidence is still gone.
+- **A finding is finished in the run that takes it up**, kept or refused. No verdict on its text, no repair and no count of
+  repairs is carried to another run. When the ceiling on calls is reached first, it is refused with that reason. One that
+  stands then stays as it is, does not make way in that run either, and the run does not count as having read the model, so
+  that the writer may offer the matter again. What was carried over before gave the repairs a new start after a crash, lost
+  those of standing findings, and let one offer that could never fit hold up all writing.
 - **Answers.** Each session has to answer for everything it was asked, once and in full; code fills in no verdict. An unusable
-  answer leaves a new offer waiting in `findings-pending.json`, as one that did not fit does; it keeps its id from the moment it
-  is written. The next run that stores goes on with these before anything new is written. An offer the person has never seen is
-  let go after three nights on which the model was asked about it and gave no usable answer; the run row says so under `let_go`,
-  and that run does not count as having read the model. A finding that stands is ended by the check only on a whole answer with
-  its reason: an answer that cannot be used never counts against it, however often, and an unusable answer about one finding
-  touches no other. A login, a quota, an earlier step, a lack of room, a failed repair and the ceilings count against none. A
-  finding that stands off a full page holds no place and is checked once it has one.
-- **What it costs.** At most five calls in 20 hours for the nights, and twelve for runs by hand, dry runs included. Each call is
-  booked before it is sent, and a writing run before its first call, so a run cut short has spent them. Only a call known not to
-  have started is given back. A run with nothing changed makes none, one that only checks at most three. No call is made while
-  the ledger lock is held. All run on the plan login.
+  answer, or a call that failed, leaves a new offer waiting in `findings-pending.json`, as one does that the judge or the
+  first check had no room for. It keeps its id from the moment it is written, and waits as it was offered, with nothing beside
+  it but the events its moments did not show. The next run that stores goes on with these before anything new is written. An
+  offer is tried again on at most three later nights, whatever it was that kept it from being finished, a run that died
+  included. It is tried once a night: in another run of the same night nothing is sent for it, it stays as it is, and nothing
+  new is written while it waits. After the last of these nights it is let go; the run row says so under `let_go`, and that run
+  does not count as having read the model. A run with fewer than two calls left does not try it. A finding that stands is
+  ended by the check only on a whole answer with its reason: an answer that cannot be used never counts against it, however
+  often, and an unusable answer about one finding touches no other. A login, a quota, an earlier step, a lack of room, a
+  failed repair and the ceilings count against none that stands. A finding that stands off a full page holds no place and is
+  checked once it has one.
+- **What it costs.** The nights may make at most nine calls in 20 hours, and runs by hand, dry runs included, at most twelve.
+  Nine is what a run that writes needs at most: write, judge, check, and three times repair and check. A finding is finished
+  within one run, so a night has to have room for all of it. Writing happens at most twice in seven days. A night that goes on
+  with offers that waited writes nothing new and takes at most eight. So with one run a night, the offers of one writing run
+  take at most 9 + 3 × 8 = 33 calls before they are kept, refused or let go, and the worst week takes 2 × 9 + 5 × 8 = 58. That
+  week needs a last check that fails every night; without such nights, two writing runs take at most eighteen. The ceilings are what
+  holds whoever starts how many runs: in any seven days at most 81 calls for the nights and 108 by hand. A run that neither
+  writes nor goes on with what waited, and only rechecks findings that stand, makes at most three, and one with nothing
+  changed makes none. `--check-only` takes as many as the findings in its file need, up to the twelve; what it did not get to
+  has no verdict. Each call is booked before it is sent, and a writing run before its first call, so a run cut short has spent
+  them. Only a call known not to have started is given back. No call is made while the ledger lock is held. All run on the
+  plan login.
 - **How long one stays.** The first of these that holds says what a finding is:
   - *put away* by the person, until they take that back;
   - *settled*, when a draft applied in its conversation replaced or dropped a conclusion it rests on, or answered its question.
@@ -7430,8 +7476,9 @@ never sorted under a type, and a missed prediction is told as a single case with
     or came off, a decision or prediction it uses has another result;
   - *made way*, when the page was full, a new finding had passed and this one was at least 14 days old and unprotected, the
     oldest first;
-  - *standing* otherwise. Added rows, a new result of a decision it does not use and a rival that overtook it in a ranking leave
-    it as it is until the next check. Its facts and text then change together, as a new version, or it goes.
+  - *standing* otherwise. Added rows, a new result of a decision it does not use, a rival that overtook it in a ranking and a
+    quoted reason or limits that changed in capitals or the full stop only leave it as it is until the next check. Its facts
+    and text then change together, as a new version, or it goes.
 
   A finding that comes back while four others hold the places does not push one out: it keeps its address, stands among the
   earlier ones and says that the page is full.
