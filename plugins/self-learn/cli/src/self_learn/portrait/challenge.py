@@ -276,7 +276,7 @@ def hear(home: Path, proposed: dict, containers: dict[str, list[dict]], known: d
     from .distil import _ids
 
     stands, heard = _stands(home, containers), []
-    for n, case in enumerate(_cases(proposed), 1):
+    for n, case in enumerate((c for c in _cases(proposed) if c["against"] in stands), 1):  # not what they have taken up since it was made
         key = case["against"]
         target = {**stands[key], "key": key}
         new = _instead(target["kind"], case.get("instead"))
@@ -333,7 +333,7 @@ def settle(home: Path, containers: dict[str, list[dict]], doc: dict, heard: list
     entries in *containers*, the rest in *doc*. One whose subject they
     touched meanwhile is dropped. Returns the rows to keep."""
     stands, out = _stands(home, containers), []
-    for row in heard:
+    for row in (r for r in heard if stands.get(r["target"], r)["kind"] == r["kind"]):  # not what they turned down or put back since
         target = stands.get(row["target"])
         if target is None or target["since"] != row["since"]:
             continue

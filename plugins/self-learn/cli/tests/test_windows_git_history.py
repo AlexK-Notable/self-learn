@@ -56,6 +56,60 @@ def repo(tmp_path, monkeypatch):
     return root
 
 
+@pytest.fixture
+def windows_git(repo, monkeypatch):
+    """Use Windows argument handling with real Git, including on Linux."""
+    if os.name != "nt":
+        from types import SimpleNamespace
+        from self_learn import project_skills, verbs
+        from self_learn.primitives import names, procs
+
+        def operand(root, path):
+            if ":" in str(path) or "*" in str(path):
+                raise ValueError(f"invalid Windows component in {path}")
+            return str(path)
+
+        def run(argv, *, timeout):
+            assert argv[0] == "git.exe"
+            return subprocess.run(["git", *argv[1:]], capture_output=True, text=True, timeout=timeout)
+
+        nt = SimpleNamespace(name="nt", path=os.path)
+        monkeypatch.setattr(gitops, "os", nt)
+        monkeypatch.setattr(project_skills, "os", nt)
+        monkeypatch.setattr(verbs, "os", nt)
+        monkeypatch.setattr(names, "git_arg", operand)
+        monkeypatch.setattr(procs, "run_command", run)
+    return repo
+
+
+def test_windows_hook_history_uses_the_literal_script(windows_git):
+    from self_learn import verbs
+
+    repo = windows_git
+    rel = "plugins/s[1]/hooks/warn.sh"
+    put(repo, rel, b"first\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "hook")
+    first = git(repo, "rev-parse", "HEAD").decode().strip()
+    put(repo, "plugins/s1/hooks/warn.sh", b"unrelated\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "other hook")
+    assert verbs._hook_path_commit(repo, rel, "git") == first
+
+
+def test_windows_private_skill_inventory_finds_exposed_files(windows_git):
+    from self_learn import compilers, hosts, project_skills
+
+    repo = windows_git
+    registered = hosts.Hosts(projects=[repo])
+    assert project_skills.check_private_files(registered) == []
+    private = put(repo, "moved/plugin/SKILL.local.md", compilers.BEGIN_MARKER.encode())
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "exposed")
+    problem, = project_skills.check_private_files(registered)
+    assert str(private) in problem and "tracked by git" in problem
+
+
 def test_daily_history(repo):
     pending = "projects/box [1]/pending/lrn-00000001.md"
     deferred = "user/pending/lrn-00000002.md"

@@ -120,7 +120,7 @@ def _git_show_text(rev: str, key: str) -> str:
 # anchor is byte-identical to what the spec measured at `fe5a012`
 # (`= 3b8e037`'s child). The landing chain rewrites this via
 # `--remeasure`, never a human (section 4.2).
-ANCHOR = "dab6728"
+ANCHOR = "aad5963"
 
 
 # ===================================================================== #
@@ -362,14 +362,11 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # 2026-12-20, ANCHOR 28824fb (S-256 Windows marks landing): S-256's 19 `missing` and `edited` doors on
     # test_invocation.py, test_invocation_sdk.py, test_attrib.py and test_u_fake.py were dropped as VACUOUS by this
     # landing's own refusal; the testing and CI pass is anchor-side now.
+    # 2026-12-25, ANCHOR e529224 (S-273 landing): this row's 1 `edited` door (S-269's Windows text and transport
+    # in test_m5_doctrine_reaches_sdk_system_prompt_from_the_real_call_site) was dropped as VACUOUS by this
+    # landing's own refusal; S-269 is anchor-side now.
     "test_invocation.py": Behaviour(
-        nodes=73, dump_sha="397e5a2e9ea26505a381161d01a3a8a611bf469e075fcf4f66431dcb52edb6e1",
-        edited={
-            "func:test_m5_doctrine_reaches_sdk_system_prompt_from_the_real_call_site": (
-                "2026-12-25 S-269 (03-decisions.md S-198): on Windows the analyst has its own text and it "
-                "goes by file, whole; Linux keeps the same exact comparison."
-            ),
-        },
+        nodes=74, dump_sha="226f60acc54bdbca00f05ebcc928f7f6932c3e105b2ec6d8dea7f7aeeff44a23",
     ),
     # 2026-08-30, ANCHOR ee62df0: RS8's `edited` exemption was dropped as
     # VACUOUS by this landing's refusal -- U-xdist landed, so the widened
@@ -440,14 +437,11 @@ ARMOR: dict[str, Fixture | Additive | Behaviour] = {
     # were dropped as VACUOUS by this landing's own refusal; they are anchor-side now.
     # 2026-12-24, ANCHOR a6d7849 (S-257 model family names landing): this row's 1 `edited` door (the Unix-only mark on test_analyst_analyze_bad_home) was
     # dropped as VACUOUS by this landing's own refusal; S-256 (6) is anchor-side now.
+    # 2026-12-25, ANCHOR e529224 (S-273 landing): this row's 1 `edited` door (S-269's Windows text and transport
+    # in test_teach_route_analyst_routes_to_shim_destination) was dropped as VACUOUS by this landing's own
+    # refusal; S-269 is anchor-side now.
     "test_route_cli.py": Behaviour(
-        nodes=60, dump_sha="4488128d6f0c1eb4dd179dcbe87fc42068d8a5c7c6220f4e1f0914b2b1cdb658",
-        edited={
-            "func:test_teach_route_analyst_routes_to_shim_destination": (
-                "2026-12-25 S-269 (03-decisions.md S-198): on Windows the analyst has its own text and it "
-                "goes by file, whole; Linux keeps the same exact comparison."
-            ),
-        },
+        nodes=61, dump_sha="8b78a8de36dcfbb1f3b8ba39f9626382b881131e53fff6e90c9c0f75014e25b6",
     ),
     # 2026-09-20, ANCHOR 1a0220b (liveness landing): A12's `edited` door (U7's cases block in the
     # batch prompt) was dropped as VACUOUS by this landing's own refusal; U7
@@ -963,9 +957,12 @@ class Measured:
 
 MEASURED: dict[str, Measured] = {
     "BEH7.node_counts": Measured(
-        value=(73, 136, 75, 84, 61, 60, 63, 25),
+        value=(74, 136, 75, 84, 61, 61, 63, 25),
         scope=_SCOPE_ANCHOR,
         reason=(
+            "2026-12-25, transcribed at ANCHOR e529224 from this module's own "
+            "STALE refusal (S-273 landing): (73, 136, 75, 84, 61, 60, 63, 25) -> (74, 136, 75, 84, 61, 61, 63, 25); S-269's Windows text and transport in test_invocation.py and test_route_cli.py are anchor-side now. "
+            "Previous entry: "
             "2026-12-24, transcribed at ANCHOR a6d7849 from this module's own "
             "STALE refusal (S-257 model family names landing): (73, 135, 75, 84, 61, 59, 63, 25) -> (73, 136, 75, 84, 61, 60, 63, 25); the two Unix-only marks of S-256 (6) are anchor-side now. "
             "Previous entry: "
@@ -1002,9 +999,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_node_counts,
     ),
     "BEH7.dump_prefixes": Measured(
-        value=('397e5a2e9ea2', '8ba657d5367a', 'feb9e42b0a25', '1a6ef0d78003', '6ca62b8dbce8', '4488128d6f0c', '95bbfe93d6c0', 'a76f8ddb46e0'),
+        value=('226f60acc54b', '8ba657d5367a', 'feb9e42b0a25', '1a6ef0d78003', '6ca62b8dbce8', '8b78a8de36dc', '95bbfe93d6c0', 'a76f8ddb46e0'),
         scope=_SCOPE_ANCHOR,
         reason=(
+            "2026-12-25, transcribed at ANCHOR e529224 from this module's own "
+            "STALE refusal (S-273 landing): first prefix 397e5a2e9ea2 -> 226f60acc54b and sixth 4488128d6f0c -> 8b78a8de36dc; S-269's Windows text and transport are anchor-side now. "
+            "Previous entry: "
             "2026-12-24, transcribed at ANCHOR a6d7849 from this module's own "
             "STALE refusal (S-257 model family names landing): second prefix 2b5dc02ee234 -> 8ba657d5367a and sixth 64de0b46f124 -> 4488128d6f0c; the two Unix-only marks of S-256 (6) are anchor-side now. "
             "Previous entry: "
@@ -1058,9 +1058,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_dump_prefixes,
     ),
     "BEH7.node_total": Measured(
-        value=577,
+        value=579,
         scope=_SCOPE_ANCHOR,
         reason=(
+            "2026-12-25, transcribed at ANCHOR e529224 from this module's own "
+            "STALE refusal (S-273 landing): 577 -> 579; S-269's Windows text and transport are anchor-side now. "
+            "Previous entry: "
             "2026-12-24, transcribed at ANCHOR a6d7849 from this module's own "
             "STALE refusal (S-257 model family names landing): 575 -> 577; the two Unix-only marks of S-256 (6) are anchor-side now. "
             "Previous entry: "
@@ -1164,9 +1167,12 @@ MEASURED: dict[str, Measured] = {
         measure=_measure_census_missing,
     ),
     "EXM3.census_edited": Measured(
-        value=2,
+        value=0,
         scope=_SCOPE_ANCHOR_HEAD,
         reason=(
+            "2026-12-25, transcribed at ANCHOR e529224 from this module's own "
+            "STALE refusal (S-273 landing): 2 -> 0; S-269's two edited tests are anchor-side now. "
+            "Previous entry: "
             "2026-12-25 S-269 (03-decisions.md S-198), measured on the lane: 0 -> 2; the analyst's Windows text and transport in one test each of test_invocation.py and test_route_cli.py. "
             "Previous entry: "
             "2026-12-24, transcribed at ANCHOR a6d7849 from this module's own "

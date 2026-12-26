@@ -75,8 +75,12 @@ def draft(env, capsys, tmp_path, name, data: bytes) -> str:
     return json.loads(out)["id"]
 
 
-@windows
-def test_windows_refuses_to_run_review_or_activate(env, capsys, tmp_path):
+def test_windows_refuses_to_run_review_or_activate(env, capsys, tmp_path, monkeypatch):
+    if os.name != "nt":
+        from types import SimpleNamespace
+        from self_learn import os_fit
+
+        monkeypatch.setattr(os_fit, "sys", SimpleNamespace(platform="win32"))
     ident = draft(env, capsys, tmp_path, "count-sh", COUNT_SH.encode())
     before = env.skill_md().read_bytes(), git(env.root, "rev-parse", "HEAD").stdout
     code, out, err = main(capsys, "run", sk1.NAME + "/count-sh")
@@ -84,7 +88,10 @@ def test_windows_refuses_to_run_review_or_activate(env, capsys, tmp_path):
     code, out, err = main(capsys, "review", ident, "--note", "review")
     assert (code, out) == (1, "") and REFUSED in err
     code, out, err = main(capsys, "activate", ident)
-    assert code == 0 and json.loads(out)["state"] == "drafted" and json.loads(out)["activation_error"], (out, err)
+    assert (code, err) == (1, ""), out
+    result = json.loads(out)
+    assert (result["id"], result["state"]) == (ident, "drafted")
+    assert result["activation_error"] == "activation requires an approved version"
     code, out, err = main(capsys, "list")
     row, = json.loads(out)
     assert code == 0 and row["review"] is None and REFUSED in row["cannot_run_here"]
