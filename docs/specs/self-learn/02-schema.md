@@ -7103,7 +7103,8 @@ prediction's or the rethink's.
   - *A decision of the person's* holds for its pair and for no other, whatever the job says before or after it. It goes
     along when an entry ends in favour of another. A placement goes along only while exactly one current entry came of
     each; otherwise it sleeps, and counts again when the entry is put back. "Not there" goes along to every entry that
-    one became, and also covers the pair as it was first placed. Of two that meet in one pair, the later row holds. What a
+    one became, whether or not the principle still stood when it was said. So does each pair it takes the place of, by itself: a
+    conclusion of one pair with a principle of another is not decided about. Of two that meet in one pair, the later row holds. What a
     draft split an entry into is read from its conversation (§3a.15), because the entry names only the first part.
 - **What the `user-model` read gives.** `perspectives`, every current principle in order, each with `supports`, `limits` and
   `stretches`: `{id, by, at, sentence, note}`, with `said` on a limit (null for one the person placed: nobody looked)

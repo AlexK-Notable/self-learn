@@ -168,11 +168,11 @@ def _reaches(home: Path, entries: dict[str, dict]) -> Callable[[str], list[str]]
             if i in passed or i not in entries:
                 continue
             passed.add(i)
-            into = str(entries[i].get("changed_condition"))
+            into = user_model.went_into(entries[i])
             if entries[i]["status"] == "CURRENT":
                 found.append(i)
-            elif into.startswith("consolidated-into:"):
-                todo += split(i, into.removeprefix("consolidated-into:"))
+            elif into:
+                todo += split(i, into)
         return found
 
     return reach
@@ -198,13 +198,10 @@ def now(home: Path, containers: dict[str, list[dict]]) -> State:
     for row in decisions:
         of, under = reach(row["of"]), reach(row["under"])
         if row["how"] == "none":
-            # The pair they saw and the one they had placed it as: putting the older line back must not bring it up again.
-            # One that no longer stood when they took it off is cleared away; what it was split into is another matter.
+            # The pair they saw, and each it was before, in what the two lines of that pair have become. A line of one
+            # pair with a line of another is nobody's choice.
             for r in (row, *row["over"]):
-                of += [i for i in (r["of"],) if i in conclusions]
-                under = (under if row["under_mark"] else []) + [i for i in (r["under"],) if i in principles]
-                decided |= {(c, p): row for c in of for p in under}
-            decided[row["of"], row["under"]] = row
+                decided |= {(c, p): row for c in (r["of"], *reach(r["of"])) for p in (r["under"], *reach(r["under"]))}
         elif len(of) == 1 == len(under) and of[0] in conclusions and under[0] in principles:
             decided[of[0], under[0]] = row
             placed.append((row, of[0], under[0]))

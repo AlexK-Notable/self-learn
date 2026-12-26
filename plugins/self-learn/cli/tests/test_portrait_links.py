@@ -606,6 +606,53 @@ def test_a_move_stays_made_when_the_old_line_is_put_back(home, change_mind):  # 
     assert shown(home) == ({(C, "supports", Q, "you")}, {}, [])
 
 
+def current(home, title):  # noqa: F811
+    return next(i for i, e in held(home).items() if e["title"] == title and e["status"] == "CURRENT")
+
+
+def test_what_they_took_off_stays_off_whatever_becomes_of_the_older_line(home, monkeypatch):  # noqa: F811
+    x = World(home)
+    page.place(home, x.c, x.p)
+    page.take_off(home, x.c, reword(home, x.p, R))
+    page.restore(home, x.p)
+    split(home, x.p, "principle", "You fix causes for good")  # the older wording gets a third
+    new = current(home, "You fix causes for good")
+    prompts = sorter(monkeypatch, lambda c: goes(c, (new, "supports")))
+    links.refresh(home, at=1e9)
+    assert "decided about that pair" in prompts[1]
+    store(home, night(home, x.c, (new, "supports")))
+    assert shown(home)[0] == set()
+
+
+@pytest.mark.parametrize("put_back", [False, True], ids=["taken off the split one", "taken off the dropped one, put back, then split"])
+def test_taking_off_a_line_that_is_gone_holds_for_all_it_became(home, put_back):  # noqa: F811
+    x = World(home)
+    page.place(home, x.c, x.p)
+    if put_back:
+        page.answer(home, x.p, verdict="not-me")
+        page.take_off(home, x.c, x.p)
+        page.restore(home, x.p)
+    split(home, x.p, "principle", "You fix books", "You fix toys")
+    if not put_back:
+        page.take_off(home, x.c, x.p)
+    store(home, night(home, x.c, (current(home, "You fix books"), "supports"), (current(home, "You fix toys"), "supports")))
+    assert shown(home)[:2] == (set(), {C: "taken_off"})
+
+
+def test_taking_one_off_decides_nothing_about_a_pair_that_never_was(home):  # noqa: F811
+    x = World(home)
+    page.place(home, x.c, x.p)
+    d = add(home, title="You sew")
+    x.join(x.c, d)
+    x.join(x.p, x.q)
+    page.take_off(home, d, x.q)
+    page.restore(home, x.c)
+    page.restore(home, x.p)
+    store(home, night(home, x.c, (x.p, "supports"), (x.q, "supports")), night(home, d, (x.p, "supports"), (x.q, "supports")))
+    # What they took off is the one pair and the same one as they had placed it. The other two are nobody's choice.
+    assert shown(home)[0] == {(C, "supports", Q, "self-learn"), ("You sew", "supports", P, "self-learn")}
+
+
 def test_without_a_move_a_put_back_brings_their_placement_back(home):  # noqa: F811
     x = World(home)
     page.place(home, x.c, x.p)
