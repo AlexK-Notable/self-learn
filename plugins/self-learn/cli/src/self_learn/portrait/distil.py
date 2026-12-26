@@ -273,16 +273,17 @@ def _ids(item: dict, key: str) -> list[str]:
     return list(dict.fromkeys(v for v in value if isinstance(v, str))) if isinstance(value, list) else []
 
 
-def _adds(entry: dict, change: dict, known: dict[str, dict]) -> dict[str, list[str]]:
+def _adds(entry: dict, change: dict, known: dict[str, dict], opposed: set[str]) -> dict[str, list[str]]:
     """The moments an "evidence" *change* would really add to each side of
     *entry*: not one that is there on either side, that was taken off, or that
     goes when another speaks for the entry. Only the evidence check (`fit.py`)
-    moves one. A moment named for both counts against."""
+    moves one. A moment named for both counts against, also when another change
+    of the same answer names it so: *opposed* are all that the answer names
+    against *entry*."""
     settled = {*(entry.get("judged") or []), str(entry.get("unfit_kept")).partition(" ")[0],
                *(entry.get("moments") or []), *(entry.get("against") or [])}
-    against = _ids(change, "against")
     return {key: [m for m in named if m in known and m not in settled]
-            for key, named in (("moments", [m for m in _ids(change, "moments") if m not in against]), ("against", against))}
+            for key, named in (("moments", [m for m in _ids(change, "moments") if m not in opposed]), ("against", _ids(change, "against")))}
 
 
 class _Behind(NamedTuple):
@@ -292,6 +293,15 @@ class _Behind(NamedTuple):
     off: set[str]            #: found to say nothing about a line in these words
     judged: set[str]         #: moments whose side is settled by what was found about a line it replaces
     unfit_kept: str | None   #: such a finding that still waits, because nothing else speaks for the line
+    differ: list[str]        #: moments that different things were found about, for two lines in these same words
+
+
+def _found(entry: dict) -> dict[str, str]:
+    """What the evidence check (`fit.py`) found about each moment it looked at
+    for *entry*: "acting" for it, "against" it, or "neither"."""
+    sides = {m: "against" if m in (entry.get("against") or []) else "acting" if m in (entry.get("moments") or []) else "neither"
+             for m in entry.get("judged") or []}
+    return sides | fit._kept_unfit(entry)  # noqa: SLF001
 
 
 def _behind(containers: dict[str, list[dict]], change: dict, lines: list[dict], known: dict[str, dict]) -> _Behind:
@@ -301,23 +311,32 @@ def _behind(containers: dict[str, list[dict]], change: dict, lines: list[dict], 
     A moment that is against does not speak for it as well, whatever the answer
     says: the rethink is told how many of those a line has and not which, and
     only the evidence check (`fit.py`), which reads each against the new words,
-    moves one. What that check found about a line in the same words holds."""
+    moves one. What that check found about a line in the same words holds; when
+    two such lines differ about a moment, it is on no side here, and `_make`
+    leaves the lines as they are."""
     title = _text(change, "title", TITLE_MAX)
+    same = [e for e in lines if user_model.reads_the_same(title, e["title"])]
+    sides: dict[str, set[str]] = {}
+    for m, side in (pair for e in same for pair in _found(e).items()):
+        sides.setdefault(m, set()).add(side)
+    differ = {m for m, sorts in sides.items() if len(sorts) > 1}
     off = user_model.barred(containers, title)
-    found = {m: side for e in lines if user_model.reads_the_same(title, e["title"])
-             for m, side in fit._kept_unfit(e).items() if side != "acting" and m not in off}  # noqa: SLF001
+    waiting = {m: side for e in same for m, side in fit._kept_unfit(e).items()  # noqa: SLF001
+               if side != "acting" and m in known and m not in off | differ}
     against = [m for m in _ids(change, "against") if m in known]
     if len(_ids(change, "replaces")) > 1:
         against += [m for e in lines for m in e.get("against") or []]
     named = [m for m in _ids(change, "moments") if m in known] + [m for e in lines for m in e.get("moments") or [] if m in known]
-    mine = [m for m in dict.fromkeys(named) if m not in {*off, *against, *found}]
-    waits = next((m for m in found if not mine and m not in against), None)
+    mine = [m for m in dict.fromkeys(named) if m not in {*off, *differ, *against, *waiting}]
+    # The newest of several, as in that check, whatever the order of the lines.
+    waits = None if mine else max((m for m in waiting if m not in against), key=lambda m: (str(known[m]["at"]), m), default=None)
     if waits:
         mine = [waits]
-    settled = {m: side for m, side in found.items() if m != waits}
+    settled = {m: side for m, side in waiting.items() if m != waits}
     against += [m for m, side in settled.items() if side == "against"]
-    return _Behind(mine, [m for m in dict.fromkeys(against) if m not in off], off | {m for m, side in settled.items() if side == "neither"},
-                   set(settled), f"{waits} {found[waits]}" if waits else None)
+    off |= {m for m, side in settled.items() if side == "neither"}
+    return _Behind(mine, [m for m in dict.fromkeys(against) if m not in off | differ], off, set(settled),
+                   f"{waits} {waiting[waits]}" if waits else None, sorted(differ))
 
 
 def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known: dict[str, dict],
@@ -355,6 +374,7 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
             good = [known[m] for m in behind.moments if m in named]
             note = f" ({', '.join(sorted(off))} said nothing about this line and cannot support it)" if off else ""
             note += f" (against it or a line it replaces, so no support for it: {', '.join(sorted(against))})" if against else ""
+            note += f" (different things were found about {', '.join(behind.differ)} for the lines it replaces)" if behind.differ else ""
             if not good:
                 wrong.append(f"{what}: rests on no moment{note}")
             elif change["do"] == "principle" and (len(good) < 3 or len({moments.session_of(m) for m in good}) < 2):
@@ -537,6 +557,10 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
             leave(change, f"{', '.join(unseen)} holds evidence that this session was not shown; it stays{more}")
             continue
         behind = _behind(containers, change, ending, known)
+        if behind.differ:
+            leave(change, f"different things were found about {', '.join(behind.differ)} for the lines it replaces; "
+                          f"{', '.join(replaced)} stay as they are")
+            continue
         for_it, against = _ids(change, "moments"), _ids(change, "against")
         if turned := set(for_it) & set(behind.against):
             refuse(f"{change['key']}: {', '.join(sorted(turned))} speaks against it or a line it replaces, so not for it as well")
@@ -571,6 +595,10 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
                 old["joined_because"] = _text(change, "why", WHY_MAX)
             did.append({"id": old["id"], "did": "replaced", "by": entry["id"]})
 
+    opposed: dict[str, set[str]] = {}
+    for change in changes:
+        if change["do"] == "evidence":
+            opposed.setdefault(str(change.get("id")), set()).update(_ids(change, "against"))
     for change in changes:
         if change["do"] not in ("drop", "evidence"):
             continue
@@ -587,7 +615,7 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
         elif user_model.own_words(letter, entry) or entry["id"] in held_back:
             refuse(f"{entry['id']}: the person wrote it, or is changing it now; it stays as it is")
         else:
-            new = _adds(entry, change, known)
+            new = _adds(entry, change, known, opposed[entry["id"]])
             added = [m for found in new.values() for m in found]
             asked = _ids(change, "moments") + _ids(change, "against")
             if not added or len(added) < len(asked) or len(set(asked)) < len(asked):
@@ -641,13 +669,17 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
         order = _resolve(_ids(proposed, "order"), made.new, containers, {})
         # An attempted drop or replacement can have been overtaken by the
         # person, or could not be made. The answer has no place for the principle that still stands.
-        # Follow the previous principle, since the answer can put new ones first.
-        previous = None
-        for entry in view.in_order(containers["F"], doc.get("order") or []):
-            if entry["id"] not in order:
-                order.insert(order.index(previous) + 1 if previous is not None else 0, entry["id"])
-            previous = entry["id"]
-        chosen = _chosen(containers, doc)
+        # Follow the previous principle, or what took its place, since the answer can put new ones first.
+        # The order the person chose holds, wherever the answer put the previous one.
+        chosen, previous = _chosen(containers, doc), None
+        for i in (e["id"] for e in view.in_order(containers["F"], _resolve(_ids(doc, "order"), {}, containers, {}))):
+            if i not in order:
+                at, place = order.index(previous) + 1 if previous is not None else 0, chosen.index(i) if i in chosen else None
+                if place is not None:
+                    at = max([at, *(order.index(c) + 1 for c in chosen[:place] if c in order)])
+                    at = min([at, *(order.index(c) for c in chosen[place:] if c in order)])
+                order.insert(at, i)
+            previous = i
         if late := _unpinned({**pinned, "order_kept": chosen}, [p for p in proposed["portrait"] if isinstance(p, str)], order):
             raise CallFailed(f"They settled something while this was being written. {late[0]}")
         unsure = misses.keep_questions(doc, unsure, containers, discuss.in_hand(home)[2])

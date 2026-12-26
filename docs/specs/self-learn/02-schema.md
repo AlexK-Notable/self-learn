@@ -6672,14 +6672,15 @@ from and the times it did not hold.
       put in other words may have answered that. A moment never counts on both sides: against wins, whatever the answer says, because the rethink is told how many such moments an
       entry has and not which, and only the evidence check (below) reads each against the new words and moves it. What that check found about an entry that reads the same holds: a moment taken off stays off, and
       a last moment kept though it does not fit (`unfit_kept`) goes where it was found to belong as soon as anything else speaks for the new entry. New evidence for a standing entry never moves a moment
-      that is there on the other side either.
+      that is there on the other side either; a moment that one answer names for an entry and against it, in one change or in two, counts against.
     - *What it gives way to.* An answer that leaves `yields_to` out keeps what the old entries gave way to; `[]` means nothing.
     - *A place the person chose* in the order of the principles passes to the principle that takes the entry over, the first place when it takes over several. The prompt, the check and the write
       all read the order that way. A dropped principle's place is kept for when it is put back.
     - *The `why`,* needed for several: one the person can read, of at most 500 characters, or the answer goes back. Each ended entry keeps it whole as `joined_because`.
   - *All or none.* When any entry to be replaced is no longer to be had at the time of writing, or holds evidence the session was not shown (a decision still to be guessed, a moment that cannot be
-    read, or anything after the day a look at the past stops at), or when nothing would speak for the new one, none of them ends and nothing is written in their place. The rethink makes its other changes,
-    a question or a link that names the new entry means those that stayed, and `left_out` in the result says what was not made, which the job prints. The session about a miss is told and asked again. In one answer an entry ends
+    read, or anything after the day a look at the past stops at), when nothing would speak for the new one, or when that check found different things about one moment for two of them
+    that read as the new entry does, none of them ends and nothing is written in their place. The rethink makes its other changes,
+    a question or a link that names the new entry means those that stayed, a principle that stayed keeps its place behind the one before it or what took that one's place, and `left_out` in the result says what was not made, which the job prints. The session about a miss is told and asked again. In one answer an entry ends
     once, and is not given evidence as well as ended; that goes back.
     An entry the person wrote or confirmed, or has in an open draft, is not replaced, here as anywhere. A place the person gave an entry under a principle does not stop a replacement: it goes along (§3a.19).
   - *What is kept.* An entry that ended in favour of another is `consolidated-into:` that one, with the reason why the two belong together, if it has one, in

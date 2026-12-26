@@ -406,3 +406,162 @@ def test_a_late_confirmation_leaves_every_line_of_a_case_standing(home, monkeypa
     misses.look(home)
     assert f"{b} changed while you were thinking" in prompts[1]
     assert held(home, line)["status"] == held(home, b)["status"] == "CURRENT" and held(home, b)["confirmed_at"]
+
+
+# ------------------------------------------------- the recheck: what the fixes themselves got wrong
+
+
+@COUNTS
+@pytest.mark.parametrize("named", [True, False])
+def test_what_was_found_to_say_nothing_is_not_made_opposition(home, several, named):  # noqa: F811
+    m, n, x, _ = seed(home)
+    a, b = add(home, m, title="You sew", unfit_kept=f"{m} neither"), add(home, x, against=[m], title="You stitch")
+    write(home, instead(*([a, b] if several else [a]), title="You sew", moments=[n], against=[m] if named else []))
+    new = became(home, a)
+    assert sides(new) == ([n, *([x] if several else [])], [])
+    assert (user_model.taken_off(new), new["judged"]) == ([m], [m])
+
+
+@pytest.mark.parametrize("found", ["neither", "against"])
+def test_a_verdict_that_waits_never_speaks_for_a_line_against_the_answer(home, found):  # noqa: F811
+    m, *_ = seed(home)
+    a = add(home, m, title="You sew", unfit_kept=f"{m} {found}")
+    before = held(home)
+    done = write(home, instead(a, title="You sew", moments=[], against=[m]))
+    assert held(home) == before and len(done["left_out"]) == 1
+
+
+#: What two lines in the same words say about the first moment.
+FOUND = {"kept as neither": {"unfit_kept": "M neither"}, "kept as against": {"unfit_kept": "M against"},
+         "for": {"judged": ["M"]}, "taken off": {"moments": ["N"], "judged": ["M"]}, "against": {"moments": ["N"], "against": ["M"], "judged": ["M"]}}
+
+
+@pytest.mark.parametrize("order", [1, -1])
+@pytest.mark.parametrize("one, other", [("kept as neither", "kept as against"), ("kept as against", "for"), ("kept as neither", "for"),
+                                        ("kept as against", "taken off"), ("kept as neither", "against"), ("for", "against")])
+def test_findings_that_differ_are_not_chosen_between(home, one, other, order):  # noqa: F811
+    m, n, x, y = seed(home)
+    ids = []
+    for title, what in (("You sew", FOUND[one]), ("You sew.", FOUND[other])):
+        ids.append(add(home, m, title=title))
+        edit(home, ids[-1], **json.loads(json.dumps(what).replace("M", m).replace("N", n)))
+    also, before = add(home, y, title="You bind"), held(home)
+    change = instead(*ids[::order], title="You sew", moments=[x])
+    assert not faults(home, change)
+    done = write(home, change, evidence(also, x, side="moments"))
+    assert [held(home, i) for i in ids] == [before[i] for i in ids] and x in held(home, also)["moments"]
+    (said,) = done["left_out"]
+    assert m in said and all(i in said for i in ids) and "stay" in said
+
+
+@pytest.mark.parametrize("one, other", [("kept as against", "against"), ("kept as neither", "taken off")])
+def test_findings_that_agree_hold(home, one, other):  # noqa: F811
+    m, n, x, _ = seed(home)
+    a, b = add(home, m, title="You sew"), add(home, m, title="You sew.")
+    for i, what in ((a, FOUND[one]), (b, FOUND[other])):
+        edit(home, i, **json.loads(json.dumps(what).replace("M", m).replace("N", n)))
+    write(home, instead(a, b, title="You sew", moments=[x]))
+    new = became(home, a)
+    assert sides(new) == ([x, n], [m] if other == "against" else []) and m in new["judged"]
+
+
+def test_a_moment_that_findings_differ_about_supports_nothing(home):  # noqa: F811
+    m, *_ = seed(home)
+    a, b = (add(home, m, title=t, unfit_kept=f"{m} {f}") for t, f in (("You sew", "neither"), ("You sew.", "against")))
+    for change in (instead(a, b, title="You sew", moments=[m]), instead(b, a, title="You sew", moments=[m])):
+        said = faults(home, change)
+        assert "rests on no moment" in said and f"different things were found about {m}" in said
+
+
+def test_a_case_is_told_that_the_findings_differ(home, monkeypatch, line):  # noqa: F811
+    (m,), (i,) = seed(home, 1, start=20), missed(home, went_by=[line])
+    a, b = (add(home, m, title=t, unfit_kept=f"{m} {f}", **ACTS) for t, f in (("You sew", "neither"), ("You sew.", "against")))
+    before = held(home)
+    prompts = model(monkeypatch, changed(i, instead(a, b, title="You sew", moments=[i])), ruling(ruled(i)))
+    misses.look(home)
+    assert f"different things were found about {m}" in prompts[1] and left(home) == [] and held(home) == before
+
+
+@pytest.mark.parametrize("why", ["unreadable", "confirmed"])
+@pytest.mark.parametrize("pinned", [True, False])
+def test_a_principle_that_stays_costs_nothing_else_and_keeps_its_place(home, chosen, why, pinned):  # noqa: F811
+    p, q, r, ids = chosen
+    if not pinned:
+        keep(home, order=[p, q, r])
+    if why == "unreadable":
+        edit(home, q, moments=[*ids[:3], "mo-ffffffff"])
+    s, t = (instead(old, key=key, title=title, do="principle", moments=ids) for old, key, title in ((p, "s", "You sketch"), (q, "t", "You inquire")))
+    changes = [s, t, evidence(r, ids[4], side="moments")]
+    assert not faults(home, *changes, order=["s", "t", r])
+    if why == "confirmed":
+        page.answer(home, q, verdict="right")
+    done = write(home, *changes, order=["s", "t", r])
+    new = became(home, p)["id"]
+    assert view.portrait(home)["order"] == [new, q, r] and held(home, q)["status"] == "CURRENT"
+    assert view.portrait(home).get("order_kept", []) == ([new, q, r] if pinned else [])
+    assert ids[4] in held(home, r)["moments"] and len(done["left_out"]) == 1 and q in done["left_out"][0]
+
+
+def test_a_principle_that_stays_does_not_pass_the_one_chosen_before_it(home, chosen):  # noqa: F811
+    """One they never placed stood before Q, and the answer puts it first: following it would put Q ahead of P."""
+    p, q, r, ids = chosen
+    loose = principle(home, "You rest first", moments=ids[:3])
+    keep(home, order=[p, loose, q, r], order_kept=[p, q, r])
+    edit(home, q, moments=[*ids[:3], "mo-ffffffff"])
+    t = instead(q, key="t", title="You inquire", do="principle", moments=ids)
+    assert not faults(home, t, order=[loose, p, "t", r])
+    write(home, t, order=[loose, p, "t", r])
+    assert view.portrait(home)["order"] == [loose, p, q, r]
+
+
+def test_a_principle_that_stays_keeps_the_chosen_order_among_others(home, chosen):  # noqa: F811
+    """One they never placed stood first, and the answer puts it last: following it would put P behind Q."""
+    p, q, r, ids = chosen
+    loose = principle(home, "You rest first", moments=ids[:3])
+    keep(home, order=[loose, p, q, r], order_kept=[p, q, r])
+    edit(home, p, moments=[*ids[:3], "mo-ffffffff"])
+    s, t = (instead(old, key=key, title=title, do="principle", moments=ids) for old, key, title in ((p, "s", "You sketch"), (q, "t", "You inquire")))
+    assert not faults(home, s, t, order=["s", "t", r, loose])
+    write(home, s, t, order=["s", "t", r, loose])
+    new, order = became(home, q)["id"], view.portrait(home)["order"]
+    assert [i for i in order if i != loose] == [p, new, r] and set(order) == {p, new, r, loose}
+
+
+@COUNTS
+@pytest.mark.parametrize("found", [None, "against", "neither"])
+def test_an_id_nobody_knows_gets_the_ordinary_correction(home, monkeypatch, line, several, found):  # noqa: F811
+    x, n = seed(home, 2, start=20)
+    a = add(home, *([] if found else [x]), "mo-ffffffff", title="You sew", **({"unfit_kept": f"mo-ffffffff {found}"} if found else {}), **ACTS)
+    b = add(home, n, title="You stitch", **ACTS)
+    change = instead(*([a, b] if several else [a]), title="You sew", moments=["mo-ffffffff"] if found else [x, "mo-ffffffff"])
+    assert "no such moment mo-ffffffff" in faults(home, change)
+    (i,), before = missed(home, went_by=[line]), held(home)
+    prompts = model(monkeypatch, changed(i, change), ruling(ruled(i)))
+    misses.look(home)
+    assert "no such moment mo-ffffffff" in prompts[1] and left(home) == [] and held(home) == before
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_moment_that_two_changes_of_an_answer_put_on_both_sides_counts_against(home, monkeypatch, line, order):  # noqa: F811
+    m, n = seed(home, 2, start=20)
+    a = add(home, n, title="You sew", **ACTS)
+    both = [evidence(a, m, side="moments"), evidence(a, m, side="against")][::order]
+    write(home, *both)
+    assert sides(held(home, a)) == ([n], [m])
+    write(home, evidence(a, n, side="against"))  # what was there before keeps its side
+    assert sides(held(home, a)) == ([n], [m])
+    b, (i,) = add(home, n, title="You stitch", **ACTS), missed(home, went_by=[line])
+    prompts = model(monkeypatch, changed(i, *[{**c, "id": b} for c in both]), ruling(ruled(i)))
+    misses.look(home)
+    assert "stands on both sides" in prompts[1] and sides(held(home, b)) == ([n], [])
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_of_two_findings_that_wait_the_newest_goes_on_waiting(home, order):  # noqa: F811
+    m, n, *_ = seed(home)
+    a, b = add(home, m, title="You sew", unfit_kept=f"{m} against"), add(home, n, title="You sew.", unfit_kept=f"{n} neither")
+    known = moments.load(home).moments
+    write(home, instead(*[a, b][::order], title="You sew", moments=[m, n]))
+    new = became(home, a)
+    assert known[m]["at"] < known[n]["at"]
+    assert sides(new) == ([n], [m]) and new["unfit_kept"] == f"{n} neither" and new["judged"] == [m]
