@@ -520,10 +520,17 @@ VALIDATE_ERE_TIMEOUT_S = 5.0
 #: bash reports and sets its address-space limit in KiB. Keep any tighter
 #: inherited limit. Run this in a child so jq and the caller keep theirs.
 GREP_MEMORY_KIB = 128 * 1024
+# Prove that a child can set the limit and run a fixed one-byte match
+# before applying it to a caller's pattern. A shell with a large locale
+# mapping can fail after ulimit succeeds but before exec starts grep.
+# Keep that probe in its own subshell and never retry the caller's match.
 _GREP_LIMIT = (
-    'current=$(ulimit -Sv) || exit 2; '
+    'current=$(ulimit -Sv 2>/dev/null) || current=; '
     f'if [[ "$current" == unlimited ]] || (( current > {GREP_MEMORY_KIB} )); then '
-    f'ulimit -Sv {GREP_MEMORY_KIB} || exit 2; fi; '
+    'if { ( builtin ulimit -Sc 0 || :; '
+    f'ulimit -Sv {GREP_MEMORY_KIB} && exec grep -qx -- x <<< x ); }} '
+    '>/dev/null 2>&1; then '
+    f'ulimit -Sv {GREP_MEMORY_KIB} 2>/dev/null || :; fi; fi; '
     'exec grep "$@"'
 )
 # The locale probe uses this function, so define it before the pin. Use the
@@ -619,7 +626,7 @@ def previous_emitter_script(script: str, record_id: str, mode: str) -> str | Non
     pin = _locale_pin(record_id, mode)
     if script.count(pin) != 1:
         return None
-    return _uncapped_guard(script).replace(pin, "", 1)
+    return pre_ceiling_script(script).replace(pin, "", 1)
 
 
 #: A deny guard's test for a blank input (finding UI-B10). The regex match
@@ -658,7 +665,8 @@ def previous_blank_test_script(script: str, record_id: str, mode: str) -> str | 
     return script.replace(now, _deny_blank_check(record_id, _DENY_BLANK_TEST_BEFORE))
 
 
-def _uncapped_guard(script: str) -> str:
+def pre_ceiling_script(script: str) -> str:
+    """The same locale-pinned script as emitted before the grep ceiling."""
     # The wrapper replaces the blank line above set/trap, with no other
     # changes. Replace only there, even when a pattern contains its text.
     setup = "set -uo pipefail\n"
@@ -670,7 +678,7 @@ def earlier_emitter_scripts(script: str, record_id: str, mode: str) -> list[str]
     current emitter's bytes, was made from: without the grep ceiling, the
     locale pin or the newer deny blank-input test. A stored script equal
     to one of them is a guard self-learn wrote byte for byte."""
-    uncapped = _uncapped_guard(script)
+    uncapped = pre_ceiling_script(script)
     older = previous_blank_test_script(uncapped, record_id, mode)
     forms = [uncapped] if older is None else [uncapped, older]
     unpinned = [previous_emitter_script(form, record_id, mode) for form in forms]
@@ -868,7 +876,7 @@ def validate_ere(pattern: str) -> str | None:
     except procs.BoundedTimeout:
         return f"grep -E did not finish within {VALIDATE_ERE_TIMEOUT_S:g}s — pattern rejected"
     if proc.returncode not in (0, 1):
-        if any(line.endswith(": Memory exhausted") for line in proc.stderr.splitlines()):
+        if any(line.casefold().endswith(": memory exhausted") for line in proc.stderr.splitlines()):
             return GREP_MEMORY_REFUSAL
         return (proc.stderr.strip() or "grep -E rejected the pattern").splitlines()[0]
     return None

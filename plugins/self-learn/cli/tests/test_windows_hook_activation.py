@@ -536,6 +536,9 @@ def test_the_rule_vouches_for_every_form_a_deny_guard_was_written_in():
         artifact, note = hook_activation.rule_for_record(record, meta, script_name(RID, TRIGGER))
         assert artifact["record_id"] == RID and (note is None) == (script == current)
         assert hook_compiler.replay_examples_native(script, DENY_EXAMPLES, DENY, RID) == []
+        if script == forms[1]:
+            assert note is not None and "memory ceiling" in note
+            assert "locale pin" not in note and "blank-input test" not in note
     with pytest.raises(hook_activation.RuleUnavailable, match="not what the current compiler makes"):
         hook_activation.rule_for_record(
             record, {**DENY, "script": current + "# x\n"}, script_name(RID, TRIGGER))
