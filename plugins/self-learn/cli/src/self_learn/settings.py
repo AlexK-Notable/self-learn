@@ -2611,9 +2611,9 @@ def _now_line(home: Path | str, setting: Setting) -> str | None:
     for `occasions.route`, the route in use and this month's estimate; for
     `provider.name`, who pays, as the process that answers would start a session."""
     if setting.name == "provider.name":
-        from . import ask  # deferred: it imports this module
+        from . import ask, reads  # deferred: they import this module
 
-        return ask.who_pays(home)
+        return ask.who_pays(home, by="service" if reads.answering.get() else "command")
     if setting.name != "occasions.route":
         return None
     from datetime import datetime, timezone

@@ -749,6 +749,9 @@ _usage_last_started: dict[str, float] = {}
 #: Off inside ``self-learn read``: a command that only reads must not file
 #: anything, and a process that ends as soon as it has printed is no place
 #: to start a filing that commits and pushes.
+#: Set while the listener makes an answer: this process is the background
+#: service, and what it says of its environment is about the jobs it runs.
+answering: contextvars.ContextVar[bool] = contextvars.ContextVar("self_learn_reads_answering", default=False)
 _UPKEEP: contextvars.ContextVar[bool] = contextvars.ContextVar("self_learn_reads_upkeep", default=True)
 
 
@@ -1085,6 +1088,7 @@ class Listener:
         from . import inbox_page
 
         token = inbox_page.on_sender_budget.set(self.warm_if_due)
+        answering.set(True)  # for good: the thread ends with this answer
         try:
             conn.settimeout(_REQUEST_TIMEOUT_SECS)
             line = wire.read_line(conn, wire.MAX_REQUEST_BYTES)

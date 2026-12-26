@@ -68,7 +68,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import IO, Any, NamedTuple, TextIO
+from typing import IO, Any, Literal, NamedTuple, TextIO
 
 from . import attention, attention_packet, invocation, model_failures, settings, workspace
 from .invocation import failure_class
@@ -274,11 +274,12 @@ def payer(env: Mapping[str, str], provider: str) -> Payer | None:
     return None
 
 
-def who_pays(home: Path | str, *, web_ui: bool = False) -> str | None:
+def who_pays(home: Path | str, *, by: Literal["service", "command", "web-ui"] = "command") -> str | None:
     """Who pays for a session started from this process, in one sentence for the
-    settings page, by :func:`payer` (S-290). It speaks of self-learn's jobs, for
-    the service that runs them; with *web_ui*, for a page that got no answer from
-    the service, of the web UI alone. ``None`` when the provider cannot be read."""
+    settings page, by :func:`payer` (S-290). It speaks of the calls *by* whose
+    environment this is: the background service, which runs the jobs; a command;
+    or the web UI, for a page that got no answer from the service. ``None`` when
+    the provider cannot be read."""
     from . import provider as provider_mod
     from .occasions import billing
 
@@ -287,18 +288,24 @@ def who_pays(home: Path | str, *, web_ui: bool = False) -> str | None:
         found = payer({**os.environ, **billing.child_env(home)}, provider)
     except Exception:  # noqa: BLE001 -- nothing is said rather than something wrong
         return None
-    start = "The background service could not be asked, so this is about the web UI only: " if web_ui else ""
-    who, whose = ("it", "its") if web_ui else ("self-learn", "self-learn's")
-    if found is None:
-        said = (f"{whose} calls to Claude use your Claude plan"
-                + ("." if web_ui else ", except where a setting is marked as costing real money."))
-    elif found.kind == "cloud":
-        said = f"every call {who} makes to Claude is paid for through {found.name}."
+    plan = "use your Claude plan, except where a setting is marked as costing real money."
+    if by == "service":
+        whose, every = "the background service's", "all calls made by the background service"
+        said = f"Calls made by the background service {plan}"
+        cloud = "Calls made by the background service are paid for through"
+    elif by == "command":
+        whose, every = "self-learn's", "every call self-learn makes to Claude"
+        said, cloud = f"Self-learn's calls to Claude {plan}", "Every call self-learn makes to Claude is paid for through"
     else:
-        said = (f"{found.name} " + (f"is set in {whose} environment and" if found.kind == "key" else
-                                    f"in {whose} environment holds a key or token that")
-                + f" would be charged for every call {who} makes to Claude, in place of your Claude plan.")
-    return start + said if web_ui else said[0].upper() + said[1:]
+        whose, every = "its", "every call it makes to Claude"
+        said, cloud = "its calls to Claude use your Claude plan.", "every call it makes to Claude is paid for through"
+    if found is not None and found.kind == "cloud":
+        said = f"{cloud} {found.name}."
+    elif found is not None:
+        held = (f"is set in {whose} environment and" if found.kind == "key" else
+                f"in {whose} environment holds a key or token that")
+        said = f"{found.name} {held} would be charged for {every}, in place of your Claude plan."
+    return said if by != "web-ui" else f"The background service could not be asked, so this is about the web UI only: {said}"
 
 
 def spec_billing(spec: invocation.SessionSpec) -> str | None:

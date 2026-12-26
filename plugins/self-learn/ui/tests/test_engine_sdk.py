@@ -576,6 +576,47 @@ async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypat
     assert await launched() == [["none", "none"]] * 2
 
 
+async def test_a_chat_is_launched_with_the_environment_that_was_approved(tmp_path: Path, monkeypatch) -> None:
+    """S-290: the settings can change between two looks. What was looked at is what the session gets,
+    asked first by the pane, before it saves anything, or by the start itself."""
+    from self_learn.occasions import billing
+    from self_learn_ui.engine import sdk
+
+    clean, billed = {"ANTHROPIC_API_KEY": ""}, {"ANTHROPIC_API_KEY": "placeholder-theirs"}
+    answers: list[dict[str, str]] = []
+    launched: list[dict[str, str]] = []
+    monkeypatch.setattr(billing, "child_env", lambda *_a, **_k: answers.pop(0))
+
+    class Launched(Exception):
+        pass
+
+    def client(options):
+        launched.append(options.env)
+        raise Launched
+    monkeypatch.setattr(sdk, "ClaudeSDKClient", client)
+    ctx = _ctx(tmp_path, "happy_path")
+    for asked_first in (True, False):
+        answers[:] = [clean, billed]
+        engine = _engine()
+        assert not asked_first or engine.refusal(ctx) is None
+        with pytest.raises(Launched):
+            await _drain(engine.start(ctx))
+        assert launched.pop() == clean and answers == [billed]
+        answers[:] = [billed, clean]  # refused for what it was asked about, and nothing approved is left over
+        engine = _engine()
+        if asked_first:
+            assert engine.refusal(ctx)
+            continue
+        with pytest.raises(ChatRefused):
+            await _drain(engine.start(ctx))
+        assert not launched
+    answers[:] = [clean, billed]
+    engine = _engine()
+    assert engine.refusal(ctx) is None
+    with pytest.raises(ChatRefused):  # approved for another chat, so not for this one
+        await _drain(engine.start(_ctx(tmp_path, "another")))
+
+
 def test_a_chat_takes_its_limits_from_the_settings_when_it_opens(tmp_path: Path, monkeypatch) -> None:
     """S-290. The environment names they had before they were settings still count, below ``config.yaml``."""
     from types import SimpleNamespace

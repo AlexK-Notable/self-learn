@@ -30,7 +30,7 @@ def read_settings(home: Path) -> CliRead:
     read = ledger.settings(home)
     if read.from_service or not isinstance(read.data, list):
         return read
-    return CliRead(data=[{**row, "now": ask.who_pays(home, web_ui=True)}
+    return CliRead(data=[{**row, "now": ask.who_pays(home, by="web-ui")}
                          if isinstance(row, dict) and row.get("name") == "provider.name" else row for row in read.data], error=read.error)
 
 

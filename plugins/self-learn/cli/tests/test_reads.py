@@ -340,6 +340,16 @@ def test_each_read_is_what_its_command_prints(home, capsys, read, args, argv):
     assert _settled(got["data"]) == _settled(printed)
 
 
+def test_the_service_says_that_it_speaks_of_its_own_calls(home, listener, capsys):
+    """S-290: it is asked over the socket, as the settings page asks it. A command speaks of no service."""
+    def pays(rows):
+        return next(row["now"] for row in rows if row["name"] == "provider.name")
+    answer = wire.ask(home, "config", timeout=30)
+    assert answer is not None and pays(answer.data).startswith("Calls made by the background service use your Claude plan")
+    code, out, _err = _printed(capsys, "config", "get", "--json")
+    assert code == 0 and pays(json.loads(out)).startswith("Self-learn's calls to Claude use your Claude plan")
+
+
 def test_the_report_read_never_files_by_itself(home, capsys):
     """It is the read-only form: the spool and the ledger are as they
     were. Mutation: gather with a flush -> red."""

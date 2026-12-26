@@ -1236,7 +1236,7 @@ returns, row for row; it computes no value and keeps no copy of the registry.
   decides that, `ask.payer`, for Ask, the chat, this sentence and the nightly
   reader. The sentence is the `now` of the row `provider.name` and says whose
   environment was looked at. When the host service answered the read, it is about
-  self-learn's own jobs. When it gave no answer, the web UI looks at its own
+  the calls made by the background service. When it gave no answer, the web UI looks at its own
   environment, and the sentence says that the service could not be asked and that
   it is about the web UI only. No text of a row promises that nothing is charged:
   a limit in dollars says that it is counted at API prices and that the top of the
@@ -1982,7 +1982,8 @@ pattern; no client-side markdown dependency).
 - **Only on the subscription** (S-290): the rule of the inbox's Ask (C8,
   `ask.env_billing`) is asked before a chat starts (`PaneEngine.refusal`). With
   an API key or token in the environment it would start with, or another provider
-  than Anthropic, the chat is not started and the page shows the reason. That is
+  than Anthropic, the chat is not started and the page shows the reason. The
+  session gets the very options that were looked at. That is
   no turn and no end: nothing is written into a saved conversation, none is put
   away, and one that was to be resumed can be resumed as before; Retry then
   resumes it.
