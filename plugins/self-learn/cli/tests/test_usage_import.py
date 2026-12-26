@@ -319,17 +319,21 @@ def test_a_total_saved_before_its_models_had_a_price_gets_its_estimate_from_the_
     write(home, f"sessions/worker/nobody-knows/{SIDS[4]}.jsonl", earlier("m6", 60 - 2 * DAY))
     write(home, f"sessions/worker/nobody-knows/{SIDS[5]}.jsonl", earlier("m7", 62 - 2 * DAY))
     write(home, f"sessions/worker/nobody-knows/{SIDS[6]}.jsonl", reply("m8", 60 - 3 * DAY))
+    write(home, f"sessions/worker/nobody-knows/{SIDS[7]}.jsonl", reply("m9", 60 - 4 * DAY))
+    write(home, f"sessions/worker/nobody-knows/{SIDS[8]}.jsonl", earlier("m10", 62 - 4 * DAY))
     imports.from_journals(home)
     imports.from_session_copies(home)
     before = rows(home, "period_totals", "covers, input_tokens, estimated_usd", "period_start")
-    assert before[1:] == [(2, 20, None), (1, 20, None), (2, 30, None)] and before[0][2] is not None
+    # A day with one session priced and one not has no estimate: a part is not the sum.
+    assert before[2:] == [(2, 20, None), (1, 20, None), (2, 30, None)] and before[0] == (2, 20, None) and before[1][2] is not None
     (cache(home) / f"sessions/worker/nobody-knows/{SIDS[5]}.jsonl").unlink()
     monkeypatch.setattr(billing, "_EARLIER", known)
-    assert imports.estimate_again(home) == 1
+    assert imports.estimate_again(home) == 2
     one = billing.estimate("claude-sonnet-5-5", {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100})
+    new = billing.estimate("claude-opus-5-6", {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100})
     # A day with a copy gone, and one with a model of no price, stay without: a part is not the sum.
     assert rows(home, "period_totals", "covers, input_tokens, estimated_usd", "period_start") == [
-        before[0], (2, 20, None), (1, 20, None), (2, 30, pytest.approx(3 * one))]
+        (2, 20, pytest.approx(one + new)), before[1], (2, 20, None), (1, 20, None), (2, 30, pytest.approx(3 * one))]
     assert imports.estimate_again(home) == 0
     assert cli.main(["usage", "status"]) == 0 and len(rows(home, "imports", "id")) == len(shape.SOURCES)
 

@@ -349,7 +349,9 @@ class _Import:
                 self.added[source] -= 1
                 self.left[source]["unreadable"] += 1
         whole([("imported_sessions", {"claude_session_id": s, "import_id": n}) for s, n in self.sessions.items()])
-        whole([("period_totals", row) for row in self.totals.values()])
+        # A sum of some of its sessions is not the total's estimate: one that is short has none.
+        whole([("period_totals", row if self.priced.get(row["id"], row["covers"]) == row["covers"] else {**row, "estimated_usd": None})
+               for row in self.totals.values()])
         return say()
 
 

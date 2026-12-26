@@ -139,6 +139,14 @@ def test_no_database_is_made_to_look_for_estimates_in(home):
     assert record.estimate_again(home) == 0 and not db.path(home).exists()
 
 
+def test_with_no_estimate_to_give_the_database_is_only_read(home, monkeypatch):
+    with usage.run("ask", home=home, started_by="agent"):
+        drive(monkeypatch, spec_of(home), INIT, reply(), result())
+    db.save(home, [])
+    monkeypatch.setattr(db, "filling", lambda *_a, **_k: pytest.fail("it waited for its turn to write"))
+    assert record.estimate_again(home) == 0
+
+
 def test_the_row_is_there_before_anything_is_sent(home, monkeypatch):
     seen = []
 
