@@ -6953,7 +6953,8 @@ this. An open draft's lines are also protected while its 14-day hold lasts
 - **The hearing:** a second session gets the line, their words when they
   settled it, the moments then and since (its own pick as well as the case's),
   the argument and earlier cases. It starts from "it stays". Anything but a
-  clear `changes` with a reason leaves the line as it is.
+  clear `changes` with a reason leaves the line as it is. A case about something
+  the person answered while it was heard is dropped.
 - **Won:** the new entry takes the old one's place as an ordinary, unconfirmed
   one. The page shows what they had, what it holds now, why, and the whole case
   until they answer: `user-model answer chal-... --verdict right` makes the new
