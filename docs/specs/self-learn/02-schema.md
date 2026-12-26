@@ -6600,19 +6600,25 @@ from and the times it did not hold.
   than three moments; which no prediction or decision has gone by, counting those that went by an
   entry it took the place of; and which entries share at least half of the smaller one's moments. Entries the
   person settled are counted and named only as what another could go into. What is asked is the same whatever the number. The aim is told and never enforced: no code drops an entry for the count.
-  - *Two into a new one.* A principle or belief that `replaces` more than one entry gives a `why`. What spoke
-    against any of them goes along to the new one, as their moments do; it is refused where a moment behind them was taken off
-    an earlier entry with the title of the new one, because that moment would then stand nowhere. It is made of all of them or, when one is no
+  - *The switch.* Bringing entries together **ships off**: `distil.MERGING = False`, a constant in the code and not a setting. With it off neither
+    the rethink nor the session about a miss is asked to do it, an answer that does is refused, in the check and under the lock, and a batch of cases that
+    brings nothing together comes out as it did before this entry. Drafts the person applies, and entries the overseer or
+    the steward end in favour of another, are not touched by it. Switching it on would let both sessions do what the next four points
+    say. It is to be switched on only after the reviewer has read *What it may cost* and *In a batch* once more.
+  - *Two into a new one.* A principle or belief that `replaces` more than one entry gives a `why`. It is made of all of them or, when one is no
     longer to be had at the time of writing, not at all.
   - *One into a standing one.* `{do: drop, id, into, why}` ends an entry in favour of one that says it already,
-    which may be one the person confirmed. Its moments go along on the side they were on, except those once taken off the other, and the fit
-    check then looks at them. Into an entry in the person's own words no moments go. An entry in an open draft, or one that goes in the
+    which may be one the person confirmed. An entry in an open draft, or one that goes in the
     same answer or that a case in it argues against, takes none.
-  - *Never.* No entry ends by more than one change of an answer, and none that ends is given anything by the same answer. No moment is on both
-    sides of an entry: where one would stand both for and against what comes of it, counting all that the answer puts there, evidence included, the
-    entries are not brought together, unless the standing one was looked at for that moment before, whose
-    finding stands. A last moment that is kept though it belongs elsewhere (`unfit_kept`) goes where it belongs. All of
-    this is checked in the answer and again under the lock.
+  - *What it may cost.* Nothing: it is refused, and every entry stays as it is, unless each moment of those that end reaches the other one on the side it was
+    on. So none goes into an entry in the person's own words, or into one that a moment of it was taken off, whose finding is never undone; nor into a new
+    one whose title a moment was found not to fit; nor where a moment would stand both for and against, counting the evidence the answer gives besides; nor
+    where a moment is not known to the session, or is only kept as the last one (`unfit_kept`). No entry that takes part ends by more than one change.
+    This is checked in the answer and again under the lock. What an ordinary drop, rewording or piece of evidence does is not changed by any of it.
+    *Open:* the fit check looks at the moments after they arrive, and may take one off that the ended entry had counted.
+  - *In a batch* of cases, an answer that brings entries together is made after all the others, and only if no other answer names an entry it is about and no
+    case is still to be asked about again. Otherwise it waits for the next night, which does not count as a failure. No other answer is ever left waiting by this;
+    each is made in its turn as if the first were not there.
   - *What is kept.* Either way the ended entry is `consolidated-into:` the other, with the reason in
     `joined_because`, at most 500 characters and kept word for word, which the page shows beside the title of the other. It is not listed for the agents as no longer held, because it is
     still true, nor for the distiller as replaced by the person.
@@ -6624,13 +6630,9 @@ from and the times it did not hold.
     current entry it had become, through as many as it takes, is not put back until the person has put that one in other words. Moments that a rewording was given after
     it was written end with it. A draft cannot be
     undone once another entry went into one that it made.
-  - *The switch.* `distil.MERGING = False` turns bringing entries together off in the rethink and in the session about a miss: neither is
-    asked to, and an answer that does is refused, in the check and under the lock. Drafts the person applies are not touched by it.
   - *The session about a miss* (above) is told the counts too, though not which entries to look at, and to add evidence to a
-    standing entry, or word it better, before it writes a new one. The same two ways, reason included, are open to it. An answer that
-    lets an entry go into one that changed since the session read it is refused. Within a batch no answer ends an entry that another
-    one puts a moment on, by evidence or by letting an entry go into it, whichever comes first, in either of the two tries: the later case is left as it is for the next
-    night, which does not count as a failure.
+    standing entry, or word it better, before it writes a new one. An answer that
+    lets an entry go into one that changed since the session read it is refused.
 - **Links follow** *(S-NEXT-op-model-size)*. An id in `yields_to` whose entry ended in favour of another
   means the current entry that one became, through as many as it takes, whoever ended it (`user_model.became`). It is
   followed each time the document is read, and the next write stores it. An entry never gives way to itself, and names

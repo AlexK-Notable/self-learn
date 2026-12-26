@@ -23,6 +23,14 @@ WHY = "Both say that you want a book to last."
 BOTH = {"do": "belief", "key": "both", "title": "You want books to last", "because": "You said so.", "about": "quality", **ACTS}
 
 
+@pytest.fixture(autouse=True)
+def merging(monkeypatch):
+    """It ships off (`test_merging_ships_off`); most of this file is about what it does when on."""
+    ships = distil.MERGING
+    monkeypatch.setattr(distil, "MERGING", True)
+    return ships
+
+
 def state(home):  # noqa: F811
     return user_model.show(home)["containers"], moments.load(home).moments
 
@@ -122,15 +130,15 @@ def test_more_lines_than_the_aim_are_never_taken_away_by_count(home, monkeypatch
 @pytest.mark.parametrize("confirmed", [False, True])
 def test_a_line_goes_into_one_that_says_it_already(home, monkeypatch, confirmed):  # noqa: F811
     ids = seed(home, 6)
-    wide = add(home, *ids[:3], title="You want books to last", judged=[ids[5]], **ACTS)
-    narrow = add(home, ids[2], ids[3], ids[5], against=[ids[4]], title="You sew an atlas")
+    wide = add(home, *ids[:3], title="You want books to last", **ACTS)
+    narrow = add(home, ids[2], ids[3], against=[ids[4]], title="You sew an atlas")
     if confirmed:
         page.answer(home, wide, verdict="right")
     model(monkeypatch, rethink(changes=[fold(narrow, wide)]))
     done = distil.distil(home)
     assert done["joined"] == 1 and done["dropped"] == 0
     stands, gone = held(home, wide), held(home, narrow)
-    # Its evidence goes along on both sides; what was found to say nothing about the other line does not.
+    # Its evidence goes along, each moment on the side it was on.
     assert (stands["status"], stands["moments"], stands["against"]) == ("CURRENT", ids[:4], [ids[4]])
     assert (gone["status"], gone["changed_condition"]) == ("LAPSED", f"consolidated-into:{wide}")
     assert (lines(home)[narrow]["dropped_because"], lines(home)[narrow]["went_into"]["id"]) == (WHY, wide)
@@ -273,16 +281,10 @@ def test_a_line_and_an_argument_against_what_it_goes_into_never_meet(home, monke
     ids = later(home, 6, 50)
     i, j = missed(home, went_by=[line, twin], n=2)
     said = "Self-learn went by a conclusion you confirmed, and argued against it."
-    merging, arguing = ruled(i, "changed", LEARNED, changes=[fold(line, twin)]), ruled(j, "asked", said, case=case(twin, ids, instead=None))
-    if first == "the argument":
-        merging, arguing = {**merging, "id": j}, {**arguing, "id": i}
-    heard = [{"verdict": "changes", "why": "You tape nothing now."}] if first == "the argument" else []
-    model(monkeypatch, ruling(merging, arguing), *heard)
-    assert misses.look(home)["problem"] is None and left(home) == [j]
-    now = {k: held(home, k) for k in (line, twin)}
-    assert "CURRENT" in {e["status"] for e in now.values()}
-    if now[line]["status"] == "LAPSED":  # it went into the other, which then still stands
-        assert now[twin]["status"] == "CURRENT"
+    merge, argue = ruled(i, "changed", LEARNED, changes=[fold(line, twin)]), ruled(j, "asked", said, case=case(twin, ids, instead=None))
+    model(monkeypatch, ruling(*[merge, argue][::1 if first == "the merge" else -1]), {"verdict": "changes", "why": "You tape nothing now."})
+    assert misses.look(home)["problem"] is None and left(home) == [i]
+    assert (held(home, line)["status"], held(home, twin)["status"]) == ("CURRENT", "LAPSED")
 
 
 def test_a_moment_never_changes_sides_in_a_merge(home):  # noqa: F811
@@ -308,31 +310,43 @@ def test_lines_that_a_moment_sets_apart_are_not_brought_together(home, how):  # 
     assert as_it_was(home, (a, ids[:2], []), (b, [ids[2]], [ids[1]]))
 
 
-@pytest.mark.parametrize("side", ["moments", "against", "neither"])
-def test_what_a_line_was_found_to_say_about_a_moment_stands(home, side):  # noqa: F811
+@pytest.mark.parametrize("theirs", ["moments", "against"])
+@pytest.mark.parametrize("found", ["moments", "against", "neither"])
+def test_what_a_line_was_found_to_say_about_a_moment_is_never_undone(home, found, theirs):  # noqa: F811
+    """*found* of the moment for the line that stands; *theirs*, the side it is on in the other."""
     ids = seed(home)
     sides = {"moments": [ids[0]], "against": []}
-    if side != "neither":
-        sides[side].append(ids[1])
-    into = add(home, *sides["moments"], against=sides["against"], title="You sew", judged=[ids[1]])
-    other = add(home, ids[2], **({"against": [ids[1]]} if side == "moments" else {}), title="You stitch")
-    if side != "moments":
-        user_model.revise(home, lambda c: user_model._find(c, other)[1]["moments"].append(ids[1]), by="distiller", message="seed")
-    assert not faults(home, fold(other, into))
+    if found != "neither":
+        sides[found].append(ids[1])
+    into, other = add(home, ids[0], title="You sew"), add(home, ids[2], title="You stitch")
+
+    def link(found_):
+        user_model._find(found_, into)[1].update(sides, judged=[ids[1]])
+        entry = user_model._find(found_, other)[1]
+        entry[theirs] = [*(entry.get(theirs) or []), ids[1]]
+
+    user_model.revise(home, link, by="distiller", message="seed")
+    was, before = faults(home, fold(other, into)), state(home)[0]
+    assert ("would be lost" in was, "both for and against" in was) == (found == "neither", found not in ("neither", theirs))
     distil._apply(home, rethink(changes=[fold(other, into)]), state(home)[1], "2026")
-    assert as_it_was(home, (into, [*sides["moments"], ids[2]], sides["against"]))
+    if found == theirs:
+        assert as_it_was(home, (into, sorted({*sides["moments"], ids[2]}), sides["against"]))
+    else:
+        assert state(home)[0] == before
 
 
-@pytest.mark.parametrize("found", ["against", "neither"])
+@pytest.mark.parametrize("why", ["in their words", "kept as the last one", "not known"])
 @pytest.mark.parametrize("how", ["a new line", "a standing line"])
-def test_a_moment_kept_only_as_the_last_one_goes_where_it_belongs(home, found, how):  # noqa: F811
+def test_a_merge_that_would_cost_a_moment_is_not_made(home, why, how):  # noqa: F811
     ids = seed(home)
-    a = add(home, ids[0], title="You sew", unfit_kept=f"{ids[0]} {found}", judged=[])
-    b = add(home, ids[1], title="You stitch")
-    distil._apply(home, rethink(changes=[fold(a, b) if how == "a standing line" else {
-        **BOTH, "moments": [ids[2]], "replaces": [a, b], "why": WHY}]), state(home)[1], "2026")
-    (stands,) = [e for e in held(home).values() if e["status"] == "CURRENT"]
-    assert ids[0] not in stands["moments"] and (stands.get("against") or []) == ([ids[0]] if found == "against" else [])
+    a = add(home, ids[0], title="You sew", **({"unfit_kept": f"{ids[0]} against"} if why == "kept as the last one" else {}))
+    b = page.tell(home, "I stitch")["entry"] if why == "in their words" else add(home, ids[1], title="You stitch")
+    known = {i: m for i, m in state(home)[1].items() if why != "not known" or i != ids[0]}
+    change = fold(a, b) if how == "a standing line" else {**BOTH, "moments": [ids[2]], "replaces": [a, b], "why": WHY}
+    before = state(home)[0]
+    assert distil.check(rethink(changes=[change]), before, known)
+    distil._apply(home, rethink(changes=[change]), known, "2026")
+    assert state(home)[0] == before
 
 
 # ---------------------------------------------------- what a put-back may end
@@ -447,23 +461,6 @@ def test_a_line_and_evidence_put_on_the_same_one_agree_about_a_moment(home, orde
     assert ids[1] in [*stands["moments"], *(stands.get("against") or [])]
 
 
-def test_evidence_never_stands_on_both_sides(home):  # noqa: F811
-    ids = seed(home)
-    a = add(home, ids[0], against=[ids[1]], title="You sew")
-    for wrong in ({"moments": [ids[1]]}, {"against": [ids[0]]}, {"moments": [ids[2]], "against": [ids[2]]}):
-        change = {"do": "evidence", "id": a, **wrong}
-        assert "both for and against" in faults(home, change)
-        distil._apply(home, rethink(changes=[change]), state(home)[1], "2026")
-        assert as_it_was(home, (a, [ids[0]], [ids[1]]))
-    old = add(home, ids[2], against=[ids[2]], title="You stitch")  # as an older version could leave it: it still takes evidence
-    assert not faults(home, {"do": "evidence", "id": old, "moments": [ids[3]]})
-    page.answer(home, old, verdict="not-me")
-    # A line said better may see a moment the other way round, but not both ways.
-    distil._apply(home, rethink(changes=[{**BOTH, "moments": [ids[1]], "against": [ids[0]], "replaces": [a]}]), state(home)[1], "2026")
-    (new,) = [e for e in held(home).values() if e["status"] == "CURRENT"]
-    assert (new["moments"], new["against"]) == ([ids[1]], [ids[0]])
-
-
 @pytest.mark.parametrize("sides", ["on both", "on one"])
 def test_an_earlier_line_of_that_title_costs_no_moment(home, sides):  # noqa: F811
     ids = seed(home)
@@ -481,11 +478,17 @@ def test_an_earlier_line_of_that_title_costs_no_moment(home, sides):  # noqa: F8
 # --------------------------------------------------------------- the switch
 
 
+def test_merging_ships_off(merging):
+    assert merging is False
+
+
 def test_with_merging_off_nothing_is_brought_together(home, monkeypatch, line):  # noqa: F811
     twin = add(home, *seed(home), title="You tape", **ACTS)
     monkeypatch.setattr(distil, "MERGING", False)
     before = {k: held(home, k) for k in (line, twin)}
     both = {**BOTH, "moments": before[twin]["moments"], "replaces": [line, twin], "why": WHY}
+    doctrines, plain = [], misses.answer
+    monkeypatch.setattr(misses, "answer", lambda home, **k: doctrines.append(k["doctrine"]) or plain(home, **k))
     for change in (fold(line, twin), both):
         assert "not brought together for now" in faults(home, change)
         distil._apply(home, rethink(changes=[change]), state(home)[1], "2026")
@@ -497,45 +500,147 @@ def test_with_merging_off_nothing_is_brought_together(home, monkeypatch, line): 
         assert {k: held(home, k) for k in (line, twin)} == before
     prompt = distil._prompt(home, *state(home), None)
     assert distil.APART in prompt and '"into": "um-' not in prompt and "also stand behind" not in prompt
+    assert "Bring lines together" not in doctrines[0] and "ringing lines together" not in distil.doctrine()
     assert reworded(home, twin)  # a line can still be said better
+    monkeypatch.setattr(distil, "MERGING", True)
+    assert "Bringing lines together" in distil.doctrine() and "JOINING" not in distil.doctrine()
 
 
 # ------------------------------------------------- the step that looks at single cases
 
 
+def standing(home):  # noqa: F811
+    """The moments that some conclusion counts today."""
+    return {m for e in held(home).values() if e["status"] == "CURRENT" for m in [*(e.get("moments") or []), *(e.get("against") or [])]}
+
+
+def drop(entry):
+    return {"do": "drop", "id": entry, "why": "You never do."}
+
+
+@pytest.fixture
+def pair(home):  # noqa: F811
+    """What the reviewer of this started from: one moment that only the first conclusion has."""
+    ids = seed(home, 6)
+    a, b = add(home, ids[0], against=[ids[1]], title="You sew", **ACTS), add(home, ids[2], title="You tape", **ACTS)
+    distil._apply(home, rethink(), state(home)[1], "2026", "2026")
+    return a, b, ids
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_a_batch_without_a_merge_is_made_in_turn(home, monkeypatch, pair, on):  # noqa: F811
+    """The first answer leaves the moment out, and the second, about a line the first gave evidence, brings it."""
+    monkeypatch.setattr(distil, "MERGING", on)
+    a, b, (q, m, _n, p, *_rest) = pair
+    i, j = missed(home, went_by=[a, b], n=2)
+    model(monkeypatch, ruling(
+        ruled(i, "changed", LEARNED, changes=[{**BOTH, "title": "You sew by hand", "moments": [q], "replaces": [a]},
+                                              {"do": "evidence", "id": b, "moments": [p]}]),
+        ruled(j, "changed", LEARNED, changes=[{**BOTH, "title": "You tape a spine", "moments": [m], "replaces": [b]}])))
+    before = standing(home)
+    assert misses.look(home)["calls"] == 1 and left(home) == []
+    (c,) = [e for e in held(home).values() if e["title"] == "You tape a spine"]
+    assert c["status"] == "CURRENT" and {m, p} <= set(c["moments"]) and before <= standing(home)
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_evidence_and_an_end_of_one_line_are_made_in_turn(home, monkeypatch, pair, on):  # noqa: F811
+    monkeypatch.setattr(distil, "MERGING", on)
+    _a, b, ids = pair
+    i, j = missed(home, went_by=[b], n=2)
+    model(monkeypatch, ruling(ruled(i, "changed", LEARNED, changes=[{"do": "evidence", "id": b, "against": [i]}]),
+                              ruled(j, "changed", LEARNED, changes=[drop(b)])))
+    before = standing(home)
+    misses.look(home)
+    assert left(home) == [] and held(home, b)["status"] == "LAPSED" and before - {ids[2]} <= standing(home)
+
+
+def test_a_moment_taken_off_the_other_line_keeps_the_first_one_standing(home, monkeypatch, pair):  # noqa: F811
+    a, b, (_q, m, _n, _p, *_rest) = pair
+    user_model.revise(home, lambda c: user_model._find(c, b)[1].update(judged=[m]), by="distiller", message="seed")
+    i, j = missed(home, went_by=[a, b], n=2)
+    before = standing(home)
+    prompts = model(monkeypatch, ruling(ruled(i, "changed", LEARNED, changes=[fold(a, b)]),
+                                        ruled(j, "changed", LEARNED, changes=[{**BOTH, "moments": [m], "replaces": [b]}])), ruling(ruled(i)))
+    misses.look(home)
+    assert f"{m} would be lost" in prompts[1] and left(home) == [] and before <= standing(home)
+    (c,) = [e for e in held(home).values() if e["title"] == BOTH["title"]]
+    assert m in c["moments"] and held(home, a)["status"] == "CURRENT"
+
+
 @pytest.mark.parametrize("order", [1, -1])
-@pytest.mark.parametrize("ends", ["dropped", "said better", "put into another"])
-@pytest.mark.parametrize("puts", ["a line", "evidence"])
-def test_no_case_ends_a_line_that_another_puts_a_moment_on(home, monkeypatch, line, puts, ends, order):  # noqa: F811
-    ids = seed(home, 3, start=20)
-    b, c = add(home, ids[0], title="You tape", **ACTS), add(home, ids[1], title="You staple", **ACTS)
-    i, j = missed(home, went_by=[line, b], n=2)
-    onto = fold(line, b) if puts == "a line" else {"do": "evidence", "id": b, "against": [i]}
-    ending = {"dropped": {"do": "drop", "id": b, "why": "You never do."}, "put into another": fold(b, c),
-              "said better": {**BOTH, "moments": [ids[2]], "replaces": [b]}}[ends]
-    first, second = [onto, ending][::order]
-    model(monkeypatch, ruling(ruled(i, "changed", LEARNED, changes=[first]), ruled(j, "changed", LEARNED, changes=[second])))
-    done = misses.look(home)  # one call: the other case is not asked about again tonight
-    assert left(home) == [j] and (done["calls"], done["left"], done["problem"]) == (1, 1, None)
-    assert held(home, b)["status"] == ("CURRENT" if order == 1 else "LAPSED")
-    if order == 1:
-        assert set(held(home, line)["moments"] if puts == "a line" else [i]) <= {*held(home, b)["moments"], *(held(home, b).get("against") or [])}
-    else:
-        assert held(home, line)["status"] == "CURRENT"
+@pytest.mark.parametrize("other", ["drops it", "drops the first", "says it better", "adds to it", "gives way to it", "keeps it", "asks about it"])
+@pytest.mark.parametrize("how", ["into it", "into a new line"])
+def test_only_a_merge_waits_for_another_case(home, monkeypatch, pair, how, other, order):  # noqa: F811
+    a, b, ids = pair
+    if other == "asks about it":
+        page.answer(home, b, verdict="right")
+        a, b = (a, b) if how == "into it" else pytest.skip("a line they confirmed does not go into a new one")
+    i, j = missed(home, went_by=[a, b], n=2)
+    merge = fold(a, b) if how == "into it" else {**BOTH, "moments": [ids[3]], "replaces": [a, b], "why": WHY}
+    new = {**BOTH, "title": "You tape a spine", "key": "k", "moments": [ids[4]]}
+    says = {"drops it": [drop(b)], "drops the first": [drop(a)], "says it better": [{**new, "replaces": [b]}],
+            "adds to it": [{"do": "evidence", "id": b, "moments": [ids[5]]}], "gives way to it": [{**new, "yields_to": [b]}]}
+    answer = ruled(j, "changed", LEARNED, changes=says[other]) if other in says else ruled(j, conclusions=[b]) if other == "keeps it" else ruled(
+        j, "asked", LEARNED, question={"text": "Do you tape toys?", "beliefs": [b], "moments": []})
+    before, named = standing(home), set(ids[:2] if other == "drops the first" else [ids[2]] if other == "drops it" else [])
+    model(monkeypatch, ruling(*[ruled(i, "changed", LEARNED, changes=[merge]), answer][::order]))
+    done = misses.look(home)  # one call: the merge is not asked about again tonight
+    assert left(home) == [i] and (done["calls"], done["left"], done["problem"]) == (1, 1, None)
+    assert before - named <= standing(home) and held(home, a)["status"] == ("LAPSED" if other == "drops the first" else "CURRENT")
+    assert held(home, b)["status"] == ("LAPSED" if other in ("drops it", "says it better") else "CURRENT")
     assert not any(t["n"] for t in misses._tries(home).values())  # it did not fail, so it has its turn the next night
-    model(monkeypatch, ruling(ruled(j)))
+    model(monkeypatch, ruling(ruled(i)))
     misses.look(home)
     assert left(home) == []
 
 
-def test_a_second_try_ends_nothing_that_the_first_put_a_moment_on(home, monkeypatch, line):  # noqa: F811
-    b = add(home, *seed(home, 1, start=20), title="You tape", **ACTS)
-    i, j = missed(home, went_by=[line, b], n=2)
-    ending = {"do": "drop", "id": b, "why": "You never do."}
-    model(monkeypatch, ruling(ruled(i, "changed", LEARNED, changes=[fold(line, b)]),
-                              ruled(j, "changed", LEARNED, changes=[{**ending, "why": ""}])), changed(j, ending))
+@pytest.mark.parametrize("when", ["the other is asked about again", "the other was written in the first try", "the other could not be written"])
+def test_a_merge_waits_for_a_case_that_is_answered_in_another_try(home, monkeypatch, pair, when):  # noqa: F811
+    a, b, ids = pair
+    i, j = missed(home, went_by=[a, b], n=2)
+    merge, other = [fold(a, b)], {"do": "evidence", "id": b, "moments": [ids[5]]}
+    if when == "the other was written in the first try":
+        first, second, waits = ruling(ruled(i, "changed", LEARNED, changes=[fold(a, b, why="")]), ruled(j, "changed", LEARNED, changes=[other])), changed(i, *merge), i
+    else:
+        wrong = [{**other, "moments": ["mo-ffffffff"]}] if when == "the other is asked about again" else [other]
+        first, second, waits = ruling(ruled(i, "changed", LEARNED, changes=merge), ruled(j, "changed", LEARNED, changes=wrong)), changed(j, drop(b)), i
+    if when == "the other could not be written":
+        c = add(home, ids[4], title="You staple", **ACTS)
+        first["misses"][1]["changes"] = [{"do": "evidence", "id": c, "moments": [ids[5]]}]
+        plain, once = misses._store, []
+
+        def store(*args):
+            if not once:
+                once.append(page.answer(home, c, verdict="right"))
+            return plain(*args)
+
+        monkeypatch.setattr(misses, "_store", store)
+    before = standing(home)
+    model(monkeypatch, first, second)
     misses.look(home)
-    assert left(home) == [j] and held(home, b)["status"] == "CURRENT"
+    assert left(home) == [waits] and held(home, a)["status"] == "CURRENT" and before - {ids[2]} <= standing(home)
+
+
+def test_a_merge_that_nothing_else_is_about_is_made(home, monkeypatch, pair):  # noqa: F811
+    a, b, ids = pair
+    c = add(home, ids[4], title="You staple", **ACTS)
+    i, j, k = missed(home, went_by=[a, b, c], n=3)
+    before = standing(home)
+    model(monkeypatch, ruling(ruled(i, "changed", LEARNED, changes=[fold(a, b)]), ruled(j, same_as=i), ruled(k, conclusions=[c])))
+    misses.look(home)
+    assert left(home) == [] and held(home, a)["changed_condition"] == f"consolidated-into:{b}" and before <= standing(home)
+
+
+def test_of_two_merges_about_one_line_the_second_waits_and_what_rests_on_it_is_asked_again(home, monkeypatch, pair):  # noqa: F811
+    a, b, ids = pair
+    c = add(home, ids[4], title="You staple", **ACTS)
+    i, j, k = missed(home, went_by=[a, b, c], n=3)
+    before = standing(home)
+    model(monkeypatch, ruling(ruled(i, "changed", LEARNED, changes=[fold(a, b)]), ruled(j, "changed", LEARNED, changes=[fold(b, c)]),
+                              ruled(k, same_as=j)), ruling(ruled(k)))
+    misses.look(home)
+    assert set(left(home)) <= {i, j} and j in left(home) and before <= standing(home)
 
 
 def changed(i, *changes):
@@ -598,15 +703,12 @@ def test_putting_back_a_belief_never_costs_the_principle_that_took_its_place(hom
 
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
-@pytest.mark.parametrize("how", ["both without a reason", "reworded, then joined", "their words, then joined"])
+@pytest.mark.parametrize("how", ["both without a reason", "reworded, then joined"])
 def test_putting_all_of_them_back_in_any_order_leaves_the_one_they_went_into(home, how, order):  # noqa: F811
     ids = seed(home)
     a, b = add(home, ids[0], title="You sew"), add(home, ids[1], title="You stitch")
-    if how == "their words, then joined":
-        into = page.answer(home, a, words="I sew what I can")["entry"]
-    else:
-        into = add(home, ids[2], title="You bind by hand")
-        user_model.lapse_entry(home, a, consolidated_into=into, by="overseer")
+    into = add(home, ids[2], title="You bind by hand")
+    user_model.lapse_entry(home, a, consolidated_into=into, by="overseer")
     if how == "both without a reason":
         user_model.lapse_entry(home, b, consolidated_into=into, by="overseer")
     else:
@@ -675,7 +777,7 @@ def test_a_reason_is_checked_as_it_is_kept(home):  # noqa: F811
     long = 'You said "' + "a word and " * 44 + 'they like it".'
     assert len(long) > 500 and voice.faults("why", long) == [] and voice.faults("why", long[:500])
     merge = {**BOTH, "moments": ids, "replaces": [a, b]}
-    for change in (fold(b, a, why=long), {**merge, "why": long}, {"do": "drop", "id": b, "why": long}):
+    for change in (fold(b, a, why=long), {**merge, "why": long}):
         assert "longer than 500 characters" in faults(home, change)
     distil._apply(home, rethink(changes=[fold(b, a, why="It saves you time.")]), state(home)[1], "2026")
     told = lines(home)[b]  # the title and the reason are told apart, so that the one does not change what the other says
