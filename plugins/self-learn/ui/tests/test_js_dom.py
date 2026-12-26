@@ -70,7 +70,7 @@ from support import (
     seed_record,
 )
 
-from browser_page import PATIENCE, stop_clock, stream_up, until, watch_stream
+from browser_page import PATIENCE, events_in, stop_clock, stream_up, until, watch_stream
 from conftest import _browser_or_sentinel
 
 if TYPE_CHECKING:
@@ -713,6 +713,12 @@ def _poll_held_actively(page: "Page", held: dict, timeout: float = PATIENCE) -> 
     return time.monotonic() - t0
 
 
+def _wait_for_settled_bar(page: "Page", record_id: str) -> None:
+    """The armed bar stands there and htmx has wired it. A click between the
+    two is dropped by design (only a key waits for the settle)."""
+    page.wait_for_selector(f'#action-bar-{record_id}[data-armed="true"]:not(.htmx-settling)')
+
+
 def _warned(page: "Page", warnings: list[str], text: str) -> list[str]:
     """The warnings with *text*, once there is one. The page has said it by
     then; Playwright may still have to bring it."""
@@ -1168,7 +1174,7 @@ class TestReloadDeferLegF:
         # genuine confirm POST/response/swap cycle through the production
         # route, not a synthetic stand-in.
         page.keyboard.press("x")
-        page.wait_for_selector(f'#action-bar-{REC_BRIEF}[data-armed="true"]')
+        _wait_for_settled_bar(page, REC_BRIEF)
         page.locator('[data-key-action="confirm"]').click()
         page.wait_for_selector("[data-verb-success]")
         assert f"skills/s/resolved/{REC_BRIEF}.md" in page.content()
@@ -1238,7 +1244,7 @@ class TestSuccessFooterNeverAdvertisesADeadKey:
         server.runner.queue_result(RunResult(0, stdout=json.dumps(envelope)))
 
         page.keyboard.press("e")
-        page.wait_for_selector(f'#action-bar-{REC_BRIEF}[data-armed="true"]')
+        _wait_for_settled_bar(page, REC_BRIEF)
         page.locator('[data-key-action="confirm"]').click()
         page.wait_for_selector("[data-verb-success]")
 
@@ -2726,12 +2732,17 @@ class TestHelpOverlayContainment:
                   + '<a data-key-action="interrupt" href="#interrupted">stop</a></div>');
             }"""
         )
+        page.evaluate("""() => { window.__interrupts = 0;
+            document.querySelector('[data-key-action="interrupt"]')
+                .addEventListener("click", () => window.__interrupts++); }""")
         page.keyboard.press("?")
         page.wait_for_selector("#self-learn-ui-help:not([hidden])")
         page.keyboard.press("Escape")
         assert page.evaluate("document.getElementById('self-learn-ui-help').hidden") is True
-        time.sleep(0.2)  # the interrupt link, if clicked, changes the hash synchronously
-        assert page.evaluate("location.hash") == ""
+        assert page.evaluate("window.__interrupts") == 0
+        # Control: with the overlay closed the same key does press it.
+        page.keyboard.press("Escape")
+        assert page.evaluate("window.__interrupts") == 1
 
     def test_s_closes_overlay_and_leaves_selection_unmoved(
         self, page: "Page", server: ServerHandle
@@ -2979,17 +2990,13 @@ class TestApplyingStripClientRendering:
         DOM untouched) — pageerror is the assertion that actually catches
         V-6 (a case that throws)."""
         _open(page, server, "/")
-        errors: list = []
-        page.on("pageerror", lambda exc: errors.append(exc))
+        # Told in the page itself: an error thrown while the event was handled is
+        # there once a later event has been.
+        page.evaluate("""() => { window.__errors = [];
+            window.addEventListener("error", e => window.__errors.push(e.message)); }""")
         server.push_envelope({"type": "some-future-envelope-type", "junk": True})
-        # `page.wait_for_timeout`, NEVER `time.sleep`. time.sleep does not
-        # enter playwright-python's sync event dispatcher, so `errors` is
-        # empty at assert time regardless of how long it sleeps — which makes
-        # the pageerror assertion structurally dead and lets V-6 survive.
-        # Measured by the code gate (2026-07-25): under V-6 this test passed
-        # with time.sleep(0.3) AND with time.sleep(1.5) — so a longer sleep is
-        # NOT the fix — while wait_for_timeout(300) fails it correctly.
-        page.wait_for_timeout(300)
+        events_in(page, server.push_envelope)
+        errors = page.evaluate("window.__errors")
         expect(_applying_strip(page)).to_be_hidden()
         assert errors == [], f"unknown envelope type raised in the handler: {errors}"
 
@@ -3002,10 +3009,12 @@ class TestApplyingStripClientRendering:
         server.push_applying("reject", REC_PROP, "start")
         expect(strip).to_be_visible()
         server.push_applying("route", REC_BRIEF, "done")
+        events_in(page, server.push_envelope)
         expect(strip).to_be_visible()  # the OTHER entry still holds it
         # A done for a verb never started is a no-op — must not hide a
         # strip another entry owns.
         server.push_applying("defer", "lrn-dead0000", "done")
+        events_in(page, server.push_envelope)
         expect(strip).to_be_visible()
 
     def test_8b_unmatched_done_against_live_bulk_stays_visible(
@@ -3020,6 +3029,7 @@ class TestApplyingStripClientRendering:
         server.push_bulk_progress(0, 3)
         expect(strip).to_be_visible()
         server.push_applying("route", "lrn-dead0001", "done")  # never started
+        events_in(page, server.push_envelope)
         expect(strip).to_be_visible()
         expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("graduating")
         server.push_bulk_progress(1, 3)
@@ -3037,6 +3047,7 @@ class TestApplyingStripClientRendering:
         server.push_applying("route", REC_BRIEF, "start")
         expect(strip).to_be_visible()
         server.push_bulk_progress(0, 0)  # terminal, no "bulk" key ever set
+        events_in(page, server.push_envelope)
         expect(strip).to_be_visible()
         assert (
             page.locator("#self-learn-ui-applying-text").text_content()
@@ -3539,7 +3550,7 @@ class TestInFlightDisabling:
     ) -> None:
         _open(f2_page, f2_server, f"/record/{REC_F2_PLAIN}")
         f2_page.keyboard.press("e")
-        f2_page.wait_for_selector(f'#action-bar-{REC_F2_PLAIN}[data-armed="true"]')
+        _wait_for_settled_bar(f2_page, REC_F2_PLAIN)
         before = f2_page.locator("body").aria_snapshot()
         held = _hold_post(f2_page, "/action/confirm")
         confirm = f2_page.locator('[data-key-action="confirm"]')
@@ -3558,7 +3569,7 @@ class TestInFlightDisabling:
         `<form>`, so "find button" must never reach the Disarm button."""
         _open(f2_page, f2_server, f"/record/{REC_F2_PLAIN}")
         f2_page.keyboard.press("e")
-        f2_page.wait_for_selector(f'#action-bar-{REC_F2_PLAIN}[data-armed="true"]')
+        _wait_for_settled_bar(f2_page, REC_F2_PLAIN)
         held = _hold_post(f2_page, "/action/confirm")
         f2_page.locator('[data-key-action="confirm"]').click()
         _poll_held_actively(f2_page, held)
@@ -3575,7 +3586,7 @@ class TestInFlightDisabling:
     ) -> None:
         _open(f2_page, f2_server, f"/record/{REC_F2_PLAIN}")
         f2_page.keyboard.press("e")
-        f2_page.wait_for_selector(f'#action-bar-{REC_F2_PLAIN}[data-armed="true"]')
+        _wait_for_settled_bar(f2_page, REC_F2_PLAIN)
         held = _hold_post(f2_page, "/action/confirm")
         confirm = f2_page.locator('[data-key-action="confirm"]')
         confirm.click()
@@ -3589,7 +3600,7 @@ class TestInFlightDisabling:
     ) -> None:
         _open(f2_page, f2_server, f"/record/{REC_F2_PLAIN}")
         f2_page.keyboard.press("e")
-        f2_page.wait_for_selector(f'#action-bar-{REC_F2_PLAIN}[data-armed="true"]')
+        _wait_for_settled_bar(f2_page, REC_F2_PLAIN)
         handle = f2_page.query_selector('[data-key-action="confirm"]')
         held = _hold_post(f2_page, "/action/confirm")
         f2_page.locator('[data-key-action="confirm"]').click()
@@ -3660,7 +3671,7 @@ class TestInFlightDisabling:
             state="attached",
         )
         f2_page.keyboard.press("e")
-        f2_page.wait_for_selector(f'#action-bar-{REC_F2_DRIFT}[data-armed="true"]')
+        _wait_for_settled_bar(f2_page, REC_F2_DRIFT)
         # A REAL failed route confirm carrying the pinned dirty marker —
         # this round-trip is allowed to complete for real (the confirm
         # route never touches the pane manager / a real engine).
