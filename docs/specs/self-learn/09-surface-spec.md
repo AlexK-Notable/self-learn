@@ -1277,6 +1277,17 @@ returns, row for row; it computes no value and keeps no copy of the registry.
   values show in words (`session` as "Each session on its own", `digest`,
   `auto` as "Automatic"); any other value shows as the CLI sent it.
 
+### 2.8 The You pages *(S-253; findings S-285)*
+
+`GET /you` shows the person what self-learn has concluded about them, drawn from one read, `user-model` (02 §3a.10b). Each act on it is one
+`user-model` verb through the verb runner (02 §3a.14, §3a.16), and a refused one shows the verb's sentence under the form
+and leaves the typed words where they are. A conversation about a part of the page has its own address, `/you/talk/<id>`
+(02 §3a.15). Its draft changes nothing until the person applies it. What they say there is also read by the nightly rethink,
+except in a conversation about a finding, which changes the model only through Apply.
+
+Self-learn also keeps findings about the person (02 §3a.20), with a read of their own, `user-findings`, whose shape is
+`fixtures/user-findings.json`. No page draws them yet: the findings page lands later and is described here then.
+
 ## 3. Process & data architecture
 
 **The files are the only truth; the server is a reader and a

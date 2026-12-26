@@ -1073,6 +1073,8 @@ _ARGV_FOR = {
         # The test itself checks that these get as far as the lock.
         ["user-model", "place", "{conclusion}", "--under", "{principle}"],
         ["user-model", "take-off", "{conclusion}", "--under", "{principle}"],
+        # Whether the finding is there is looked at under the lock too, so it need not be.
+        ["user-model", "put-away", "find-00000000"],
     ],  # U2
     # The transcripts folder is empty here, so nothing asks a model.
     "_cmd_occasions": [["occasions", "status"], ["occasions", "read"]],
@@ -1274,6 +1276,11 @@ class TestEveryCommandSurvivesAHeldLock:
             (home / "config.yaml").write_text("worker:\n  no_notify: true\n", encoding="utf-8")
         ties = argv[:2] in (["user-model", "place"], ["user-model", "take-off"])
         entries = {"conclusion": "D", "principle": "F"} if ties else {}
+        putting_away = argv[:2] == ["user-model", "put-away"]
+        if putting_away:  # an agent's shell is refused before the lock
+            from self_learn import settings
+
+            monkeypatch.setattr(settings, "agent_caller", lambda: False)
         if ties:
             # An agent's shell is refused before the lock, and an unknown entry once under it, so the calls after it need both.
             from self_learn import settings, user_model
@@ -1357,6 +1364,8 @@ class TestEveryCommandSurvivesAHeldLock:
             f"{out.err}"
         )
         assert isinstance(code, int)
+        if putting_away:  # it was the lock that stopped it, not the missing finding
+            assert code == gitops.EXIT_GIT_FAILED and "lock" in out.err, out.err
         if ties:  # it was the lock that stopped it: the same call goes through without
             assert code == gitops.EXIT_GIT_FAILED and "lock" in out.err, out.err
             assert not (home / "user-challenges.jsonl").exists()

@@ -210,12 +210,13 @@ def data(home: Path | str) -> dict[str, Any]:
                 "outcome": came_of.outcome(r)}
 
     told_guesses = [guess(r) for r in guesses]
+    paragraphs = view.paragraphs(doc)
     return {
         "state": "ok" if store.through or any(held.values()) else "empty",
-        "portrait": {"paragraphs": doc["portrait"], "at": doc.get("at"), "parts": [
+        "portrait": {"paragraphs": paragraphs, "at": doc.get("at"), "parts": [
             {"lead": re.split(r"(?<=[.!?])\s", p, maxsplit=1)[0], "text": p,
-             "moment": _moment(known[m]) if (m := shown_by.get(p)) in known else None} for p in doc["portrait"]],
-        } if doc.get("portrait") else None,
+             "moment": _moment(known[m]) if (m := shown_by.get(p)) in known else None} for p in paragraphs],
+        } if paragraphs else None,
         "reading": {"through": store.through or None, "turns": store.turns, "moments": len(known),
                     "conversations": store.sessions, "problem": state.get("problem"),
                     "skipped": {"turns": store.skipped.turns, "conversations": store.skipped.sessions,
@@ -231,7 +232,7 @@ def data(home: Path | str) -> dict[str, Any]:
                       "waiting": sum(misses.outcome(r, entries) is None for r in reversals.values())},
         "unsure": [{"id": u.get("id"), "text": came_of.say(u.get("text")), "beliefs": names(u.get("beliefs")),
                     "moments": [_moment(known[m]) for m in u.get("moments") or [] if m in known]}
-                   for u in doc.get("unsure") or [] if isinstance(u, dict)],
+                   for u in view.questions(doc)],
         "foresight": {
             "total": len(guesses), **{v: sum(r["verdict"] == v for r in guesses) for v in foresight.VERDICTS},
             "by_week": foresight.by_week(guesses),
@@ -387,7 +388,7 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
                     if entry.get(key):
                         new[key] = entry[key]
             new["rewrote"] = entry_id
-            closed = [u for u in doc.get("unsure") or [] if u.get("misses") and entry_id in (u.get("beliefs") or [])]
+            closed = [u for u in view.questions(doc) if u.get("misses") and entry_id in (u.get("beliefs") or [])]
             if closed:
                 path = challenge.path(home)
                 files[path] = moments.with_rows(path, [{"op": "reword", "new": new["id"], "closed": closed}])

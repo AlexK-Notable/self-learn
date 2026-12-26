@@ -438,8 +438,8 @@ def _add_user_model_parser(sub) -> None:
         "discuss", help="talk part of the model through, with a draft you can apply (say and outcomes call a model)")
     udiscuss.add_argument("step", choices=("start", "say", "outcomes", "clear", "apply", "undo"))
     udiscuss.add_argument("id", nargs="?", metavar="disc-...")
-    udiscuss.add_argument("--about", choices=("entry", "portrait", "unsure", "guess", "all"), help="start: what it is about")
-    udiscuss.add_argument("--ref", help="start: the entry or guess id, or the place of the paragraph or question")
+    udiscuss.add_argument("--about", choices=("entry", "portrait", "unsure", "guess", "all", "finding"), help="start: what it is about")
+    udiscuss.add_argument("--ref", help="start: the entry, guess or finding id, or the place of the paragraph or question")
     udiscuss.add_argument("--words", help="say: what you say")
     udiscuss.add_argument("--draft", type=int, help="apply: the number of the draft you are looking at")
     udiscuss.add_argument("--stream", action="store_true", help="say: print the reply as it is written, one JSON event a line")
@@ -452,7 +452,17 @@ def _add_user_model_parser(sub) -> None:
     utakeoff = um_sub.add_parser("take-off", help="say that a conclusion does not belong under a perspective")
     utakeoff.add_argument("id", metavar="um-...", help="the conclusion")
     utakeoff.add_argument("--under", required=True, metavar="um-...", help="the perspective")
-    for verb in (ulearn, urefresh, utell, uanswer, urestore, uask, udiscuss, uplace, utakeoff):
+    ufindings = um_sub.add_parser(
+        "findings", help="have self-learn check the findings on your page and, when that is due, write new ones (real model calls)")
+    ufindings.add_argument("--dry-run", action="store_true", dest="dry_run",
+                           help="store nothing in the ledger, and leave a report of what self-learn wrote and checked in the cache "
+                           "(the same real model calls)")
+    ufindings.add_argument("--check-only", dest="check_only", metavar="FILE",
+                           help="judge and check the findings in FILE and write none; stores nothing, like --dry-run (real model calls)")
+    uputaway = um_sub.add_parser("put-away", help="take a finding off your page, or bring back one you took off")
+    uputaway.add_argument("id", metavar="find-...", help="the finding")
+    uputaway.add_argument("--back", action="store_true", help="bring back the finding you put away")
+    for verb in (ulearn, urefresh, utell, uanswer, urestore, uask, udiscuss, uplace, utakeoff, ufindings, uputaway):
         verb.add_argument("--json", action="store_true", dest="as_json")
 
     ulapse = um_sub.add_parser("lapse", help="mark one entry LAPSED")
@@ -5338,9 +5348,49 @@ def _user_model_discuss(home: Path, args: argparse.Namespace) -> dict:
     return {"outcomes": discuss.outcomes, "clear": discuss.clear, "undo": discuss.undo}[args.step](home, args.id)
 
 
+def _user_model_findings(home: Path, args: argparse.Namespace) -> int:
+    """The findings by hand (02 §3a.20). The run says each line as it
+    comes, the outcome last, so the outcome is not printed a second time."""
+    from .portrait import findings_write
+
+    file = Path(args.check_only) if args.check_only is not None else None
+    said: list[str] = []
+
+    def say(line: str) -> None:
+        said.append(line)
+        print(line, file=sys.stderr if args.as_json else sys.stdout, flush=True)
+
+    result = findings_write.run(home, kind="hand", dry=args.dry_run, check_only=file, say=say)
+    if args.as_json:
+        print(json.dumps(result))
+    else:
+        if result["message"] not in said:
+            print(result["message"])
+        if result["report"]:
+            print(f"The report is in {result['report']}")
+    return 1 if result["problem"] else EXIT_OK
+
+
+def _print_user_model(result: dict) -> None:
+    """The answer in words. What went wrong is said first and apart, and a
+    reply is told as what came before it: one that says the draft was changed
+    must not read as the outcome."""
+    problem = result.get("problem")
+    if problem:
+        print(problem, file=sys.stderr, flush=True)
+    if "discussion" in result:
+        opened = ("You opened this conversation before, and it goes on where it was." if result["resumed"]
+                  else "The conversation is open.")
+        print(f"{opened} To say something in it: self-learn user-model discuss say {result['discussion']} --words \"...\"")
+    elif problem and result.get("reply"):
+        print(f"What self-learn had answered before that:\n{result['reply']}")
+    else:
+        print(result.get("answer") or result.get("reply") or result.get("message") or json.dumps(result, indent=1))
+
+
 def _user_model_person(home: Path, args: argparse.Namespace) -> int:
     """The verbs behind the person's page, and the reading by hand (S-253)."""
-    from .portrait import job, page
+    from .portrait import findings, job, page
     from .portrait.call import CallFailed
 
     verb = args.user_model_command
@@ -5364,6 +5414,10 @@ def _user_model_person(home: Path, args: argparse.Namespace) -> int:
             result = page.place(home, args.id, args.under, how=args.how, instead_of=args.instead_of, words=args.words)
         elif verb == "take-off":
             result = page.take_off(home, args.id, args.under)
+        elif verb == "findings":
+            return _user_model_findings(home, args)
+        elif verb == "put-away":
+            result = (findings.back if args.back else findings.put_away)(home, args.id)
         else:
             result = page.answer(home, args.id, verdict=args.verdict, words=args.words)
     except job.Busy:
@@ -5375,7 +5429,7 @@ def _user_model_person(home: Path, args: argparse.Namespace) -> int:
     if args.as_json:
         print(json.dumps(result))
     else:
-        print(result.get("answer") or result.get("reply") or result.get("message") or json.dumps(result, indent=1))
+        _print_user_model(result)
     return 1 if result.get("problem") else EXIT_OK
 
 
@@ -5411,6 +5465,14 @@ def _cmd_user_model(args: argparse.Namespace) -> int:
     presented`, never by any other write" — there is deliberately no CLI
     path to it beyond that one. No `bump` verb (D-d/S8: dropped, no spec
     or draft basis)."""
+    if args.user_model_command == "put-away" or args.user_model_command == "discuss" and args.step != "outcomes":
+        from .portrait import page
+
+        try:  # who asks comes first: an agent is told nothing of the ledger, not even that there is none
+            page._person_only()  # noqa: SLF001
+        except page.PageError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
     home = resolve_home()
     if (code := _home_gate(home)) is not None:
         return code
@@ -5426,7 +5488,7 @@ def _cmd_user_model(args: argparse.Namespace) -> int:
                         print(f"  {e['id']} (r{e['r']}) {e['title']} — {e['status']}")
             return EXIT_OK
         if args.user_model_command in ("learn", "refresh-words", "tell", "answer", "restore", "ask", "discuss",
-                                       "place", "take-off"):
+                                       "place", "take-off", "findings", "put-away"):
             return _user_model_person(home, args)
         if args.user_model_command == "add":
             entry_id = user_model.add_entry(

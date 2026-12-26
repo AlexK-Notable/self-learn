@@ -25,7 +25,7 @@ THIRD = re.compile(rf"\b(?!{_NAMES})(?:they|them|their|theirs|themself|themselve
 _REFLEXIVE = re.compile(r"\bthemsel(?:f|ves)\b", re.IGNORECASE)
 _YOU = re.compile(r"\byou(?:r|rs|rself)?\b", re.IGNORECASE)
 _QUOTED = re.compile(r"`[^`]+`|\"[^\"]+\"|“[^”]+”")
-ID = re.compile(r"\b(?:um-[0-9a-f]{4}|(?:mo|lrn|case|stmt|chal|disc)-[0-9a-f]{8})\b")
+ID = re.compile(r"\b(?:um-[0-9a-f]{4}|(?:mo|lrn|case|stmt|chal|disc|find)-[0-9a-f]{8})\b")
 TITLE_MAX = 160
 
 NOBODY_IS_THEY = """\
@@ -60,8 +60,8 @@ Answer with one JSON object and nothing else, with every moment you were given:
 
 REWORD = f"""\
 self-learn keeps a model of a person, one line for each conclusion about them, with the reason and sometimes the
-limits. The person reads all of it, so all of it speaks to them: "You would rather fix the cause once than tend
-the symptom." Some older lines speak about them instead: "Wants the cause fixed once." You are given the lines
+limits. The person reads all of it, so all of it speaks to them: "You would rather water deeply once a week than
+sprinkle every day." Some older lines speak about them instead: "Wants the beds watered once a week." You are given the lines
 that may do so.
 
 Where a line, its reason and its limits already speak to the person, or do not mention them at all, leave it
@@ -140,7 +140,7 @@ def faults(what: str, text: str) -> list[str]:
 
 
 _THING = {"um": "a conclusion", "mo": "a moment", "lrn": "a lesson", "case": "a decision", "stmt": "something you said",
-          "chal": "an argument", "disc": "a conversation"}
+          "chal": "an argument", "disc": "a conversation", "find": "a finding"}
 
 
 def named(text: str | None, entries: dict[str, dict]) -> str | None:
