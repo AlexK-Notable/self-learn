@@ -165,14 +165,15 @@ def guess(home: Path, *, limit: int, done: dict[str, Any] | None = None) -> int:
     why = dict.fromkeys(framing.used(home, due), framing.USED)
     why |= {m["id"]: framing.SECRET for m in due if secret_scan(m["id"])}
     due = [m for m in due if m["id"] not in why]
-    why |= dict.fromkeys((m["id"] for m in due[:-limit]), framing.CROWDED)
+    old = max(0, len(due) - limit)
+    why |= dict.fromkeys((m["id"] for m in due[:old]), framing.CROWDED)
     stamp = f"{int(time.time()):x}"
     from . import voice  # it builds on this module
 
     # Each session also says what it writes, or is the first that may see, to the person: no later call is needed for it.
     guessing = f'{GUESS}\n"told" says what "guess" and "because" say, {voice.SAID_TO_THEM}'
     comparing = f'{COMPARE}\n"did" says what the summary says, {voice.SAID_TO_THEM}'
-    framed, passed, trouble = framing.frame(home, due[-limit:], stamp)
+    framed, passed, trouble = framing.frame(home, due[old:], stamp)
     why |= passed
     due = [m for m in due if m["id"] in framed]
 

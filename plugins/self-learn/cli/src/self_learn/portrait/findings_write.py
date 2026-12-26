@@ -46,13 +46,13 @@ PLACES, SPARE = 4, 2
 KEEPS, TALKING = timedelta(days=14), timedelta(days=14)
 #: Model calls in this many seconds, less than the time between two nights. Runs by hand are counted apart.
 SPAN = 20 * 3600
-CALLS = {"night": 9, "hand": 12}  # write, judge, check, and three times repair and check
-#: An offer that waits is tried again on this many later nights at most, and is let go then.
-TRIES = 3
-#: The most repairs of one finding, and the characters of one thing the check says that go into one.
-REPAIRS, SAID = 3, 600
-#: Runs that write and store, in a week, whoever starts them.
-WRITES, WEEK = 2, 7 * 86400
+#: The setting that says how many, by the kind of run (S-290). Writing, judging and the first check take three, and each
+#: round of mending two more: that number alone ends a mending that goes on helping.
+CALLS = {"night": "user_model.findings_calls_per_night", "hand": "user_model.findings_calls_by_hand"}
+#: The characters of one thing the check says that go into a repair.
+SAID = 600
+#: The time that ``user_model.findings_runs_per_week`` counts the runs that write and store in, whoever starts them.
+WEEK = 7 * 86400
 #: Characters of a whole message, what the session is told to do included, and of one finding in the check.
 LIMITS = {"write": 360_000, "rows": 80_000, "text": 160_000, "repair": 160_000}
 ONE_CHECK = 40_000
@@ -412,10 +412,14 @@ class _Bookings:
         return [t for t in self._all().get(key, []) if at - span < t <= at]
 
     def calls_left(self, kind: str) -> int:
-        return CALLS[kind] - len(self._within(kind, SPAN))
+        return settings.resolve_int(self.home, CALLS[kind]) - len(self._within(kind, SPAN))
+
+    def writes(self) -> int:
+        """The writing runs of the last seven days."""
+        return len(self._within("writes", WEEK))
 
     def writes_left(self) -> int:
-        return WRITES - len(self._within("writes", WEEK))
+        return settings.resolve_int(self.home, "user_model.findings_runs_per_week") - self.writes()
 
     def book(self, spans: dict[str, float]) -> Callable[[], None]:
         """Book one now of each, in one write, so that a run that dies here has
@@ -460,12 +464,28 @@ class _Course:
     seen: list[tuple[str, str]] = field(default_factory=list)        #: the sentences the last check was shown, each with its part
     held: frozenset[int] = frozenset()                               #: those of them that have passed, by their place in it
     failed: list[int] = field(default_factory=list)                  #: how many sentences did not, check by check
+    checks: int = 0                                                  #: how many checks there had been at the last repair
     marked: frozenset[int] = frozenset()                             #: the numbers marked as held in the prompt that is out
     repairs: int = 0
+    slipped: set[tuple[str, str]] = field(default_factory=set)       #: what code has found wrong with any text of it, by `_kind`
+    stuck: bool = False                                              #: a repair left, or brought back, one of those
 
     @property
     def mending_helps(self) -> bool:
-        return self.repairs < REPAIRS and (not self.repairs or len(self.failed) < 2 or self.failed[-1] < self.failed[-2])
+        """Whether the last round left less wrong than the one before. Where a
+        check read the mended text, the count of its sentences decides, whatever
+        code finds wrong beside them. A text that cannot be put together gets no
+        check, and so no count: that round helped as long as its slip is a new one."""
+        if not self.repairs:
+            return True
+        if len(self.failed) > self.checks:
+            return len(self.failed) < 2 or self.failed[-1] < self.failed[-2]
+        return not self.stuck
+
+    def slips(self, found: list[tuple[str, str]]) -> None:
+        these = {_kind(part, why) for part, why in found}
+        self.stuck = bool(these & self.slipped)
+        self.slipped |= these
 
     def match(self, now: list[tuple[str, str]]) -> tuple[frozenset[int], list[tuple[str, str]]]:
         """The one comparison of the sentences there were with those there are
@@ -473,6 +493,23 @@ class _Course:
         where it was. So none is in both, and none that moved is in neither."""
         same = dict(_in_order(self.seen, now))
         return frozenset(n + 1 for then, n in same.items() if then in self.held), [one for n, one in enumerate(self.seen) if n not in same]
+
+
+def _kind(part: str, why: str) -> tuple[str, str]:
+    """Which slip that code found this is, by its part and its kind: none of the
+    figures, names and words that come from the text, or a repair that breaks
+    the same thing under another name would pass for one that got further. The
+    refusals of `findings` are sentences of its own that say where and what, with
+    any name behind a colon; whatever else Python says holds what it was given."""
+    lead, colon, rest = why.partition(": ")
+    if lead in ("Cannot resolve this finding", "cannot be put together"):
+        said = rest.partition(": ")[0].rstrip(".")
+        why = said if re.fullmatch(r"[A-Z][a-z]*[a-z0-9, ]*", said) else lead
+    elif colon and lead.startswith("names an event"):
+        why = lead
+    else:
+        why = re.sub(r"\d[\d,]*", "", re.sub(r"^counts reading \w+", "counts reading", why))
+    return part.split()[0], why
 
 
 def _in_order(before: list[tuple[str, str]], now: list[tuple[str, str]]) -> list[tuple[int, int]]:
@@ -531,7 +568,7 @@ class _Offer:
 
     def wait(self, why: str, *, useless: bool = False) -> None:
         """Nothing was found out about it, and it has its turn again: an offer nobody
-        has seen on `TRIES` more nights, one that stands as often as it takes.
+        has seen on a few more nights (`_tries`), one that stands as often as it takes.
         *useless*: the model was reached and asked."""
         self.over, self.why, self.useless = "pending" if self.old is None else "could_not", why, useless
 
@@ -1051,7 +1088,16 @@ class _Run:
         self.id = "frun-" + uuid.uuid4().hex[:8]
         self.spent = _Bookings(home)
         self.calls = 0
+        self.had: int | None = None       #: the calls that were left when it first asked
         self.chars: dict[str, int] = {}
+
+    def left(self) -> int:
+        """The calls it may still make: of those of the last hours, and of the
+        ones that were left when it began. What falls out of the hours while it
+        runs is the next run's."""
+        now = self.spent.calls_left(self.kind)
+        self.had = now if self.had is None else self.had
+        return max(0, min(now, self.had - self.calls))
 
     def send(self, which: str, doctrine: str, prompt: str, *, stores: bool = False) -> dict:
         """One call, measured as it goes out. *stores* books a writing run too.
@@ -1063,8 +1109,8 @@ class _Run:
         size = len(doctrine) + len(SESSION_OPENING) + 2 + len(prompt)
         if size > LIMITS[which]:
             raise TooLong(f"{size:,} characters to send, and {LIMITS[which]:,} are allowed")
-        if self.spent.calls_left(self.kind) < 1:
-            raise self.no_calls()
+        if self.left() < 1:
+            raise self.no_calls(1)
         back = self.spent.book({self.kind: SPAN, **({"writes": WEEK} if stores else {})})
         before = self.calls, dict(self.chars)
         self.calls += 1
@@ -1080,9 +1126,11 @@ class _Run:
                 raise Stop("no_model", str(exc)) from exc
             raise
 
-    def no_calls(self) -> Stop:
-        return Stop("call_limit", None if self.kind == "night" else
-                    f"The {CALLS[self.kind]} calls to the model that runs by hand may make in {SPAN // 3600} hours were used up.")
+    def no_calls(self, needed: int) -> Stop:
+        """Why it stops when at least *needed* more would have to be made."""
+        most, whose = settings.resolve_int(self.home, CALLS[self.kind]), "one night" if self.kind == "night" else "runs by hand"
+        return Stop("call_limit", f"This needed at least {needed} more call{'s' * (needed != 1)} to the model, and {self.left()} of the {most} "
+                                  f"that {whose} may make{'' if self.kind == 'night' else f' in {SPAN // 3600} hours'} were left.")
 
     def fit(self, which: str, doctrine: str, form: str, blocks: list[tuple[_Offer, str]]) -> tuple[list[tuple[_Offer, str]], list[_Offer]]:
         """The blocks that go into one call, in their order, and the offers that
@@ -1244,6 +1292,7 @@ class _Run:
 
     def _mended(self, stock: Stock, offer: _Offer, given: dict) -> None:
         before = offer.given
+        offer.course.slips(offer.slips)
         new = _taken(given, stock, self.id, **{k: before[k] for k in ("id", "version", "at", "first_at")})
         new["question"] = before["question"] if given.get("question") else None  # never another one
         asked = given.get("readings") if isinstance(given.get("readings"), dict) else {}
@@ -1253,10 +1302,12 @@ class _Run:
             new["sets"] = {**new["sets"], **{r["set"]: before["sets"][r["set"]] for r in new["readings"].values()}}
         offer.given, offer.slips, offer.faults, offer.unasked = new, [], [], set()
         offer.course.repairs += 1
+        offer.course.checks = len(offer.course.failed)
         _resolve(stock, offer)
         if offer.over is None:
             _author(offer)
             _compose(stock, offer)
+        offer.course.slips(offer.slips)
         if offer.over == "withdrawn":
             offer.refuse(str(offer.why))
 
@@ -1338,7 +1389,8 @@ def _through(run_: _Run, stock: Stock, offers: list[_Offer], *, repairing: bool,
     """Judge the moments, fill in the text, and check it. What fails is cut or,
     where *repairing*, mended, and then checked again as it will be stored. When
     this is through, each is kept or refused, but for those that nothing usable
-    was heard about, and those the first check had no room for."""
+    was heard about, and those the first check had no room for. It is through
+    when a round needs no call any more, or the calls are used up (S-290)."""
     for offer in offers:
         _resolve(stock, offer)
         if offer.over is None:
@@ -1347,7 +1399,9 @@ def _through(run_: _Run, stock: Stock, offers: list[_Offer], *, repairing: bool,
     for offer in _in_running(offers):
         _compose(stock, offer)
     run_.check(stock, offers, all_of_them=check_only)
-    for _again in range(0 if check_only else REPAIRS if repairing else 1):
+    before = None if check_only else -1
+    while before is not None and run_.calls > before:
+        before = run_.calls if repairing else None
         _mend(run_, stock, offers, repairing)
     for offer in _in_running(offers):
         if not (offer.slips or offer.faults):
@@ -1386,12 +1440,12 @@ def _mend(run_: _Run, stock: Stock, offers: list[_Offer], repairing: bool) -> No
             failed.append(offer)
         else:
             _give_up(stock, offer)
-    room = not failed or run_.spent.calls_left(run_.kind) >= 2
-    if failed and room:
+    short = run_.no_calls(2) if failed and run_.left() < 2 else None
+    if failed and short is None:
         run_.repair(stock, failed)
     run_.check(stock, offers)
-    if not room:
-        raise run_.no_calls()
+    if short is not None:
+        raise short
 
 
 def _as_checked(stock: Stock, offer: _Offer) -> bool:
@@ -1515,25 +1569,31 @@ _GONE = "What this finding rested on has changed."
 _FAILED = "Self-learn has more to go by since then, and this no longer holds as it was written."
 
 
-def _let_go(offers: Iterable[_Offer]) -> list[dict]:
+def _tries(home: Path) -> int:
+    """On how many later nights an offer that waits is tried again, before it is let go."""
+    return settings.resolve_int(home, "user_model.findings_tries")
+
+
+def _let_go(offers: Iterable[_Offer], tries: int) -> list[dict]:
     """End the new offers that wait and have been tried on all their nights,
     whatever kept them from being finished. What is said of one in the ledger is
     no word of its own, since none of it passed."""
     gone = []
     for offer in offers:
-        if offer.over == "pending" and len(offer.nights) > TRIES:
-            offer.refuse(f"It could not be finished, not on the night it was written and not on {TRIES} later ones.")
+        if offer.over == "pending" and len(offer.nights) > tries:
+            offer.refuse("It could not be finished, not on the night it was written and not on "
+                         + ("the later one." if tries == 1 else f"{tries} later ones."))
             gone.append({"id": offer.given["id"], "why": offer.why})
     return gone
 
 
-def _tried(offers: Iterable[_Offer]) -> None:
+def _tried(offers: Iterable[_Offer], tries: int) -> None:
     """Count this night for offers that waited. It is counted before anything is
     sent, so that a run that dies has used it. One that had all its nights is not
     tried again, and one that had its turn this night waits for the next, however
     many runs there are."""
     for offer in offers:
-        if len(offer.nights) > TRIES:
+        if len(offer.nights) > tries:
             offer.wait("it was tried on all the nights it has")
         elif time.time() - offer.nights[-1] < SPAN:
             offer.wait(offer.why or "it was tried this night, and has its next turn on another")
@@ -1541,7 +1601,7 @@ def _tried(offers: Iterable[_Offer]) -> None:
             offer.nights.append(time.time())
 
 
-def _rows(offers: list[_Offer], talks: dict[str, str], receipt: dict, stock: Stock, book: findings.Book) -> list[dict]:
+def _rows(home: Path, offers: list[_Offer], talks: dict[str, str], receipt: dict, stock: Stock, book: findings.Book) -> list[dict]:
     """Everything the run adds to the file, worked out under the ledger lock on
     what is there by then. An offer comes in through `_door` alone, and not when
     the person has acted on the finding since."""
@@ -1589,7 +1649,7 @@ def _rows(offers: list[_Offer], talks: dict[str, str], receipt: dict, stock: Sto
         out.append(final)
         kept += 1
     out += renewed.values()
-    let_go = _let_go(new)
+    let_go = _let_go(new, _tries(home))
     # What was looked at is only what was checked: while something waits, was let go or was cut short, the model has not been read through.
     receipt.update(checked=checked, kept=kept, refused=sum(o.over == "refused" for o in new), offered=len(new),
                    wrote=receipt["wrote"] and not let_go and not any(o.over == "pending" for o in new) and not any(o.unfinished for o in offers), let_go=let_go)
@@ -1624,7 +1684,7 @@ def _report(offer: _Offer, stock: Stock) -> dict:
             "rows": json.loads(findings.rows_for_check(stock, offer.final or offer.row)) if offer.row else None}
 
 
-def _describe(done: dict[str, Any]) -> str:
+def _describe(home: Path, done: dict[str, Any]) -> str:
     if done["dry"]:
         waiting = done["offered"] - done["kept"] - done["refused"]
         others = [f"{n} {what}" for n, what in ((done["refused"], f"{'was' if done['refused'] == 1 else 'were'} refused"),
@@ -1632,7 +1692,9 @@ def _describe(done: dict[str, Any]) -> str:
         said = (f"Nothing was stored. {done['kept']} of {done['offered']} offered findings passed every check"
                 + (f", {others[0]}" if len(others) > 1 else "") + (f" and {others[-1]}" if others else "") + ".")
     elif done["reason"] == "write_limit":
-        said = f"Findings were written {WRITES} times in the last seven days, which is the most. Nothing was written now."
+        n = _Bookings(home).writes()
+        said = (f"Findings were written {'once' if n == 1 else f'{n} times'} in the last seven days, and the settings allow no more. Nothing was written now."
+                if settings.resolve_int(home, "user_model.findings_runs_per_week") else "The settings allow no new findings. Nothing was written now.")
     elif not done["calls"] and not done["problem"]:
         said = "There was nothing to write or check."
     else:
@@ -1684,7 +1746,7 @@ def _pass(home: Path, kind: str, dry: bool, check_only: list[dict] | None, say: 
     if not dry:
         _note(home, kind, done["reason"], done["problem"])
     done["status"] = "failed" if done["problem"] else "ok"
-    done["message"] = _describe(done)
+    done["message"] = _describe(home, done)
     say(done["message"])
     return done
 
@@ -1734,22 +1796,22 @@ def _work(home: Path, run_: _Run, dry: bool, check_only: list[dict] | None, done
     offers: list[_Offer] = []
     marker: str | None = None         #: the model as it was when the new offers were written
     try:
-        left = run_.spent.calls_left(run_.kind)
+        left = run_.left()
         if check_only is not None:
             offers = [_Offer(_taken(f, stock, run_.id), history=[{"offered": f}]) for f in check_only]
         else:
             offers = [_Offer(_renewed(r, stock, run_.id), old=r) for r in look.changed]
             waited, again = (None, []) if dry else _waiting(home, stock, run_.id)
             if again and left < 2:  # nothing could come of them now, and they wait as they are
-                _went_wrong(done, "call_limit", run_.no_calls().why)
+                _went_wrong(done, "call_limit", run_.no_calls(2).why)
             elif again:
                 marker = waited
-                _tried(again)
+                _tried(again, _tries(home))
                 _keep(home, marker, again)
                 offers += again
             elif dry or _writing_due(run_, stock, book, look, done):
                 if left < 3:  # writing without a judging and a check after it would come to nothing
-                    _went_wrong(done, "call_limit", run_.no_calls().why)
+                    _went_wrong(done, "call_limit", run_.no_calls(3).why)
                 else:
                     free = PLACES - min(PLACES, len(look.standing) - len(look.old))  # with those that may make way
                     run_.say(_reading(stock))
@@ -1790,7 +1852,7 @@ def _work(home: Path, run_: _Run, dry: bool, check_only: list[dict] | None, done
     receipt: dict[str, Any] = {"run": run_.id, "kind": run_.kind, "wrote": marker is not None, "stock": marker or stock.digest,
                                "calls": run_.calls, "chars": run_.chars}
     new = [o for o in offers if o.old is None]
-    findings.commit(home, lambda fresh_book, fresh: _rows(offers, talks, receipt, fresh, fresh_book),
+    findings.commit(home, lambda fresh_book, fresh: _rows(home, offers, talks, receipt, fresh, fresh_book),
                     subject="self-learn: user-model findings written and checked")
     done.update({k: receipt[k] for k in ("checked", "kept", "refused", "offered", "wrote")}, no_verdict=sum(o.no_verdict for o in offers))
     if marker is not None:

@@ -459,7 +459,7 @@ def test_answers_refused_at_the_last_moment_do_not_take_every_night(home, monkey
     while fresh in left(home):
         nights += 1
         assert nights <= 4
-        misses.look(home, calls=misses.A_NIGHT)
+        misses.look(home, calls=misses.a_night(home))
         now[0] += 86400
     assert set(left(home)) == set(old)
 
@@ -515,8 +515,8 @@ def test_a_night_with_failed_hearings_stays_within_its_calls(home, monkeypatch, 
         monkeypatch.setattr(module, "answer", answer)
     monkeypatch.setattr(job, "worth_distilling", lambda *_a: True)
     done = job.run(home, now=time.time())
-    assert kinds.count("misses") + kinds[:kinds.index("distil")].count("case") == misses.A_NIGHT == done["looked"]["calls"]
-    assert kinds.count("case") == challenge.A_NIGHT and "phrases" in kinds
+    assert kinds.count("misses") + kinds[:kinds.index("distil")].count("case") == 3 == done["looked"]["calls"]
+    assert kinds.count("case") == 3 and "phrases" in kinds
 
 
 # -------------------------------------------------------- odd and broken answers (12, 13)

@@ -209,8 +209,8 @@ def test_a_reading_keeps_true_quotes_only_and_moves_the_bookmark(home, monkeypat
 
 def test_a_failed_reading_keeps_its_place_and_a_hopeless_one_is_passed(home, monkeypatch):
     write(home, S1, typed("no, rebind it", "2026-01-01T10:00:00.000Z", "u1"))
-    model(monkeypatch, *["not json"] * reader.TRIES)
-    for _ in range(reader.TRIES - 1):
+    model(monkeypatch, *["not json"] * 3)
+    for _ in range(2):
         assert reader.read(home)["problem"]
         assert moments.load(home).through == ""
     done = reader.read(home)
@@ -279,7 +279,7 @@ def test_no_login_is_never_held_against_the_text(home, monkeypatch):
         raise call.CallFailed("not logged in", environment=True)
 
     monkeypatch.setattr(reader, "answer", refuse)
-    for _ in range(reader.TRIES + 2):
+    for _ in range(5):
         assert reader.read(home)["problem"] == "not logged in"
     assert moments.load(home).through == ""
 
@@ -548,8 +548,8 @@ def test_the_night_learns_when_there_is_enough_or_they_answered(home, monkeypatc
     now = job._epoch(view.portrait(home)["at"])
     assert not job.worth_distilling(home, now)
     seed(home, 1, start=20)
-    assert not job.worth_distilling(home, now) and job.worth_distilling(home, now + job.WEEK)
-    seed(home, job.ENOUGH - 1, start=21)
+    assert not job.worth_distilling(home, now) and job.worth_distilling(home, now + 7 * 86400)
+    seed(home, 7, start=21)
     assert job.worth_distilling(home, now)
 
 

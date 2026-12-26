@@ -422,7 +422,7 @@ def test_the_switch_the_hold_another_input_and_the_cap_hold_an_input_back(tmp_pa
 
     # the cap: the rest wait for the next run
     with monkeypatch.context() as patch:
-        patch.setattr(steward_inputs, "PREMISE_MOVED_PER_RUN", 2)
+        patch.setattr(steward_inputs, "premise_changed_per_night", lambda _home: 2)
         assert _moved(home) == [C, B]
 
     # another input of the run already names the lesson

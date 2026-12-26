@@ -19,7 +19,6 @@ from pathlib import Path
 import pytest
 
 from self_learn_ui.ask_runner import (
-    MAX_TURNS_IN_FLIGHT,
     FakeAskRunner,
     LoginCheck,
     RealAskRunner,
@@ -152,7 +151,6 @@ def test_one_turn_per_item_and_two_across_the_ui(tmp_path, fake_cli):
         assert not runner.busy
 
     asyncio.run(go())
-    assert MAX_TURNS_IN_FLIGHT == 2
     starts = [json.loads(line)["item"] for line in (tmp_path / "fake.log").read_text().splitlines()]
     assert sorted(starts) == sorted([ITEM, OTHER])
 
@@ -374,3 +372,20 @@ def test_the_sealing_fake_marks_the_login_working_as_the_real_check_does(tmp_pat
     sealing = FakeAskRunner(publish=lambda e: None, home=tmp_path, seal=True)
     assert asyncio.run(sealing.check_login()).ok
     assert set(json.loads(target.read_text(encoding="utf-8"))) == {"at"}
+
+
+@pytest.mark.parametrize("most, question, summary", [
+    (1, "A question is already being answered on another item; ask again when it is finished.",
+     "An answer or summary is already being written; try again when it is finished."),
+    (3, "Three questions are already being answered on other items; ask again when one finishes.",
+     "Three answers or summaries are already being written; try again when one finishes.")])
+def test_how_many_are_written_at_once_is_a_setting(tmp_path, monkeypatch, most, question, summary):
+    async def go():
+        ask = FakeAskRunner(publish=lambda _e: None, hold=True, home=tmp_path)
+        monkeypatch.setenv("SELF_LEARN_OVERRIDE_ASK_AT_ONCE", str(most))
+        for n in range(most):
+            assert await ask.start(f"item-{n}", "why?") is None
+        assert (ask.refusal("another"), ask.refusal("summary:another")) == (question, summary)
+        monkeypatch.setenv("SELF_LEARN_OVERRIDE_ASK_AT_ONCE", str(most + 1))
+        assert ask.refusal("another") is None  # the next question goes by the number there is then
+    asyncio.run(go())

@@ -4,7 +4,7 @@
    so the override note that appears or goes away on a save is never stranded
    in a sibling element the swap did not touch.
    `row`: the CLI's own fields (name, value, source, kind, default, description,
-   tier, warn, note, now, group, label, plain) plus the words `decorate` adds.
+   tier, warn, note, now, group, label, plain, cost) plus the words `decorate` adds.
    CSP: no inline style/script. No [data-key-action]/[data-row] anywhere in
    this partial: the settings page adds no keyboard binding (dispatch pin).
    Y-11 (09 §11): no surface text here spells out a runnable terminal command;
@@ -14,12 +14,13 @@
 <li id="setting-row-{{ dom_name }}" class="setting{% if row.is_class %} setting-compact{% endif %}{% if row.error %} setting-failed{% endif %}"
     data-find="{{ row.find }}" data-setting-source="{{ row.source }}"{% if row.hidden %} hidden{% endif %}>
   <div class="setting-text">
-    <p class="setting-label">{{ row.label }}</p>
+    <p class="setting-label" title="{{ row.hover_words }}">{{ row.label }}</p>
     {% if row.show_plain %}<p class="setting-plain">{{ row.plain|calendar_prose }}</p>{% endif %}
     {% if row.now %}<p class="setting-plain" data-setting-now>{{ row.now }}</p>{% endif %}
     <div class="setting-meta-line">
       <p class="setting-meta">
         <span class="badge badge-source-{{ row.source_kind }}" title="{{ row.source }}. Default {{ row.default_words }}">{{ row.source_words }}</span>
+        {% if row.cost_words %}<span class="badge badge-cost">{{ row.cost_words }}</span>{% endif %}
       </p>
       <details class="setting-more">
         <summary>Details</summary>
@@ -31,7 +32,7 @@
       </details>
     </div>
   </div>
-  <div class="setting-control settings-value" title="Default {{ row.default_words }}">
+  <div class="setting-control settings-value" title="{{ row.hover_words }}">
     {% if editable %}
     <form hx-post="/settings/set" hx-target="#setting-row-{{ dom_name }}"
           hx-swap="outerHTML" hx-disabled-elt="find button" data-setting-form>

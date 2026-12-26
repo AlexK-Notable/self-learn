@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from self_learn_ui import pane
 from self_learn_ui.engine.base import BlockStart, FakeEngine, PaneContext, PaneEngine, Result, TextDelta, ToolUse
 from self_learn_ui.ledger import RefreshHub
@@ -498,3 +500,56 @@ async def test_corrupt_store_degrades_to_fresh_idle_snapshot(tmp_path: Path) -> 
     snap = manager.snapshot(record.id)
     assert snap.state == pane.STATE_IDLE
     assert snap.has_persisted_transcript is False  # nothing parses -> "no history" (§8 degrade)
+
+
+class _Refusing(FakeEngine):
+    """One that would be billed. It must not be asked for a turn."""
+
+    def refusal(self, ctx: PaneContext) -> str | None:
+        return "The chat was not started: a key would be charged."
+
+
+@pytest.mark.parametrize("kind", ["lesson", "bucket"])
+@pytest.mark.parametrize("again", ["another process", "resume", "retry"])
+async def test_a_refused_resume_leaves_the_conversation_as_it_was(tmp_path: Path, kind: str, again: str) -> None:
+    """S-290: it never started, so it did not end. Once the environment is right the same one goes on."""
+    sandbox, record, bucket_dir = _seed(tmp_path)
+    key = record.id if kind == "lesson" else pane.bucket_session_key("skill", "s")
+    store = PaneTranscriptStore(tmp_path / "panes")
+
+    def files():
+        return {p: p.read_bytes() for p in (tmp_path / "panes").rglob("*") if p.is_file()}
+    manager, _ = _manager(home=sandbox.ledger, bucket_root=bucket_dir, store=store)
+    await _start_and_join(manager, key)
+    await manager.close(key)
+    before, refusing = files(), _Refusing(turns=[[Result(status="success", cost_usd=0.0, error=None)]])
+    engines: dict[str, PaneEngine] = {key: refusing}
+    second, _ = _manager(home=sandbox.ledger, bucket_root=bucket_dir, store=store, engines=engines)
+    assert await _resume_and_join(second, key) == "started"
+    snap = second.snapshot(key)
+    assert (snap.state, snap.error_message) == (pane.STATE_ENDED, "The chat was not started: a key would be charged.")
+    assert refusing.contexts == [] and files() == before
+    del engines[key]
+    if again == "another process":
+        second, _ = _manager(home=sandbox.ledger, bucket_root=bucket_dir, store=store)
+        assert second.snapshot(key).resumable is True
+    go = _start_and_join if again == "retry" else _resume_and_join
+    assert await go(second, key) == "started"
+    assert second.snapshot(key).error_message is None
+    view = second.view_snapshot(key)
+    assert view is not None and len(view.blocks) == 2 and not list((tmp_path / "panes").rglob("archive/*"))
+
+
+async def test_a_refused_new_chat_does_not_put_the_saved_one_away(tmp_path: Path) -> None:
+    sandbox, record, bucket_dir = _seed(tmp_path)
+    store = PaneTranscriptStore(tmp_path / "panes")
+    manager, _ = _manager(home=sandbox.ledger, bucket_root=bucket_dir, store=store)
+    await _start_and_join(manager, record.id)
+    await manager.close(record.id)
+    second, _ = _manager(home=sandbox.ledger, bucket_root=bucket_dir, store=store, engines={record.id: _Refusing(turns=[[Result(status="success", cost_usd=0.0, error=None)]])})
+    before = (tmp_path / "panes").rglob("*.jsonl")
+    before = {p: p.read_bytes() for p in before}
+    await _start_and_join(second, record.id)
+    assert second.snapshot(record.id).error_message and {p: p.read_bytes() for p in (tmp_path / "panes").rglob("*.jsonl")} == before
+    third, _ = _manager(home=sandbox.ledger, bucket_root=bucket_dir, store=store)
+    assert third.snapshot(record.id).resumable is True

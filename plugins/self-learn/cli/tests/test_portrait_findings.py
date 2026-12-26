@@ -712,6 +712,13 @@ def test_highest_sound_version_wins(world):
     assert findings.page(home)["open"]["version"] == 2
 
 
+def test_an_empty_page_says_when_writing_is_switched_off(world, monkeypatch):
+    home, *_ = world
+    assert findings.page(home)["message"] == "Self-learn has not written any findings yet."
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_RUNS_PER_WEEK", "0")
+    assert findings.page(home)["message"].startswith("Writing findings is switched off")
+
+
 def test_writer_hold_and_finished_failure_sentence(world):
     home, *_ = world
     cache = call.cache_dir(home) / "findings-state.json"

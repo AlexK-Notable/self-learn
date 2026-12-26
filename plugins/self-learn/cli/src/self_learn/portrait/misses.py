@@ -30,20 +30,17 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from .. import user_model
+from .. import settings, user_model
 from ..primitives import chrono, fsops
 from ..scan import scan as secret_scan
-from . import challenge, foresight, moments, outcomes, places, view, voice
+from . import challenge, fit, foresight, moments, outcomes, places, view, voice
 from .call import CallFailed, answer, as_json, cache_dir
 
 TIMEOUT = 900.0
 #: Misses in one session: few enough that each is read as a case of its own.
 AT_ONCE = 5
-#: Model calls a night, hearings included, of the four it has (`fit.A_NIGHT`): one is always left for
-#: the conclusions' words. Without hearings that is more misses than a night's twelve predictions can make.
-A_NIGHT = 3
-#: One that failed this often waits this long before the nights ask about it again.
-FAILURES, AGAIN = 2, 6 * 86400
+#: One that failed as often as ``user_model.miss_tries`` waits this long before the nights ask about it again.
+AGAIN = 6 * 86400
 WHY_MAX = 500
 #: No prompt is longer, whatever is stored. A batch that does not fit is split; a single case
 #: that does not is shown with fewer moments.
@@ -719,6 +716,12 @@ def _store(home: Path, answers: list[dict], heard: dict[str, dict], settled: dic
     return refused
 
 
+def a_night(home: Path) -> int:
+    """Model calls a night, hearings included. They are some of those that the
+    conclusions' words have (`fit.a_night`), so there are never more than those."""
+    return min(settings.resolve_int(home, "user_model.miss_calls_per_night"), fit.a_night(home))
+
+
 def _again(found: dict | None, faults: dict[str, list[str]]) -> str:
     """What was wrong with the last answer, for the next try."""
     given = (found or {}).get("misses")
@@ -731,9 +734,9 @@ def _again(found: dict | None, faults: dict[str, list[str]]) -> str:
     return "YOUR LAST ANSWER COULD NOT BE USED FOR THESE CASES. Answer for them again:\n" + "\n".join(lines)
 
 
-def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None) -> tuple[Counter[str], str | None]:
+def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None, once: set[str]) -> tuple[Counter[str], str | None]:
     """One session about *batch*, or the part of it that fits, and one more
-    about what the first left open. Each good answer is written at once,
+    about what the first left open, but for those that have only *once* left. Each good answer is written at once,
     whatever becomes of the others. How often each case was asked about, and why
     the last call failed, if one did."""
     from . import discuss, distil
@@ -790,7 +793,7 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
             done["unheard"] = ended[0]
         ready = [g for g in good if g["id"] not in unheard]
         faults |= _store(home, ready, heard, settled, known, copy.deepcopy(by_id(containers))) if ready else {}
-        left = [i for i in left if i in faults]
+        left = [i for i in left if i in faults and i not in once]
         again = _again(found, {i: faults[i] for i in left})
     return asked, failed
 
@@ -805,9 +808,13 @@ def look(home: Path, *, calls: int | None = None, again: bool = False,
     is there when that is why a case was not heard."""
     done: dict[str, Any] = {"calls": 0, "looked_at": 0, "left": 0, "problem": None, "stopped": False}
     tries, now, put, vain = _tries(home), time.time(), set(), set()
-    skip = set() if again else {i for i, t in tries.items() if t["n"] >= FAILURES and 0 <= now - t["at"] < AGAIN}
+    most = settings.resolve_int(home, "user_model.miss_tries")
+    # After the pause the count starts anew.
+    had = {i: t["n"] for i, t in tries.items() if 0 <= now - t["at"] < AGAIN}
+    skip = set() if again else {i for i, n in had.items() if n >= most}
     while (calls is None or done["calls"] < calls) and not done["stopped"] and (batch := _next(home, skip | put, set(tries))):
-        asked, failed = _rule(home, batch, done, calls)
+        once = set() if again else {i for r in batch if had.get(i := r["moment"], 0) + 2 > most}
+        asked, failed = _rule(home, batch, done, calls, once)
         put |= set(asked)
         still = {r["moment"] for r in waiting(home)}
         done["looked_at"] = len(put - still)
@@ -816,7 +823,7 @@ def look(home: Path, *, calls: int | None = None, again: bool = False,
             if not done["stopped"]:
                 done["problem"] = failed or unusable(len(vain))
         tries = {i: t for i, t in tries.items() if i in still} | {
-            i: {"n": tries.get(i, {}).get("n", 0) + asked[i], "at": now} for i in mine}
+            i: {"n": had.get(i, 0) + asked[i], "at": now} for i in mine}
         cache_dir(home).mkdir(parents=True, exist_ok=True)
         fsops.private_write(cache_dir(home) / "miss-tries.json", json.dumps(tries))
         if line := describe(done["looked_at"], len(still)):

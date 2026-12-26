@@ -71,17 +71,23 @@ def _default_value(setting: settings.Setting) -> object:
     return setting.default() if callable(setting.default) else setting.default
 
 
+def _two_numbers(setting: settings.Setting) -> tuple[object, object]:
+    """Two numbers that the entry's own `validate` takes as they are, and
+    that are not its default: 999 and 111 where it has no highest value,
+    smaller ones where it has (S-290)."""
+    numbers = [int(n) if setting.kind == "int" else float(n) for n in (999, 111, 2, 5, 4)]
+    first, second, *_ = [n for n in numbers if n != _default_value(setting)
+                         and (setting.validate is None or setting.validate(n) == n)]
+    return first, second
+
+
 def _valid_override(setting: settings.Setting) -> object:
     """A value guaranteed to satisfy every registry entry's own
-    `validate` (every numeric `validate` in the registry either clamps
-    to >= 0 or rejects only <= 0 — 999/999.0 survives both), and
-    guaranteed to differ from the entry's own default."""
+    `validate`, and guaranteed to differ from the entry's own default."""
     if setting.kind == "bool":
         return not _default_value(setting)
-    if setting.kind == "int":
-        return 999
-    if setting.kind == "float":
-        return 999.0
+    if setting.kind in ("int", "float"):
+        return _two_numbers(setting)[0]
     if setting.kind == "str":
         return "settings-test-override"
     raise AssertionError(setting.kind)  # pragma: no cover - closed Kind
@@ -263,7 +269,7 @@ def test_config_beats_env(name, tmp_path, monkeypatch):
     env var for every registry entry — the opposite of `provider.py`'s
     own env-first chain (deliberately; see `settings.py`'s module
     docstring). The env value and the config value are chosen to be
-    DIFFERENT (opposite booleans; 111 vs 999 for numerics; distinct
+    DIFFERENT (opposite booleans; two different numbers; distinct
     strings) so a build that silently read env instead of config would
     fail this, not pass it by coincidence."""
     home = tmp_path / "home"
@@ -275,10 +281,8 @@ def test_config_beats_env(name, tmp_path, monkeypatch):
     default = _default_value(setting)
     if setting.kind == "bool":
         config_value, env_value = (not default), default
-    elif setting.kind == "int":
-        config_value, env_value = 111, 999
-    elif setting.kind == "float":
-        config_value, env_value = 111.0, 999.0
+    elif setting.kind in ("int", "float"):
+        env_value, config_value = _two_numbers(setting)
     else:
         config_value, env_value = "config-value", "env-value"
     _write_config(home, setting.config_section, setting.config_key, config_value)

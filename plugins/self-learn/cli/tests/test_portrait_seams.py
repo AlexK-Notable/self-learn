@@ -285,7 +285,7 @@ def test_a_reversed_decision_shares_the_nights_calls_and_hearings(home, monkeypa
     ids = later(home, 6, 50)
     argued = ruled(key, "asked", "Self-learn went by a conclusion you confirmed, and argued against it.", case=argue(line, ids))
     model(monkeypatch, ruling(argued), {"verdict": "changes", "why": "Six times since."})
-    assert misses.look(home, calls=misses.A_NIGHT) == {"calls": 2, "looked_at": 1, "left": 0, "problem": None, "stopped": False}
+    assert misses.look(home, calls=misses.a_night(home)) == {"calls": 2, "looked_at": 1, "left": 0, "problem": None, "stopped": False}
     assert lines(home)[line]["used"]["decisions"][0]["came_of"]["case"]["upheld"] is True
 
 

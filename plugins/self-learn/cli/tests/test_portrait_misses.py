@@ -181,7 +181,7 @@ def test_the_nights_cases_are_shared_by_every_job(home, monkeypatch, line):  # n
     args = home, user_model.show(home)["containers"], moments.load(home).moments
     assert line in challenge.brief(*args) and challenge.brief(*args, only=set()) == ""
     heard = {"op": "case", "upheld": False, "target": "x", "moments": [], "why": "w", "at": chrono.now_iso()}
-    moments.append(home, challenge.path(home), [{**heard, "id": f"chal-0000000{n}"} for n in range(challenge.A_NIGHT)], subject="seed")
+    moments.append(home, challenge.path(home), [{**heard, "id": f"chal-0000000{n}"} for n in range(3)], subject="seed")
     assert challenge.brief(*args) == ""
     assert any("at most 0 more tonight" in w for w in challenge.faults(home, {"cases": [case(line, [])]}, *args[1:]))
 
@@ -418,7 +418,7 @@ def test_the_night_looks_at_them_with_nothing_else_new_within_its_calls(home, mo
     assert job.run(home, now=1e9, distilling=False)["looked"] is None and put == []
     done = job.run(home, now=2e9)
     assert (done["status"], done["looked"]["left"], done["distilled"], put) == ("ok", 2, None, [[i] for i in ids[:3]])
-    assert shares == [fit.A_NIGHT - misses.A_NIGHT]
+    assert shares == [1]
     assert job.run(home, now=3e9)["looked"]["left"] == 0
 
 

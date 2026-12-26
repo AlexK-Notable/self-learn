@@ -12,9 +12,7 @@ from pathlib import Path
 import pytest
 
 from self_learn_ui.env import (
-    DEFAULT_PANE_BUDGET_USD,
     DEFAULT_PANE_ENGINE,
-    DEFAULT_PANE_MAX_TURNS,
     DEFAULT_PANE_MODEL,
     DEFAULT_UI_PORT,
     ENGINE_NOT_BUILT_MESSAGE,
@@ -31,8 +29,6 @@ def test_defaults_with_empty_environ() -> None:
     assert cfg.ui_browser is None
     assert cfg.ui_monitor is None
     assert cfg.pane_model == DEFAULT_PANE_MODEL == "sonnet"
-    assert cfg.pane_budget_usd == DEFAULT_PANE_BUDGET_USD == 1.00
-    assert cfg.pane_max_turns == DEFAULT_PANE_MAX_TURNS == 15
     assert cfg.pane_engine == DEFAULT_PANE_ENGINE == "sdk"
 
 
@@ -44,8 +40,6 @@ def test_all_vars_overridden() -> None:
             "SELF_LEARN_UI_BROWSER": "firefox",
             "SELF_LEARN_UI_MONITOR": "DP-2",
             "SELF_LEARN_PANE_MODEL": "claude-opus-4",
-            "SELF_LEARN_PANE_BUDGET_USD": "2.50",
-            "SELF_LEARN_PANE_MAX_TURNS": "30",
             "SELF_LEARN_PANE_ENGINE": "sdk",
         }
     )
@@ -54,8 +48,6 @@ def test_all_vars_overridden() -> None:
     assert cfg.ui_browser == "firefox"
     assert cfg.ui_monitor == "DP-2"
     assert cfg.pane_model == "claude-opus-4"
-    assert cfg.pane_budget_usd == 2.50
-    assert cfg.pane_max_turns == 30
     assert cfg.pane_engine == "sdk"
 
 
@@ -82,16 +74,6 @@ def test_unknown_engine_value_raises_env_error() -> None:
 def test_bad_port_raises_env_error() -> None:
     with pytest.raises(EnvError):
         load_env({"SELF_LEARN_UI_PORT": "not-a-number"})
-
-
-def test_bad_budget_raises_env_error() -> None:
-    with pytest.raises(EnvError):
-        load_env({"SELF_LEARN_PANE_BUDGET_USD": "free"})
-
-
-def test_bad_max_turns_raises_env_error() -> None:
-    with pytest.raises(EnvError):
-        load_env({"SELF_LEARN_PANE_MAX_TURNS": "lots"})
 
 
 # ------------------------------------------ Y-14: SELF_LEARN_UI_IDLE_EXIT_SECONDS

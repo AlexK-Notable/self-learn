@@ -97,7 +97,7 @@ from self_learn.sdksession import teardown as sdk_teardown
 from .. import uilog
 from ..proposals import PROPOSAL_SERVER_NAME, PROPOSAL_TOOL_NAME, PROPOSAL_TOOL_QUALIFIED_NAME
 from ..store import CacheSdkSessionStore
-from .base import BlockStart, FileChanged, PaneContext, PaneEngine, PaneEvent, Result, TextDelta, ToolUse
+from .base import BlockStart, ChatRefused, FileChanged, PaneContext, PaneEngine, PaneEvent, Result, TextDelta, ToolUse
 from .charter import build_can_use_tool
 
 __all__ = [
@@ -234,14 +234,33 @@ class SdkPaneEngine(PaneEngine):
         #: tests/constructions keep the pre-U22 behavior).
         self._sdk_session_store_root = sdk_session_store_root
 
+        #: What :meth:`refusal` let through, for the start of that very chat.
+        self._approved: tuple[PaneContext, ClaudeAgentOptions] | None = None
         self._client: ClaudeSDKClient | None = None
         self._session_active = False
         self._pending_tool_uses: dict[str, tuple[str, str | None]] = {}
 
     # -- PaneEngine ---------------------------------------------------
 
+    def refusal(self, ctx: PaneContext) -> str | None:
+        """The rule of the inbox's Ask (C8): it runs on the subscription or not
+        at all. What it lets through is kept: the settings may change before the
+        start, and the session gets the very options that were looked at."""
+        from self_learn import ask
+
+        self._approved, options = None, self._build_options(ctx)
+        if refused := ask.env_billing(ctx.self_learn_home, options.env):
+            return (f"The chat was not started: {refused}. Nothing was sent; "
+                    "the chat runs only on your Claude subscription.")
+        self._approved = ctx, options
+        return None
+
     async def start(self, ctx: PaneContext) -> AsyncIterator[PaneEvent]:
-        options = self._build_options(ctx)
+        if self._approved is None or self._approved[0] is not ctx:  # nobody asked for this chat yet
+            if refused := self.refusal(ctx):
+                raise ChatRefused(refused)
+        assert self._approved is not None
+        options, self._approved = self._approved[1], None
         client = ClaudeSDKClient(options=options)
         await client.connect()
         self._client = client

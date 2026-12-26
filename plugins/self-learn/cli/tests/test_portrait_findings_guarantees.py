@@ -91,6 +91,14 @@ def look(world, home, standing):  # noqa: F811
     return book, heads
 
 
+def leaves(world, calls, kind="night"):  # noqa: F811
+    """An hour ago others of these runs made all of the twenty calls but *calls*."""
+    file = findings_write.cache_dir(world.home.resolve()) / "findings-calls.json"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    booked = json.loads(file.read_text()) if file.exists() else {}
+    file.write_text(json.dumps({**booked, kind: [*booked.get(kind, []), *[world.clock - 3600] * (20 - calls)]}))
+
+
 @pytest.mark.parametrize("at, how", [
     *((n, how) for n in range(5) for how in ("no calls left", "quota", "never sent", "killed", "malformed")),
     *((n, how) for n in range(1, 5) for how in ("first missing", "last missing")),
@@ -99,7 +107,7 @@ def test_nights_that_go_wrong_anywhere(world, monkeypatch, tmp_path, at, how):  
     """Three such nights in a row, under another name of the ledger, and then two good ones."""
     home, alias, real = world.home.resolve(), tmp_path / "alias", findings.commit
     alias.symlink_to(home, target_is_directory=True)
-    monkeypatch.setattr(findings_write, "WRITES", 99)
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_RUNS_PER_WEEK", "14")
     monkeypatch.setattr(findings_write, "PLACES", 9)  # room for a second one of each, if one were let in
     monkeypatch.setattr(findings, "PLACES", 9)
     world.night()
@@ -122,7 +130,7 @@ def test_nights_that_go_wrong_anywhere(world, monkeypatch, tmp_path, at, how):  
         replies.out, replies.at, replies.how, done = 0, now, wrong, None
         with monkeypatch.context() as bad:
             if wrong == "no calls left":
-                bad.setitem(findings_write.CALLS, "night", at)
+                leaves(world, at)
             if now == 5:
                 bad.setattr(findings, "commit", commit)
             try:
@@ -210,34 +218,34 @@ def test_a_night_without_calls_left_is_no_try(world, monkeypatch):  # noqa: F811
     replies.at = None
     for _ in range(5):
         world.next_night()
-        with monkeypatch.context() as bad:
-            bad.setitem(findings_write.CALLS, "night", 1)
-            assert world.night()["reason"] == "call_limit"
+        leaves(world, 1)
+        assert world.night()["reason"] == "call_limit"
     world.next_night()
     assert world.night()["kept"] == 1
 
 
 def test_the_most_a_week_of_nights_can_take(world, monkeypatch):  # noqa: F811
-    """Two writing runs, and an offer that is mended to the last and then has no usable answer, every night. 02 names the number."""
+    """Two writing runs, and an offer that is mended to the last and then has no usable answer, every night. 02 names the ceiling, 140."""
     world.sessions = replies = Replies()
     monkeypatch.setattr(findings_write, "answer", replies)
-    lead = "One {0}. Two {0}. Three {0}. Four {0}. The steward went by it."
+    words = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
+    lead = " ".join([*(f"{w} {{0}}." for w in words), "The steward went by it."])
 
     def text(prompt):
         n = replies.kinds.count("text")
-        if n == 4:
+        if n == (9 if "write" in replies.kinds else 10):  # the last there are calls for
             return {"findings": []}
         reply = replies.__class__.text(replies, prompt)
         for f, block in zip(reply["findings"], blocks(prompt), strict=True):
             said = dict(re.findall(r"^(\d+)\. \([^)]+\) (.*)$", block, re.M))
             for s in f["sentences"]:
-                s["verdict"] = "more" if any(w in said[str(s["s"])] for w in ("One", "Two", "Three", "Four")[n - 1:]) else "holds"
+                s["verdict"] = "more" if any(w in said[str(s["s"])] for w in words[n - 1:]) else "holds"
         return reply
 
     def repair(prompt):
         reply = Sessions.repair(replies, prompt)
         for f in reply["findings"]:
-            f["text"]["lead"] = lead.format("bcde"[replies.kinds.count("repair")])
+            f["text"]["lead"] = lead.format("bcdefghijkl"[replies.kinds.count("repair")])
         return reply
     replies.does.update(text=text, repair=repair, write=lambda _p: {"findings": [offer(SOUND, lead=lead.format("a"))]})
     spent = []
@@ -245,4 +253,4 @@ def test_the_most_a_week_of_nights_can_take(world, monkeypatch):  # noqa: F811
         replies.sent.clear()
         spent.append(world.night()["calls"])
         world.next_night()
-    assert spent == [9, 8, 8, 8, 9, 8, 8] and sum(spent) == 58
+    assert spent == [19, 20, 20, 20, 19, 20, 20] and sum(spent) == 138

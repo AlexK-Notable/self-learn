@@ -625,8 +625,8 @@ def take_off(home: Path, entry_id: str, under: str) -> dict:
     left = [f"“{state.principles[t.under]['title'].rstrip(' .')}”" for t in state.of(entry_id) if t.firm]
     if left:
         said += f" This is still under {' and '.join(left)}."
-    elif links.nights_failed(home, state).get(entry_id, 0) >= links.TRIES:
-        said += (" This is under no other perspective now. Self-learn tried on three nights to find one and could not, "
+    elif links.nights_failed(home, state).get(entry_id, 0) >= (tries := links.tries(home)):
+        said += (f" This is under no other perspective now. Self-learn tried on {moments.nights(tries)} to find one and could not, "
                  "so you would have to choose one yourself.")
     else:
         said += " This is under no other perspective now, so self-learn will look for one."

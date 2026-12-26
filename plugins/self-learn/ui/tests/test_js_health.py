@@ -64,7 +64,7 @@ def health_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     port = listener.getsockname()[1]
     env = EnvConfig(
         self_learn_home=sb.ledger, ui_port=port, ui_browser=None, pane_model="test-model",
-        pane_budget_usd=1.0, pane_max_turns=5, pane_engine="sdk",
+        pane_engine="sdk",
     )
     app = create_app(env=env, token=TOKEN, runner=FakeRunner(), start_watcher=False)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on"))

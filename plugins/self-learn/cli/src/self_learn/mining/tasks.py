@@ -16,7 +16,7 @@ Three steps, all inside the nightly mine job:
    is saved.
 2. **Checked.** A found item waits :data:`SETTLE_DAYS`, so the sessions that
    follow it exist. Then one small call per night (:func:`check_batch`,
-   at most :data:`CHECK_BATCH` items) searches the later sessions, the
+   at most ``miner.tasks_checked_per_night`` items) searches the later sessions, the
    project's tracker items and the notes, and decides for each: file it, or
    skip it with a reason (done later, already tracked, written down, set
    aside, not real work, unsure). Unsure is a skip.
@@ -61,11 +61,11 @@ STORE_NAME = "tasks.json"
 NIGHTS_NAME = "tasks-nights.jsonl"
 #: Days a found item waits before its check, so the sessions after it exist.
 SETTLE_DAYS = 2
-#: Items one check call decides.
-CHECK_BATCH = 8
-#: Check calls that returned no usable decision for an item before it is
-#: given up on (skipped, ``unchecked``).
-MAX_CHECKS = 3
+#: Items one check call decides, and check calls that returned no usable
+#: decision for an item before it is given up on (skipped, ``unchecked``).
+#: What the callers here pass is ``miner.tasks_checked_per_night`` and
+#: ``miner.tasks_tries`` (S-290), which have these as their defaults.
+CHECK_BATCH, MAX_CHECKS = 8, 3
 #: A found item still not checked after this many days (the tracker was down
 #: all that time) is given up on.
 EXPIRE_DAYS = 30
@@ -256,6 +256,13 @@ class Store:
         filed it."""
         now = now or _now()
         return max(0, cap - self.filed_since(now - timedelta(hours=NIGHT_HOURS)))
+
+    def tonight(self, now: datetime | None = None) -> set[str]:
+        """The items that a night's check took on in the last :data:`NIGHT_HOURS`
+        hours, whichever run it was and whatever came of it. They count against
+        ``miner.tasks_checked_per_night``, and none is taken on twice (S-290)."""
+        since = (now or _now()) - timedelta(hours=NIGHT_HOURS)
+        return {key for key, i in self.items.items() if (at := _parse(i.get("night_at"))) and at > since}
 
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -710,6 +717,10 @@ class CheckOutcome:
     failure: str | None = None
 
 
+def _checks(n: int) -> str:
+    return {1: "one check", 2: "two checks", 3: "three checks"}.get(n, f"{n} checks")
+
+
 def check_batch(
     items: Sequence[dict],
     *,
@@ -723,11 +734,11 @@ def check_batch(
     now: datetime | None = None,
     skip_prefix: str = "",
     sender_index: Callable[[], provenance.SentIndex] | None = None,
+    tries: int = MAX_CHECKS,
 ) -> CheckOutcome:
-    """One check call over ``items`` (at most :data:`CHECK_BATCH`); each
-    item's ``status`` and ``decision`` are set in place."""
+    """One check call over ``items``; each item's ``status`` and ``decision`` are set in place."""
     now = now or _now()
-    batch = {f"T{n}": i for n, i in enumerate(items[:CHECK_BATCH], 1)}
+    batch = {f"T{n}": i for n, i in enumerate(items, 1)}
     tools = CheckTools(batch, root, tracker, frozenset(p.id for p in projects),
                        skip_prefix=skip_prefix, sender_index=sender_index)
     toolset = tools.toolset()
@@ -754,7 +765,7 @@ def check_batch(
             continue
         if tid in tools.errors:
             # review B m7: its data could not be read; this counts toward
-            # MAX_CHECKS like a missing decision, so it is not re-checked
+            # ``tries`` like a missing decision, so it is not re-checked
             # every night until it expires
             dec = None
         elif dec and dec["file"] and not tools.searched(tid, dec["project"]):
@@ -763,9 +774,9 @@ def check_batch(
         if dec is None:
             if out.failure is None:  # a failed call is the run's, not the item's
                 item["checks"] = int(item.get("checks") or 0) + 1
-                if item["checks"] >= MAX_CHECKS:
+                if item["checks"] >= tries:
                     item["status"] = "skipped"
-                    item["decision"] = {"file": False, "reason": "unchecked", "note": "no usable decision in three checks",
+                    item["decision"] = {"file": False, "reason": "unchecked", "note": f"no usable decision in {_checks(tries)}",
                                         "run": run_id, "at": _iso(now)}
                     out.skipped += 1
                     continue
@@ -927,12 +938,16 @@ def night(
     log: Callable[[str], None] = lambda _m: None,
     skip_prefix: str = "",
     sent: provenance.SentIndex | None = None,
+    per_night: int = CHECK_BATCH,
+    tries: int = MAX_CHECKS,
+    counted: bool = False,
 ) -> NightReport:
     """The checked-and-filed half of one night: approved items left from an
     earlier night are filed first, then up to ``max_batches`` check calls
-    over the ripe items, then the newly approved are filed, ``cap`` in all.
-    ``dry_run``: the checks run, nothing is filed. The caller saves the
-    store."""
+    of ``per_night`` ripe items each (a night makes one), then the newly approved are filed, ``cap`` in all.
+    ``dry_run``: the checks run, nothing is filed. ``counted``: a night, whose
+    runs share the ``per_night`` items among them; each is counted in the
+    store on disk before the call goes out. The caller saves the store."""
     now = now or _now()
     rep = NightReport(dry_run=dry_run)
     rep.expired = store.expire(now)
@@ -972,13 +987,19 @@ def night(
         log("tasks: the check waits until every sender source can be read, or is skipped; items wait")
         batches = 0
     for k in range(batches):
-        batch = [item for item in store.ripe(now, settle_days) if item["key"] not in attempted][:CHECK_BATCH]
+        tonight = store.tonight(now) if counted else set()
+        most = max(0, per_night - len(tonight))
+        batch = [item for item in store.ripe(now, settle_days) if item["key"] not in attempted | tonight][:most]
         attempted.update(item["key"] for item in batch)
         if not batch:
             break
+        if counted:
+            for item in batch:
+                item["night_at"] = _iso(now)
+            store.save()
         try:
             o = check_batch(batch, projects=projects, tracker=tracker, root=root, make_spec=make_spec, call=call,
-                            run_id=run_id, k=k, now=now, skip_prefix=skip_prefix, sender_index=sender_index)
+                            run_id=run_id, k=k, now=now, skip_prefix=skip_prefix, sender_index=sender_index, tries=tries)
         except Exception as exc:  # noqa: BLE001 -- the step keeps what it did; the rest waits
             rep.failure = f"the check raised {type(exc).__name__}"
             log(f"tasks: {rep.failure}; its items wait for the next night")

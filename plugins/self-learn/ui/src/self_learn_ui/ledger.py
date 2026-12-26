@@ -654,7 +654,7 @@ def _read(home: Path, read: str, args: dict | None = None, *,
     command can omit a listener-only option for an older installed CLI."""
     answer = _ask_host(home, env, read, args, timeout=timeout)
     if answer is not None:
-        return CliRead(data=answer.data, error=answer.error)
+        return CliRead(data=answer.data, error=answer.error, from_service=True)
     text = json.dumps(command_args if command_args is not None else (args or {}), ensure_ascii=False)
     if len(text) > _ARGS_ON_STDIN_OVER:
         return _invoke_json(["read", read, "--args", "-"], home=home, env=env, stdin=text, timeout=timeout)

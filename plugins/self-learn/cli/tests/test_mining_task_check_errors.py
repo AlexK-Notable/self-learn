@@ -10,6 +10,7 @@ counts a check, and an unreadable transcript is skipped and counted.
 from __future__ import annotations
 
 import os
+from datetime import timedelta
 
 import pytest
 
@@ -91,3 +92,61 @@ def test_an_incomplete_sender_sweep_is_never_counted_against_the_item(tmp_path, 
     monkeypatch.setattr(tools, "search_later_sessions", incomplete)
     assert tools.dispatch("search_later_sessions", {"item": "T1", "words": "README"}).is_error
     assert tools.held == {"T1"} and tools.errors == set()
+
+
+def test_how_many_items_a_night_checks_and_how_often(tmp_path):
+    """Both are the person's numbers (S-290): one item a night, dropped after two checks without a decision."""
+    s = mt.Store(tmp_path / "t.json", {k: item(k) for k in ("s1#L4", "s2#L4")})
+    notes = []
+    for n in range(2):
+        rep = mt.night(s, tracker=FakeTracker(), root=tmp_path, make_spec=_spec_maker([]),
+                       call=lambda spec: FakeOutcome(ok=True, stdout=decisions()), run_id=f"r{n}", cap=5, now=NOW,
+                       per_night=1, tries=2)
+        notes.append(rep.skipped)
+    assert notes == [0, 1] and s.items["s2#L4"]["checks"] == 0
+    assert s.items["s1#L4"]["decision"]["note"] == "no usable decision in two checks"
+
+
+def test_the_nightly_step_goes_by_the_settings(tmp_path, monkeypatch):
+    from self_learn import miner
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    got = {}
+    monkeypatch.setattr(mt, "night", lambda store, **kw: got.update(kw) or mt.NightReport(dry_run=False))
+    miner._tasks_night(tmp_path, "r", miner.MineResult(status="ok"), tracker=FakeTracker())
+    assert (got["per_night"], got["tries"]) == (8, 3)
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_MINER_TASKS_CHECKED_PER_NIGHT", "2")
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_MINER_TASKS_TRIES", "5")
+    miner._tasks_night(tmp_path, "r", miner.MineResult(status="ok"), tracker=FakeTracker())
+    assert (got["per_night"], got["tries"]) == (2, 5)
+
+
+@pytest.mark.parametrize("checked", [True, False])
+def test_a_second_run_of_a_night_checks_only_what_is_left_of_it(tmp_path, monkeypatch, checked):
+    """The reading failed and is tried again two hours later, through the same step, whatever came of the first check."""
+    from self_learn import miner
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_MINER_TASKS_CHECKED_PER_NIGHT", "2")
+    monkeypatch.setattr(miner, "transcripts_root", lambda home: tmp_path)
+    path, clock, taken, on_disk = mt.store_path(miner.miner_dir()), [NOW], [], []
+    mt.Store(path, {k: item(k) for k in (f"s{n}#L4" for n in range(1, 8))}).save()
+    monkeypatch.setattr(mt, "_now", lambda: clock[0])
+
+    def check(batch, **kw):
+        taken.append({i["key"] for i in batch})
+        on_disk.append(mt.Store.load(path).tonight(clock[0]))  # looked at below: what is raised in here is caught
+        for i in batch if checked else ():
+            i["status"] = "skipped"
+        return mt.CheckOutcome(decided=len(batch)) if checked else mt.CheckOutcome(failure="no answer")
+    monkeypatch.setattr(mt, "check_batch", check)
+
+    def run(hours):
+        clock[0] += timedelta(hours=hours)
+        miner._tasks_night(tmp_path, "r", miner.MineResult(status="ok"), tracker=FakeTracker())
+        return [len(keys) for keys in taken]
+    assert (run(0), run(2)) == ([2], [2])
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_MINER_TASKS_CHECKED_PER_NIGHT", "3")
+    assert (run(1), run(1)) == ([2, 1], [2, 1]) and not taken[0] & taken[1]  # one more is allowed, and that is another one
+    assert run(22) == [2, 1, 3]  # the next night has all of its own
+    assert on_disk == [taken[0], taken[0] | taken[1], taken[2]]  # counted before the call, which may not come back

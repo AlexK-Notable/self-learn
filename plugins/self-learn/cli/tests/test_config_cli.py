@@ -72,7 +72,7 @@ class TestConfigGet:
             "name", "value", "source", "kind", "default", "description", "tier", "warn", "note", "now",
             # S-135 (w33-humane lane 0): the settings page's group
             # and plain words, from `settings_plain`.
-            "group", "label", "plain",
+            "group", "label", "plain", "cost",
             # What config.yaml holds, and what governs the key.
             "configured", "active", "env_var", "hint",
         }
@@ -86,6 +86,7 @@ class TestConfigGet:
             "group": "advanced",
             "label": "Tool logs kept per job",
             "plain": "How many tool-event log files are kept for each kind of job.",
+            "cost": "",
             "tier": "A",
             "warn": None,
             "note": None,
@@ -112,9 +113,10 @@ class TestConfigGet:
                 "kind": "float",
                 "default": None,
                 "description": rows[0]["description"],
-                "group": "limits",
+                "group": "turns",
                 "label": "Most one model call may use",
-                "plain": "A cap, in dollars, on any single model call. Empty means no limit.",
+                "plain": rows[0]["plain"],
+                "cost": "may",
                 "tier": "A",
                 "warn": None,
                 "note": None,
@@ -190,6 +192,7 @@ class TestConfigGet:
             # the person's, like the backfill's pace.
             "premises.rotation_days",
             "premises.rotation_per_night",
+            "premises.changed_per_night",  # S-290, like the other three
             # SK3 (S-107 part 6): whether the overseer deploys the
             # skills it writes is the user's switch.
             "overseer.skill_writing",

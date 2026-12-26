@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from self_learn_ui.engine import BlockStart, FileChanged, PaneContext, Result, TextDelta, ToolUse
+from self_learn_ui.engine.base import ChatRefused
 from self_learn_ui.engine.sdk import SdkPaneEngine
 
 FAKE_CLI = Path(__file__).parent / "fixtures" / "fake_claude.py"
@@ -511,7 +512,8 @@ async def test_hung_interrupt_then_hung_disconnect_still_returns() -> None:
 async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """S-263: the reader's key is for the nightly reader alone, and
     once there is one, or the route is `api`, an exported ANTHROPIC_API_KEY is
-    left out here too: of the session and of the SDK's version check before it."""
+    left out here too: of the session and of the SDK's version check before it.
+    Where it would stay, or another provider is set, no chat is started (S-290)."""
     from self_learn.occasions import billing
     from self_learn_ui import cli
 
@@ -542,13 +544,29 @@ async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypat
                                canon_read_roots_fn=lambda: [])
         try:
             await _drain(engine.start(_ctx(tmp_path, "happy_path")))
+        except ChatRefused as exc:
+            assert not seen.exists() and engine.refusal(_ctx(tmp_path, "happy_path")) == str(exc)
+            assert str(exc).startswith("The chat was not started: ") and "Nothing was sent" in str(exc)
+            assert ours not in str(exc) and theirs not in str(exc)
+            return []
         finally:
             await engine.close()
         return [json.loads(line) for line in seen.read_text().splitlines()]
 
     monkeypatch.delenv(billing.KEY_ENV, raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", theirs)
-    assert await launched() == [["none", "theirs"]] * 2
+    assert await launched() == []
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert await launched() == [["none", "none"]] * 2
+    for name, value in (("ANTHROPIC_AUTH_TOKEN", theirs), ("CLAUDE_CODE_USE_BEDROCK", "1"), ("SELF_LEARN_PROVIDER", "bedrock"),
+                        ("CLAUDE_CODE_USE_FOUNDRY", "1"), ("ANTHROPIC_CUSTOM_HEADERS", f"x-api-key: {theirs}")):
+        with monkeypatch.context() as billed:
+            billed.setenv(name, value)
+            assert await launched() == [], name
+    with monkeypatch.context() as plain:
+        plain.setenv("ANTHROPIC_CUSTOM_HEADERS", "X-Team: reading")
+        assert await launched() == [["none", "none"]] * 2
+    monkeypatch.setenv("ANTHROPIC_API_KEY", theirs)
     (home / "config.yaml").write_text("occasions:\n  route: api\n")
     assert await launched() == [["none", "none"]] * 2
     (home / "config.yaml").unlink()
@@ -556,3 +574,67 @@ async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypat
         monkeypatch.setenv(name, value)
     assert (await launched(enter=False))[1] == ["none", "none"]  # the session's own options do it too
     assert await launched() == [["none", "none"]] * 2
+
+
+async def test_a_chat_is_launched_with_the_environment_that_was_approved(tmp_path: Path, monkeypatch) -> None:
+    """S-290: the settings can change between two looks. What was looked at is what the session gets,
+    asked first by the pane, before it saves anything, or by the start itself."""
+    from self_learn.occasions import billing
+    from self_learn_ui.engine import sdk
+
+    clean, billed = {"ANTHROPIC_API_KEY": ""}, {"ANTHROPIC_API_KEY": "placeholder-theirs"}
+    answers: list[dict[str, str]] = []
+    launched: list[dict[str, str]] = []
+    monkeypatch.setattr(billing, "child_env", lambda *_a, **_k: answers.pop(0))
+
+    class Launched(Exception):
+        pass
+
+    def client(options):
+        launched.append(options.env)
+        raise Launched
+    monkeypatch.setattr(sdk, "ClaudeSDKClient", client)
+    ctx = _ctx(tmp_path, "happy_path")
+    for asked_first in (True, False):
+        answers[:] = [clean, billed]
+        engine = _engine()
+        assert not asked_first or engine.refusal(ctx) is None
+        with pytest.raises(Launched):
+            await _drain(engine.start(ctx))
+        assert launched.pop() == clean and answers == [billed]
+        answers[:] = [billed, clean]  # refused for what it was asked about, and nothing approved is left over
+        engine = _engine()
+        if asked_first:
+            assert engine.refusal(ctx)
+            continue
+        with pytest.raises(ChatRefused):
+            await _drain(engine.start(ctx))
+        assert not launched
+    answers[:] = [clean, billed]
+    engine = _engine()
+    assert engine.refusal(ctx) is None
+    with pytest.raises(ChatRefused):  # approved for another chat, so not for this one
+        await _drain(engine.start(_ctx(tmp_path, "another")))
+
+
+def test_a_chat_takes_its_limits_from_the_settings_when_it_opens(tmp_path: Path, monkeypatch) -> None:
+    """S-290. The environment names they had before they were settings still count, below ``config.yaml``."""
+    from types import SimpleNamespace
+
+    from self_learn_ui.env import load_env
+    from self_learn_ui.pane import build_pane_manager
+
+    home = _real_home(tmp_path)
+    hub = SimpleNamespace(publish=None, publish_nowait=None)
+    manager = build_pane_manager(env=load_env({"SELF_LEARN_HOME": str(home)}), runner=None, app_hub=hub, refresh_hub=hub)
+
+    def limits():
+        engine = manager._engine_factory()
+        return engine._max_turns, engine._max_budget_usd
+
+    assert limits() == (15, 1.0)
+    monkeypatch.setenv("SELF_LEARN_PANE_MAX_TURNS", "30")
+    monkeypatch.setenv("SELF_LEARN_PANE_BUDGET_USD", "2.50")
+    assert limits() == (30, 2.5)
+    (home / "config.yaml").write_text("pane:\n  max_turns: 7\n  max_budget_usd: 0.5\n")
+    assert limits() == (7, 0.5)

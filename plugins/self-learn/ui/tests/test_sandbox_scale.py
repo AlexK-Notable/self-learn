@@ -54,11 +54,18 @@ def public(home, verb, **args):
 
 def client(home):
     env = EnvConfig(self_learn_home=home, ui_port=7432, ui_browser=None,
-                    pane_model="sandbox-model", pane_budget_usd=1.0,
-                    pane_max_turns=5, pane_engine="sdk", ui_idle_exit_seconds=0)
+                    pane_model="sandbox-model",
+                    pane_engine="sdk", ui_idle_exit_seconds=0)
     app = create_app(env=env, token="sandbox-test-token", start_watcher=False)
     return TestClient(app, base_url="http://127.0.0.1:7432",
                       cookies={"slu_token": "sandbox-test-token"})
+
+
+def test_the_launcher_builds_its_own_configuration(isolated):
+    """The one `up` serves with, and not a copy of it made here."""
+    _state, _host, home = isolated
+    env = sandbox.server_env(7432)
+    assert (env.self_learn_home, env.ui_port, env.ui_idle_exit_seconds) == (home, 7432, 0)
 
 
 def test_analysed_approves_directly_into_dirty_target_refusal(isolated):

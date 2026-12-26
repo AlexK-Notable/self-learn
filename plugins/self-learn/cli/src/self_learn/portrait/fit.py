@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .. import user_model
+from .. import settings, user_model
 from ..primitives import fsops
 from ..scan import scan as secret_scan
 from . import foresight, moments, voice
@@ -37,11 +37,6 @@ EXAMPLES = 6
 #: The same where the answer is about as long as the question.
 REWRITE_CHARS = 60_000
 TIMEOUT = 900.0
-#: What was answered badly on this many runs is left to a run by hand, so one
-#: stubborn text does not cost a call every night for good.
-TRIES = 3
-#: Model calls a night, so a backlog cannot hold up the other jobs.
-A_NIGHT = 4
 
 PHRASE_RULES = f"""\
 "acted_on" and "acted_against" say what this person does when they act on the line, and when they go
@@ -442,6 +437,17 @@ def _next(stock: _Stock, steps: tuple[_Step, ...], only: set[str] | None, skip: 
     return first[2:] if first else None
 
 
+def a_night(home: Path) -> int:
+    """Model calls a night, so a backlog cannot hold up the other jobs."""
+    return settings.resolve_int(home, "user_model.upkeep_calls_per_night")
+
+
+def _most_tries(home: Path) -> int:
+    """What was answered badly on this many runs is left to a run by hand, so one
+    stubborn text does not cost a call every night for good."""
+    return settings.resolve_int(home, "user_model.tries")
+
+
 def refresh(home: Path, *, only: set[str] | None = None, calls: int | None = None, after: dict[str, Any] | None = None,
             again: bool = False, say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
     """Do what is still missing, the oldest need first, in at most *calls* model
@@ -452,12 +458,12 @@ def refresh(home: Path, *, only: set[str] | None = None, calls: int | None = Non
     about waits for the next run."""
     done: dict[str, Any] = {"calls": 0, "phrased": 0, "judged": 0, "moved": 0, "taken_off": 0, "kept": [],
                             "told": 0, "read": 0, "reworded": 0, "sorted": 0, "retold": 0,
-                            "problem": None, "refused": [], "tried": [], "stopped": False}
+                            "problem": None, "refused": [], "tried": [], "stopped": False, "tries": _most_tries(home)}
     if after and calls is not None:
         calls = max(0, calls - after["calls"])
     steps = _STEPS if only is None else _AT_ONCE
     tries = _tries(home)
-    given_up = set() if again else {k for k, n in tries.items() if n >= TRIES}
+    given_up = set() if again else {k for k, n in tries.items() if n >= done["tries"]}
     skip = given_up | set(after["tried"] if after else ())
     stamp = f"{int(time.time()):x}"
     finished = False
@@ -488,7 +494,7 @@ def refresh(home: Path, *, only: set[str] | None = None, calls: int | None = Non
         _store(home, "word-tries.json", now)
         if halves := _halves(home):
             _store(home, "word-halves.json", {k: v for k, v in halves.items() if k not in done["tried"] and (not finished or k in marks)})
-    given_up = {k for k, n in now.items() if n >= TRIES}  # with what failed for the last time just now
+    given_up = {k for k, n in now.items() if n >= done["tries"]}  # with what failed for the last time just now
     done["given_up"] = sum(m in given_up for found in left.values() for m in found.values())
     waiting = {name: [i for i, m in found.items() if m not in given_up] for name, found in left.items()}
     done["left"] = {
@@ -605,21 +611,25 @@ def _count(home: Path, step: _Step, stock: _Stock, stuck: dict[str, dict], wrong
     n = len(stuck)
     tries = _tries(home)  # written when the run ends, so this failure is not in it yet
     why = failed.rstrip(".") + "." if failed else f"The model's answers could not be used for {n} {step.holds if n != 1 else step.holds[:-1]}."
-    done["problem"] = f"{why} {_what_next(n, sum(tries.get(m, 0) + 1 >= TRIES for m in marks))}"
+    done["problem"] = f"{why} {_what_next(n, sum(tries.get(m, 0) + 1 >= done['tries'] for m in marks), done['tries'])}"
+
+
+def _times(n: int) -> str:
+    return "once" if n == 1 else f"{n} times"
 
 
 def _each_once(wrong: dict[str, list[str]], ids: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(w for i in ids for w in wrong.get(i, [])))
 
 
-def _what_next(n: int, over: int) -> str:
+def _what_next(n: int, over: int, tries: int) -> str:
     """What happens to *n* texts that failed, *over* of them for the last time."""
     if not over:
         return "The next run tries again."
     some = f"The next run tries {n - over} of them again. The other" + (f" {over}" if over > 1 else "") if over < n else (
         "That" if n == 1 else "All of them")
     it = "it" if over == 1 else "them"
-    return (f"{some} failed {TRIES} times or more: the nights leave {it} alone until the instructions for {it} change. "
+    return (f"{some} failed {_times(tries)} or more: the nights leave {it} alone until the instructions for {it} change. "
             f"`self-learn user-model refresh-words` tries {it} again.")
 
 
@@ -707,7 +717,7 @@ def describe(done: dict[str, Any]) -> str:
     if todo:
         out.append(f"Still to do: {', '.join(todo)}. The next run goes on from there.")
     if done.get("given_up"):
-        out.append(f"{some(done['given_up'], 'piece')} of this work failed {TRIES} times or more and "
+        out.append(f"{some(done['given_up'], 'piece')} of this work failed {_times(done['tries'])} or more and "
                    f"{'is left as it is' if done['given_up'] == 1 else 'are left as they are'}.")
     if done["problem"]:
         out.append(done["problem"])

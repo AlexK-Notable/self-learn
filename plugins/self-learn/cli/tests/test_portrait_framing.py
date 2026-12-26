@@ -378,7 +378,7 @@ def test_no_login_is_told_and_costs_nothing_that_was_known(home, monkeypatch):  
     assert done["status"] == "failed" and "not logged in" in done["problem"]
     assert done["not_guessed"] == {framing.GONE: 1, framing.NO_MODEL: 8}
     assert len(asked) <= framing.PARALLEL  # the others were not tried
-    for _ in range(framing.TRIES):  # and it is never held against a decision
+    for _ in range(3):  # and it is never held against a decision
         night(home, monkeypatch)
     monkeypatch.setattr(framing, "answer", call.answer)
     predicting(monkeypatch, guesses=[{"guess": "Sew"}], verdicts=[{"verdict": "same"}] * 8)
@@ -410,7 +410,7 @@ def test_a_decision_that_keeps_failing_is_given_up(home, monkeypatch):  # noqa: 
     learned(home, monkeypatch)
     decisions(home, 10)
     sent = predicting(monkeypatch, frames=[BROKEN])
-    for _ in range(framing.TRIES):
+    for _ in range(3):
         assert night(home, monkeypatch)["not_guessed"] == {framing.UNWORDED: 1}
     sent["frame"].clear()
     assert night(home, monkeypatch)["not_guessed"] == {} and not sent["frame"]

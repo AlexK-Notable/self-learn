@@ -68,11 +68,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from self_learn import settings
 from self_learn.worker import cache_dir, canon_blocks
 
 from . import ledger
 from .doctrine import read_doctrine
-from .engine.base import BlockStart, FileChanged, PaneContext, PaneEngine, PaneEvent, Result, TextDelta, ToolUse
+from .engine.base import BlockStart, ChatRefused, FileChanged, PaneContext, PaneEngine, PaneEvent, Result, TextDelta, ToolUse
 from .engine.sdk import DEFAULT_FALLBACK_MODEL, SdkPaneEngine
 from .env import EnvConfig
 from .ledger import RefreshHub
@@ -619,6 +620,8 @@ class _Live:
     result_turns: int | None = None
     error_message: str | None = None
     cap_hit: bool = False
+    #: The engine would not open a session (S-290): a retry of a resume resumes.
+    refused: bool = False
     #: The background first-turn drain (Y-15). None once disposed, and
     #: always None for a session whose first turn ran to completion —
     #: dispose happens through _dispose_drain on every teardown path.
@@ -1033,7 +1036,14 @@ class PaneManager:
         was already persisted for ``record_id``, :meth:`_run_first_turn`
         archives it (``store.start_new``) before the new header is
         written, so "Start fresh" (the idle card's control) is simply
-        this same method."""
+        this same method. The one exception is the retry of a resume that
+        was refused before it started (S-290): that is the resume again."""
+        ended = self._live
+        if (ended is not None and ended.record_id == record_id and ended.state == STATE_ENDED
+                and ended.refused and ended.is_resume):
+            outcome = await self.resume(record_id, force=force)
+            if outcome != "not-resumable":
+                return outcome
         claim = await self._claim_live_slot(record_id, force=force)
         if isinstance(claim, str):
             return claim
@@ -1352,6 +1362,12 @@ class PaneManager:
                     # so it must be honoured here, before any engine.
                     await self._park_unstarted(live)
                 else:
+                    engine = self._engine_factory()
+                    if refused := engine.refusal(ctx):
+                        # S-290: it never starts, so nothing is saved, put
+                        # away or ended: a saved conversation stays as it is.
+                        live.refused = True
+                        raise ChatRefused(refused)
                     if self._store is not None:
                         if live.is_resume:
                             # Y-28 §4/§6: Resume continues the SAME file —
@@ -1365,8 +1381,8 @@ class PaneManager:
                                 record_id_or_bucket=live.record_id,
                                 bucket_dir=str(ctx.bucket_root),
                             )
-                    live.engine = self._engine_factory()
-                    await self._drain(live, live.engine.start(ctx))
+                    live.engine = engine
+                    await self._drain(live, engine.start(ctx))
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a pane-visible error, not a crash
@@ -1653,8 +1669,8 @@ def build_pane_manager(
         return SdkPaneEngine(
             model=env.pane_model,
             fallback_model=DEFAULT_FALLBACK_MODEL,
-            max_turns=env.pane_max_turns,
-            max_budget_usd=env.pane_budget_usd,
+            max_turns=settings.resolve_int(env.self_learn_home, "pane.max_turns"),
+            max_budget_usd=settings.resolve_float(env.self_learn_home, "pane.max_budget_usd"),
             sdk_session_store_root=cache_dir() / "panes" / SDK_SESSIONS_DIR,
         )
 

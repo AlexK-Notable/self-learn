@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .. import miner, provenance, refs, statements, user_model
+from .. import miner, provenance, refs, settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
 from . import moments, view, words
@@ -28,8 +28,6 @@ PARALLEL = 4
 #: A decision takes a few hundred characters. An answer past this is not one,
 #: and cutting it could take away an option.
 DECISION_MAX = 3000
-#: How often a decision is tried whose own transcript or calls fail.
-TRIES = 3
 
 GONE = "its conversation is no longer on disk"
 LOST = "its transcript does not say what the reply followed"
@@ -203,10 +201,11 @@ def closed(home: Path) -> set[str]:
 def skip(home: Path, why: dict[str, str]) -> dict[str, int]:
     """Record why each decision was not tested; how many, by reason."""
     before, rows, counts = _skips(home), [], {}
+    most = settings.resolve_int(home, "user_model.tries")  # for a decision whose own transcript or calls fail
     for moment, reason in why.items():
         tries = int(before.get(moment, {}).get("tries") or 0) + (reason in FAILED)
         row: dict[str, Any] = {"moment": moment, "at": chrono.now_iso(), "skipped": reason}
-        if reason not in FINAL and not reason.startswith(TOO_LATE) and tries < TRIES:
+        if reason not in FINAL and not reason.startswith(TOO_LATE) and tries < most:
             row["tries"] = tries
         if secret_scan(json.dumps(row, ensure_ascii=False)):
             reason = SECRET

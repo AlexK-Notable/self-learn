@@ -350,7 +350,7 @@ def test_a_lesson_whose_move_waits_is_not_offered_for_extract(tmp_path, monkeypa
         (A, steward_inputs.INPUT_PREMISE_MOVED), (B, EXTRACT),
     ]
     # past the nightly cap A's move waits, and A is still not offered for extract
-    monkeypatch.setattr(steward_inputs, "PREMISE_MOVED_PER_RUN", 0)
+    (home / "config.yaml").write_text("premises:\n  changed_per_night: 0\n", encoding="utf-8")
     rows = steward._premise_inputs(home, exclude=set())
     assert [(row["record"], row["kind"]) for row in rows] == [(B, EXTRACT)]
     # an earlier input of the run that names B keeps B out too
