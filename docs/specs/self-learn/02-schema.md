@@ -6978,7 +6978,9 @@ from and the times it did not hold.
   any reason, says why on the page, and its result is `failed` or a crash (`ok`
   otherwise), which the inbox reads (§3a.11). `self-learn user-model
   learn` reads a whole history by hand. Settings: `user_model.enabled` (tier C,
-  on), `models.user_reader`, `models.user_distiller`.
+  on), `models.user_reader`, `models.user_distiller`. The findings (§3a.20) run
+  last in a night, and not when a part of the reading was passed over. Their
+  problems are kept in `findings-state.json` and do not fail the night.
 
 ### 3a.15 Talking the model through *(S-254)*
 
@@ -7291,8 +7293,10 @@ prediction's or the rethink's.
   `perspective_gone`, `taken_off`, `yours_sleeps`, `alone` and `could_not`. `placing` counts the conclusions: `placed`, `loosely`
   (only a stretch), `alone`, `waiting`, `could_not`. With nothing stored and no failure counted the four are null, empty, empty and null, and
   everything else the read gives is the same with ties and without.
-- **The sorting** (`links.refresh`) is the last step of the nightly run the host starts (`job.run(nightly=True)`), after the words are
-  caught up. A run by hand does none of it, nor does one that leaves the model as it is. It uses `models.user_distiller`.
+- **The sorting** (`links.refresh`) comes after the words are caught up in the nightly run the host starts (`job.run(nightly=True)`),
+  and only the findings (§3a.20) come after it. A run by hand does none of it, nor does one that leaves the model as it is. It uses
+  `models.user_distiller`. The findings are reached only when no step before them, the sorting included, was stopped for want of a
+  login or quota. Every other end of a nightly run records that they were not reached.
   - *Whose turn it is.* A conclusion no night answered about; one that reads differently since, or that a tie of the job's was
     lost of; one whose last clean tie the person took off; and one that stands alone or has only a stretch, when a principle is new or reads
     differently since. Those that failed least come first, then in this order, the longest held first.
@@ -7328,7 +7332,7 @@ A finding is a short, dated text about what the model of the person (§3a.14) sh
 its consequence, the facts, and the evidence beside them. It names what agents do, or did, because of it, and has to be worth
 reading if the person never answers. At most four stand on the page, and none is a good answer. `portrait/findings.py` is the
 store and the read, `portrait/findings_write.py` the sessions, `portrait/findings_types.py` what the two and the conversation
-(§3a.15) share. For now `self-learn user-model findings` is the only thing that runs them.
+(§3a.15) share. They run at the end of the nightly job (§3a.14) and by hand with `self-learn user-model findings`.
 
 **No session can put a fact into a finding alone.** One session writes with slots where the facts go. A second judges single
 moments without being told what for. Code counts and fills in. A third holds the finished text against the rows. A finding is
