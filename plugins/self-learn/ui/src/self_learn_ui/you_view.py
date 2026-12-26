@@ -133,6 +133,8 @@ def belief(raw: dict) -> dict | None:
         "held_since": _day(raw.get("held_since")),
         "lapsed_at": _day(raw.get("lapsed_at")),
         "dropped_because": _text(raw.get("dropped_because")),
+        "joined": raw.get("joined") is True,
+        "went_into": next(iter(_refs([raw.get("went_into") or {}])), None),
     }
 
 

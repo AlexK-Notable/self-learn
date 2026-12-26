@@ -504,9 +504,10 @@ def test_their_answers_take_effect_at_once(home, monkeypatch):
     assert shown["yours"][0]["title"] == "mine I ruled on this: rebind, [always], unless it's a toy"
     assert statements.list_statements(home)[-1]["verbatim"] == text
 
-    assert page.restore(home, entry["id"])["standing"] == "confirmed"
+    back = page.restore(home, entry["id"])  # what they wrote stays until they let it go themselves
+    assert back["standing"] == "confirmed" and "still stands as well" in back["message"]
     shown = page.data(home)
-    assert [p["id"] for p in shown["principles"]] == [entry["id"]] and shown["yours"] == []
+    assert [p["id"] for p in shown["principles"]] == [entry["id"]] and [y["id"] for y in shown["yours"]] == [new]
 
 
 def test_an_agent_cannot_speak_for_them(home, monkeypatch):

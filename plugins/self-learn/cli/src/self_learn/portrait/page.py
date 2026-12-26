@@ -111,7 +111,7 @@ def data(home: Path | str) -> dict[str, Any]:
 
     entries = {e["id"]: e for c in containers.values() for e in c}
     holds = discuss.held_entries(home)
-    came_of = misses.Told(entries, doc, cases)
+    came_of, became = misses.Told(entries, doc, cases), user_model.became(containers)
     decisions = outcomes.decisions(home)
     reversals = {r["decision"]: r for r in outcomes.with_decisions(home, [], decisions)}
     seen = outcomes.by_line(home, decisions)
@@ -150,9 +150,11 @@ def data(home: Path | str) -> dict[str, Any]:
         mine = e.get("source") == "own-words"
         lapsed = e["status"] == "LAPSED"
         into = str(e.get("changed_condition") or "").removeprefix("consolidated-into:")
+        now = entries.get(became.get(e["id"], ""))
         why = e.get("changed_condition")
         if lapsed and into in entries:
-            why = f"Became: {entries[into]['title']}"
+            why = came_of.say(e.get("joined_because")) or (
+                f"Became: {now['title']}" if now else "It was put in other words, and those were dropped later.")
         elif lapsed:
             why = came_of.say(why)
         against_lately = _in_a_row_against(e, known)
@@ -176,6 +178,10 @@ def data(home: Path | str) -> dict[str, Any]:
             "used": leaned(e["id"]),
             "held_since": e.get("held_since"), "lapsed_at": e.get("lapsed_at"),
             "dropped_because": why if lapsed else None,
+            # Brought together with another, for the reason in ``dropped_because``; and the line that this is part of
+            # today, if that still stands.
+            "joined": (joined := bool(lapsed and into in entries and e.get("joined_because"))),
+            "went_into": {"id": now["id"], "title": now["title"]} if joined and now else None,
         }
 
     held = {c: [e for e in containers[c] if e["status"] == "CURRENT"] for c in containers}
@@ -216,7 +222,8 @@ def data(home: Path | str) -> dict[str, Any]:
         "principles": [belief(e) for e in view.in_order(containers["F"], doc.get("order") or [])],
         "groups": groups,
         "yours": [belief(e) for e in reversed(held["A"] + held["E"])],
-        "dropped": [belief(e) for e in gone[:30]],
+        # What was brought together says why here and nowhere else.
+        "dropped": [belief(e) for n, e in enumerate(gone) if n < 30 or e.get("joined_because")],
         "dropped_total": len(gone),
         "past": came_of.past(changed_by, gone_by, {i: leaned(i) for i in used}),
         "decisions": {**{k: v for k, v in outcomes.summary(decisions).items() if isinstance(v, int)},
@@ -370,8 +377,9 @@ def _case(home: Path, case_id: str, *, fair: bool) -> dict:
     row = next((r for r in challenge.rows(home) if r["id"] == case_id and r["upheld"]), None)
     if row is None:
         raise PageError("That is no longer there. Reload the page to see what is.")
+    said = "Good to know." if fair else "Put back, as you had it."
     if row["kind"] == "entry" and not fair:
-        restore(home, row["target"])
+        said = restore(home, row["target"])["message"].replace("Put back.", said, 1)
     elif row["kind"] != "paragraph" and fair:
         if row["new"]:
             answer(home, row["new"], verdict="right")
@@ -400,25 +408,39 @@ def _case(home: Path, case_id: str, *, fair: bool) -> dict:
         {"op": "answered", "id": case_id, "at": chrono.now_iso(), "verdict": "fair" if fair else "put back"}],
         subject=f"self-learn: user-model {case_id} answered")
     return {"entry": case_id, "standing": "confirmed" if fair else "restored",
-            "message": "Good to know." if fair else "Put back, as you had it."}
+            "message": said}
 
 
 def restore(home: Path, entry_id: str) -> dict:
-    """Put back an entry that was dropped, in the place it had."""
+    """Put back an entry that was dropped, in the place it had. What it had
+    become ends only if a job wrote that in place of this one and no other went
+    into it since; otherwise both stand, and the message says so."""
     _person_only()
     if entry_id.startswith("chal-"):
         return _case(home, entry_id, fair=False)
+    from . import discuss  # it builds on this module
+
     doc: dict[str, Any] = {}
+    beside: list[str] = []
 
     def back(containers: dict[str, list[dict]]) -> dict:
-        _l, entry = _entry(containers, entry_id)
+        letter, entry = _entry(containers, entry_id)
         doc.update(view.portrait(home))
         if entry["status"] == "LAPSED":
             into = str(entry.get("changed_condition") or "").removeprefix("consolidated-into:")
-            _i, newer = user_model._find(containers, into)  # noqa: SLF001
-            if newer is not None and newer["status"] == "CURRENT" and not newer.get("confirmed_at"):
+            _l, newer = user_model._find(containers, into)  # noqa: SLF001
+            _l, now = user_model._find(containers, user_model.became(containers).get(entry_id, ""))  # noqa: SLF001
+            if (newer is not None and newer["status"] == "CURRENT" and newer.get("rewrote") == entry_id
+                    and newer.get("source") != "own-words" and not newer.get("confirmed_at")
+                    and newer["id"] not in discuss.on_the_table(home)):
                 user_model.lapsed(newer, "you put back what it had replaced")
                 challenge.swap(containers, doc, newer["id"], entry["id"])
+            elif now is not None:
+                if user_model.reads_the_same(now["title"], entry["title"]):
+                    raise PageError("That line still stands, in the same words, and says more than this one did. Put that one in other "
+                                    "words first, and then put this one back.")
+                beside.append(now["title"].rstrip(" ."))
+            entry.pop("joined_because", None)
             entry.update(r=int(entry["r"]) + 1, status="CURRENT", confirmed_at=chrono.now_iso()[:10])
             if "provisional" in entry:  # they vouch for it, from today
                 entry["provisional"] = False
@@ -433,7 +455,8 @@ def restore(home: Path, entry_id: str) -> dict:
                               if doc else {})
     standing = ("yours" if entry.get("source") == "own-words"
                 else "confirmed" if entry.get("confirmed_at") else "unreviewed")
-    return {"entry": entry["id"], "standing": standing, "message": "Put back."}
+    return {"entry": entry["id"], "standing": standing, "message": "Put back." + "".join(
+        f" What it had become, “{title}”, still stands as well." for title in beside)}
 
 
 # ------------------------------------------------------------------ the talk
@@ -462,8 +485,9 @@ def ask(home: Path, question: str, about: str | None = None) -> str:
     known = moments.load(home).moments
     parts = ["THE MODEL, AS THE AGENTS READ IT\n" + view.for_agents(home)]
     if about:
-        _letter, entry = _entry(user_model.show(home)["containers"], about)
-        parts.append("THEY ASK ABOUT THIS ENTRY, with everything behind it\n" + view.entry_text(entry, known, show=40))
+        containers = user_model.show(home)["containers"]
+        _letter, entry = _entry(containers, about)
+        parts.append("THEY ASK ABOUT THIS ENTRY, with everything behind it\n" + view.entry_text(entry, known, view.standing(containers), show=40))
         for row in _used(home).get(about, [])[:4]:
             for path in (home / "cases").glob(f"[0-9]*/{row['case']}.md"):
                 parts.append(f"A DECISION THAT LEANED ON IT, {row['date']}\n" + path.read_text(encoding="utf-8")[:3000])

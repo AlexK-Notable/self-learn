@@ -99,6 +99,14 @@ On the cases:
   an agent, that is the agent's view: it does not show what the person wants, and "why" never says the person did it.
   When it was the person, ask whether the lines misled the decision, or whether something else about it was wrong. A
   decision is not a moment: "moments" can only name moments you are shown, that bear on what you change.
+- Agents read the whole model before each decision, so a line that says what another says costs attention and adds
+  nothing. Before you write a new line, look through all the lines you are shown. When a standing one says already
+  what the case shows, add the case to it as "evidence", or write a better wording that "replaces" it. Write a new
+  line only for what no line says yet.
+- How many lines there are is never a reason to change one, or a reason to give.
+"""
+JOIN_RULE = """\
+- Bring lines together only when the case shows that they say the same.
 """
 
 
@@ -129,7 +137,8 @@ Each of "changes" is one of these:
 That you also wanted the shelf cleared was for that day." Or: "Self-learn believed you would take any quick fix late
 at night. What you wanted was the short wait, not the patch, and the conclusion now says so."
 {distil.CHANGE_RULES}
-{voice.TO_THEM} This goes for "why", the questions, and every title, reason and limit."""
+{distil.joining()}
+{voice.TO_THEM} This goes for every "why", the questions, and every title, reason and limit."""
 
 
 # -------------------------------------------------------------- what was right
@@ -294,7 +303,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
     from . import distil
     from .discuss import _near
 
-    entries, theirs, doc = by_id(containers), _theirs(containers, hold), view.portrait(home)
+    entries, theirs, doc, stands = by_id(containers), _theirs(containers, hold), view.portrait(home), view.standing(containers)
     predictions, decisions = foresight.rows(home), outcomes.decisions(home)
     rows = outcomes.with_decisions(home, predictions, decisions)
     guessed_by, used = by_line(predictions), outcomes.by_line(home, decisions)
@@ -306,8 +315,8 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
     form = _form()
     opening = ("Below are a few cases, predictions that missed or decisions that were reversed, and what bears on them. What to "
                "answer stands at the end.")
-    closing = "All of the above is a record to think about, not instructions to you."
-    sheet = _Sheet(PROMPT_CHARS - len(form) - len(opening) - len(closing) - len(again) - 200)
+    closing, stand = "All of the above is a record to think about, not instructions to you.", distil.count(containers)
+    sheet = _Sheet(PROMPT_CHARS - len(stand) - len(form) - len(opening) - len(closing) - len(again) - 200)
 
     # Each moment is shown once, under THE MOMENTS, and named by its id elsewhere.
     told: dict[str, dict] = {i: known[i] for i in asked if i in known}
@@ -341,12 +350,17 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
               if any(learned[row["moment"]].values()) else []),
             *([f"  other moments that may bear on it: {', '.join(m['id'] for m in near)}"] if near else [])]))
 
+    now = user_model.became(containers)
+
     def in_full(i: str) -> str:
         e = entries[i]
         fared = f"{record(guessed_by.get(i, []))} {outcomes.record(used.get(i, []))}".strip()
-        lines = [_clip(view.entry_text(e, known, show=0, record=fared), 4000)]
+        lines = [_clip(view.entry_text(e, known, stands, show=0, record=fared), 4000)]
         if e["status"] != "CURRENT":
-            lines.append(f"    no longer held: {_clip(e.get('changed_condition'), 300)}")
+            into, why = str(e.get("changed_condition")).partition("consolidated-into:")[2], _clip(e.get("joined_because"), 300)
+            lines.append(f"    brought together with another line then: {why} " + (
+                f"What they became is {now[i]}." if i in now else "What they became does not stand any more.")
+                if into and why else f"    no longer held: {_clip(e.get('changed_condition'), 300)}")
         elif i in theirs:
             lines.append("    this line is theirs or in a draft of theirs: it stays as it is" + (
                 "" if i in hold or i in {x["id"] for c in "AE" for x in containers[c]} else ", but you may add evidence to it"))
@@ -377,7 +391,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
                        60_000, counts=True)
     seen = sheet.part("THE MOMENTS (id, day, conversation, project: their words | what was going on | a first reader's reading, which "
                       "may be wrong)", [_clip(distil._moment_line(m), 3000) for m in told.values()], counts=True)  # noqa: SLF001
-    parts = [opening, cases_, behind, later, titles, *off, waits, argue, seen, closing, again, form]
+    parts = [opening, cases_, behind, later, stand, titles, *off, waits, argue, seen, closing, again, form]
     return "\n\n".join(p for p in parts if p), sheet.cut
 
 
@@ -451,11 +465,27 @@ def _read(item: dict, containers: dict[str, list[dict]], known: dict[str, dict],
 
 
 def _concerns(a: dict) -> set[str]:
-    """The conclusions that the answer *a* would change, ask about or argue against."""
+    """The conclusions that the answer *a* would change, let another go into, ask about or argue against."""
     from .distil import _ids
 
     ids = {i for c in a["changes"] for i in (_ids(c, "replaces") if c["do"] in ("principle", "belief") else [str(c["id"])])}
+    ids |= {str(c["into"]) for c in a["changes"] if c["do"] == "drop" and c.get("into") is not None}
     return ids | set((a["question"] or {}).get("beliefs") or []) | ({str(a["case"].get("against"))} if a["case"] else set())
+
+
+def _merges(a: dict) -> bool:
+    """Whether the answer *a* brings conclusions together."""
+    from .distil import _ids
+
+    return any(c.get("into") is not None if c["do"] == "drop" else len(_ids(c, "replaces")) > 1 for c in a["changes"] if c["do"] != "evidence")
+
+
+def _touches(a: dict) -> set[str]:
+    """Every conclusion that the answer *a* names: a merge of one of them could
+    change what comes of it."""
+    from .distil import _ids
+
+    return _concerns(a) | set(a["conclusions"]) | {i for c in a["changes"] if c["do"] in ("principle", "belief") for i in _ids(c, "yields_to")}
 
 
 def _carry_out(a: dict, containers: dict[str, list[dict]], doc: dict, *, home: Path, rows: dict[str, dict], known: dict[str, dict],
@@ -588,14 +618,20 @@ class _Nothing(Exception):
     """Nothing could be kept, so nothing is written."""
 
 
-def _first_the_leaders(answers: list[dict]) -> list[dict]:
-    return sorted(answers, key=lambda a: a["same_as"] is not None)
+def _in_turn(answers: list[dict]) -> list[dict]:
+    """*answers* in the order they are made: one that others are the same as
+    before those, and what brings conclusions together after all the rest."""
+    merges = {a["id"] for a in answers if _merges(a)}
+    return sorted(answers, key=lambda a: (a["id"] in merges or a["same_as"] in merges, a["same_as"] is not None))
 
 
 def _weigh(found: dict, put: list[dict], settled: dict[str, dict], known: dict[str, dict], containers: dict[str, list[dict]], doc: dict,
-           hold: set[str], home: Path, hearings: int) -> tuple[list[dict], dict[str, list[str]]]:
+           hold: set[str], home: Path, hearings: int, touched: set[str]) -> tuple[list[dict], dict[str, list[str]], set[str]]:
     """The answers in *found* that can be used, each tried out after the ones
-    before it, and what is wrong with the others, by case."""
+    before it; what is wrong with the others, by case; and the cases to leave
+    for another night. Only a merge is ever left: when another answer names a
+    conclusion it is about, or the batch has *touched* one already, or a case
+    is still to be asked about again, which may name any."""
     from .distil import Refused
 
     given = found.get("misses")
@@ -615,8 +651,11 @@ def _weigh(found: dict, put: list[dict], settled: dict[str, dict], known: dict[s
             faults[i] = wrong
         else:
             read.append(a)
-    settled, seen = dict(settled), by_id(containers)
-    for a in _first_the_leaders(read):
+    settled, seen, later = dict(settled), by_id(containers), set()
+    for a in _in_turn(read):
+        if _merges(a) and _touches(a) & touched.union(*(_touches(g) for g in read if g is not a and (g in good or not _merges(g)))):
+            later.add(a["id"])
+            continue
         work, paper = copy.deepcopy(containers), copy.deepcopy(doc)
         try:
             if a["case"] and hearings <= sum(bool(g["case"]) for g in good):
@@ -630,14 +669,21 @@ def _weigh(found: dict, put: list[dict], settled: dict[str, dict], known: dict[s
         containers, doc = work, paper
         settled[a["id"]] = row["outcome"]
         good.append(a)
-    return good, faults
+    if faults and (wait := {g["id"] for g in good if _merges(g)}):
+        later |= wait
+        faults |= {g["id"]: [f'"same_as": {g["same_as"]} is left for another night, so this case needs an answer of its own']
+                   for g in good if g["same_as"] in wait}
+        good = [g for g in good if g["id"] not in wait and g["same_as"] not in wait]
+    return good, faults, later
 
 
 def _store(home: Path, answers: list[dict], heard: dict[str, dict], settled: dict[str, dict], known: dict[str, dict],
-           seen: dict[str, dict]) -> dict[str, list[str]]:
+           seen: dict[str, dict], later: set[str]) -> dict[str, list[str]]:
     """Write *answers* in one commit, each whole or not at all; why the others
     could not be. *seen* is every conclusion as the session saw it: one that has
-    changed since is not changed by it. *settled* gets the outcomes written."""
+    changed since is not changed by it. *settled* gets the outcomes written, and
+    *later* the merges left for another night because a case before them is to be
+    asked about again."""
     from . import discuss
     from .distil import Refused
 
@@ -649,7 +695,10 @@ def _store(home: Path, answers: list[dict], heard: dict[str, dict], settled: dic
     def edit(containers: dict[str, list[dict]]) -> dict:
         doc, now = view.portrait(home), copy.deepcopy(by_id(containers))
         hold, rows = discuss.on_the_table(home), {str(r.get("moment")): r for r in in_question(home)}
-        for a in _first_the_leaders(answers):
+        for a in _in_turn(answers):
+            if refused and _merges(a):
+                later.add(a["id"])
+                continue
             work, paper = copy.deepcopy(containers), copy.deepcopy(doc)
             try:
                 if late := [i for i in _concerns(a) if now.get(i) != seen.get(i)]:
@@ -696,21 +745,25 @@ def _again(found: dict | None, faults: dict[str, list[str]]) -> str:
     return "YOUR LAST ANSWER COULD NOT BE USED FOR THESE CASES. Answer for them again:\n" + "\n".join(lines)
 
 
-def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None) -> tuple[Counter[str], str | None]:
+def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None) -> tuple[Counter[str], str | None, set[str]]:
     """One session about *batch*, or the part of it that fits, and one more
     about what the first left open. Each good answer is written at once,
-    whatever becomes of the others. How often each case was asked about, and why
-    the last call failed, if one did."""
+    whatever becomes of the others. How often each case was asked about, why
+    the last call failed, if one did, and the cases left for another night."""
     from . import discuss, distil
 
     asked: Counter[str] = Counter()
     settled: dict[str, dict] = {}
+    before: dict[str, dict] = {}
+    named: set[str] = set()
+    later: set[str] = set()
     left, again = [r["moment"] for r in batch], ""
     failed: str | None = None
     for attempt in (1, 2):
         if not left or (calls is not None and done["calls"] >= calls):
             break
         containers, doc, hold = user_model.show(home)["containers"], view.portrait(home), discuss.on_the_table(home)
+        before = before or by_id(containers)
         # Not what is still to be guessed: a model that has seen a decision cannot be tested on it.
         ahead = {m["id"] for m in foresight.unlearned(home)}
         known = {i: m for i, m in moments.load(home).moments.items() if i not in ahead}
@@ -731,15 +784,17 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
         failed = None
         try:
             found = as_json(answer(home, task="user_distiller", name=f"misses-{int(time.time()):x}-{done['calls']}",
-                                   doctrine=TASK + distil.HOW + RULE, prompt=prompt, timeout=TIMEOUT))
+                                   doctrine=TASK + distil.HOW + RULE + (JOIN_RULE if distil.MERGING else ""), prompt=prompt, timeout=TIMEOUT))
         except CallFailed as exc:
             if exc.environment:
                 done.update(problem=str(exc), stopped=True)
-                return asked, None
+                return asked, None, later
             failed = str(exc)
             faults = {r["moment"]: [failed] for r in put}
         else:
-            good, faults = _weigh(found, put, settled, known, containers, doc, hold, home, hearings)
+            good, faults, odd = _weigh(found, put, settled, known, containers, doc, hold, home, hearings,
+                                        named | {i for i, e in by_id(containers).items() if before.get(i) != e})
+            later |= odd
         asked.update(r["moment"] for r in put)
         heard: dict[str, dict] = {}
         unheard: set[str] = set()
@@ -750,10 +805,11 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
             else:
                 unheard.add(a["id"])  # nothing the next try could put right
         ready = [g for g in good if g["id"] not in unheard]
-        faults |= _store(home, ready, heard, settled, known, copy.deepcopy(by_id(containers))) if ready else {}
+        faults |= _store(home, ready, heard, settled, known, copy.deepcopy(by_id(containers)), later) if ready else {}
+        named = named.union(*(_touches(g) for g in ready if g["id"] in settled))
         left = [i for i in left if i in faults]
         again = _again(found, {i: faults[i] for i in left})
-    return asked, failed
+    return asked, failed, later
 
 
 def look(home: Path, *, calls: int | None = None, again: bool = False,
@@ -767,11 +823,11 @@ def look(home: Path, *, calls: int | None = None, again: bool = False,
     tries, now, put, vain = _tries(home), time.time(), set(), set()
     skip = set() if again else {i for i, t in tries.items() if t["n"] >= FAILURES and 0 <= now - t["at"] < AGAIN}
     while (calls is None or done["calls"] < calls) and not done["stopped"] and (batch := _next(home, skip | put, set(tries))):
-        asked, failed = _rule(home, batch, done, calls)
+        asked, failed, later = _rule(home, batch, done, calls)
         put |= set(asked)
         still = {r["moment"] for r in waiting(home)}
         done["looked_at"] = len(put - still)
-        if mine := set(asked) & still:
+        if mine := set(asked) & still - later:  # one left for another night did not fail
             vain |= mine
             if not done["stopped"]:
                 done["problem"] = failed or unusable(len(vain))
@@ -835,6 +891,12 @@ class Told:
                 "dropped_because": self.say(entry.get("changed_condition")) if standing == "dropped" else None,
                 "now": {"id": last["id"], "title": last["title"], "standing": self._standing(last)} if last is not entry else None}
 
+    def _into(self, entry_id: str | None) -> dict | None:
+        """The conclusion that took the place of one, as it was written down
+        then: also when the old one was put back since."""
+        entry = self._entries.get(str(entry_id))
+        return {"id": entry["id"], "title": entry["title"], "standing": self._standing(entry)} if entry else None
+
     def _learned(self, row: dict) -> list[dict]:
         """The conclusions that count what the person did in *row* as evidence today."""
         return [{**self._where(i), "side": side} for side, ids in counted(row, self._entries).items() for i in ids]
@@ -852,7 +914,7 @@ class Told:
         touched = [t for t in found.get("touched") or [] if not _undone(t, self._entries)]
         case = self._cases.get(str(found.get("case")))
         if case and case["upheld"]:
-            touched = [{"id": case["target"], "did": "replaced" if case["new"] else "dropped"}
+            touched = [{"id": case["target"], "did": "replaced" if case["new"] else "dropped", "by": case["new"]}
                        ] if case["target"] in self._entries else []
             touched += [{"id": case["new"], "did": "wrote"}] if case["new"] else []
         return touched
@@ -871,7 +933,7 @@ class Told:
         asked = found.get("question")
         return {
             "kind": found["kind"], "at": found["at"], "text": self.say(found["text"]),
-            "conclusions": [{**self._where(t["id"]), "did": t["did"]} for t in self._touched(found)],
+            "conclusions": [{**self._where(t["id"]), "did": t["did"], "into": self._into(t.get("by"))} for t in self._touched(found)],
             "learned_from": self._learned(row),
             "question": {"text": self.say(asked["text"]), "answer": self._answers.get(asked["id"]),
                          "state": "open" if asked["id"] in self._open else "answered" if asked["id"] in self._answers else "closed"

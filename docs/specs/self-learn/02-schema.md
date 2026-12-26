@@ -5822,7 +5822,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     of supporting and opposing moments, distinct supporting conversations,
     the first and last supporting dates, and a date per moment on each side.
     `dropped_total` counts all dropped beliefs. Each belief has `draft_hold`
-    with `held` and `since`, the timestamp of its oldest active draft or null.
+    with `held` and `since`, the timestamp of its oldest open draft or null, `joined`, true when it was brought together with another
+    (the reason is then `dropped_because`), and `went_into`, then `{id, title}` of the current entry that came of it, or null if none stands.
     Foresight verdicts are counted by decision week (Monday dates, oldest
     first), and each recent guess includes its reason and when it was made.
     Evidence dates, skipped dates, and decision weeks use the owner's local
@@ -5851,7 +5852,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     reason, §3a.14), `topic`, `blind` (false for a row that does not say) and
     `outcome`: `{kind, at, text, conclusions, question, case}`. `kind` is as stored (§3a.14), or `waiting` with a text that says self-learn has not looked at it
     yet, or `right`. Each of `conclusions` has `id`, `title`, `did` (as in `touched`, or `right`), its `standing` today (`yours`, `confirmed`,
-    `unreviewed`, `replaced`, `dropped`, or `gone`), `dropped_because`, and `now`, the entry that stands in its place at the end of the chain. `question`
+    `unreviewed`, `replaced`, `dropped`, or `gone`), `dropped_because`, `into` (`{id, title, standing}` of the entry that took its place in that change, also
+    after it was put back; else null), and `now`, the entry that stands in its place at the end of the chain. `question`
     has `text`, `state` (`open`, `answered`, `closed`) and `answer`; `case` has `id`, `was`, `now`, `upheld`, `why` and
     `answered`. An id in any stored text is given as that entry's title. `foresight.waiting` counts the misses without an outcome. Each belief has
     `changed_by`, the predictions and the reversed decisions that changed it (`{moment, decision, topic, situation, decided, decided_at, at, did, text}`; a
@@ -5859,7 +5861,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     went by it (the same first five keys, `at`, `verdict`), newest first. `used` also counts `stood`, `reversed` and `unknown`, and each of its
     decisions has `result` (`stood`, `reversed`, `not known`), `events` (`{at, by, result, text}` and what is known of `lesson`, `quote`, `choice`, `note`, `note_by`),
     `answer` (the event that decided it) and, when reversed, `came_of`, shaped like a prediction's `outcome`. A decision whose record is damaged is
-    listed as not known. `decisions` has the same counts over all of them, each once, and `waiting`, the reversed ones without an outcome. `dropped` lists the last 30; `past` has, by id, every entry that
+    listed as not known. `decisions` has the same counts over all of them, each once, and `waiting`, the reversed ones without an outcome. `dropped` lists the last 30 and every older one that went into another; `past` has, by id, every entry that
     no longer stands and that a prediction went by or changed, or that a decision leaned on, with the fields of one of `conclusions` but `did`, and its `changed_by`, `predictions` and `used`.
     Each of `unsure` has its `id`. `portrait.parts` gives each paragraph with
     its first sentence (`lead`) and the moment that shows it best, where the
@@ -6596,7 +6598,7 @@ from and the times it did not hold.
     for the same moment that keeps everything else in the old one. `kind` is `changed`, `kept` (nothing changed) or
     `asked`. `text` is the reason, told to the person, at most 500 characters. `touched` lists `{id, did, moments?, by?}`
     for the entries concerned: `wrote`, `replaced` (`by` the new one), `dropped` or `evidence` (with the `moments`
-    added) for `changed`; `kept`, or `same` where another miss of that run changed the entry, for `kept`; `asked` or
+    added; also for the entry that another went into, with the moments that came along) for `changed`; `kept`, or `same` where another miss of that run changed the entry, for `kept`; `asked` or
     `argued`. `question` is `{id, text}` of a question under `unsure`, `case` the id of a case (§3a.16). `at` says when it
     was looked at: an old miss is judged against the model as it stands then.
     `counted` lists the entries that stood and held the miss's own moment as evidence, for or against, when the session
@@ -6649,9 +6651,52 @@ from and the times it did not hold.
   Every entry the person wrote on their page, confirmed or put back
   (`user_model.vouched`) stands against ordinary changes: a job may add
   evidence to it, and move it only by winning a case (§3a.16).
+- **How many entries** *(S-NEXT-op-model-size)*. The distiller is told how many principles and
+  beliefs are current and the aim (six to twelve, and about 50, `distil.BELIEFS`); which beliefs rest on fewer
+  than three moments; which no prediction or decision has gone by, counting those that went by an
+  entry it took the place of; and which entries share at least half of the smaller one's moments. Entries the
+  person settled are counted and named only as what another could go into. What is asked is the same whatever the number. The aim is told and never enforced: no code drops an entry for the count.
+  - *The switch.* Bringing entries together **ships off**: `distil.MERGING = False`, a constant in the code and not a setting. With it off neither
+    the rethink nor the session about a miss is asked to do it, an answer that does is refused, in the check and under the lock, and a batch of cases that
+    brings nothing together comes out as it did before this entry. Drafts the person applies, and entries the overseer or
+    the steward end in favour of another, are not touched by it. Switching it on would let both sessions do what the next four points
+    say. It is to be switched on only after the reviewer has read *What it may cost* and *In a batch* once more.
+  - *Two into a new one.* A principle or belief that `replaces` more than one entry gives a `why`. It is made of all of them or, when one is no
+    longer to be had at the time of writing, not at all.
+  - *One into a standing one.* `{do: drop, id, into, why}` ends an entry in favour of one that says it already,
+    which may be one the person confirmed. An entry in an open draft, or one that goes in the
+    same answer or that a case in it argues against, takes none.
+  - *What it may cost.* Nothing: it is refused, and every entry stays as it is, unless each moment of those that end reaches the other one on the side it was
+    on. So none goes into an entry in the person's own words, or into one that a moment of it was taken off, whose finding is never undone; nor into a new
+    one whose title a moment was found not to fit; nor where a moment would stand both for and against, counting the evidence the answer gives besides; nor
+    where a moment is not known to the session, or is only kept as the last one (`unfit_kept`). No entry that takes part ends by more than one change.
+    This is checked in the answer and again under the lock. What an ordinary drop, rewording or piece of evidence does is not changed by any of it.
+    *Open:* the fit check looks at the moments after they arrive, and may take one off that the ended entry had counted.
+  - *In a batch* of cases, an answer that brings entries together is made after all the others, and only if no other answer names an entry it is about and no
+    case is still to be asked about again. Otherwise it waits for the next night, which does not count as a failure. No other answer is ever left waiting by this;
+    each is made in its turn as if the first were not there.
+  - *What is kept.* Either way the ended entry is `consolidated-into:` the other, with the reason in
+    `joined_because`, at most 500 characters and kept word for word, which the page shows beside the title of the other. It is not listed for the agents as no longer held, because it is
+    still true, nor for the distiller as replaced by the person.
+  - *Putting one back.* A put-back ends the entry that took its place only when that one exists for no other reason: a job wrote it in place of
+    this one alone, which it keeps as `rewrote`, no other entry went into it since (that takes `rewrote` away), the person did not
+    write or confirm it, and no open draft of theirs would change it, checked under the lock. A principle that took the place of a belief
+    has no `rewrote`. In every other case both stand, and what the person is told says so, by the title of the current entry this one had become.
+    An entry without `rewrote`, from before it existed, is never ended. One that reads the same as the
+    current entry it had become, through as many as it takes, is not put back until the person has put that one in other words. Moments that a rewording was given after
+    it was written end with it. A draft cannot be
+    undone once another entry went into one that it made.
+  - *The session about a miss* (above) is told the counts too, though not which entries to look at, and to add evidence to a
+    standing entry, or word it better, before it writes a new one. An answer that
+    lets an entry go into one that changed since the session read it is refused.
+- **Links follow** *(S-NEXT-op-model-size)*. An id in `yields_to` whose entry ended in favour of another
+  means the current entry that one became, through as many as it takes, whoever ended it (`user_model.became`). It is
+  followed each time the document is read, and the next write stores it. An entry never gives way to itself, and names
+  another once. A link to a dropped entry is left as it is, for when that is put back; neither
+  the page nor any agent is shown it until then. A put-back turns the links of dropped entries back too.
 - **Optional entry fields:** `about`, `limits`, `yields_to`, `moments`,
   `against`, `confirmed_at`; since S-264 also `acted_on`, `acted_against`,
-  `judged`, `unfit_kept` and `addressed`, below. Adding evidence does not bump `r`. How strong an
+  `judged`, `unfit_kept` and `addressed`, below; `joined_because` on an ended entry, and `rewrote` on one a job wrote in place of another, above. Adding evidence does not bump `r`. How strong an
   entry is gets counted from its moments when it is read and is never stored.
 - **Two phrases** *(S-264, `portrait/fit.py`)*. `acted_on` and `acted_against`
   each finish the sentence "In 7 conversations you ...": something concrete the
@@ -6870,9 +6915,11 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   `settled` (questions answered) and `order_kept`. The distiller is told, its
   proposal is checked against them, and checked again under the lock. It also
   reads the person's side of these conversations, and runs the night after any
-  new one. For 14 days after the open draft was written, the distiller leaves
-  its proposed entry, paragraph and question changes to the person and
-  defers reading the conversation. After that, those holds end and the
+  new one. For as long as a draft is open, no job changes, ends or adds to an entry it would
+  change, or argues against it: the draft could not be applied any more *(S-NEXT-op-model-size;
+  this ended after 14 days before)*. For 14 days after it was written, the distiller also leaves
+  its proposed paragraph and question changes to the person and
+  defers reading the conversation. After that, those two holds end and the
   conversation becomes eligible for the next nightly reading. The draft
   remains open and can still be applied if it fits. The You page's read
   always lists discussions with an open draft, alongside up to 12 others.

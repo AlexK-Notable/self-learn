@@ -347,7 +347,7 @@ def _behind(home: Path, about: dict, known: dict[str, dict]) -> tuple[str, set[s
     if about["kind"] == "entry":
         _letter, entry = user_model._find(containers, about["ref"])  # noqa: SLF001
         if entry is not None:
-            lead = view.entry_text(entry, known, show=0)
+            lead = view.entry_text(entry, known, view.standing(containers), show=0)
             ids = (entry.get("moments") or []) + (entry.get("against") or [])
             for row in page._used(home).get(entry["id"], [])[:3]:  # noqa: SLF001
                 for path in (home / "cases").glob(f"[0-9]*/{row['case']}.md"):
@@ -665,10 +665,15 @@ def apply(home: Path, disc: str, n: int) -> dict:
 
 
 def _undoable(rows: list[dict], containers: dict[str, list[dict]]) -> bool:
-    """Something stands applied, and no line it made was changed since."""
+    """Something stands applied, no line it made was changed since, and no
+    other line went into one of them."""
     applied = _in_force(rows)
-    standing = {e["id"] for c in containers.values() for e in c if e["status"] == "CURRENT"}
-    return applied is not None and set(applied["made"]) <= standing
+    if applied is None:
+        return False
+    entries = [e for c in containers.values() for e in c]
+    went = {str(e.get("changed_condition")).removeprefix("consolidated-into:") for e in entries
+            if e["status"] == "LAPSED" and e["id"] not in applied["before"]["entries"]}
+    return set(applied["made"]) <= {e["id"] for e in entries if e["status"] == "CURRENT"} - went
 
 
 def _unapplied(now: dict, old: dict, new: dict) -> dict:
@@ -803,17 +808,21 @@ def _hold_until(live: dict) -> datetime | None:
     return written + DRAFT_HOLD if written is not None else None
 
 
+def _open_drafts(home: Path) -> list[dict]:
+    return [live for rows in _files(home) if (live := _live(rows))]
+
+
 def _holding(home: Path) -> Iterator[dict]:
     now = datetime.fromisoformat(chrono.now_iso())
-    for rows in _files(home):
-        if (live := _live(rows)) and (until := _hold_until(live)) is not None and now <= until:
+    for live in _open_drafts(home):
+        if (until := _hold_until(live)) is not None and now <= until:
             yield live
 
 
 def held_entries(home: Path) -> dict[str, str]:
-    """The oldest active draft timestamp for each entry it would change."""
+    """The oldest open draft's timestamp for each entry it would change."""
     held: dict[str, str] = {}
-    for live in _holding(home):
+    for live in _open_drafts(home):
         for entry in _replaced(live["draft"]):
             at = str(live["at"])
             held[entry] = min(held.get(entry, at), at)
@@ -821,9 +830,11 @@ def held_entries(home: Path) -> dict[str, str]:
 
 
 def in_hand(home: Path) -> tuple[set[str], list[str], set[str]]:
-    """The entries, paragraphs and questions held by drafts still in their hold period."""
+    """What no job may change: the entries of every open draft, and the
+    paragraphs and questions of those still in their hold period. A draft that
+    lost its entry could not be applied any more, however long they took."""
     drafts = [live["draft"] for live in _holding(home)]
-    return ({i for d in drafts for i in _replaced(d)},
+    return (on_the_table(home),
             [p["was"] for d in drafts for p in d.get("portrait") or [] if p.get("was")],
             {misses.name_of(s) for d in drafts for s in d.get("settled") or []})
 
@@ -831,7 +842,7 @@ def in_hand(home: Path) -> tuple[set[str], list[str], set[str]]:
 def on_the_table(home: Path) -> set[str]:
     """The entries any open draft would change, however old it is: they can
     still apply it."""
-    return {i for rows in _files(home) if (live := _live(rows)) for i in _replaced(live["draft"])}
+    return {i for live in _open_drafts(home) for i in _replaced(live["draft"])}
 
 
 def _talks(home: Path) -> list[tuple[list[dict], datetime | None]]:
