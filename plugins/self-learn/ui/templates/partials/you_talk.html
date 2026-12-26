@@ -63,7 +63,7 @@
     <li class="said said-it"><span class="visually-hidden">It said: </span>{% for p in s.paras %}<p>{{ p }}</p>{% endfor %}
       {%- if s.problem %}<p class="said-problem">{{ s.problem }}</p>{% endif %}</li>
     {%- else %}
-    <li class="said said-mark">{{ "You applied the draft" if s.who == "applied" else "You undid it" }}{% if s.when %} · {{ s.when }}{% endif %}</li>
+    <li class="said said-mark">{{ s.text }}{% if s.when %} · {{ s.when }}{% endif %}</li>
     {%- endif %}
     {%- endfor %}
     {%- if turn.running %}

@@ -6552,6 +6552,8 @@ from and the times it did not hold.
     rows. Hidden sources move together just behind the perspective they
     became, in their prior relative order. An older reader that follows
     replacements before reading the chosen order sees the same sequence.
+    Undo compares only the rows and marks saved with the draft and says
+    when self-learn kept the current order.
   - Self-learn checks the answer against the fixed sequence. If the person
     moves a perspective between that check and the write, the latest choice
     wins in the fixed positions and self-learn keeps the rest of the answer.
@@ -6969,7 +6971,9 @@ a question it is unsure about, a guess, or the whole page
 **File:** `user-discussions/disc-<8 hex>.jsonl`, append only, one per
 conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
 (`who: you | agent`), `draft` (`n`, the whole draft or null), `outcomes`
-(for one draft), `applied` (what it made, and what stood before), `undone`.
+(for one draft), `applied` (what it made, and what stood before), `undone`
+(with `kept_later_order: true` only when the draft set an order and
+self-learn kept the current order on undo).
 
 - **A turn** (`say`) keeps the person's words first, then replies from the
   model, what lies behind the subject, related moments and the draft. The reply
@@ -7007,11 +7011,14 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   always lists discussions with an open draft, alongside up to 12 others.
 - **Undo** takes back the last applied draft of a conversation and nothing
   settled or rewritten since. The before and after snapshots store `order`
-  and `order_kept` as in §3a.14. Undo compares the order and marks only for
-  the perspectives the draft knew, following later replacements. When both
-  still match, self-learn restores the earlier order and marks in those
-  places, including the hidden ones. Newer perspectives keep their slots
-  and independent marks.
+  and `order_kept` as in §3a.14. If a clear and a reply share a draft
+  number, the last matching draft before the application is the one applied.
+  Undo compares the current order and marks of the rows the draft saved
+  with the order and marks as recorded at application. When both match,
+  self-learn follows later replacements to put back the earlier order and
+  marks, including hidden places. Newer perspectives keep their slots and
+  independent marks. Otherwise self-learn takes the draft back and keeps the
+  current order. The conversation reports both actions if the draft set an order.
   Another wording inherits the original mark even when the person has
   already put the original back. A later move stands, with
   restored perspectives inheriting the place and mark of the draft wording.
