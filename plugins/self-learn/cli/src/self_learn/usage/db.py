@@ -1,5 +1,5 @@
 """The usage database's file: making it, saving to it, and what happens when
-that cannot be done (S-NEXT-usage).
+that cannot be done (S-291).
 
 It lies in the ledger's folder, at ``.usage/usage.sqlite3``, where the owner's
 backups reach and a cache wipe does not, in a folder git ignores as a whole.

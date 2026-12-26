@@ -1,4 +1,4 @@
-"""S-NEXT-usage: what is saved of a run, a session and an embedding request."""
+"""S-291: what is saved of a run, a session and an embedding request."""
 
 from __future__ import annotations
 

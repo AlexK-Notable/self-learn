@@ -240,7 +240,7 @@ class SdkPaneEngine(PaneEngine):
         self._client: ClaudeSDKClient | None = None
         self._session_active = False
         self._pending_tool_uses: dict[str, tuple[str, str | None]] = {}
-        #: For the usage database (S-NEXT-usage).
+        #: For the usage database (S-291).
         self._usage: ChatUsage | None = None
 
     # -- PaneEngine ---------------------------------------------------

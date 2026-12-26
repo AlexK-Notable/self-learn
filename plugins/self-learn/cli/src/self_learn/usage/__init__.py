@@ -1,4 +1,4 @@
-"""What self-learn's model work uses (S-NEXT-usage)."""
+"""What self-learn's model work uses (S-291)."""
 
 from .context import (
     JOBS, STARTERS, STEPS, Run, Step, Tag, again, as_run, by_hand, carry, current, current_step, new_request, run,

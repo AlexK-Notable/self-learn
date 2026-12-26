@@ -1,4 +1,4 @@
-"""S-NEXT-usage: what the one-time import takes from the older journals. Every journal here is invented."""
+"""S-291: what the one-time import takes from the older journals. Every journal here is invented."""
 
 from __future__ import annotations
 

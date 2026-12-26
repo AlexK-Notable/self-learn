@@ -261,7 +261,7 @@ def test_a_second_start_waits_for_the_minimum_gap(tmp_path, monkeypatch, noted):
     gap = 43200
     assert serve._steward_is_due(home, cache, NOW) is False
     assert serve._steward_is_due(home, cache, NOW + 60) is False
-    # S-NEXT-usage: the slot that was open says once what kept it from being taken
+    # S-291: the slot that was open says once what kept it from being taken
     assert noted["steward.cooldown_secs"] == [(gap, 5 * HOUR, 5 * HOUR, True, 1, "runs", "waits")]
     assert serve._steward_is_due(home, cache, NOW - 5 * HOUR + gap) is True
     # the gap is the setting, not a constant

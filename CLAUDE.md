@@ -142,7 +142,7 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   rollback. `occasions read` and `occasions search` make real model calls, and the
   search pays for embeddings.
 - `usage status` and `doctor usage` say what the usage database holds; the first also adds rows that wait
-  in its folder. `usage import` (S-NEXT-usage) is run once on a
+  in its folder. `usage import` (S-291) is run once on a
   ledger, after the services run the code that records, and calls no model. Never edit or
   delete anything in a ledger's `.usage/` by hand outside a test: it cannot be made again.
 - The miner has one engine, the session engine (S-91); the digest engine was

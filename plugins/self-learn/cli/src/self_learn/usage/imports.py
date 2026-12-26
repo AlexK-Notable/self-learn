@@ -1,4 +1,4 @@
-"""Bringing in, once, what the older journals still say (S-NEXT-usage).
+"""Bringing in, once, what the older journals still say (S-291).
 
 Only what ended before recording began is taken, and each source only once, so
 nothing is counted twice. The journals are read and sorted first, which can

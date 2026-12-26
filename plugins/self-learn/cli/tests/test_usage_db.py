@@ -1,4 +1,4 @@
-"""S-NEXT-usage: the usage database's file, and what happens when it cannot be saved to."""
+"""S-291: the usage database's file, and what happens when it cannot be saved to."""
 
 from __future__ import annotations
 

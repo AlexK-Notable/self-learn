@@ -7547,7 +7547,7 @@ never sorted under a type, and a missed prediction is told as a single case with
   The answer is `{id, on_page, message}`; `on_page` is false after `--back` when the page is full, and while learning is
   switched off, when the page shows no finding: `message` then says that it is shown again once learning is on. **Read:** `user-findings` (§3a.10b).
 
-### 3a.21 The usage database *(S-NEXT-usage)*
+### 3a.21 The usage database *(S-291)*
 
 `<ledger>/.usage/usage.sqlite3` holds what self-learn's work with models uses: one row for every run of a job, every
 session with a model and every embedding request. It only records. No job asks it whether a call may be made; the two

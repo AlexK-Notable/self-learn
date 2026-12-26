@@ -1,4 +1,4 @@
-"""S-NEXT-usage: each message in the chat beside a lesson is a call in the usage database."""
+"""S-291: each message in the chat beside a lesson is a call in the usage database."""
 
 from __future__ import annotations
 

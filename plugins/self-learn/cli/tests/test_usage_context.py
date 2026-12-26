@@ -1,4 +1,4 @@
-"""S-NEXT-usage: every model call says which step of which run it is."""
+"""S-291: every model call says which step of which run it is."""
 
 from __future__ import annotations
 

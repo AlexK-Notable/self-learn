@@ -1,4 +1,4 @@
-"""What the chat beside a lesson uses, for the usage database (S-NEXT-usage):
+"""What the chat beside a lesson uses, for the usage database (S-291):
 one run for the chat, one call for each message. The page never waits for the
 end of a save, and nothing here fails a turn or its cleaning up."""
 

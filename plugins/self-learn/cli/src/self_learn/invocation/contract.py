@@ -494,7 +494,7 @@ class SessionSpec:
     #: a spec never holds it. `None` -- every other producer -- is the plan
     #: login.
     billing_token: Any = None
-    #: S-NEXT-usage: which step of a job this session is, which attempt at
+    #: S-291: which step of a job this session is, which attempt at
     #: it, and how many items it was given. Every producer names one
     #: (`tests/test_usage_context.py`); it changes nothing about the session.
     usage: Tag | None = None

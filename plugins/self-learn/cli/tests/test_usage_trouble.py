@@ -1,4 +1,4 @@
-"""S-NEXT-usage: trouble with the usage record never reaches the work, and never loses or leaks a row in silence."""
+"""S-291: trouble with the usage record never reaches the work, and never loses or leaks a row in silence."""
 
 from __future__ import annotations
 

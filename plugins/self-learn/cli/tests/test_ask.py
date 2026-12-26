@@ -223,7 +223,7 @@ def test_a_route_that_would_bill_money_is_refused_before_any_session(monkeypatch
     assert backend.specs == []
     assert events[-1]["code"] == "money" and "Nothing was sent" in events[-1]["message"]
     assert not workspace.transcript_path(home, item).exists()
-    # The refusal has its row, with who would have paid (S-NEXT-usage).
+    # The refusal has its row, with who would have paid (S-291).
     who = {"ANTHROPIC_AUTH_TOKEN": "auth-token", "CLAUDE_CODE_USE_BEDROCK": "bedrock", "CLAUDE_CODE_USE_VERTEX": "vertex",
            "bedrock-provider": "bedrock"}.get(setup, "api-key")
     assert usage_rows(home, "calls", "step, payer, ending") == [("ask.answer", who, "not-started")]

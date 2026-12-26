@@ -1,4 +1,4 @@
-"""The tables of the usage database, version by version (S-NEXT-usage).
+"""The tables of the usage database, version by version (S-291).
 
 ``VERSIONS[n - 1]`` is what brings a file from version ``n - 1`` to ``n``, one
 statement at a time: a statement that fails then leaves nothing of its version

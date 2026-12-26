@@ -1,4 +1,4 @@
-"""Where a run stood against a limit on model use (S-NEXT-usage).
+"""Where a run stood against a limit on model use (S-291).
 
 :func:`limit` is called at each place a job compares a count with one of the
 settings that bound its model work. It only takes note: nothing here decides

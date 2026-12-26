@@ -180,7 +180,7 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     from . import script_box, skill_scripts
     from .usage import db as usage_db
     try:
-        usage_db.snapshot(home)  # S-NEXT-usage: the whole copy the backups take
+        usage_db.snapshot(home)  # S-291: the whole copy the backups take
     except Exception as exc:  # noqa: BLE001 -- yesterday's copy is still there
         print(f"serve: maintenance could not copy the usage database ({type(exc).__name__})", file=sys.stderr)
     for notice in skill_scripts.audit(home):
