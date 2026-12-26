@@ -14,7 +14,7 @@ import pytest
 
 from self_learn import cli, execution_evidence, gitops, intents, steward, user_model
 from self_learn.overseer import run as overseer_run
-from self_learn.portrait import challenge, discuss, distil, moments, page, view
+from self_learn.portrait import challenge, discuss, distil, job, moments, page, view
 from support import commit_all
 from test_portrait import home, model, seed  # noqa: F401  (home is a fixture)
 from test_portrait_challenge import NEW, case, confirmed, later, night  # noqa: F401  (confirmed is a fixture)
@@ -520,3 +520,82 @@ def test_a_draft_that_can_be_read_holds_only_what_it_changes(home):  # noqa: F81
     with pytest.raises(user_model.UserModelError) as refused:
         user_model.lapse_entry(home, named, by="overseer", contrary="They glue.")
     assert "cannot be read" not in str(refused.value)
+
+
+# --------------------------------------------------- the night, beside an open draft
+
+
+@pytest.fixture
+def beside(confirmed):  # noqa: F811
+    """A line they confirmed, another they have in a draft of a month ago, and a new moment."""
+    home, entry = confirmed  # noqa: F811
+    line = add(home, *later(home, 2, 30), title="You tape")
+    draft(home, line, days=30)
+    return home, entry, line, *later(home, 1, 50)
+
+
+def drop(i):
+    return {"do": "drop", "id": i, "why": "You stopped."}
+
+
+def belief(i, moment, **extra):
+    return {"do": "belief", "key": "new", "title": "You tape toys", "because": "It is quick.", "about": "quality", "moments": [moment], "replaces": [i],
+            "acted_on": "taped a toy", "acted_against": "glued a toy", **extra}
+
+
+@pytest.mark.parametrize("forbidden", [lambda i, m: drop(i), lambda i, m: {"do": "evidence", "id": i, "against": [m]}, belief],
+                         ids=["drop", "evidence", "rewording"])
+def test_a_night_keeps_the_rest_when_only_a_line_in_a_draft_is_in_its_way(beside, monkeypatch, forbidden):
+    home, entry, line, new = beside
+    reply = night(entry, changes=[{"do": "evidence", "id": entry, "against": [new]}, forbidden(line, new)])
+    before = held(home, line)
+    prompts = model(monkeypatch, reply, reply, reply)
+    done = distil.distil(home)
+    assert len(prompts) == 3 and "is changing it now" in prompts[2]  # it was asked to put it right first
+    assert new in held(home, entry)["against"] and done["evidence"] == 1
+    assert held(home, line) == before and "You tape toys" not in stands(home)
+    (said,) = done["left_out"]
+    assert line in said and "You tape" in said and "open draft" in said
+
+
+@pytest.mark.parametrize("wrong", [
+    lambda entry, line, new: {"changes": [belief(line, new), {**belief(entry, new, replaces=[], yields_to=["new"]), "key": "b", "title": "You sew"}]},
+    lambda entry, line, new: {"changes": [drop(line)], "order": []},
+    lambda entry, line, new: {"changes": [drop(line), drop("um-0000")]},
+    lambda entry, line, new: {"changes": [drop(line), drop(entry)], "order": []},
+], ids=["another change names what is left out", "the order", "a line that is not there", "a line they confirmed"])
+def test_a_night_whose_rest_does_not_pass_fails_whole(beside, monkeypatch, wrong):
+    home, entry, line, new = beside
+    before = stored(home)
+    model(monkeypatch, *[night(entry, **wrong(entry, line, new))] * 3)
+    with pytest.raises(distil.CallFailed, match="could not be used"):
+        distil.distil(home)
+    assert stored(home) == before
+
+
+def test_a_principle_in_a_draft_stays_in_the_order_or_the_night_fails(beside, monkeypatch):
+    home, entry, line, new = beside
+    held_too = user_model.revise(home, lambda c: user_model.fresh_entry(
+        c, "F", title="You plan first", because="x", about="quality", ref=f"moment:{new}", moments=[new]), by="distiller", message="seed")["id"]
+    draft(home, held_too, days=1)
+    model(monkeypatch, *[night(entry, changes=[drop(held_too)])] * 3)
+    with pytest.raises(distil.CallFailed, match="could not be used"):
+        distil.distil(home)
+    model(monkeypatch, *[night(entry, changes=[drop(held_too)], order=[entry, held_too])] * 3)
+    assert len(distil.distil(home)["left_out"]) == 1 and held(home, held_too)["status"] == "CURRENT"
+
+
+def test_a_night_with_nothing_in_its_way_leaves_nothing_out(beside, monkeypatch):
+    home, entry, _line, new = beside
+    model(monkeypatch, night(entry, changes=[{"do": "evidence", "id": entry, "against": [new]}]))
+    assert "left_out" not in distil.distil(home)
+
+
+def test_the_job_says_what_a_night_left_out(beside, monkeypatch):
+    home, entry, line, _new = beside
+    model(monkeypatch, *[night(entry, changes=[drop(line)])] * 3)
+    monkeypatch.setattr(job.reader, "read", lambda *_a, **_kw: {"problem": None})
+    monkeypatch.setattr(job, "_catch_up", lambda *_a: None)
+    said = []
+    done = job.run(home, guesses=0, distilling=True, say=said.append)
+    assert done["status"] == "ok" and [f"left out, {x}" for x in done["distilled"]["left_out"]] == [x for x in said if "left out" in x] != []

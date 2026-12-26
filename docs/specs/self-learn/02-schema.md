@@ -6927,7 +6927,9 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   new one. For as long as a draft is open, no job changes, ends or adds to an entry it would
   change, or argues against it: the draft could not be applied any more *(S-272;
   this ended after 14 days before)*. A stored draft of which a part cannot be read holds every entry it or its
-  conversation names, and no other *(S-NEXT-model-guards)*. For 14 days after it was written, the distiller also leaves
+  conversation names, and no other *(S-NEXT-model-guards)*. When the third answer of a rethink fails only over changes
+  to such an entry, they are left out and the rest is used if it passes the same checks alone; the run's result
+  says what was left out (`left_out`) *(S-NEXT-model-guards)*. For 14 days after it was written, the distiller also leaves
   its proposed paragraph and question changes to the person and
   defers reading the conversation. After that, those two holds end and the
   conversation becomes eligible for the next nightly reading. The draft
