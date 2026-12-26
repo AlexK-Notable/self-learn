@@ -247,7 +247,8 @@ def check(draft: Any, home: Path) -> list[str]:
     return wrong
 
 
-def _order(rows: list[places.Row], draft: dict, names: dict[str, str], *, preview: bool = False) -> list[places.Row]:
+def _order(rows: list[places.Row], draft: dict, names: dict[str, str], *,
+           follows: dict[str, str] | None = None) -> list[places.Row]:
     """Use the same inheritance for the preview and the accepted draft."""
     heirs: dict[str, list[str]] = {}
     additions = []
@@ -257,8 +258,9 @@ def _order(rows: list[places.Row], draft: dict, names: dict[str, str], *, previe
             additions.append(new)
             for i in _ids(e, "from"):
                 heirs.setdefault(i, []).append(new)
-    chosen = [names.get(i, i) for i in _ids(draft, "order")] if not preview else []
-    return places.place(rows, replace=heirs, extra=additions, proposed=chosen or None, choose=bool(chosen))
+    chosen = [names.get(i, i) for i in _ids(draft, "order")] if follows is not None else []
+    return places.place(rows, replace=heirs, extra=additions, proposed=chosen or None, choose=bool(chosen),
+                        follows=follows)
 
 
 def splits(home: Path) -> dict[str, list[list[str]]]:
@@ -292,7 +294,7 @@ def _settled(home: Path, draft: dict) -> dict:
     entries = draft.get("entries") or []
     containers = user_model.show(home)["containers"]
     rows = places.current(view.portrait(home), containers)
-    default = _order(rows, draft, {e["key"]: e["key"] for e in entries}, preview=True)
+    default = _order(rows, draft, {e["key"]: e["key"] for e in entries})
     standing = {e["id"] for e in containers["F"] if e["status"] == "CURRENT"} - _replaced(draft)
     standing.update(e["key"] for e in entries if e.get("kind") == "principle")
     if _ids(draft, "order") == [i for i in places.ids(default) if i in standing]:
@@ -636,12 +638,12 @@ def apply(home: Path, disc: str, n: int) -> dict:
             same = next((held[i][1] for i in sources if user_model.reads_the_same(held[i][1]["title"], entry["title"])), None)
             if same:
                 entry.update({key: same[key] for key in fit.KEYS if same.get(key)})
-        doc["order"] = _order(doc["order"], draft, made)
         for e in draft.get("entries") or []:
             for old in _ids(e, "from"):
                 retire(old, f"consolidated-into:{made[e['key']]}")
         for d in draft.get("drop") or []:
             retire(str(d["id"]), f"{NOT_THEM}: {_text(d, 'why', 500) or 'you talked it through and let it go'}")
+        doc["order"] = _order(doc["order"], draft, made, follows=user_model.became(containers))
         for c in "BCDF":  # whatever gave way to a line that was replaced now gives way to what replaced it
             for entry in containers[c]:
                 if entry["status"] == "CURRENT" and set(entry.get("yields_to") or []) & before["entries"].keys():

@@ -24,7 +24,8 @@ def _in_slots(order: list[str], sequence: list[str]) -> list[str]:
 
 
 def place(rows: list[Row], *, replace: dict[str, list[str]] | None = None,
-          extra: Iterable[str] = (), proposed: list[str] | None = None, choose: bool = False) -> list[Row]:
+          extra: Iterable[str] = (), proposed: list[str] | None = None,
+          choose: bool = False, follows: dict[str, str] | None = None) -> list[Row]:
     """Insert replacements beside their sources, then fit the old places around a proposed order.
 
     Only a choice by the person can move fixed rows past one another. A split
@@ -42,7 +43,15 @@ def place(rows: list[Row], *, replace: dict[str, list[str]] | None = None,
 
     order = list(dict.fromkeys(proposed))
     if choose:
-        marks.update(order)
+        marks.update(order, before)
+        # Older readers resolve each source to its successor, then keep
+        # the first occurrence. Move sources behind their chosen successor
+        # together, in the order they previously occupied.
+        sources: dict[str, list[str]] = {}
+        for i in before:
+            if (target := (follows or {}).get(i)) and target in order:
+                sources.setdefault(target, []).append(i)
+        order = [j for i in order for j in [i, *sources.get(i, [])]]
     else:
         # A later choice wins over the parts of the answer that contradict
         # it. Keep every other place the answer gave, including new ones.
@@ -73,15 +82,32 @@ def read(doc: dict, successors: dict[str, str]) -> list[Row]:
         order = [i for i in order if isinstance(i, str)]
         chosen = [Row(id=i, fixed=True) for i in doc.get("order_kept") or [] if isinstance(i, str)]
         # An old job may have updated only the display list.
-        heirs = {i: [j] for i, j in successors.items() if i not in order and j in order and j not in ids(chosen)}
+        kept = set(ids(chosen))
+        heirs = {i: [j] for i, j in _next_rows(successors, kept | set(order)).items()
+                 if i not in order and j in order and j not in kept}
         rows = place(place(chosen, replace=heirs), proposed=order)
     present = set(ids(rows))
-    return place(rows, replace={i: [j] for i, j in successors.items() if j not in present})
+    return place(rows, replace={i: [j] for i, j in _next_rows(successors, present).items() if j not in present})
+
+
+def _next_rows(successors: dict[str, str], present: set[str]) -> dict[str, str]:
+    """Follow a chain only up to the next saved row. That row, wherever
+    the person moved it, places the next wording in turn."""
+    found = {}
+    for i in present.intersection(successors):
+        j = successors[i]
+        while j not in present and j in successors:
+            j = successors[j]
+        found[i] = j
+    return found
 
 
 def successors(containers: dict[str, list[dict]]) -> dict[str, str]:
     principles = {e["id"] for e in containers["F"] if e["status"] == "CURRENT"}
-    return {i: j for i, j in user_model.became(containers).items() if j in principles}
+    # became excludes cycles and chains ending outside the standing
+    # perspectives. Retain each hop so a snapshot can stop at its own rows.
+    live = {i for i, j in user_model.became(containers).items() if j in principles}
+    return {e["id"]: user_model.went_into(e) for entries in containers.values() for e in entries if e["id"] in live}
 
 
 def current(doc: dict, containers: dict[str, list[dict]]) -> list[Row]:

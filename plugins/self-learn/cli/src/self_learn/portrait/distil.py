@@ -466,6 +466,9 @@ def _refused(containers: dict[str, list[dict]]) -> tuple[set[str], set[str]]:
         if why.startswith(NOT_THEM):
             not_them.add(e["title"])
         elif why == user_model.UNDID_REWORD:
+            original = held.get(e.get("rewrote"))
+            if original and user_model.reads_the_same(e["title"], original["title"]):
+                continue
             if not any(user_model.reads_the_same(e["title"], title) for title in standing):
                 replaced.add(e["title"])
         elif not e.get("joined_because") and user_model.vouched(held.get(why.removeprefix("consolidated-into:"), {})):

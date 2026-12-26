@@ -3,13 +3,15 @@
 import json
 import random
 
+import pytest
+
 from self_learn.portrait import discuss, distil, page, view
 from test_portrait import home, model  # noqa: F401
 from test_portrait_challenge import case, later, night
 from test_portrait_links import principle
 from test_portrait_order import ordered, shown  # noqa: F401
 from test_portrait_put_back import apply
-from test_portrait_replace import became, keep, state, write
+from test_portrait_replace import became, chosen, instead, keep, state, write  # noqa: F401
 
 
 def test_chosen_order_survives_put_backs_and_stale_answers(home, ordered, monkeypatch):
@@ -99,3 +101,70 @@ def test_chosen_order_survives_put_backs_and_stale_answers(home, ordered, monkey
             # The job was already out. Its old ordering must not undo the move.
             write(home, order=answer)
             check()
+
+
+@pytest.mark.parametrize("earlier_file", [False, True])
+def test_mixed_joins_moves_and_undo_from_an_unfixed_order(home, chosen, monkeypatch, earlier_file):
+    rng = random.Random(612 + earlier_file)
+    a, b, c, ids = chosen
+    start = [a, b, c, principle(home, "You compare materials")]
+    rng.shuffle(start)
+    p, q, r, s = start
+    keep(home, order=start, order_kept=[])
+    all_ids = set(start)
+
+    def check(visible, *, chosen=True):
+        doc = json.loads(view.portrait_path(home).read_text())
+        assert len(doc["order"]) == len(all_ids) and set(doc["order"]) == all_ids
+        assert doc["order_kept"] == (doc["order"] if chosen else [])
+        entries = state(home)[0]["F"]
+        assert {e["id"] for e in entries} == all_ids
+        assert {e["id"] for e in entries if e["status"] == "CURRENT"} == set(visible)
+        assert shown(home) == visible
+
+    check(start, chosen=False)
+    replacement = page.answer(home, q, words="You inspect the edges")["entry"]
+    all_ids.add(replacement)
+    check([p, replacement, r, s], chosen=False)
+    moved = rng.sample([p, r, s], 3) + [replacement]
+    disc = apply(home, monkeypatch, order=moved)
+    check(moved)
+    page.restore(home, q, undo_reword=replacement)
+    moved[-1] = q
+    check(moved)
+    write(home, order=[q, *moved[:-1]])
+    check(moved)
+    discuss.undo(home, disc)
+    check(start, chosen=False)
+
+    # Join non-neighbors with a line between them. Move the join past both
+    # survivors, then have the next night put the join into different words.
+    first, left, third, right = start[::-1]
+    apply(home, monkeypatch, order=start[::-1])
+    check(start[::-1])
+    sources = rng.sample([first, third], 2)
+    write(home, instead(*sources, do="principle", moments=ids), order=["new", left, right])
+    joined = became(home, first)["id"]
+    all_ids.add(joined)
+    check([joined, left, right])
+    apply(home, monkeypatch, order=[left, right, joined])
+    check([left, right, joined])
+    if earlier_file:
+        # An earlier writer left one hidden source between the survivors.
+        old = [left, third, right, joined, first, replacement]
+        keep(home, order=old, order_kept=old)
+        check([left, right, joined])
+    write(home, instead(joined, do="principle", moments=ids, title="You mend worn books"),
+          order=[left, right, "new"])
+    later_words = became(home, joined)["id"]
+    all_ids.add(later_words)
+    check([left, right, later_words])
+    returned = set()
+    for source in rng.sample(sources, 2):
+        page.restore(home, source)
+        returned.add(source)
+        sequence = [left, third, right, later_words, first] if earlier_file else [left, right, later_words, first, third]
+        visible = [i for i in sequence if i not in sources or i in returned]
+        check(visible)
+        write(home, order=visible[::-1])
+        check(visible)
