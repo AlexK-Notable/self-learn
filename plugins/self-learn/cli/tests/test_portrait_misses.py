@@ -518,7 +518,7 @@ def test_one_run_by_hand_looks_names_and_retells(home, monkeypatch, line):  # no
 
 
 def test_the_session_is_told_what_the_person_calls_a_line_and_a_principle(home, monkeypatch, line):  # noqa: F811
-    """Its own words for them had reached the page: "a line now says ..." (S-NEXT-conclusion-word)."""
+    """Its own words for them had reached the page: "a line now says ..." (S-281)."""
     missed(home, went_by=[line])
     doctrines, plain = [], misses.answer
     monkeypatch.setattr(misses, "answer", lambda home, **k: doctrines.append(k["doctrine"]) or plain(home, **k))
