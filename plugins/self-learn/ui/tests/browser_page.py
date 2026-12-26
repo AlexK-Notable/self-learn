@@ -71,3 +71,34 @@ def stop_clock(page) -> None:
     Timers set before it are not touched."""
     page.clock.install(time=1_800_000_000)
     page.clock.pause_at(1_800_000_060)
+
+
+#: One look at the page: its fonts are in, and what watches for a new size has
+#: been told (an observer made last is told last). Null while a request is on
+#: its way: a fetch counted by the page's ``window.flying``, or one of htmx.
+_LOOK = """async () => {
+  const drawn = () => new Promise(done => new ResizeObserver((_, eye) => { eye.disconnect(); done(); }).observe(document.documentElement));
+  await drawn();
+  await document.fonts.ready;
+  await drawn();
+  return window.flying || document.querySelector(".htmx-request") ? null : document.documentElement.outerHTML; }"""
+
+
+def settled(page) -> None:
+    """The page, whose clock stands (``stop_clock``), has come to rest: its time
+    goes on in steps of 50 ms, in which it draws and measures, until one changes
+    nothing. A page that leaves for another meanwhile is that other one."""
+    end = time.monotonic() + PATIENCE
+    before = None
+    while True:
+        try:
+            now = page.evaluate(_LOOK)
+            page.clock.run_for(50)
+        except Exception as gone:  # noqa: BLE001 - Playwright's own Error, by what it says
+            if "Execution context was destroyed" not in str(gone):
+                raise
+            now = None
+        if now is not None and now == before:
+            return
+        before = now
+        assert time.monotonic() < end, "the page never came to rest"

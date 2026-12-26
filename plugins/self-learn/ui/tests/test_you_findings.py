@@ -15,6 +15,7 @@ from self_learn_ui import ledger, you_findings_view
 from self_learn_ui.runner import FakeRunner, RunResult
 
 from test_inbox import HX, Reads, _doc, make_client
+from browser_page import events_in, settled, stream_up
 from test_js_you_talk import ONE, browser, page, world  # noqa: F401 - the server and the browser
 
 expect = pytest.importorskip("playwright.sync_api").expect
@@ -448,15 +449,8 @@ WRONG = """() => {
 LEFT = ".side-view.on"
 
 
-def _settled(pg):
-    pg.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 120))))")
-
-
 def _sound(pg, what: str):
-    _settled(pg)
-    for _ in range(15):  # the longest conversation is measured again within a second
-        if pg.evaluate(WRONG):
-            pg.wait_for_timeout(150)
+    settled(pg)
     assert pg.evaluate(WRONG) == [], what
 
 
@@ -510,10 +504,12 @@ def test_no_state_is_long_folded_or_scrolls_inside(page, talkable):  # noqa: F81
         talkable.read["page"].update(state=name, message=message, findings=[], open=None, notice=None)
         page.goto(talkable.url + "/you")
         expect(page.get_by_text(message)).to_be_visible()
+        settled(page)
         assert page.evaluate("document.documentElement.scrollHeight") <= 1350 and not page.locator("main details").count()
     talkable.read["earlier"]["rows"] = [{**EXAMPLE["earlier"]["rows"][0], "headline": _long(180, "The"),
                                          "came_of": _long(110, "On 9 December")} for _ in range(10)]
     page.goto(talkable.url + "/you/findings/earlier")
+    settled(page)
     assert page.evaluate("document.documentElement.scrollHeight") <= 1350 and not page.locator("main details").count()
 
 
@@ -521,6 +517,8 @@ def test_no_state_is_long_folded_or_scrolls_inside(page, talkable):  # noqa: F81
 def test_a_long_reply_is_read_by_stepping_while_it_comes_and_after(page, talkable):  # noqa: F811
     """The conversation and the stepping work on the same part of the page."""
     page.goto(talkable.url + "/you")
+    stream_up(page, talkable.publish)
+    settled(page)
     tall = page.evaluate("document.documentElement.scrollHeight")
     page.locator(".find-say textarea").fill("Is that so?")
     page.locator(".find-say textarea").press("Control+Enter")
@@ -531,13 +529,18 @@ def test_a_long_reply_is_read_by_stepping_while_it_comes_and_after(page, talkabl
     parts = [f"Sentence {n} says what was seen on day {n} and why it mattered.\n" for n in range(90)]
     for part in parts:
         talkable.publish({"type": "talk", "item": f"talk:{ONE[1]}", "ev": "delta", "text": part})
+    events_in(page, talkable.publish)
+    settled(page)
     expect(log.get_by_text("Sentence 89 says")).to_be_visible()  # it stays at the end
     expect(log.get_by_text("Sentence 0 says")).to_be_hidden()
     # Stepped back, it stays where they read, though more comes.
     log.get_by_role("button", name="Earlier").click()
     before = log.inner_text().split("Earlier")[0]
+    assert "Sentence 89 says" not in before
     talkable.publish({"type": "talk", "item": f"talk:{ONE[1]}", "ev": "delta", "text": "One more."})
-    page.wait_for_timeout(300)
+    events_in(page, talkable.publish)
+    settled(page)
+    assert "One more." in log.text_content()
     assert log.inner_text().split("Earlier")[0] == before
     talkable.answer(ONE[1], "".join(parts), "Is that so?")
     expect(log.locator("[data-live]")).to_have_count(0)
@@ -595,6 +598,7 @@ def test_a_draft_shows_one_change_says_how_many_and_applies_the_one_on_screen(pa
     cards = page.locator("[data-view=change] .change-card")
     expect(cards).to_have_count(5)
     expect(page.get_by_text("Change 1 of 5")).to_be_visible()
+    settled(page)
     for n in range(5):
         assert [cards.nth(i).is_visible() for i in range(5)] == [i == n for i in range(5)]
         if n < 4:
@@ -613,6 +617,7 @@ def test_a_draft_shows_one_change_says_how_many_and_applies_the_one_on_screen(pa
 @pytest.mark.js
 def test_the_evidence_is_chosen_by_name_and_by_slice(page, talkable):  # noqa: F811
     page.goto(talkable.url + "/you")
+    settled(page)
     main = page.locator(".ex.on")
     # The side the reading is about stands first, with its exception apart.
     expect(main.get_by_text("In three of the four you put a tray out the day it sprouted.")).to_be_visible()
@@ -641,6 +646,7 @@ def test_on_a_phone_the_headlines_and_a_finding_are_separate_screens(page, talka
     page.wait_for_url(f"**/you/findings/{ONE[0]}")
     expect(page.locator(".find-panel")).to_be_visible()
     expect(page.locator(".find-heads")).to_be_hidden()
+    settled(page)
     assert page.evaluate("document.documentElement.scrollWidth") <= 430
     page.get_by_role("link", name="All findings").click()
     page.wait_for_url("**/you")
@@ -716,7 +722,7 @@ def test_words_typed_under_one_question_are_never_sent_under_another(page, talka
     expect(page.locator(".find-settle")).to_contain_text(old["settle"]["text"])
     page.get_by_role("button", name="Send", exact=True).click()
     box.press("Control+Enter")
-    page.wait_for_timeout(200)
+    settled(page)
     assert posts == [] and box.input_value() == "Yes, before June."
     notice.get_by_role("button", name="Show the finding as it is now").click()
     expect(page.locator(".find-panel h2")).to_have_text(new["headline"])
@@ -753,13 +759,13 @@ def test_words_the_browser_cannot_keep_are_not_left_behind(page, talkable):  # n
     notice.get_by_role("button", name="Show the finding as it is now").click()
     expect(notice).to_contain_text("This browser could not keep your words. Copy them before you open the finding as it is now.")
     assert "Your words are kept" not in notice.inner_text()
-    page.wait_for_timeout(200)
+    settled(page)
     assert page.url == here and box.input_value() == "The beans went first."
     expect(page.locator(".find-panel h2")).to_have_text(old)
     posts = []
     page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
     page.get_by_role("button", name="Send", exact=True).click()
-    page.wait_for_timeout(200)
+    settled(page)
     assert posts == []
     # They have copied them: it opens.
     notice.get_by_role("button", name="I have copied them, show the finding").click()
@@ -798,14 +804,14 @@ def test_long_headlines_are_stepped_whole_beside_the_panel(page, talkable, opene
         data["open"].update(id=ONE[0] if opened == 0 else data["findings"][3]["id"], on_page=opened == 3)
         talkable.talked()
     page.goto(f"{talkable.url}/you/findings/{data['open']['id'] if data['open'] else 'find-0000dead'}")
-    _settled(page)
+    settled(page)
     heads = page.locator(".find-heads a")
     if opened == 3:  # the open one is on the step shown
         expect(heads.nth(3)).to_be_visible()
         page.locator(".find-list .fit-step").first.click()
     seen = set()
     while True:
-        _settled(page)
+        settled(page)
         assert page.evaluate("document.documentElement.scrollHeight") <= 1350
         for n in range(4):
             if heads.nth(n).is_visible():
@@ -822,6 +828,7 @@ def test_long_headlines_are_stepped_whole_beside_the_panel(page, talkable, opene
     assert seen == {0, 1, 2, 3}
     page.set_viewport_size({"width": 430, "height": 900})
     page.goto(talkable.url + "/you")
+    settled(page)
     assert all(heads.nth(n).is_visible() for n in range(4))
 
 
@@ -844,7 +851,7 @@ def test_the_first_step_of_a_change_begins_with_its_words(page, talkable, width)
             on.click()
 
     for n in range(2):
-        _settled(page)
+        settled(page)
         expect(view.locator("[data-one-kind]")).to_have_text("Reworded")
         assert view.locator(".side-holds").inner_text().startswith(CHANGES[n][0].rstrip("."))
         # "Now" stands on the conclusion itself, so the two cannot be parted.
@@ -854,7 +861,7 @@ def test_the_first_step_of_a_change_begins_with_its_words(page, talkable, width)
         view.locator(".step-on").click()
     page.get_by_role("button", name="What agents would do", exact=True).click()
     for n in range(2):
-        _settled(page)
+        settled(page)
         expect(view.locator("[data-one-kind]")).to_contain_text("Would change")
         assert view.locator(".side-holds").inner_text().startswith("Example")
         through()
@@ -875,7 +882,7 @@ def test_a_send_that_crossed_with_a_rewriting_is_held_until_they_have_looked(pag
     expect(page.locator(".find-stale")).to_be_visible()
     expect(page.locator(".find-line")).to_be_empty()
     page.get_by_role("button", name="Send", exact=True).click()
-    page.wait_for_timeout(200)
+    settled(page)
     assert len(posts) == 1 and "version=1" in posts[0] and box.input_value() == "Yes, before June."
     assert not talkable.app.state.runner.calls  # nothing was begun
     page.get_by_role("button", name="Show the finding as it is now").click()
@@ -932,7 +939,7 @@ def test_a_refused_move_says_so_in_its_place_and_can_be_tried_again(page, talkab
 def _steps(page, on, most: int = 80):
     """Steps through a part of the page, from where it is to its end."""
     for _ in range(most):
-        _settled(page)
+        settled(page)
         yield
         more = on.locator(".step-on:visible, .fit-step:last-child:visible").last
         if not more.count() or more.get_attribute("aria-disabled") == "true":
@@ -949,14 +956,16 @@ def test_the_whole_legend_can_be_read_and_the_chosen_row_stands_by_its_slice(pag
     if talking:
         talkable.talked()
     page.goto(talkable.url + "/you")
+    settled(page)
     shown = page.locator(".ex.on")
     for n in (0, 1):
         words = talkable.read["page"]["open"]["exhibits"][0]["slices"][n]["words"]
         page.locator(".ex.on button[data-slice]").nth(n).evaluate("b => b.click()")
+        settled(page)
         first = shown.locator(".fit-step").first
         while first.count() and first.is_visible() and first.get_attribute("aria-disabled") != "true":
             first.click()
-        _settled(page)
+        settled(page)
         if not shown.locator("svg.pie").is_visible():  # what it is about, at its longest, has a step of its own
             shown.locator(".fit-step").last.click()
         # The pie, and beside it what the chosen slice is, whole.
@@ -976,6 +985,7 @@ def test_words_without_a_space_wrap_and_are_read_to_their_end(page, talkable):  
     link = "https://garden.example/" + "beanrow" * 560 + "THE-END"
     talkable.talks[ONE[1]]["said"] = [{**SAID[0], "text": link}, SAID[1]]
     page.goto(talkable.url + "/you")
+    settled(page)
     log = page.locator(".mid-talk")
     back = log.get_by_role("button", name="Earlier")
     while back.get_attribute("aria-disabled") != "true":
@@ -994,6 +1004,7 @@ def test_one_row_steps_through_a_change_and_on_to_the_next(page, talkable):  # n
     talkable.talked(draft=draft, outcomes={"note": None, "examples": [
         {"source": None, "date": None, "situation": f"Example {n}.", "now": "Wait.", "then": "Sow.", "effect": "changes"} for n in (1, 2)]})
     page.goto(talkable.url + "/you")
+    settled(page)
     row = page.locator(f"{LEFT} .one-at")
     expect(row).to_contain_text("Change 1 of 3 · Part 1 of ")
     assert page.locator(f"{LEFT} .fit-step:visible").count() == 0  # there is one stepper
@@ -1036,7 +1047,7 @@ def test_what_agents_would_do_is_offered_in_the_panel_when_it_was_not_worked_out
     offer = out.get_by_role("button", name="Work out what this draft would change")
     expect(offer).to_be_visible()
     expect(out.get_by_text("Two other answers are being written elsewhere just now.")).to_be_visible()
-    _settled(page)  # a phone's page is longer than a screen and a half in every state
+    settled(page)  # a phone's page is longer than a screen and a half in every state
     assert [w for w in page.evaluate(WRONG) if width > 430 or not w.startswith("tall")] == []
     full[0] = False
     offer.click()
@@ -1055,6 +1066,7 @@ def test_every_part_of_a_message_says_who_said_it(page, talkable):  # noqa: F811
     talkable.talks[ONE[1]]["said"] = [{**SAID[i], "text": " ".join(f"{who} sentence {n} is about the beans and the wall." for n in range(60))}
                                       for i, who in enumerate(("Owner", "Agent"))]
     page.goto(talkable.url + "/you")
+    settled(page)
     log, slot = page.locator(".mid-talk"), page.locator(".mid-said [data-carry-slot]")
     expect(slot).to_have_text("Self-learn, continued")
     expect(slot).to_be_visible()
@@ -1063,7 +1075,7 @@ def test_every_part_of_a_message_says_who_said_it(page, talkable):  # noqa: F811
     back = log.get_by_role("button", name="Earlier")
     names = {"Owner": "You", "Agent": "Self-learn"}
     for _ in range(20):
-        _settled(page)
+        settled(page)
         text = log.inner_text().strip()
         first = next(w for w in text.split() if w in names) if not text.startswith(tuple(names.values())) else None
         expect(slot).to_have_text(f"{names[first]}, continued" if first else "")
@@ -1090,6 +1102,6 @@ def test_a_phone_keeps_the_date_and_what_went_wrong_with_the_finding(page, talka
     row = page.locator(f"{LEFT} .one-at")
     expect(row).to_contain_text("Change 1 of 5 · Part 1 of ")
     for _ in range(12):
-        _settled(page)
+        settled(page)
         assert row.bounding_box()["height"] < 30 and page.evaluate("document.documentElement.scrollWidth") <= 430
         row.locator(".step-on").click()
