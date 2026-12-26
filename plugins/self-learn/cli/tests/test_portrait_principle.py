@@ -5,7 +5,7 @@ import json
 import pytest
 
 from self_learn import statements, user_model
-from self_learn.portrait import discuss, distil, fit, misses, moments, page, view
+from self_learn.portrait import discuss, distil, fit, misses, moments, page, places, view
 from support import git
 from test_portrait import ACTS, home, model, proposal, seed  # noqa: F401  (home is a fixture)
 from test_portrait_challenge import NEW, case, later, night
@@ -31,7 +31,8 @@ def test_the_order_and_remaining_questions_are_saved_together(home):  # noqa: F8
     user_model.revise(home, lambda _: None, by="human", message="order",
                       also=lambda _: {view.portrait_path(home): json.dumps(doc)})
     new = page.answer(home, p, words=MINE)["entry"]
-    assert view.portrait(home) == {**doc, "order": [new, q], "order_kept": [new, q], "unsure": [keep]}
+    assert view.portrait(home) == {"order": [{"id": i, "fixed": True} for i in (new, q)],
+                                  "portrait": doc["portrait"], "unsure": [keep]}
     assert {"user-model.md", "user-portrait.json"} <= set(git(home, "show", "--name-only", "--format=", "HEAD").stdout.split())
     rows = held(home)
     assert user_model.went_into(rows[p]) == new and rows[incoming]["yields_to"] == [new]
@@ -46,7 +47,7 @@ def test_a_won_case_against_the_new_words_still_writes_a_principle(home, monkeyp
     p, q = principle(home, P), principle(home, Q)
     new = page.answer(home, p, words=MINE)["entry"]
     assert [e["id"] for e in page.data(home)["principles"]] == [new, q]  # even before the first explicit order
-    assert view.portrait(home)["order"] == [new, q]
+    assert places.ids(view.portrait(home)["order"]) == [new, q]
     model(monkeypatch, answers({"id": new, **ACTS}))
     assert fit.refresh(home, only={new})["phrased"] == 1
     ids = later(home, 6, 50)
@@ -56,7 +57,7 @@ def test_a_won_case_against_the_new_words_still_writes_a_principle(home, monkeyp
     assert f"PRINCIPLES IN THEIR OWN WORDS (do not add evidence to these)\n- {new}" in prompts[0]
     won, second = page.data(home)["principles"]
     assert (won["title"], won["standing"], second["id"]) == (NEW["title"], "unreviewed", q)
-    assert view.portrait(home)["order"] == [won["id"], q] and user_model.went_into(held(home, new)) == won["id"]
+    assert places.ids(view.portrait(home)["order"]) == [won["id"], q] and user_model.went_into(held(home, new)) == won["id"]
 
 
 @pytest.mark.parametrize("change", ["replaced", "restored", "title"])
@@ -152,7 +153,8 @@ def ordered(home):  # noqa: F811
 def check_order(home, expected):  # noqa: F811
     assert [e["id"] for e in page.data(home)["principles"]] == expected
     doc = view.portrait(home)
-    assert doc["order"] == doc["order_kept"] == expected
+    assert [row["id"] for row in doc["order"] if held(home, row["id"])["status"] == "CURRENT"] == expected
+    assert all(row["fixed"] for row in doc["order"])
 
 
 @pytest.mark.parametrize("drop,twice", [(False, False), (True, False), (False, True), (True, True)])
@@ -179,7 +181,7 @@ def test_undo_of_the_first_chosen_order_leaves_none_chosen(home, monkeypatch):  
     p, q, r = [principle(home, title) for title in (P, Q, "You sew by hand")]
     model(monkeypatch, rethink(order=[p, q, r]), drafted("Yes.", order=[r, p, q]))
     distil.distil(home)
-    assert view.portrait(home)["order"] == [p, q, r] and not view.portrait(home).get("order_kept")
+    assert places.ids(view.portrait(home)["order"]) == [p, q, r] and not places.ids(view.portrait(home)["order"], fixed=True)
     disc = discuss.start(home, "all")["discussion"]
     discuss.say(home, disc, "Sewing comes first")
     discuss.apply(home, disc, 1)
@@ -187,10 +189,10 @@ def test_undo_of_the_first_chosen_order_leaves_none_chosen(home, monkeypatch):  
     check_order(home, [r, new, q])
     discuss.undo(home, disc)
     shown_order = [e["id"] for e in page.data(home)["principles"]]
-    assert shown_order == [new, q, r] and view.portrait(home)["order_kept"] == []
+    assert shown_order == [new, q, r] and places.ids(view.portrait(home)["order"], fixed=True) == []
     prompts = model(monkeypatch, rethink(order=shown_order))
     distil.distil(home)
-    assert len(prompts) == 1 and view.portrait(home)["order"] == shown_order
+    assert len(prompts) == 1 and places.ids(view.portrait(home)["order"]) == shown_order
 
 
 @pytest.mark.parametrize("confirm", [False, True])
@@ -210,8 +212,8 @@ def test_new_principle_in_front_does_not_displace_a_late_answer(home, ordered, m
     assert distil.distil(home)["principles"] == 1 and len(prompts) == 1
     first, *rest = page.data(home)["principles"]
     assert first["title"] == plan["changes"][0]["title"]
-    assert [e["id"] for e in rest] == view.portrait(home)["order_kept"] == [p, answered[0], r]
-    assert view.portrait(home)["order"] == [first["id"], p, answered[0], r]
+    assert [e["id"] for e in rest] == places.ids(view.portrait(home)["order"], fixed=True) == [p, answered[0], r]
+    assert places.ids(view.portrait(home)["order"]) == [first["id"], p, answered[0], r]
 
 
 @pytest.mark.parametrize("change", ["drop", "replace"])
@@ -243,7 +245,7 @@ def test_undo_of_an_earlier_draft_leaves_the_new_words_in_place(home, ordered, m
     model(monkeypatch, drafted("Yes.", entries=[line("y", [q], "You choose good tools")]))
     discuss.say(home, disc, "Good tools")
     discuss.apply(home, disc, 1)
-    y = view.portrait(home)["order"][1]
+    y = places.ids(view.portrait(home)["order"])[1]
     assert y != q
     new = page.answer(home, p, words=MINE)["entry"]
     check_order(home, [new, y, r])
@@ -288,6 +290,6 @@ def test_undo_restores_the_places_on_both_sides_of_new_words(home, ordered, monk
     discuss.say(home, disc, "Those go together")
     discuss.apply(home, disc, 1)
     new = page.answer(home, q, words=MINE)["entry"]
-    assert [e["id"] for e in page.data(home)["principles"]] == [view.portrait(home)["order"][0], new]
+    assert [e["id"] for e in page.data(home)["principles"]] == [places.ids(view.portrait(home)["order"])[0], new]
     discuss.undo(home, disc)
     check_order(home, [p, new, r])

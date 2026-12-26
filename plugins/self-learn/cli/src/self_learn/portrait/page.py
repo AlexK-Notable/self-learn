@@ -17,7 +17,7 @@ from typing import Any
 from .. import intents, settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import challenge, decided, fit, foresight, links, misses, moments, outcomes, view, voice
+from . import challenge, decided, fit, foresight, links, misses, moments, outcomes, places, view, voice
 from .call import answer as model_answer
 from .call import cache_dir
 from .distil import NOT_THEM, TITLE_MAX
@@ -220,7 +220,7 @@ def data(home: Path | str) -> dict[str, Any]:
                     "conversations": store.sessions, "problem": state.get("problem"),
                     "skipped": {"turns": store.skipped.turns, "conversations": store.skipped.sessions,
                                 "from": store.skipped.first, "to": store.skipped.last}},
-        "principles": [belief(e) for e in view.in_order(containers["F"], doc.get("order") or [])],
+        "principles": [belief(e) for e in view.in_order(containers["F"], places.ids(doc.get("order") or []))],
         "groups": groups,
         "yours": [belief(e) for e in reversed(held["A"] + held["E"])],
         # What was brought together says why here and nowhere else.
@@ -248,7 +248,7 @@ def data(home: Path | str) -> dict[str, Any]:
         "argued_past": [{k: r.get(k) for k in ("id", "at", "upheld", "answered")} | {k: came_of.say(r.get(k)) for k in ("was", "why")}
                         for r in reversed(cases) if r["id"] not in current_cases],
         "talk": list(reversed(moments.jsonl(_talk_path(home))))[:20],
-        **links.for_page(home, containers, doc.get("order") or []),
+        **links.for_page(home, containers, places.ids(doc.get("order") or [])),
     }
 
 
@@ -351,8 +351,8 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
     files: dict[Path, str] = {}
     if words is not None:
         text = _words(words)
-        letter, old = _entry(user_model.show(home)["containers"], entry_id)
-        if letter == "F" and old["status"] != "CURRENT":
+        _, old = _entry(user_model.show(home)["containers"], entry_id)
+        if old["status"] != "CURRENT":
             raise PageError(_OVERTAKEN)
         statement = _say(home, text, old)
 
@@ -360,12 +360,11 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
             current, entry = _entry(containers, entry_id)
             because = f"You wrote this in place of: {entry['title'].rstrip('.')}."
             doc = None
+            if entry["status"] != "CURRENT" or entry["r"] != old["r"] or entry["title"] != old["title"]:
+                raise PageError(_OVERTAKEN)
             if current == "F":
-                if entry["status"] != "CURRENT" or entry["r"] != old["r"] or entry["title"] != old["title"]:
-                    raise PageError(_OVERTAKEN)
                 doc = view.portrait(home)
-                # Include the places supplied by file order when no rethink has named them yet.
-                doc["order"] = [e["id"] for e in view.in_order(containers["F"], doc.get("order") or [])]
+                doc["order"] = places.current(doc, containers)
                 known = moments.load(home).moments
                 # Pass both sides through fresh_entry so exclusions for the new title apply.
                 mine = list(dict.fromkeys(m for m in entry.get("moments") or [] if m in known))
@@ -388,26 +387,30 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
                 for key in ("about", "moments"):
                     if entry.get(key):
                         new[key] = entry[key]
-            if entry["status"] == "CURRENT":
-                user_model.lapsed(entry, f"consolidated-into:{new['id']}")
+            new["rewrote"] = entry_id
+            user_model.lapsed(entry, f"consolidated-into:{new['id']}")
             files.update(_questions_settled(home, containers, reordered=doc))
             return new
 
         made = user_model.revise(home, replace, by="human", message=f"self-learn: user-model {entry_id} reworded", also=lambda _e: files)
-        return {"entry": made["id"], "standing": "yours", "message": "Changed to your words. They count from now on."}
+        return {"entry": made["id"], "standing": "yours", "message": "Self-learn now uses your wording."}
 
     def mark(containers: dict[str, list[dict]]) -> dict:
         files.update(receipt(containers))
-        _l, entry = _entry(containers, entry_id)
+        letter, entry = _entry(containers, entry_id)
         if entry["status"] != "CURRENT":
             raise PageError("That one is already no longer held. Put it back first if it is right after all.")
+        doc = None
         if verdict == "right":
             entry["confirmed_at"] = chrono.now_iso()[:10]
             if "provisional" in entry:
                 entry["provisional"] = False
         else:
+            if letter == "F":
+                doc = view.portrait(home)
+                doc["order"] = places.current(doc, containers)
             user_model.lapsed(entry, NOT_THEM)
-        files.update(_questions_settled(home, containers, entry_id if verdict == "right" else None))
+        files.update(_questions_settled(home, containers, entry_id if verdict == "right" else None, reordered=doc))
         return entry
 
     entry = user_model.revise(home, mark, by="human", message=f"self-learn: user-model {entry_id} {verdict}",
@@ -487,24 +490,23 @@ def _restore_place(containers: dict[str, list[dict]], doc: dict, entry: dict) ->
         _, line = user_model._find(containers, successor)  # noqa: SLF001
         if line is None:
             return
-        if successor in order:
+        if successor in places.ids(order):
+            doc["order"] = places.place(order, replace={successor: [successor, entry["id"]]})
             if line["status"] != "CURRENT":
-                challenge.swap(containers, doc, successor, entry["id"])
-            else:
-                for places in (order, doc.get("order_kept") or []):
-                    if successor in places and entry["id"] not in places:
-                        places.insert(places.index(successor) + 1, entry["id"])
+                challenge.redirect(containers, successor, entry["id"])
             return
         successor = user_model.went_into(line)
 
 
-def restore(home: Path, entry_id: str, *, receipt: _Receipt = _none) -> dict:
-    """Put back an entry that was dropped, in the place it had. What it had
-    become ends only if a job wrote that in place of this one and no other went
-    into it since; otherwise both stand, and the message says so. *receipt* as for
-    :func:`answer`."""
+def restore(home: Path, entry_id: str, *, undo_reword: str | None = None, receipt: _Receipt = _none) -> dict:
+    """Ordinary put-back vouches for an entry and may retire a job's
+    replacement. Explicit undo retires only the named rewording and leaves
+    the original review state alone. *receipt* as for :func:`answer`."""
     _person_only()
+    undo = undo_reword is not None
     if entry_id.startswith("chal-"):
+        if undo:
+            raise PageError(_OVERTAKEN)
         return _case(home, entry_id, fair=False)
     from . import discuss  # it builds on this module
 
@@ -516,39 +518,48 @@ def restore(home: Path, entry_id: str, *, receipt: _Receipt = _none) -> dict:
         files.update(receipt(containers))
         letter, entry = _entry(containers, entry_id)
         doc.update(view.portrait(home))
+        if undo and (not undo_reword or user_model.went_into(entry) != undo_reword):
+            raise PageError(_OVERTAKEN)
         if entry["status"] == "LAPSED":
-            into = str(entry.get("changed_condition") or "").removeprefix("consolidated-into:")
-            _l, newer = user_model._find(containers, into)  # noqa: SLF001
-            _l, now = user_model._find(containers, user_model.became(containers).get(entry_id, ""))  # noqa: SLF001
+            into = user_model.went_into(entry)
+            _, newer = user_model._find(containers, into)  # noqa: SLF001
+            _, now = user_model._find(containers, user_model.became(containers).get(entry_id, ""))  # noqa: SLF001
             if (newer is not None and newer["status"] == "CURRENT" and newer.get("rewrote") == entry_id
-                    and newer.get("source") != "own-words" and not newer.get("confirmed_at")
-                    # ``rewrote`` alone does not tell: older records of a line that went into it may have left it there.
+                    and (newer.get("source") == "own-words") == undo and not newer.get("confirmed_at")
+                    and (not undo or newer.get("recorded_by") == "human")
                     and not any(user_model.went_into(e) == into for held in containers.values() for e in held if e["id"] != entry_id)
-                    and newer["id"] not in discuss.on_the_table(home)):
-                user_model.lapsed(newer, "you put back what it had replaced")
-                challenge.swap(containers, doc, newer["id"], entry["id"])
+                    and into not in discuss.on_the_table(home)):
+                user_model.lapsed(newer, "You undid your wording." if undo else "you put back what it had replaced")
+                challenge.swap(containers, doc, into, entry_id)
+            elif undo:
+                raise PageError(_OVERTAKEN)
             elif now is not None:
                 if user_model.reads_the_same(now["title"], entry["title"]):
                     raise PageError("That line still stands, in the same words, and says more than this one did. Put that one in other "
                                     "words first, and then put this one back.")
                 beside.append(now["title"].rstrip(" ."))
-            if letter == "F" and entry_id not in (doc.get("order") or []):
+            if letter == "F" and entry_id not in places.ids(doc.get("order") or []):
                 _restore_place(containers, doc, entry)
-            entry.pop("joined_because", None)
-            entry.update(r=int(entry["r"]) + 1, status="CURRENT", confirmed_at=chrono.now_iso()[:10])
-            if "provisional" in entry:  # they vouch for it, from today
-                entry["provisional"] = False
+            entry.update(r=int(entry["r"]) + 1, status="CURRENT")
+            if not undo:
+                entry.pop("joined_because", None)
+                entry["confirmed_at"] = chrono.now_iso()[:10]
+                if "provisional" in entry:
+                    entry["provisional"] = False
             entry.pop("lapsed_at", None)
             entry.pop("changed_condition", None)
             if doc.get("unsure"):
                 doc["unsure"] = misses.still_asked(doc["unsure"], containers)
         return entry
 
-    entry = user_model.revise(home, back, by="human", message=f"self-learn: user-model {entry_id} put back",
+    action = f"undid reword {undo_reword}" if undo else "put back"
+    entry = user_model.revise(home, back, by="human", message=f"self-learn: user-model {entry_id} {action}",
                               also=lambda _e: ({view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"}
                                                if doc else {}) | files)
     standing = ("yours" if entry.get("source") == "own-words"
                 else "confirmed" if entry.get("confirmed_at") else "unreviewed")
+    if undo:
+        return {"entry": entry_id, "standing": standing, "message": "Self-learn restored the previous wording."}
     return {"entry": entry["id"], "standing": standing, "message": "Put back." + "".join(
         f" What it had become, “{title}”, still stands as well." for title in beside)}
 

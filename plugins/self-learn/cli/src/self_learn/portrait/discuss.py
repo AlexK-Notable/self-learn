@@ -28,7 +28,7 @@ from .. import ask as ask_mod
 from .. import user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import fit, foresight, misses, moments, page, view, voice
+from . import fit, foresight, misses, moments, page, places, view, voice
 from .call import CallFailed, answer, as_json
 from .distil import NOT_THEM, TITLE_MAX, _ids, _text
 
@@ -247,15 +247,18 @@ def check(draft: Any, home: Path) -> list[str]:
     return wrong
 
 
-def _order(now: list[str], entries: list[dict], gone: set[str], names: dict[str, str]) -> list[str]:
-    """The principles' order when none was asked for: a line takes the place
-    of the first it replaces, a new one goes last."""
-    order = list(now)
-    for e in entries:
+def _order(rows: list[places.Row], draft: dict, names: dict[str, str], *, preview: bool = False) -> list[places.Row]:
+    """Use the same inheritance for the preview and the accepted draft."""
+    heirs: dict[str, list[str]] = {}
+    additions = []
+    for e in draft.get("entries") or []:
         if e.get("kind") == "principle":
-            spots = [order.index(i) for i in _ids(e, "from") if i in order]
-            order.insert(min(spots) if spots else len(order), names[e["key"]])
-    return [i for i in order if i not in gone]
+            new = names[e["key"]]
+            additions.append(new)
+            for i in _ids(e, "from"):
+                heirs.setdefault(i, []).append(new)
+    chosen = [names.get(i, i) for i in _ids(draft, "order")] if not preview else []
+    return places.place(rows, replace=heirs, extra=additions, proposed=chosen or None, choose=bool(chosen))
 
 
 def splits(home: Path) -> dict[str, list[list[str]]]:
@@ -287,8 +290,12 @@ def _settled(home: Path, draft: dict) -> dict:
     """*draft* without an order that would move nothing, and with the ids of
     the questions it answers, which the model names by their text."""
     entries = draft.get("entries") or []
-    now = [e["id"] for e in view.in_order(user_model.show(home)["containers"]["F"], view.portrait(home).get("order") or [])]
-    if _ids(draft, "order") == _order(now, entries, _replaced(draft), {e["key"]: e["key"] for e in entries}):
+    containers = user_model.show(home)["containers"]
+    rows = places.current(view.portrait(home), containers)
+    default = _order(rows, draft, {e["key"]: e["key"] for e in entries}, preview=True)
+    standing = {e["id"] for e in containers["F"] if e["status"] == "CURRENT"} - _replaced(draft)
+    standing.update(e["key"] for e in entries if e.get("kind") == "principle")
+    if _ids(draft, "order") == [i for i in places.ids(default) if i in standing]:
         draft = {**draft, "order": None}
     if draft.get("settled"):
         ids = {u.get("text"): u.get("id") for u in view.portrait(home).get("unsure") or []}
@@ -336,7 +343,7 @@ def cards(home: Path, draft: dict) -> list[dict]:
                     "after": [{"title": " ".join(p["now"].split())}] if isinstance(p.get("now"), str) else []})
     if draft.get("order"):
         names = {e.get("key"): _text(e, "title", TITLE_MAX) for e in entries}
-        now = view.in_order(containers["F"], view.portrait(home).get("order") or [])
+        now = view.in_order(containers["F"], places.ids(view.portrait(home).get("order") or []))
         out.append({"kind": "order", "before": [{"title": e["title"]} for e in now],
                     "after": [{"title": names.get(i) or held.get(i, {}).get("title")} for i in _ids(draft, "order")]})
     for s in draft.get("settled") or []:
@@ -599,9 +606,9 @@ def apply(home: Path, disc: str, n: int) -> dict:
         today = chrono.now_iso()[:10]
         held = {e["id"]: (c, e) for c in containers for e in containers[c] if e["status"] == "CURRENT"}
         doc = view.portrait(home)
+        doc["order"] = places.current(doc, containers)
         before: dict[str, dict] = {"entries": {}, "yields": {}, "portrait": json.loads(json.dumps(doc))}
         known = moments.load(home).moments
-        order = [e["id"] for e in view.in_order(containers["F"], doc.get("order") or [])]
         made: dict[str, str] = {}
 
         def retire(entry_id: str, why: str) -> None:
@@ -629,7 +636,7 @@ def apply(home: Path, disc: str, n: int) -> dict:
             same = next((held[i][1] for i in sources if user_model.reads_the_same(held[i][1]["title"], entry["title"])), None)
             if same:
                 entry.update({key: same[key] for key in fit.KEYS if same.get(key)})
-        order = _order(order, draft.get("entries") or [], _replaced(draft), made)
+        doc["order"] = _order(doc["order"], draft, made)
         for e in draft.get("entries") or []:
             for old in _ids(e, "from"):
                 retire(old, f"consolidated-into:{made[e['key']]}")
@@ -643,14 +650,6 @@ def apply(home: Path, disc: str, n: int) -> dict:
                         x for i in entry["yields_to"] for x in (
                             [made[e["key"]] for e in draft.get("entries") or [] if i in _ids(e, "from")]
                             or ([i] if i not in before["entries"] else [])) if x != entry["id"]))
-        standing = {e["id"] for e in containers["F"] if e["status"] == "CURRENT"}
-        if draft.get("order"):
-            order = [made.get(i, i) for i in _ids(draft, "order")]
-            doc["order_kept"] = order
-        elif doc.get("order_kept"):  # a place they chose passes to the line that takes it over
-            heirs = {made[e["key"]] for e in draft.get("entries") or [] if set(_ids(e, "from")) & set(doc["order_kept"])}
-            doc["order_kept"] = [i for i in order if i in heirs or i in doc["order_kept"]]
-        doc["order"] = [i for i in order if i in standing]
         prose, kept = list(doc.get("portrait") or []), list(doc.get("kept") or [])
         for p in draft.get("portrait") or []:
             now = " ".join(p["now"].split()) if isinstance(p.get("now"), str) else None
@@ -699,29 +698,15 @@ def _undoable(rows: list[dict], containers: dict[str, list[dict]]) -> bool:
 def _unapplied(now: dict, old: dict, new: dict, successors: dict[str, str], restored: dict[str, list[str]]) -> dict:
     """The portrait *now* with the step from *old* to *new* taken back, and
     everything settled or rewritten since left as it is."""
+    before, after = places.read(old, successors), places.read(new, successors)
     if now == new:
-        return old
+        return {**{k: v for k, v in old.items() if k != "order_kept"}, "order": before}
     doc = dict(now)
     for key in ("kept", "gone", "settled"):
         was, became = old.get(key) or [], new.get(key) or []
         doc[key] = [x for x in now.get(key) or [] if x in was or x not in became]
         doc[key] += [x for x in was if x not in became and x not in doc[key]]
-    for key in ("order", "order_kept"):
-        # Compare both saved orders in today's names. A rewording alone
-        # must not keep us from undoing a draft's change of order.
-        before = list(dict.fromkeys(successors.get(i, i) for i in _ids(old, key)))
-        after = list(dict.fromkeys(successors.get(i, i) for i in _ids(new, key)))
-        current = _ids(now, key)
-        if now.get(key) == new.get(key) or (after and current == after):
-            doc[key] = before
-        elif key in now:
-            # Keep later choices, giving restored lines their replacements' places.
-            places = list(dict.fromkeys(j for i in current for j in restored.get(i, [i])))
-            if key == "order":
-                for at, i in enumerate(before):
-                    if i not in places:
-                        places.insert(at, i)
-            doc[key] = places
+    doc["order"] = places.unapply(places.read(now, successors), before, after, restored)
     asked = {misses.name_of(u) for u in [*(new.get("unsure") or []), *(now.get("unsure") or [])]}
     doc["unsure"] = list(now.get("unsure") or []) + [u for u in old.get("unsure") or [] if misses.name_of(u) not in asked]
     prose, was, became = list(now.get("portrait") or []), old.get("portrait") or [], new.get("portrait") or []

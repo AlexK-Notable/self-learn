@@ -310,8 +310,8 @@ def _split_entries(container_text: str) -> list[tuple[str, str, int, str]]:
 #: line was read and speaks to the person. S-253: ``joined_because`` says why
 #: a lapsed line and the one it went into belong together, when it was not
 #: just reworded (`portrait/distil.py`). ``rewrote`` names the one line that a
-#: job wrote this one in place of, and is gone once another goes into it: only
-#: with it does putting that line back end this one.
+#: job or the person wrote this one in place of. Another going into it
+#: clears the field. Ending the person's words requires explicit undo.
 _TEXT_FIELDS = frozenset({"because", "changed_condition", "ref", "about", "limits", "acted_on", "acted_against",
                           "unfit_kept", "confirmed_at", "joined_because", "rewrote"})
 _ID_LIST_FIELDS = ("yields_to", "moments", "against", "judged")

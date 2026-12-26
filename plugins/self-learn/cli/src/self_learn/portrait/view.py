@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import user_model
-from . import moments
+from . import moments, places
 
 #: What a belief is about. Closed, so the page can group them.
 SUBJECTS = {
@@ -49,7 +49,15 @@ def portrait(home: Path) -> dict[str, Any]:
         found = json.loads(portrait_path(home).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return found if isinstance(found, dict) else {}
+    if not isinstance(found, dict):
+        return {}
+    order = found.get("order") or []
+    if "order_kept" in found or (order and isinstance(order[0], str)):
+        # Either legacy list can still name a predecessor. Resolve both
+        # before matching the choices to the displayed places.
+        found["order"] = places.current(found, user_model.show(home)["containers"])
+        found.pop("order_kept", None)
+    return found
 
 
 def in_order(principles: list[dict], order: list[str]) -> list[dict]:
@@ -122,7 +130,7 @@ def for_agents(home: Path, *, predictions: bool = True) -> str:
     for title, entries, show in (
         ("IN THEIR OWN WORDS", held("A"), 1),
         ("FACTS ABOUT THEIR SETUP, FROM THEM", held("E"), 1),
-        ("HOW THEY DECIDE, most important first", in_order(containers.get("F", []), doc.get("order") or []), 2),
+        ("HOW THEY DECIDE, most important first", in_order(containers.get("F", []), places.ids(doc.get("order") or [])), 2),
         ("WHAT ELSE HAS BEEN NOTICED", held("BCD"), 1),
     ):
         if entries:

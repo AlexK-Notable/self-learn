@@ -33,7 +33,7 @@ from typing import Any
 from .. import user_model
 from ..primitives import chrono, fsops
 from ..scan import scan as secret_scan
-from . import challenge, foresight, moments, outcomes, view, voice
+from . import challenge, foresight, moments, outcomes, places, view, voice
 from .call import CallFailed, answer, as_json, cache_dir
 
 TIMEOUT = 900.0
@@ -375,7 +375,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
                       *(f"      {_brief(r, 200)} What came of it: {_clip(r['outcome']['text'], 500)}" for r in earlier)]
         return "\n".join(lines)
 
-    order = [e["id"] for e in view.in_order(containers["F"], doc.get("order") or [])]
+    order = [e["id"] for e in view.in_order(containers["F"], places.ids(doc.get("order") or []))]
     others = [e for c in "AEFBCD" for e in containers.get(c, []) if e["status"] == "CURRENT"]
     others.sort(key=lambda e: order.index(e["id"]) if e["id"] in order else len(order))
     questions = [u for u in doc.get("unsure") or [] if u.get("id")]
@@ -496,6 +496,7 @@ def _carry_out(a: dict, containers: dict[str, list[dict]], doc: dict, *, home: P
     found: dict[str, Any] = {"kind": a["kind"], "at": chrono.now_iso(), "text": a["text"], "touched": [],
                              "counted": sorted({i for ids in counted(row, seen).values() for i in ids})}
     kept: list[dict] = []
+    doc["order"] = places.current(doc, containers)
     if a["kind"] == "changed":
         found["touched"] = _make(containers, a["changes"], known, hold, strict=True).did
         for new in [t["id"] for t in found["touched"] if t["did"] == "wrote"]:
@@ -526,9 +527,7 @@ def _carry_out(a: dict, containers: dict[str, list[dict]], doc: dict, *, home: P
                 raise Refused("the case could not be heard, or what it is about has changed")
             found["case"] = kept[0]["id"]
         found["touched"] = [{"id": target, "did": "argued"}] if target in entries else []
-    doc["order"] = [e["id"] for e in view.in_order(containers["F"], doc.get("order") or [])]
-    if doc.get("order_kept"):
-        doc["order_kept"] = [i for i in doc["order_kept"] if i in doc["order"]]
+    doc["order"] = places.current(doc, containers)
     doc["unsure"] = still_asked(doc.get("unsure") or [], containers)
     row = outcomes.receipt({**foresight.as_stored(row), "outcome": found})
     if secret_scan(moments.as_row(row)) or any(secret_scan(moments.as_row(r)) for r in kept):
