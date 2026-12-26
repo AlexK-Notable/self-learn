@@ -628,6 +628,34 @@ def test_a_night_whose_rest_does_not_pass_fails_whole(beside, monkeypatch, wrong
     assert stored(home) == before
 
 
+@pytest.mark.parametrize("change", [
+    lambda entry, line, new: belief(line, new, replaces=[line, "um-0000"]),
+    lambda entry, line, new: belief(line, new, title=""),
+    lambda entry, line, new: belief(line, new, replaces=[line, entry]),
+    lambda entry, line, new: belief(line, "mo-ffffffff"),
+    lambda entry, line, new: {**drop(line), "why": ""},
+], ids=["a line that is not there", "no title", "a line they confirmed", "a moment that is not there", "no reason"])
+def test_a_change_with_another_fault_is_not_left_out(beside, monkeypatch, change):
+    """It would be refused without the draft too, so the night fails as it did."""
+    home, entry, line, new = beside
+    before = stored(home)
+    model(monkeypatch, *[night(entry, changes=[{"do": "evidence", "id": entry, "against": [new]}, change(entry, line, new)])] * 3)
+    with pytest.raises(distil.CallFailed, match="could not be used"):
+        distil.distil(home)
+    assert stored(home) == before
+
+
+def test_a_line_in_a_draft_that_they_also_confirmed_is_not_left_out(beside, monkeypatch):
+    home, entry, line, new = beside
+    page.answer(home, line, verdict="right")
+    evidence = [{"do": "evidence", "id": i, "against": [new]} for i in (entry, line)]
+    model(monkeypatch, *[night(entry, changes=[evidence[0], drop(line)])] * 3)
+    with pytest.raises(distil.CallFailed, match="could not be used"):
+        distil.distil(home)
+    model(monkeypatch, *[night(entry, changes=evidence)] * 3)  # what the draft alone forbids is
+    assert len(distil.distil(home)["left_out"]) == 1 and new in held(home, entry)["against"]
+
+
 def test_a_principle_in_a_draft_stays_in_the_order_or_the_night_fails(beside, monkeypatch):
     home, entry, line, new = beside
     held_too = user_model.revise(home, lambda c: user_model.fresh_entry(

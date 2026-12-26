@@ -793,7 +793,9 @@ def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> 
             wrong = check(proposed, containers, seen, doc, hold) or challenge.faults(home, proposed, containers, seen)
             if wrong and attempt == 3:
                 rest, left_out = _without_held(proposed, containers, hold)
-                if left_out and not (check(rest, containers, seen, doc, hold) or challenge.faults(home, rest, containers, seen)):
+                # What is left out may have no fault but the draft: without one, each change must pass.
+                if left_out and not (_change_faults([c for c in proposed["changes"] if isinstance(c, dict)], containers, seen, ())[0]
+                                     or check(rest, containers, seen, doc, hold) or challenge.faults(home, rest, containers, seen)):
                     proposed, wrong = rest, []
         except CallFailed as exc:
             wrong = [str(exc)]
