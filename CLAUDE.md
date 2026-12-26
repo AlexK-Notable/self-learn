@@ -187,6 +187,16 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
 - UI tests: `FakeRunner` carries verb invocations only; page reads
   (`ledger.list_items`, `ledger.status`, …) are monkeypatched directly. A bucket is
   identified by `(scope, name)`, never by name alone.
+- Browser tests never let a fixed length of real time decide an assertion
+  (`wait_for_timeout`, a `setTimeout` in `page.evaluate`): CI's machine is several
+  times slower and such a test fails there only. The `page` of
+  `tests/test_js_you_talk.py`, which other files import, holds the page's clock;
+  `tests/browser_page.py` has what to wait with (`settled`, `until`, `stream_up`,
+  `events_in`). After changing a fixture other files import, run every browser test
+  together (`pytest tests -m js`), not only your own files.
+  `SELF_LEARN_UI_CPU_SLOWDOWN=6` runs the pages six times slower, to see here what
+  CI sees; a browser test that hangs is ended after
+  `SELF_LEARN_UI_BROWSER_TEST_LIMIT` seconds (120).
 - A change that touches `worker.run`'s path runs the armor-pinned end-to-end files
   (`test_attrib.py`, `test_worker.py`, `test_repair.py`, `test_invocation*.py`)
   before merging; a review that ran only `test_worker.py` has missed real breakage.
