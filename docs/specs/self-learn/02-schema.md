@@ -6539,6 +6539,8 @@ from and the times it did not hold.
   of the fixed rows in that same sequence. Older jobs can read both lists.
   Reading leaves the files alone. If older lists disagree, the person's
   choices take precedence. A missing successor inherits its source's place.
+  If several wordings in a chain have rows, only the last one with a row
+  gives its place to the next wording.
   Perspectives with no recorded place follow in file order.
   - Only current perspectives show. Every ending leaves the perspective's
     row in place, hidden, whether dropped, replaced, joined, split or undone.
@@ -6546,7 +6548,10 @@ from and the times it did not hold.
     of a split inherit the mark. A join takes the first fixed place among
     its sources, or the first place if none was fixed. The original rows
     keep their relative order whichever one the person puts back first.
-    An explicit move in a draft fixes the sequence the person chose.
+    An explicit move in a draft fixes the whole sequence, including hidden
+    rows. Hidden sources move together just behind the perspective they
+    became, in their prior relative order. An older reader that follows
+    replacements before reading the chosen order sees the same sequence.
   - Self-learn checks the answer against the fixed sequence. If the person
     moves a perspective between that check and the write, the latest choice
     wins in the fixed positions and self-learn keeps the rest of the answer.
@@ -6939,7 +6944,9 @@ from and the times it did not hold.
     their subjects stand and no equivalent question is open or answered.
     The statement and both wordings remain in the ledger. Self-learn leaves
     the withdrawn statement out of the rethink's evidence and refuses the
-    undone title unless a standing entry reads the same. Agents never see a
+    undone title unless a standing entry reads the same or the wording
+    already matched the original. Undoing an unchanged title withdraws
+    no words, even if the original later changes. Agents never see a
     standing title repeated under “NO LONGER HELD”.
 - **Agents' view** (`portrait/view.py`): the steward's `user_model` block and
   the overseer's `how-they-decide.md`. Their own words first, then the
@@ -7003,7 +7010,8 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   and `order_kept` as in §3a.14. Undo compares the order and marks only for
   the perspectives the draft knew, following later replacements. When both
   still match, self-learn restores the earlier order and marks in those
-  places. Newer perspectives keep their slots and independent marks.
+  places, including the hidden ones. Newer perspectives keep their slots
+  and independent marks.
   Another wording inherits the original mark even when the person has
   already put the original back. A later move stands, with
   restored perspectives inheriting the place and mark of the draft wording.
