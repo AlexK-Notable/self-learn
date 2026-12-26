@@ -276,7 +276,7 @@ def hear(home: Path, proposed: dict, containers: dict[str, list[dict]], known: d
     from .distil import _ids
 
     stands, heard = _stands(home, containers), []
-    for n, case in enumerate(_cases(proposed), 1):
+    for n, case in enumerate((c for c in _cases(proposed) if c["against"] in stands), 1):  # not what they have taken up since it was made
         key = case["against"]
         target = {**stands[key], "key": key}
         new = _instead(target["kind"], case.get("instead"))

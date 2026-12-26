@@ -691,3 +691,24 @@ def test_an_old_conclusion_keeps_its_history(home, monkeypatch, line):  # noqa: 
     past = data["past"][line]
     assert (past["title"], past["standing"]) == (held(home, line)["title"], "dropped")
     assert [r["moment"] for r in past["changed_by"]] == [r["moment"] for r in past["predictions"]["missed"]] == [i]
+
+
+def test_a_draft_they_open_while_one_case_is_heard_costs_only_the_next_case(home, monkeypatch):  # noqa: F811
+    """The look at the cases stopped on a KeyError, and with it the rest of the night."""
+    x, y = (add(home, *seed(home, 2, start=n), title=title, **ACTS) for n, title in ((1, "You sew"), (5, "You tape")))
+    for one in (x, y):
+        page.answer(home, one, verdict="right")
+    i, j = missed(home, went_by=[x, y], n=2)
+    ids = later(home, 6, 50)
+    real = challenge.answer
+
+    def hearing(*a, **kw):
+        draft(home, y, days=0)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(challenge, "answer", hearing)
+    prompts = model(monkeypatch, ruling(*[ruled(k, "asked", WHY, case=case(one, ids)) for k, one in ((i, x), (j, y))]),
+          {"verdict": "changes", "why": "You do, now."})
+    misses.look(home)
+    assert (held(home, x)["status"], held(home, y)["status"]) == ("LAPSED", "CURRENT")  # the first is heard and written
+    assert left(home) == [j] and len(prompts) == 2  # the second waits, and is not heard

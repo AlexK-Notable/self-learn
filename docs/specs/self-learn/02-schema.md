@@ -6948,7 +6948,8 @@ this. An open draft's lines are also protected while its 14-day hold lasts
   three days, fourteen days apart from first to last. Clicked options do not
   count. The distiller is told of a settled line only when that much has been
   said since. The case carries what should stand instead, the argument, and the
-  best case for leaving it alone.
+  best case for leaving it alone. A case about something the person has taken up in
+  a draft since it was made is not heard and waits; the rest of the run goes on.
 - **The hearing:** a second session gets the line, their words when they
   settled it, the moments then and since (its own pick as well as the case's),
   the argument and earlier cases. It starts from "it stays". Anything but a
