@@ -10,10 +10,11 @@ import json
 import re
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .. import settings, statements, user_model
+from .. import intents, settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
 from . import challenge, decided, foresight, misses, moments, outcomes, view, voice
@@ -324,8 +325,10 @@ def tell(home: Path, text: str) -> dict:
     return {"entry": entry["id"], "standing": "yours", "message": "Kept, in your words. It counts from now on."}
 
 
-def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str | None = None) -> dict:
-    """Their answer to one entry: right, not them, or said their way."""
+def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str | None = None,
+           receipt: Callable[[], dict[Path, str]] = dict) -> dict:
+    """Their answer to one entry: right, not them, or said their way.
+    *receipt* gives what else goes into the commit of a verdict."""
     _person_only()
     if entry_id.startswith("chal-"):
         return _case(home, entry_id, fair=True)
@@ -364,11 +367,15 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
         files.update(_questions_settled(home, containers, entry_id if verdict == "right" else None))
         return entry
 
-    entry = user_model.revise(home, mark, by="human", message=f"self-learn: user-model {entry_id} {verdict}", also=lambda _e: files)
+    entry = user_model.revise(home, mark, by="human", message=f"self-learn: user-model {entry_id} {verdict}",
+                               also=lambda _e: files | receipt())
     if verdict == "right":
         return {"entry": entry["id"], "standing": "yours" if entry.get("source") == "own-words" else "confirmed",
                 "message": "Good to know."}
     return {"entry": entry["id"], "standing": "dropped", "message": "Dropped. It won't be used again."}
+
+
+_NO_CASE = "That is no longer there. Reload the page to see what is."
 
 
 def _case(home: Path, case_id: str, *, fair: bool) -> dict:
@@ -376,13 +383,27 @@ def _case(home: Path, case_id: str, *, fair: bool) -> dict:
     *fair*, and the new version is theirs now, or it goes back as it was."""
     row = next((r for r in challenge.rows(home) if r["id"] == case_id and r["upheld"]), None)
     if row is None:
-        raise PageError("That is no longer there. Reload the page to see what is.")
+        raise PageError(_NO_CASE)
+
+    def receipt() -> dict[Path, str]:
+        """Their answer, for the commit of what it does. Read under the lock,
+        so an answer counts once, whatever became of the page that sent it."""
+        if any(r["id"] == case_id and r["answered"] for r in challenge.rows(home)):
+            raise PageError(_NO_CASE)
+        return {challenge.path(home): moments.with_rows(challenge.path(home), [
+            {"op": "answered", "id": case_id, "at": chrono.now_iso(), "verdict": "fair" if fair else "put back"}])}
+
+    message = f"self-learn: user-model {case_id} answered"
     said = "Good to know." if fair else "Put back, as you had it."
     if row["kind"] == "entry" and not fair:
-        said = restore(home, row["target"])["message"].replace("Put back.", said, 1)
+        said = restore(home, row["target"], receipt=receipt)["message"].replace("Put back.", said, 1)
     elif row["kind"] != "paragraph" and fair:
         if row["new"]:
-            answer(home, row["new"], verdict="right")
+            answer(home, row["new"], verdict="right", receipt=receipt)
+        else:
+            with intents.ledger_write(home) as recovered:
+                intents.announce_recovered(recovered)
+                user_model.commit_files(home, receipt(), op="user-model", subject=message)
     else:
         doc = view.portrait(home)
         today = chrono.now_iso()[:10]
@@ -402,19 +423,17 @@ def _case(home: Path, case_id: str, *, fair: bool) -> dict:
                 doc.update(portrait=prose, kept=list(dict.fromkeys([*(doc.get("kept") or []), stands])),
                            kept_at={**(doc.get("kept_at") or {}), stands: today})
 
-        user_model.revise(home, edit, by="human", message=f"self-learn: user-model {case_id} answered",
-                          also=lambda _none: {view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"})
-    moments.append(home, challenge.path(home), [
-        {"op": "answered", "id": case_id, "at": chrono.now_iso(), "verdict": "fair" if fair else "put back"}],
-        subject=f"self-learn: user-model {case_id} answered")
+        user_model.revise(home, edit, by="human", message=message, also=lambda _none: {
+            view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"} | receipt())
     return {"entry": case_id, "standing": "confirmed" if fair else "restored",
             "message": said}
 
 
-def restore(home: Path, entry_id: str) -> dict:
+def restore(home: Path, entry_id: str, *, receipt: Callable[[], dict[Path, str]] = dict) -> dict:
     """Put back an entry that was dropped, in the place it had. What it had
     become ends only if a job wrote that in place of this one and no other went
-    into it since; otherwise both stand, and the message says so."""
+    into it since; otherwise both stand, and the message says so. *receipt* as for
+    :func:`answer`."""
     _person_only()
     if entry_id.startswith("chal-"):
         return _case(home, entry_id, fair=False)
@@ -451,8 +470,8 @@ def restore(home: Path, entry_id: str) -> dict:
         return entry
 
     entry = user_model.revise(home, back, by="human", message=f"self-learn: user-model {entry_id} put back",
-                              also=lambda _e: {view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"}
-                              if doc else {})
+                              also=lambda _e: ({view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"}
+                                               if doc else {}) | receipt())
     standing = ("yours" if entry.get("source") == "own-words"
                 else "confirmed" if entry.get("confirmed_at") else "unreviewed")
     return {"entry": entry["id"], "standing": standing, "message": "Put back." + "".join(

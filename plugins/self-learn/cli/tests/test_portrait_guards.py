@@ -9,8 +9,9 @@ from __future__ import annotations
 import pytest
 
 from self_learn import user_model
-from self_learn.portrait import page
-from test_portrait import home, seed  # noqa: F401  (home is a fixture)
+from self_learn.portrait import challenge, distil, page
+from test_portrait import home, model, seed  # noqa: F401  (home is a fixture)
+from test_portrait_challenge import case, confirmed, later, night  # noqa: F401  (confirmed is a fixture)
 from test_portrait_fit import add, held
 from test_portrait_misses_guards import draft
 
@@ -61,3 +62,54 @@ def test_no_job_folds_their_own_words_into_another_whoever_wrote_them_down(home,
     assert held(home, own)["status"] == "CURRENT"
     user_model.lapse_entry(home, own, by=by, contrary="They glue every book now.")  # a reason of its own, as §3a.4 allows
     assert held(home, own)["status"] == "LAPSED"
+
+
+@pytest.fixture
+def reopened(confirmed, monkeypatch):  # noqa: F811
+    """They said a line was not them, and a case brought it back in other words: the ledger, the case, that line."""
+    home, entry = confirmed  # noqa: F811
+    page.answer(home, entry, verdict="not-me")
+    model(monkeypatch, night(None, case(entry, later(home, 6, 50))), {"verdict": "changes", "why": "You do, now."})
+    distil.distil(home)
+    (row,) = page.data(home)["argued"]
+    return home, row["id"], held(home, entry)["changed_condition"].removeprefix("consolidated-into:")
+
+
+@pytest.mark.parametrize("killed", [True, False])
+def test_an_answer_to_a_case_counts_once(reopened, monkeypatch, killed):
+    """Killed after its first commit, or sent twice from an old page: either way what they said since stands."""
+    home, chal, line = reopened  # noqa: F811
+    commit = user_model.commit_files
+
+    def once(*a, **kw):
+        commit(*a, **kw)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        if killed:
+            patch.setattr(user_model, "commit_files", once)
+            with pytest.raises(KeyboardInterrupt):
+                page.restore(home, chal)
+        else:
+            page.restore(home, chal)
+    assert held(home, line)["status"] == "LAPSED"
+    page.restore(home, line)  # and then they thought better of it
+    with pytest.raises(page.PageError, match="Reload the page"):
+        page.restore(home, chal)
+    assert held(home, line)["status"] == "CURRENT" and [r["answered"] for r in challenge.rows(home)] == ["put back"]
+
+
+@pytest.mark.parametrize("fair", [True, False])
+@pytest.mark.parametrize("instead", [True, False])
+def test_an_answer_and_what_it_does_are_one_commit(confirmed, monkeypatch, fair, instead):  # noqa: F811
+    home, entry = confirmed  # noqa: F811
+    model(monkeypatch, night(entry, case(entry, later(home, 6, 50), **({} if instead else {"instead": None}))),
+          {"verdict": "changes", "why": "You do, now."})
+    distil.distil(home)
+    (row,) = page.data(home)["argued"]
+    commits, commit = [], user_model.commit_files
+    monkeypatch.setattr(user_model, "commit_files", lambda home, writes, **kw: commits.append(set(writes)) or commit(home, writes, **kw))
+    page.answer(home, row["id"], verdict="right") if fair else page.restore(home, row["id"])
+    assert len(commits) == 1 and challenge.path(home) in commits[0]
+    assert [r["answered"] for r in challenge.rows(home)] == ["fair" if fair else "put back"]
+    assert held(home, entry)["status"] == ("LAPSED" if fair else "CURRENT")

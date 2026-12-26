@@ -6964,7 +6964,8 @@ this. An open draft's lines are also protected while its 14-day hold lasts
   one. The page shows what they had, what it holds now, why, and the whole case
   until they answer: `user-model answer chal-... --verdict right` makes the new
   one theirs, `user-model restore chal-...` puts theirs back. Either restarts
-  the day the bar counts from.
+  the day the bar counts from. What the answer does and the answer itself are one commit, and a case
+  is answered once: a repeated or late answer is refused *(S-NEXT-model-guards)*.
 - **Lost:** the line stays, and the same case needs three quotes it did not
   have. The distiller is shown why it lost.
 - **File:** `user-challenges.jsonl`, append only: `{op: case, id: chal-<8 hex>,
