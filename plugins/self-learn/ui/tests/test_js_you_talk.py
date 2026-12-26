@@ -551,11 +551,11 @@ def test_words_do_not_follow_to_another_finding_when_nothing_can_be_stored(page,
     expect(_box(page)).to_have_value("Only for the first")
 
 
-COUNT_CLOCKS = """() => { window.clocks = new Set();
+COUNT_CLOCKS = """() => { window.clocks = new Set(); window.started = 0;
       for (const [set, clear] of [['setTimeout', 'clearTimeout'], ['setInterval', 'clearInterval']]) {
         const make = window[set], end = window[clear];
         window[set] = (act, ms, ...rest) => { const id = make((...a) => { if (set === 'setTimeout') clocks.delete(id); act(...a); }, ms, ...rest);
-          if (new Error().stack.includes('you-talk.js')) clocks.add(id); return id; };
+          if (new Error().stack.includes('you-talk.js')) { clocks.add(id); started += 1; } return id; };
         window[clear] = id => { clocks.delete(id); end(id); };
       } }"""
 
@@ -592,7 +592,9 @@ def test_no_clock_outlives_the_conversation(page, world):
     expect(empty).to_have_text("Yes, empty it")
     page.evaluate("window.button = document.querySelector('[data-talk-post=clear]')")
     page.locator("[data-take]").first.click()  # said aloud a moment later
-    assert page.evaluate("clocks.size") >= 3
+    # Counted as started, not as still running: the short one may already have
+    # rung on a slow machine (seen in CI, 2 where 3 were wanted).
+    assert page.evaluate("started") >= 3 and page.evaluate("clocks.size") >= 1
     page.evaluate("window.live.unmount()")
     assert page.evaluate("clocks.size") == 0
     assert page.evaluate("window.button.textContent") == "Empty the draft"

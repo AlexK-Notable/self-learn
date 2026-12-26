@@ -18,7 +18,7 @@ from typing import Any, NamedTuple
 from .. import statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import challenge, fit, foresight, misses, moments, outcomes, view, voice
+from . import challenge, fit, foresight, misses, moments, outcomes, places, view, voice
 from .call import CallFailed, answer, as_json
 
 TIMEOUT = 2400.0
@@ -174,7 +174,7 @@ def _off_limits(home: Path, containers: dict[str, list[dict]], hold: Iterable[st
         ("PRINCIPLES IN THEIR OWN WORDS (do not add evidence to these)",
          [f"- {e['id']}" for e in containers["F"] if e["status"] == "CURRENT" and user_model.own_words("F", e)]),
         ("THE PERSON SAID THIS IS NOT THEM", [f"- {t}" for t in sorted(not_them)]),
-        ("THE PERSON REPLACED THESE WITH THE LINES ABOVE (do not bring them back, in any wording)", [f"- {t}" for t in sorted(replaced)]),
+        ("THE PERSON REPLACED THESE OR TOOK THEM BACK (do not bring them back, in any wording)", [f"- {t}" for t in sorted(replaced)]),
         ("MOMENTS FOUND TO SAY NOTHING ABOUT AN ENTRY (do not add them to it again)",
          [f"- {e['id']}: {', '.join(ids)}" for entries in containers.values() for e in entries
           if e["status"] == "CURRENT" and (ids := user_model.taken_off(e))]),
@@ -228,10 +228,11 @@ def _prompt(home: Path, containers: dict[str, list[dict]], known: dict[str, dict
     everything = [e for c in containers.values() for e in c]
     cited = {m for e in everything if e["status"] == "CURRENT" for m in (e.get("moments") or []) + (e.get("against") or [])}
     evidence, left_out = _evidence(known, cited & known.keys(), upto)
+    withdrawn = {e.get("ref") for e in everything if e.get("changed_condition") == user_model.UNDID_REWORD}
     said = [f"{str(s.get('at'))[:10]}: {json.dumps(s['verbatim'], ensure_ascii=False)}"
             + (f" (answering: {s['answers']['text']})" if (s.get("answers") or {}).get("text") else "")
             for s in statements.list_statements(home)
-            if isinstance(s.get("verbatim"), str) and (not upto or str(s.get("at")) <= upto)]
+            if s.get("id") not in withdrawn and isinstance(s.get("verbatim"), str) and (not upto or str(s.get("at")) <= upto)]
     from . import discuss  # it builds on this module
 
     doc, hold = _pinned(home)
@@ -243,7 +244,7 @@ def _prompt(home: Path, containers: dict[str, list[dict]], known: dict[str, dict
         ("PARAGRAPHS THEY HAD CHANGED OR REMOVED (do not say these again)", "gone")) if doc.get(key)]
     parts += [title + "\n" + "\n".join(f"- {p}" for p in rows) for title, rows in pinned]
     standing = {e["id"] for e in containers["F"] if e["status"] == "CURRENT"}
-    if chosen := [i for i in _chosen(containers, doc) if i in standing]:
+    if chosen := [i for i in places.ids(places.current(doc, containers), fixed=True) if i in standing]:
         parts.append("THE ORDER THEY CHOSE for these principles, which stays: " + ", ".join(chosen))
     talked = "" if upto else discuss.for_distiller(home)
     if talked:
@@ -436,8 +437,8 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
     told = proposed.get("portrait")
     prose = [p for p in told if isinstance(p, str) and p.strip()] if isinstance(told, list) else []
     heirs = {i: c["key"] for c in changes if c.get("do") == "principle" and isinstance(c.get("key"), str) for i in _ids(c, "replaces")}
-    doc = {**doc, "order_kept": list(dict.fromkeys(heirs.get(i, i) for i in _chosen(containers, doc)))}
-    wrong += _unpinned(doc, prose, _ids(proposed, "order"))
+    rows = places.place(places.current(doc, containers), replace={i: [key] for i, key in heirs.items()})
+    wrong += _unpinned(doc, prose, _ids(proposed, "order"), places.ids(rows, fixed=True))
     if not prose:
         wrong.append("the portrait must be a list of paragraphs")
     agreed = {" ".join(p.split()) for p in doc.get("kept") or []}
@@ -454,8 +455,9 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
 
 def _refused(containers: dict[str, list[dict]]) -> tuple[set[str], set[str]]:
     """Titles no job may bring back: what the person said is not them, and
-    what they replaced with a line of their own."""
+    what they replaced or took back."""
     held = {e["id"]: e for c in containers.values() for e in c}
+    standing = [e["title"] for e in held.values() if e["status"] == "CURRENT"]
     not_them, replaced = set(), set()
     for e in held.values():
         why = str(e.get("changed_condition"))
@@ -463,6 +465,12 @@ def _refused(containers: dict[str, list[dict]]) -> tuple[set[str], set[str]]:
             continue
         if why.startswith(NOT_THEM):
             not_them.add(e["title"])
+        elif why == user_model.UNDID_REWORD:
+            original = held.get(e.get("rewrote"))
+            if original and user_model.reads_the_same(e["title"], original["title"]):
+                continue
+            if not any(user_model.reads_the_same(e["title"], title) for title in standing):
+                replaced.add(e["title"])
         elif not e.get("joined_because") and user_model.vouched(held.get(why.removeprefix("consolidated-into:"), {})):
             replaced.add(e["title"])
     return not_them, replaced
@@ -479,21 +487,13 @@ def _pinned(home: Path) -> tuple[dict, set[str]]:
     return {**doc, "kept": list(dict.fromkeys([*(doc.get("kept") or []), *stays]))}, hold
 
 
-def _chosen(containers: dict[str, list[dict]], doc: dict) -> list[str]:
-    """The order of principles the person chose: a place passes to the principle
-    that took the line over, and the first of several places when it took over
-    several. One that was dropped keeps its own, for when it is put back."""
-    now, standing = user_model.became(containers), {e["id"] for e in containers["F"]}
-    return list(dict.fromkeys(now[i] if now.get(i) in standing else i for i in doc.get("order_kept") or []))
-
-
-def _unpinned(doc: dict, prose: list[str], order: list[str]) -> list[str]:
+def _unpinned(doc: dict, prose: list[str], order: list[str], fixed: list[str]) -> list[str]:
     """What the person settled in a conversation (`discuss.py`) that a new
     portrait or order would undo."""
     flat = {" ".join(p.split()) for p in prose}
     wrong = [f"the portrait must keep this paragraph exactly: {p}" for p in doc.get("kept") or [] if p not in flat]
     wrong += [f"the portrait must not say this again, they had it removed: {p}" for p in doc.get("gone") or [] if p in flat]
-    chosen = [i for i in doc.get("order_kept") or [] if i in order]
+    chosen = [i for i in fixed if i in order]
     if [i for i in order if i in chosen] != chosen:
         wrong.append(f"order: they chose this order, keep it: {', '.join(chosen)}")
     return wrong
@@ -662,30 +662,20 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
 
     def edit(containers: dict[str, list[dict]]) -> dict[str, Any]:
         pinned, hold = _pinned(home)  # as it is now: they may have settled something meanwhile
+        doc = view.portrait(home)
+        doc["order"] = places.current(doc, containers)  # remember implicit places before a drop
         made = _make(containers, [c for c in proposed["changes"] if isinstance(c, dict)], known, hold, counts=counts, touched=touched)
         unsure = [{"text": _text(u, "text", 1000), "beliefs": _resolve(_ids(u, "beliefs"), made.new, containers, made.stay),
                    "moments": [m for m in _ids(u, "moments") if m in known]}
                   for u in proposed.get("unsure") or [] if isinstance(u, dict) and _text(u, "text", 1000)]
-        doc = view.portrait(home)
-        order = _resolve(_ids(proposed, "order"), made.new, containers, {})
-        # An attempted drop or replacement can have been overtaken by the
-        # person, or could not be made. The answer has no place for the principle that still stands.
-        # Follow the previous principle, or what took its place, since the answer can put new ones first.
-        # The order the person chose holds, wherever the answer put the previous one.
-        chosen, previous = _chosen(containers, doc), None
-        for i in (e["id"] for e in view.in_order(containers["F"], _resolve(_ids(doc, "order"), {}, containers, {}))):
-            if i not in order:
-                at, place = order.index(previous) + 1 if previous is not None else 0, chosen.index(i) if i in chosen else None
-                if place is not None:
-                    at = max([at, *(order.index(c) + 1 for c in chosen[:place] if c in order)])
-                    at = min([at, *(order.index(c) for c in chosen[place:] if c in order)])
-                order.insert(at, i)
-            previous = i
-        if late := _unpinned({**pinned, "order_kept": chosen}, [p for p in proposed["portrait"] if isinstance(p, str)], order):
+        proposed_order = _resolve(_ids(proposed, "order"), made.new, containers, {})
+        rows = places.current(doc, containers)
+        order = places.place(rows, proposed=proposed_order)
+        if late := _unpinned(pinned, [p for p in proposed["portrait"] if isinstance(p, str)],
+                             places.ids(order), places.ids(rows, fixed=True)):
             raise CallFailed(f"They settled something while this was being written. {late[0]}")
         unsure = misses.keep_questions(doc, unsure, containers, discuss.in_hand(home)[2])
-        after = {**{k: doc[k] for k in ("kept", "kept_at", "gone", "settled", "order_kept") if doc.get(k)},
-                **({"order_kept": chosen} if chosen else {}),
+        after = {**{k: doc[k] for k in ("kept", "kept_at", "gone", "settled") if doc.get(k)},
                 "at": chrono.now_iso(), "heard": heard, "learned": learned, "order": order,
                 "portrait": [" ".join(p.split()) for p in proposed["portrait"] if isinstance(p, str) and p.strip()],
                 "unsure": unsure}
@@ -704,7 +694,7 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
         return after
 
     def also(doc: dict) -> dict[Path, str]:
-        files = {view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"}
+        files = {view.portrait_path(home): view.render(doc)}
         if kept_rows:
             files[challenge.path(home)] = moments.with_rows(challenge.path(home), kept_rows)
         return files

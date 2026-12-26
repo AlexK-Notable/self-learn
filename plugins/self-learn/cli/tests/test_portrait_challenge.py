@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from self_learn import cli, settings, user_model
-from self_learn.portrait import challenge, distil, moments, page, view
+from self_learn.portrait import challenge, distil, moments, page, places, view
 from test_portrait import ACTS, home, model, proposal, seed  # noqa: F401  (home is a fixture)
 
 ARGUED = {"argument": "You patch now, every time.", "for_keeping": "It was a busy month."}
@@ -76,13 +76,14 @@ def test_a_won_case_changes_it_and_they_can_put_it_back_for_good(confirmed, monk
     assert shown["why"] == "Six times since, you patched." and len(shown["moments"]) == 6
     assert page.data(home)["principles"][0]["standing"] == "unreviewed"
 
+    replacement = page.data(home)["principles"][0]["id"]
     page.restore(home, shown["id"])
     assert titles(home) == ["You would rather fix the cause"] and page.data(home)["argued"] == []
     assert page.data(home)["argued_past"] == [{
         "id": shown["id"], "at": shown["at"], "was": shown["was"], "upheld": True,
         "answered": "put back", "why": "Six times since, you patched.",
     }]
-    assert view.portrait(home)["order"] == [entry]
+    assert places.ids(view.portrait(home)["order"]) == [replacement, entry]
     containers, known = user_model.show(home)["containers"], moments.load(home).moments
     settled = challenge.settled(containers, {}, set(), [])[entry]
     assert settled["since"] == containers["F"][0]["confirmed_at"]

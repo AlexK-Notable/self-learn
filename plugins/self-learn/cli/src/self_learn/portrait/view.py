@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import user_model
-from . import moments
+from . import moments, places
 
 #: What a belief is about. Closed, so the page can group them.
 SUBJECTS = {
@@ -49,7 +49,25 @@ def portrait(home: Path) -> dict[str, Any]:
         found = json.loads(portrait_path(home).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return found if isinstance(found, dict) else {}
+    if not isinstance(found, dict):
+        return {}
+    order = found.get("order") or []
+    if "order_kept" in found or (order and isinstance(order[0], str)):
+        # Either legacy list can still name a predecessor. Resolve both
+        # before matching the choices to the displayed places.
+        found["order"] = places.current(found, user_model.show(home)["containers"])
+        found.pop("order_kept", None)
+    return found
+
+
+def stored(doc: dict) -> dict:
+    """Older jobs read ids. Derive both lists from the same rows on every write."""
+    rows = doc.get("order") or []
+    return {**doc, "order": places.ids(rows), "order_kept": places.ids(rows, fixed=True)}
+
+
+def render(doc: dict) -> str:
+    return json.dumps(stored(doc), ensure_ascii=False, indent=1) + "\n"
 
 
 def in_order(principles: list[dict], order: list[str]) -> list[dict]:
@@ -122,7 +140,7 @@ def for_agents(home: Path, *, predictions: bool = True) -> str:
     for title, entries, show in (
         ("IN THEIR OWN WORDS", held("A"), 1),
         ("FACTS ABOUT THEIR SETUP, FROM THEM", held("E"), 1),
-        ("HOW THEY DECIDE, most important first", in_order(containers.get("F", []), doc.get("order") or []), 2),
+        ("HOW THEY DECIDE, most important first", in_order(containers.get("F", []), places.ids(doc.get("order") or [])), 2),
         ("WHAT ELSE HAS BEEN NOTICED", held("BCD"), 1),
     ):
         if entries:
@@ -131,8 +149,10 @@ def for_agents(home: Path, *, predictions: bool = True) -> str:
         parts.append("NOT SURE\n" + "\n".join(
             f"- {t if len(t) <= QUESTION_CHARS else t[:QUESTION_CHARS].rstrip() + '...'}" for t in unsure[-QUESTIONS:])
             + (f"\n({len(unsure) - QUESTIONS:,} more are not shown.)" if len(unsure) > QUESTIONS else ""))
+    titles = [e["title"] for c in containers.values() for e in c if e["status"] == "CURRENT"]
     gone = [e for c in containers.values() for e in c if e.get("status") == "LAPSED"
-            and not str(e.get("changed_condition")).startswith("consolidated-into:")]
+            and not str(e.get("changed_condition")).startswith("consolidated-into:")
+            and not any(user_model.reads_the_same(e["title"], t) for t in titles)]
     if gone:
         parts.append("NO LONGER HELD (do not act on these)\n" + "\n".join(
             f"{e['id']}@r{e['r']}  {e['title']}: {e.get('changed_condition')}" for e in gone[-20:]))

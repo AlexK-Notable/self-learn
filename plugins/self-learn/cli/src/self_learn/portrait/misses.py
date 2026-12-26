@@ -33,7 +33,7 @@ from typing import Any
 from .. import user_model
 from ..primitives import chrono, fsops
 from ..scan import scan as secret_scan
-from . import challenge, foresight, moments, outcomes, view, voice
+from . import challenge, foresight, moments, outcomes, places, view, voice
 from .call import CallFailed, answer, as_json, cache_dir
 
 TIMEOUT = 900.0
@@ -375,7 +375,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
                       *(f"      {_brief(r, 200)} What came of it: {_clip(r['outcome']['text'], 500)}" for r in earlier)]
         return "\n".join(lines)
 
-    order = [e["id"] for e in view.in_order(containers["F"], doc.get("order") or [])]
+    order = [e["id"] for e in view.in_order(containers["F"], places.ids(doc.get("order") or []))]
     others = [e for c in "AEFBCD" for e in containers.get(c, []) if e["status"] == "CURRENT"]
     others.sort(key=lambda e: order.index(e["id"]) if e["id"] in order else len(order))
     questions = [u for u in doc.get("unsure") or [] if u.get("id")]
@@ -496,11 +496,12 @@ def _carry_out(a: dict, containers: dict[str, list[dict]], doc: dict, *, home: P
     found: dict[str, Any] = {"kind": a["kind"], "at": chrono.now_iso(), "text": a["text"], "touched": [],
                              "counted": sorted({i for ids in counted(row, seen).values() for i in ids})}
     kept: list[dict] = []
+    doc["order"] = places.current(doc, containers)
     if a["kind"] == "changed":
         found["touched"] = _make(containers, a["changes"], known, hold, strict=True).did
         for new in [t["id"] for t in found["touched"] if t["did"] == "wrote"]:
             for old in [t["id"] for t in found["touched"] if t.get("by") == new]:
-                challenge.swap(containers, doc, old, new)  # a principle takes the place of the one it replaces
+                challenge.redirect(containers, old, new)  # places.current handles all sources together
     elif a["same_as"] is not None:
         other = settled.get(a["same_as"])
         lines = [t["id"] for t in other["touched"] if t["did"] in ("wrote", "replaced", "dropped")] if other else []
@@ -526,9 +527,7 @@ def _carry_out(a: dict, containers: dict[str, list[dict]], doc: dict, *, home: P
                 raise Refused("the case could not be heard, or what it is about has changed")
             found["case"] = kept[0]["id"]
         found["touched"] = [{"id": target, "did": "argued"}] if target in entries else []
-    doc["order"] = [e["id"] for e in view.in_order(containers["F"], doc.get("order") or [])]
-    if doc.get("order_kept"):
-        doc["order_kept"] = [i for i in doc["order_kept"] if i in doc["order"]]
+    doc["order"] = places.current(doc, containers)
     doc["unsure"] = still_asked(doc.get("unsure") or [], containers)
     row = outcomes.receipt({**foresight.as_stored(row), "outcome": found})
     if secret_scan(moments.as_row(row)) or any(secret_scan(moments.as_row(r)) for r in kept):
@@ -571,6 +570,22 @@ def still_asked(unsure: list[dict], containers: dict[str, list[dict]], confirmed
     entries = by_id(containers)
     return [u for u in unsure if not u.get("misses") or all(
         i != confirmed and entries.get(i, {}).get("status") == "CURRENT" for i in u.get("beliefs") or [""])]
+
+
+def reopen(home: Path, doc: dict, wording: str, containers: dict[str, list[dict]]) -> None:
+    """Undo just the closures made by this reword. Another subject may
+    have ended, or the same question may already be open or answered."""
+    waiting = still_asked(doc.get("unsure") or [], containers)
+    closed = next((r.get("closed") for r in moments.jsonl(challenge.path(home))
+                   if r.get("op") == "reword" and r.get("new") == wording), None)
+    questions = [q for q in closed if isinstance(q, dict) and isinstance(q.get("text"), str)
+                 and q.get("misses") and isinstance(q.get("beliefs"), list)
+                 and all(isinstance(i, str) for i in q["beliefs"])] if isinstance(closed, list) else []
+    for question in still_asked(questions, containers):
+        if not any(_asks_the_same(question["text"], u["text"]) for u in [*waiting, *(doc.get("settled") or [])]):
+            waiting.append(question)
+    if waiting or "unsure" in doc:
+        doc["unsure"] = waiting
 
 
 def _asks_the_same(one: str, other: str) -> bool:
@@ -689,7 +704,7 @@ def _store(home: Path, answers: list[dict], heard: dict[str, dict], settled: dic
         return doc
 
     def also(doc: dict) -> dict[Path, str]:
-        files = {view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n",
+        files = {view.portrait_path(home): view.render(doc),
                  foresight.path(home): moments.with_rows(foresight.path(home), rows_out)}
         if cases_out:
             files[challenge.path(home)] = moments.with_rows(challenge.path(home), cases_out)

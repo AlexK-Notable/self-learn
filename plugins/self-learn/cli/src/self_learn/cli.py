@@ -430,6 +430,7 @@ def _add_user_model_parser(sub) -> None:
     uanswer.add_argument("--words", help="your own wording, which replaces the entry")
     urestore = um_sub.add_parser("restore", help="put back an entry that was dropped, or what a case changed")
     urestore.add_argument("id", metavar="um-...|chal-...")
+    urestore.add_argument("--undo-reword", metavar="NEW", help="undo your rewording and retire the new wording")
     uask = um_sub.add_parser("ask", help="ask why it believes something (a real model call)")
     uask.add_argument("--question", required=True)
     uask.add_argument("--about", metavar="um-...")
@@ -5358,7 +5359,7 @@ def _user_model_person(home: Path, args: argparse.Namespace) -> int:
         elif verb == "tell":
             result = page.tell(home, args.words)
         elif verb == "restore":
-            result = page.restore(home, args.id)
+            result = page.restore(home, args.id, undo_reword=args.undo_reword)
         elif verb == "place":
             result = page.place(home, args.id, args.under, how=args.how, instead_of=args.instead_of, words=args.words)
         elif verb == "take-off":

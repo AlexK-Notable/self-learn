@@ -185,6 +185,10 @@ def _reaches(home: Path, entries: dict[str, dict]) -> Callable[[str], list[str]]
                 found.append(i)
             elif into:
                 todo += split(i, into)
+            elif entries[i].get("changed_condition") == user_model.UNDID_REWORD and entries[i].get("rewrote"):
+                # The decision still names the words the person saw. Follow
+                # the undo only while those words remain withdrawn.
+                todo.append(entries[i]["rewrote"])
         return found
 
     return reach
