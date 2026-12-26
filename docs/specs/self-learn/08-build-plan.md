@@ -846,8 +846,10 @@ input names the command in `tool_input.command`, as Bash's does.
      validator refuses it). `path_regex` is validated against **grep -E
      itself** (the engine the guard runs), memoized for the freshness
      paths. Guard validation, the empty-match check, replay and newly generated
-     Bash scripts cap each grep at 128 MiB of address space, and validation
-     refuses a pattern that exhausts it with a plain-language reason.
+     Bash scripts cap each grep at 128 MiB of address space when a fixed probe
+     can run under that ceiling, otherwise they use the host's existing limit;
+     validation names memory exhaustion plainly, and Linux can refuse patterns
+     that fit the native Windows evaluator's separate compilation-work limit.
   2. **Who writes the script bytes was unstated** — resolved by the
      M2-21 precedent applied to executables: `stamp_proposal` (the one
      path both `proposal validate` and the worker's step-4 flow through)
