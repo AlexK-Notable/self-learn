@@ -6657,10 +6657,13 @@ from and the times it did not hold.
   entry it took the place of; and which entries share at least half of the smaller one's moments. Entries the
   person settled are counted and named only as what another could go into. What is asked is the same whatever the number. The aim is told and never enforced: no code drops an entry for the count.
   - *The switch.* Bringing entries together **ships off**: `distil.MERGING = False`, a constant in the code and not a setting. With it off neither
-    the rethink nor the session about a miss is asked to do it, an answer that does is refused, in the check and under the lock, and a batch of cases that
-    brings nothing together comes out as it did before this entry. Drafts the person applies, and entries the overseer or
-    the steward end in favour of another, are not touched by it. Switching it on would let both sessions do what the next four points
-    say. It is to be switched on only after the reviewer has read *What it may cost* and *In a batch* once more.
+    the rethink nor the session about a miss is asked to do it, and an answer that does so all the same is never refused for it, because a refusal costs
+    the whole night's rethink, or a case whose neighbour is written already. It is made as it was before this entry: a new entry that `replaces`
+    several takes over what supported them and not what spoke against them, needs no `why` and keeps none, and an `into` is not read, so that the drop is a
+    plain one. The next four points are about the switch being on. Drafts the person applies, and entries the overseer or
+    the steward end in favour of another, are not touched by it.
+    It is **not safe to switch on** as it is: a merge that waits for another night can leave a moment that only it would have kept standing without a current entry, and
+    when the person turns down a reopened "not them" case, an entry that went into the reopened one ends with it.
   - *Two into a new one.* A principle or belief that `replaces` more than one entry gives a `why`. It is made of all of them or, when one is no
     longer to be had at the time of writing, not at all.
   - *One into a standing one.* `{do: drop, id, into, why}` ends an entry in favour of one that says it already,

@@ -123,10 +123,10 @@ at least one moment; a principle on at least three, from more than one conversat
  Each value is a single line. Never use the words "ruled", "ratified", "stated" or
 "contradicted"."""
 #: Whether the rethink and the look at single cases may bring lines together.
-#: Ships off: neither is asked to, what tries to is refused, and everything else
-#: is done as if merging did not exist. What the person applies from a draft of
-#: their own is not touched by it. Before it is switched on, the rule on what a
-#: merge may cost (02-schema.md §3a.14, "The switch") is to be reviewed once more.
+#: Ships off: neither is asked to, and an answer that does so all the same is
+#: made as if merging did not exist, never refused for it: an "into" is not read,
+#: and a line for several is written like any other. It is not safe to switch on
+#: as it is (02-schema.md §3a.14, "The switch").
 MERGING = False
 HOW_TO_JOIN = """\
 - Bringing lines together is the one exception to leaving the rest alone. Where two beliefs say nearly the
@@ -153,6 +153,16 @@ Answer with one JSON object and nothing else:
 {CHANGE_RULES}
 JOIN
 {voice.TO_THEM} This goes for titles, reasons, limits, every "why", the portrait and the unsure texts. The first sentence of each paragraph of the portrait also stands alone, as its heading."""
+
+
+def into_of(change: dict) -> str | None:
+    """The line that a "drop" lets its own go into, if it does."""
+    return str(change["into"]) if MERGING and change["do"] == "drop" and change.get("into") is not None else None
+
+
+def is_merge(change: dict) -> bool:
+    """Whether *change* brings lines together."""
+    return MERGING and (len(_ids(change, "replaces")) > 1 if change["do"] in ("principle", "belief") else into_of(change) is not None)
 
 
 def joining() -> str:
@@ -362,7 +372,6 @@ _TORN = ("would stand both for and against it. The moments of the lines you brin
 _LOST = ("would be lost: it was found to say nothing about the line it would go to, or it is not known here, or it is only left on its own line "
          "because nothing else stands behind that. Leave the lines apart, or, if it is the title of a new one that was found not to fit, say it another way")
 _THEIRS = "is in the person's own words, and nothing is added to those; leave the two apart"
-_OFF = "lines are not brought together for now; leave them as they are"
 
 
 def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known: dict[str, dict],
@@ -399,14 +408,12 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
                 wrong += voice.faults(f"{what}: {key}", text)
             wrong += fit.faults(what, change)
             off = user_model.barred(containers, texts["title"]) & set(_ids(change, "moments"))
-            if len(_ids(change, "replaces")) > 1:
+            if is_merge(change):
                 merged |= set(_ids(change, "replaces"))
                 wrong += _why_faults(f"{what}: why", change)
                 if not _text(change, "why", WHY_MAX):
                     wrong.append(f"{what}: say why these lines belong together, in \"why\"")
-                if not MERGING:
-                    wrong.append(f"{what}: {_OFF}")
-                elif apart_ := _apart([entries[i] for i in _ids(change, "replaces") if i in entries], known, given=[change],
+                if apart_ := _apart([entries[i] for i in _ids(change, "replaces") if i in entries], known, given=[change],
                                       off=user_model.barred(containers, texts["title"])):
                     wrong.append(f"{what}: {apart_}")
             good = [known[m] for m in _ids(change, "moments") if m in known and m not in off]
@@ -427,16 +434,13 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
                 ends[target] += 1
                 if not _text(change, "why", WHY_MAX):
                     wrong.append(f"{what}: say why")
-                if change.get("into") is None:
+                if (into := into_of(change)) is None:
                     wrong += voice.faults(f"{what}: why", _text(change, "why", 4000))
                 else:
-                    into = str(change["into"])
                     merged.add(target)
                     wrong += _why_faults(f"{what}: why", change)
                     bad += [] if into in entries else [into]
-                    if not MERGING:
-                        wrong.append(f"{what}: {_OFF}")
-                    elif into == target:
+                    if into == target:
                         wrong.append(f"{what}: a line cannot go into itself")
                     elif target in entries:
                         joins.setdefault(into, []).append((what, entries[target]))
@@ -478,7 +482,7 @@ def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, di
     wrong, gone, _keys = _change_faults(changes, containers, known, hold or ())
     argued = {str(c.get("against")) for c in challenge._cases(proposed)}  # noqa: SLF001
     wrong += [f"drop {c.get('id')}: {c['into']} is argued against in the same answer; do one or the other" for c in changes
-              if c.get("do") == "drop" and c.get("into") is not None and str(c["into"]) in argued]
+              if c.get("do") == "drop" and into_of(c) in argued]
     stands = ({e["id"] for e in containers["F"] if e["status"] == "CURRENT"} - gone
               | {c["key"] for c in changes if c.get("do") == "principle" and isinstance(c.get("key"), str)})
     if set(_ids(proposed, "order")) != stands:
@@ -593,11 +597,11 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
             continue
         if fixed := [i for i in replaced if i not in touchable]:
             refuse(f"{', '.join(fixed)}: not there any more, or the person's own; it stays as it is")
-            continue  # what was to be said for all of them is not said for the rest
+            if MERGING or len(fixed) == len(replaced):
+                continue  # what was to be said for all of them is not said for the rest
         off = user_model.barred(containers, title)
-        joining = [touchable[old] for old in replaced]
-        merge = len(joining) > 1
-        if merge and (no := _apart(joining, known, given=[change], off=off) if MERGING else _OFF):
+        joining, merge = [touchable[old] for old in replaced if old in touchable], is_merge(change)
+        if merge and (no := _apart(joining, known, given=[change], off=off)):
             refuse(f"{change['key']}: {no}")
             continue
         mine = [m for m in _ids(change, "moments") if m in known and m not in off]
@@ -620,9 +624,9 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
         touched.add(entry["id"])
         count("principles" if change["do"] == "principle" else "beliefs")
         did.append({"id": entry["id"], "did": "wrote"})
-        if len(joining) == 1 and (change["do"] == "belief" or held[replaced[0]][0] == "F"):
+        if len(replaced) == 1 and (change["do"] == "belief" or held[replaced[0]][0] == "F"):
             entry["rewrote"] = replaced[0]  # a principle is more than the belief it grew out of, and stays without it
-        for old in replaced:
+        for old in [e["id"] for e in joining]:
             replace(old, entry["id"], _text(change, "why", WHY_MAX) if merge else None)
 
     for change in changes:
@@ -632,11 +636,8 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
         if entry is None or entry["status"] != "CURRENT":
             refuse(f"{change.get('id')}: not there any more")
         elif change["do"] == "drop":
-            if entry["id"] in touchable and change.get("into") is not None:
-                if not MERGING:
-                    refuse(f"{entry['id']}: {_OFF}")
-                    continue
-                side, into = held.get(str(change["into"]), ("", None))
+            if entry["id"] in touchable and is_merge(change):
+                side, into = held.get(str(into_of(change)), ("", None))
                 if into is None or into is entry or into["status"] != "CURRENT" or side in "AE" or into["id"] in held_back:
                     refuse(f"{change['into']}: not there any more, in the person's own words or being changed by them; nothing can go into it")
                     continue
@@ -681,7 +682,7 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
             new = made[change["key"]]
             ways = [[i for i in _resolve([name], made, containers) if i != new["id"]] for name in _ids(change, "yields_to")]
             standing = {*made, *(e["id"] for c in containers.values() for e in c if e["status"] == "CURRENT")}
-            if not all(ways) or set(_ids(change, "yields_to")) - standing:
+            if set(_ids(change, "yields_to")) - standing:  # its own key is no way, and costs nothing
                 refuse(f"{change['key']}: a line it gives way to is not there any more")
             new["yields_to"] = list(dict.fromkeys(i for way in ways for i in way))
     return Made(made, did)
