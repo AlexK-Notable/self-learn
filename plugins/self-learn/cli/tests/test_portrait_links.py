@@ -177,6 +177,66 @@ def test_what_counts_is_worked_out_when_it_is_read(home, stored, since, ties, lo
     assert shown(home) == (ties, loose, told)
 
 
+def halves(home, *titles):  # noqa: F811
+    return [current(home, t) for t in titles]
+
+
+@pytest.mark.parametrize("placed", [True, False], ids=["placed", "taken off"])
+def test_a_split_is_known_when_a_clear_took_the_same_draft_number(home, placed):  # noqa: F811
+    x = World(home)
+    (page.place if placed else page.take_off)(home, x.c, x.p)
+    disc = split(home, x.p, "principle", "You fix books", "You fix toys", cleared=True)
+    new = halves(home, "You fix books", "You fix toys")
+    if placed:
+        assert shown(home) == (set(), {C: "yours_sleeps"}, [])
+    else:
+        store(home, night(home, x.c, *((p, "supports") for p in new)))
+        assert shown(home)[:2] == (set(), {C: "taken_off"})
+    # What is written after it was applied is no part of it.
+    discuss._append(home, disc, {"op": "draft", "n": 1, "draft": {"entries": [{"key": "z", "from": [x.q]}]}}, subject="seed")
+    assert discuss.splits(home) == {x.p: [new]}
+
+
+def test_a_veto_covers_the_halves_of_the_split_that_stands(home):  # noqa: F811
+    x = World(home)
+    page.take_off(home, x.c, x.p)
+    discuss.undo(home, split(home, x.p, "principle", "You fix books", "You fix toys"))
+    split(home, x.p, "principle", "You fix chairs", "You fix lamps")
+    store(home, night(home, x.c, *((p, "supports") for p in halves(home, "You fix chairs", "You fix lamps"))))
+    assert shown(home)[:2] == (set(), {C: "taken_off"})
+
+
+def test_two_halves_that_came_together_again_are_one_line(home):  # noqa: F811
+    x = World(home)
+    page.place(home, x.c, x.p, how="limits")
+    split(home, x.p, "principle", "You fix books", "You fix toys")
+    s = principle(home, "You fix what you own")
+    for half in halves(home, "You fix books", "You fix toys"):
+        user_model.lapse_entry(home, half, consolidated_into=s, by="human")
+    assert shown(home) == ({(C, "limits", "You fix what you own", "you")}, {}, [])
+
+
+def test_taking_one_off_leaves_their_other_sleeping_choices(home):  # noqa: F811
+    x = World(home)
+    page.place(home, x.c, x.p)
+    page.place(home, x.c, x.q)
+    page.answer(home, x.p, verdict="not-me")
+    page.answer(home, x.q, verdict="not-me")
+    page.take_off(home, x.c, x.p)
+    page.restore(home, x.p)
+    page.restore(home, x.q)
+    assert shown(home) == ({(C, "supports", Q, "you")}, {}, [])
+
+
+def test_taking_half_a_conclusion_off_leaves_the_whole_one_where_they_put_it(home):  # noqa: F811
+    x = World(home)
+    page.place(home, x.c, x.p)
+    disc = split(home, x.c, "belief", "You rebind books", "You rebind toys")
+    page.take_off(home, current(home, "You rebind books"), x.p)
+    discuss.undo(home, disc)
+    assert shown(home)[:2] == ({(C, "supports", P, "you")}, {})
+
+
 def current(home, title):  # noqa: F811
     return next(i for i, e in held(home).items() if e["title"] == title and e["status"] == "CURRENT")
 
@@ -246,14 +306,16 @@ def test_a_choice_of_theirs_says_when_the_words_have_changed_since(home):  # noq
     assert "before" in support["note"]
 
 
-def split(home, entry, kind, *titles):  # noqa: F811
-    """A draft of theirs that puts *titles* in place of *entry*, applied; the conversation, to undo it in."""
+def split(home, entry, kind, *titles, cleared=False):  # noqa: F811
+    """A draft of theirs that puts *titles* in place of *entry*, applied; the conversation, to undo it in. *cleared*: they
+    emptied the draft while the reply was under way, and both rows took the same number."""
     disc = discuss.start(home, "entry", entry)["discussion"]
     entries = [{"key": t, "from": [entry], "kind": kind, "title": t, "because": "Two things.", "limits": None, "about": "quality",
                 "moments": [], "against": []} for t in titles]
-    discuss._append(home, disc, {"op": "said", "who": "you", "text": "two things"}, {"op": "draft", "n": 1, "draft": {"entries": entries}},
-                    subject="seed")
-    discuss.apply(home, disc, 1)
+    n = len(discuss._of(moments.jsonl(discuss._path(home, disc)), "draft")) + 1
+    discuss._append(home, disc, {"op": "said", "who": "you", "text": "two things"}, *[{"op": "draft", "n": n, "draft": None}] * cleared,
+                    {"op": "draft", "n": n, "draft": {"entries": entries}}, subject="seed")
+    discuss.apply(home, disc, n)
     return disc
 
 

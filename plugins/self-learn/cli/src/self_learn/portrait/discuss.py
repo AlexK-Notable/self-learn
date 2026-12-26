@@ -263,8 +263,11 @@ def splits(home: Path) -> dict[str, list[list[str]]]:
     that was. The entry itself names only the first of several."""
     found: dict[str, list[list[str]]] = {}
     for rows in _files(home):
-        for applied in _of(rows, "applied"):
-            draft = next((r.get("draft") for r in _of(rows, "draft") if r.get("n") == applied.get("draft")), None)
+        for at, applied in enumerate(rows):
+            if applied.get("op") != "applied":
+                continue
+            # The last with that number before it, as `apply` takes it: a clear and a reply under way can share one.
+            draft = next((r.get("draft") for r in reversed(_of(rows[:at], "draft")) if r.get("n") == applied.get("draft")), None)
             entries, new = _parts(draft, "entries"), _ids(applied, "made")
             into: dict[str, list[str]] = {}
             for e, made in zip(entries, new) if len(entries) == len(new) else ():  # a damaged one does not say which is which
