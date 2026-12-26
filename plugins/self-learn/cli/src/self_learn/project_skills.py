@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+import os
 from pathlib import Path
 import re
 
@@ -358,8 +359,11 @@ def check_private_files(hosts: Hosts) -> list[str]:
         if head.returncode not in (0, 1):
             raise gitops.GitOpsError(f"Cannot check HEAD in {repo}")
         tree = ["--with-tree=HEAD"] if head.returncode == 0 else []
+        # This fixed Git pattern must stay outside the Windows wrapper's
+        # literal filename list (everything after --). Never put user paths here.
+        separator = () if os.name == "nt" else ("--",)
         paths = gitops._git_ok(repo, "ls-files", "--cached", "--others", "--exclude-standard",
-                               *tree, "-z", "--", f":(glob)**/{LOCAL}").stdout
+                               *tree, "-z", *separator, f":(glob)**/{LOCAL}").stdout
         for rel in sorted(set(paths.split("\0")) - {""}):
             target = repo / rel
             try:
