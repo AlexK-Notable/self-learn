@@ -6604,7 +6604,7 @@ from and the times it did not hold.
     for the same moment that keeps everything else in the old one. `kind` is `changed`, `kept` (nothing changed) or
     `asked`. `text` is the reason, told to the person, at most 500 characters. `touched` lists `{id, did, moments?, by?}`
     for the entries concerned: `wrote`, `replaced` (`by` the new one), `dropped` or `evidence` (with the `moments`
-    added; also for the entry that another went into, with the moments that came along) for `changed`; `kept`, or `same` where another miss of that run changed the entry, for `kept`; `asked` or
+    added) for `changed`; `kept`, or `same` where another miss of that run changed the entry, for `kept`; `asked` or
     `argued`. `question` is `{id, text}` of a question under `unsure`, `case` the id of a case (§3a.16). `at` says when it
     was looked at: an old miss is judged against the model as it stands then.
     `counted` lists the entries that stood and held the miss's own moment as evidence, for or against, when the session
@@ -6660,33 +6660,16 @@ from and the times it did not hold.
   winning a case (§3a.16).
 - **How many entries** *(S-272)*. The distiller is told how many principles and
   beliefs are current and the aim (six to twelve, and about 50, `distil.BELIEFS`); which beliefs rest on fewer
-  than three moments; which no prediction or decision has gone by, counting those that went by an
-  entry it took the place of; and which entries share at least half of the smaller one's moments. Entries the
-  person settled are counted and named only as what another could go into. What is asked is the same whatever the number. The aim is told and never enforced: no code drops an entry for the count.
-  - *The switch.* Bringing entries together **ships off**: `distil.MERGING = False`, a constant in the code and not a setting. With it off neither
-    the rethink nor the session about a miss is asked to do it, and an answer that does so all the same is never refused for it, because a refusal costs
-    the whole night's rethink, or a case whose neighbour is written already. It is made as it was before this entry: a new entry that `replaces`
-    several takes over what supported them and not what spoke against them, needs no `why` and keeps none, and an `into` is not read, so that the drop is a
-    plain one. The next four points are about the switch being on. Drafts the person applies, and entries the overseer or
-    the steward end in favour of another, are not touched by it.
-    It is **not safe to switch on** as it is: a merge that waits for another night can leave a moment that only it would have kept standing without a current entry, and
-    when the person turns down a reopened "not them" case, an entry that went into the reopened one ends with it.
-  - *Two into a new one.* A principle or belief that `replaces` more than one entry gives a `why`. It is made of all of them or, when one is no
-    longer to be had at the time of writing, not at all.
-  - *One into a standing one.* `{do: drop, id, into, why}` ends an entry in favour of one that says it already,
-    which may be one the person confirmed. An entry in an open draft, or one that goes in the
-    same answer or that a case in it argues against, takes none.
-  - *What it may cost.* Nothing: it is refused, and every entry stays as it is, unless each moment of those that end reaches the other one on the side it was
-    on. So none goes into an entry in the person's own words, or into one that a moment of it was taken off, whose finding is never undone; nor into a new
-    one whose title a moment was found not to fit; nor where a moment would stand both for and against, counting the evidence the answer gives besides; nor
-    where a moment is not known to the session, or is only kept as the last one (`unfit_kept`). No entry that takes part ends by more than one change.
-    This is checked in the answer and again under the lock. What an ordinary drop, rewording or piece of evidence does is not changed by any of it.
-    *Open:* the fit check looks at the moments after they arrive, and may take one off that the ended entry had counted.
-  - *In a batch* of cases, an answer that brings entries together is made after all the others, and only if no other answer names an entry it is about and no
-    case is still to be asked about again. Otherwise it waits for the next night, which does not count as a failure. No other answer is ever left waiting by this;
-    each is made in its turn as if the first were not there.
-  - *What is kept.* Either way the ended entry is `consolidated-into:` the other, with the reason in
-    `joined_because`, at most 500 characters and kept word for word, which the page shows beside the title of the other. It is not listed for the agents as no longer held, because it is
+  than three moments; and which no prediction or decision has gone by, counting those that went by an
+  entry it took the place of. Entries the
+  person settled are counted and not named. What is asked is the same whatever the number. The aim is told and never enforced: no code drops an entry for the count.
+  - *Several into one (S-NEXT-drop-merging).* There is no mechanism for bringing entries together, and no switch for one. The rethink and the session about a
+    miss are told not to. An answer that does so all the same is not refused for it, because a refusal costs
+    the whole night's rethink, or a case whose neighbour is written already: a new entry that `replaces`
+    several takes over what supported them and not what spoke against them, and an `into` on a drop is not read, so that the drop is a
+    plain one. The overseer and the steward can end an entry in favour of another (`consolidated-into:`, §3a.4), and so can a draft the person applies.
+  - *What is kept.* An entry that ended in favour of another is `consolidated-into:` that one, with the reason why the two belong together, if it has one, in
+    `joined_because`, which the page shows beside the title of the other. It is not listed for the agents as no longer held, because it is
     still true, nor for the distiller as replaced by the person.
   - *Putting one back.* A put-back ends the entry that took its place only when that one exists for no other reason: a job wrote it in place of
     this one alone, which it keeps as `rewrote`, no other entry went into it since (that takes `rewrote` away), the person did not
@@ -6697,8 +6680,7 @@ from and the times it did not hold.
     it was written end with it. A draft cannot be
     undone once another entry went into one that it made.
   - *The session about a miss* (above) is told the counts too, though not which entries to look at, and to add evidence to a
-    standing entry, or word it better, before it writes a new one. An answer that
-    lets an entry go into one that changed since the session read it is refused.
+    standing entry, or word it better, before it writes a new one.
 - **Links follow** *(S-272)*. An id in `yields_to` whose entry ended in favour of another
   means the current entry that one became, through as many as it takes, whoever ended it (`user_model.became`). It is
   followed each time the document is read, and the next write stores it. An entry never gives way to itself, and names

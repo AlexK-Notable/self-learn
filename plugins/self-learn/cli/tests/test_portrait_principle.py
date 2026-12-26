@@ -9,7 +9,6 @@ from self_learn.portrait import discuss, distil, fit, misses, moments, page, vie
 from support import git
 from test_portrait import ACTS, home, model, proposal, seed  # noqa: F401  (home is a fixture)
 from test_portrait_challenge import NEW, case, later, night
-from test_portrait_count import fold
 from test_portrait_discuss import drafted, line
 from test_portrait_fit import add, answers, fits, held
 from test_portrait_links import P, Q, edit, principle
@@ -108,19 +107,15 @@ def own(home):  # noqa: F811
     return principle(home, MINE, source="own-words", recorded_by="human", moments=[a, b], against=[c], **ACTS)
 
 
-@pytest.mark.parametrize("merge", [False, True])
-def test_rethink_refuses_even_at_write_time(home, own, monkeypatch, merge):  # noqa: F811
-    monkeypatch.setattr(distil, "MERGING", merge)
+def test_rethink_refuses_even_at_write_time(home, own):  # noqa: F811
     (more,) = seed(home, 1, start=8)
-    other = add(home, more)
     before = held(home)
-    change = fold(other, own) if merge else evidence(own, more)
-    plan = rethink(order=[own], changes=[change])
+    plan = rethink(order=[own], changes=[evidence(own, more)])
     known = moments.load(home).moments
     wrong = distil.check(plan, user_model.show(home)["containers"], known)
     distil._apply(home, plan, known, "2026")
     assert held(home) == before
-    assert len(wrong) == 1 and own in wrong[0] and ("own words" if merge else "evidence included") in wrong[0]
+    assert len(wrong) == 1 and own in wrong[0] and "evidence included" in wrong[0]
 
 
 def test_a_missed_prediction_cannot_add_evidence(home, own, monkeypatch):  # noqa: F811
