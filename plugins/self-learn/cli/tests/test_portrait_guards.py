@@ -47,3 +47,17 @@ def test_a_put_back_does_not_end_what_another_line_went_into(home, spelled):  # 
     user_model.lapse_entry(home, other, by="overseer", **spelled(new))
     page.restore(home, old)
     assert held(home, new)["status"] == held(home, old)["status"] == "CURRENT"
+
+
+@pytest.mark.parametrize("writer", ["steward", "agent", None])
+@pytest.mark.parametrize("by", ["overseer", "steward"])
+@pytest.mark.parametrize("spelled", SPELLINGS, ids=IDS)
+def test_no_job_folds_their_own_words_into_another_whoever_wrote_them_down(home, by, writer, spelled):  # noqa: F811
+    own = user_model.add_entry(home, container="A", title="I sew every book", because="they said so", source="own-words", ref="stmt-1",
+                               recorded_by=writer, by="steward")
+    other = add(home, *seed(home, 1), title="You bind")
+    with pytest.raises(user_model.UserModelError, match="own words"):
+        user_model.lapse_entry(home, own, by=by, **spelled(other))
+    assert held(home, own)["status"] == "CURRENT"
+    user_model.lapse_entry(home, own, by=by, contrary="They glue every book now.")  # a reason of its own, as §3a.4 allows
+    assert held(home, own)["status"] == "LAPSED"

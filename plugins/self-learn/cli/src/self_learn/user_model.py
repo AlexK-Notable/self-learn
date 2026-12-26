@@ -830,6 +830,8 @@ def lapse_entry(
             if consolidated_into is not None and by in ("steward", "overseer", "distiller"):
                 from .portrait import discuss  # it builds on this module
 
+                if found.get("source") == "own-words":  # whoever wrote them down
+                    raise UserModelError(f"user-model lapse: {entry_id} is in the user's own words, which go into no other entry")
                 if entry_id in discuss.on_the_table(home):
                     raise UserModelError(f"user-model lapse: the user has {entry_id} in an open draft; "
                                          "it stays until they apply that or let it go")
