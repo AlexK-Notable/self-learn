@@ -876,3 +876,54 @@ def test_a_paid_answer_survives_a_draft_let_go_as_a_run_ends(home, monkeypatch):
     assert held(home, line)["moments"] != [acting]
     fit.refresh(home, calls=0)
     assert held(home, line)["moments"] == [acting] and len(prompts) == 1
+
+
+def two_lines(home, monkeypatch, drafted, *, together=False):  # noqa: F811
+    """Two lines with evidence to look at, one a call or both *together*. The first call says nothing usable about
+    either and *drafted* happens during it; every later one is right. The lines, the one that fits, the prompts."""
+    a, b = seed(home, 2)
+    x, y = (add(home, a, b, title=title, **ACTS) for title in ("You tape", "You sew"))
+    prompts = []
+
+    def answered(*_a, prompt, **_kw):
+        prompts.append(prompt)
+        if len(prompts) == 1 and drafted:
+            drafted(x)
+            return json.dumps({"conclusions": []})
+        return json.dumps({"conclusions": [fits(i, acting=[a], neither=[b]) for i in (x, y) if i in prompt]})
+
+    if not together:
+        monkeypatch.setattr(fit, "BATCH_CHARS", 1)
+    monkeypatch.setattr(fit, "answer", answered)
+    return x, y, a, prompts
+
+
+@pytest.mark.parametrize("together", [False, True], ids=["one a call", "both in one"])
+def test_a_line_is_not_asked_about_again_once_it_is_in_a_draft(home, monkeypatch, together):  # noqa: F811
+    x, y, acting, prompts = two_lines(home, monkeypatch, lambda i: draft(home, i, days=1), together=together)
+    fit.refresh(home, calls=2)
+    assert len(prompts) == 2 and x not in prompts[1] and y in prompts[1]
+    assert held(home, y)["moments"] == [acting] != held(home, x)["moments"] and tries(home) == []
+    let_go(home)
+    fit.refresh(home, calls=1)  # its second answer, with what was wrong with the first
+    assert len(prompts) == 3 and "COULD NOT ALL BE USED" in prompts[2] and held(home, x)["moments"] == [acting]
+
+
+def test_a_draft_opened_before_the_call_is_sent_does_not_waste_it(home, monkeypatch):  # noqa: F811
+    x, y, acting, prompts = two_lines(home, monkeypatch, None)
+    look = fit._next
+
+    def then(*args):
+        found = look(*args)
+        if found and not list(discuss.folder(home).glob("*")):
+            assert found[1] == [x]
+            draft(home, x, days=1)
+        return found
+
+    monkeypatch.setattr(fit, "_next", then)
+    done = fit.refresh(home, calls=1)
+    assert len(prompts) == 1 and x not in prompts[0] and held(home, y)["moments"] == [acting]
+    assert tries(home) == [] and done["problem"] is None
+    let_go(home)
+    fit.refresh(home, calls=1)
+    assert len(prompts) == 2 and "COULD NOT" not in prompts[1] and held(home, x)["moments"] == [acting]

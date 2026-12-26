@@ -539,7 +539,12 @@ def _work(home: Path, step: _Step, batch: list[str], done: dict[str, Any], calls
                 asked[i] = int(bool(wrong[i]))
             if i not in got and (replies := _paid(files[i])):
                 got[i] = replies
-        if ask := [i for i in due if i not in got and asked[i] < 2]:
+        ask = [i for i in due if i not in got and asked[i] < 2]
+        # The person may have opened a draft since this work was picked, or since it was last asked about.
+        parked = {i for i in ask if stock.waits(step, i)}
+        if half := {_counted(step, step.text(due[i], stock.known)): wrong[i] for i in parked if asked[i]}:
+            _store(home, "word-halves.json", {**_halves(home), **half})
+        if ask := [i for i in ask if i not in parked]:
             if calls is not None and done["calls"] >= calls:
                 if half := {_counted(step, step.text(due[i], stock.known)): wrong[i] for i in ask if asked[i]}:
                     _store(home, "word-halves.json", {**_halves(home), **half})
@@ -583,7 +588,8 @@ def _work(home: Path, step: _Step, batch: list[str], done: dict[str, Any], calls
             break
         got = {} if stored else {i: replies for i, replies in got.items() if i not in faulty}
     stock = _Stock(home)
-    _count(home, step, stock, {i: x for i, x in stock.due(step, batch).items() if i not in held or i in faulty}, wrong, failed, done)
+    _count(home, step, stock, {i: x for i, x in stock.due(step, batch).items() if i not in parked and (i not in held or i in faulty)},
+           wrong, failed, done)
     return True
 
 
