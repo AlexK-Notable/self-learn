@@ -12,8 +12,9 @@ import re
 
 import pytest
 
-from self_learn import cli, serve, user_model
+from self_learn import cli, gitops, serve, settings, user_model
 from self_learn.portrait import call, challenge, discuss, distil, fit, foresight, job, links, misses, moments, page, view, voice
+from self_learn.primitives import fsops, locks
 from support import git
 from test_portrait import ACTS, home, seed  # noqa: F401  (home is a fixture)
 from test_portrait_challenge import case, later
@@ -533,3 +534,182 @@ def test_a_stop_anywhere_in_the_night_stops_the_sorting(home, monkeypatch, where
     done = job.run(home, now=1e9, nightly=True)
     assert where == "the prediction" or {"a hearing for a miss": "case", "a hearing in the rethink": "case"}.get(where, "fit") in kinds
     assert (done["links"] is None, len(prompts), links._failures(home)) == (login, int(not login), {})
+
+
+# -------------------------------------------------------------- what the person does
+
+
+def test_a_placement_is_theirs_and_leaves_the_rest(home, monkeypatch):  # noqa: F811
+    x = World(home)
+    store(home, night(home, x.c, (x.p, "supports")))
+    model = user_model._doc_path(home).read_bytes()
+    said = page.place(home, x.c, x.q, words="  I bind with\nwhat lasts. ")["message"]
+    assert "“You use good tools”" in said and voice.faults("it", said) == []
+    assert shown(home)[0] == {(C, "supports", P, "self-learn"), (C, "supports", Q, "you")}
+    assert page.data(home)["perspectives"][1]["supports"][0]["sentence"] == "I bind with what lasts."
+    assert "limit" in page.place(home, x.c, x.q, how="limits")["message"]  # changing their mind about the same pair
+    assert shown(home)[0] == {(C, "supports", P, "self-learn"), (C, "limits", Q, "you")}
+    prompts = sorter(monkeypatch, lambda c: goes(c, (x.q, "supports")))
+    edit(home, x.p, limits="Except toys.")
+    links.refresh(home, at=1e9)
+    assert f"the person decided about: {x.q}\n" in prompts[0] and "decided about that pair" in prompts[1]
+    assert shown(home)[0] == {(C, "limits", Q, "you")}
+    assert user_model._doc_path(home).read_bytes() != model and challenge.rows(home) == []
+
+
+def test_taking_one_off_says_what_is_left(home, monkeypatch):  # noqa: F811
+    x = World(home)
+    store(home, night(home, x.c, (x.p, "supports"), (x.q, "supports")))
+    first = page.take_off(home, x.c, x.p)["message"]
+    assert "will not put this back there" in first and "still under “You use good tools”" in first
+    assert links.now(home, user_model.show(home)["containers"]).due == {}
+    second = page.take_off(home, x.c, x.q)["message"]
+    assert "will not put this back there" in second and "will look for one" in second
+    assert shown(home) == (set(), {C: "taken_off"}, [])
+    prompts = sorter(monkeypatch, lambda c: goes(c, alone="Nothing else fits."))
+    links.refresh(home, at=1e9)
+    assert prompts[0].count("(does not belong there)") == 2 and shown(home)[1] == {C: "alone"}
+    links.refresh(home, at=2e9)
+    assert len(prompts) == 1
+    page.place(home, x.c, x.p)
+    page.take_off(home, x.c, x.p)
+    assert shown(home)[1] == {C: "taken_off"}  # an answer from before is no answer to this
+    for n in (3, 4, 5):
+        sorter(monkeypatch, lambda c: None)
+        links.refresh(home, at=n * 1e9)
+    given_up = page.take_off(home, x.c, x.q)["message"]
+    assert "choose one yourself" in given_up and all(voice.faults("it", m) == [] for m in (first, second, given_up))
+
+
+def reword(home, old, title):  # noqa: F811
+    """What a rethink does to a principle: another in its place."""
+    seen = moments.load(home).moments
+    made = {"do": "principle", "key": "new", "title": title, "because": "So it lasts.", "about": "quality", "moments": list(seen)[:4],
+            "replaces": [old], **ACTS}
+    distil._apply(home, rethink(changes=[made]), seen, "2026")
+    return held(home, old)["changed_condition"].removeprefix("consolidated-into:")
+
+
+@pytest.mark.parametrize("change_mind", [False, True], ids=["moved", "made a limit, then moved"])
+def test_a_move_stays_made_when_the_old_line_is_put_back(home, change_mind):  # noqa: F811
+    x = World(home)
+    page.place(home, x.c, x.p)
+    q = reword(home, x.p, R)
+    assert shown(home)[0] == {(C, "supports", R, "you")}
+    if change_mind:
+        page.place(home, x.c, q, how="limits")
+    said = page.place(home, x.c, x.q, instead_of=q)["message"]
+    assert "no longer under “You repair the root”" in said and voice.faults("it", said) == []
+    page.restore(home, x.p)
+    assert held(home, q)["status"] == "LAPSED" and held(home, x.p)["status"] == "CURRENT"
+    store(home, night(home, x.c, (x.p, "supports")))  # nor may the job bring it up again
+    assert shown(home) == ({(C, "supports", Q, "you")}, {}, [])
+
+
+def test_without_a_move_a_put_back_brings_their_placement_back(home):  # noqa: F811
+    x = World(home)
+    page.place(home, x.c, x.p)
+    page.answer(home, x.p, verdict="not-me")
+    assert shown(home)[1] == {C: "yours_sleeps"}
+    page.restore(home, x.p)
+    assert shown(home)[0] == {(C, "supports", P, "you")}
+    page.answer(home, x.p, verdict="not-me")
+    page.place(home, x.c, x.q, instead_of=x.p)  # one that sleeps can be moved as well, and then it is settled
+    assert shown(home) == ({(C, "supports", Q, "you")}, {}, [])
+    page.restore(home, x.p)
+    assert shown(home) == ({(C, "supports", Q, "you")}, {}, [])
+
+
+@pytest.mark.parametrize("when", ["before the file is there", "after it", "the commit is refused"])
+def test_a_move_is_made_whole_or_not_at_all(home, monkeypatch, when):  # noqa: F811
+    x = World(home)
+    page.place(home, x.c, x.p)
+    before, commits = challenge.path(home).read_bytes(), git(home, "rev-list", "--count", "HEAD").stdout
+    real, reached = fsops.atomic_write, []
+
+    def write(path, text, **kw):
+        if path != challenge.path(home):
+            return real(path, text, **kw)
+        if when == "after it":
+            real(path, text, **kw)
+        reached.append(path)
+        raise KeyboardInterrupt
+
+    def refuse(*_a, **_kw):
+        reached.append("commit")
+        raise gitops.GitOpsError("refused")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(*(gitops, "stage_and_commit", refuse) if when == "the commit is refused" else (user_model.fsops, "atomic_write", write))
+        with pytest.raises((KeyboardInterrupt, gitops.GitOpsError)):
+            page.place(home, x.c, x.q, instead_of=x.p)
+    assert reached
+    assert shown(home)[0] in ({(C, "supports", P, "you")}, {(C, "supports", Q, "you")})  # never both, and never neither
+    if when == "the commit is refused":
+        assert challenge.path(home).read_bytes() == before and git(home, "rev-list", "--count", "HEAD").stdout == commits
+    if shown(home)[0] == {(C, "supports", P, "you")}:
+        page.place(home, x.c, x.q, instead_of=x.p)
+    assert shown(home)[0] == {(C, "supports", Q, "you")}
+    rows = [r for r in moments.jsonl(challenge.path(home)) if r["op"] == "placed"]
+    assert [r["how"] for r in rows] == ["supports", "none", "supports"]
+
+
+def test_what_they_do_during_the_sorting_holds(home, monkeypatch):  # noqa: F811
+    p, q = principle(home, P), principle(home, Q)
+    c, d, e = (add(home, title=f"You {w}") for w in ("bind", "sew", "wax"))
+    store(home, *(night(home, i, (p, "stretch")) for i in (c, d, e)))
+    principle(home, "You keep tools")  # all three have another turn
+    during(monkeypatch, lambda: (page.take_off(home, c, p), page.place(home, d, p, how="limits"), page.place(home, e, q)),
+           lambda i: goes(i, (p, "supports")))
+    done = links.refresh(home, at=1e9)
+    assert done["calls"] == done["sorted"] == 1 and links._failures(home) == {}
+    assert shown(home)[:2] == ({("You sew", "limits", P, "you"), ("You wax", "supports", P, "self-learn"), ("You wax", "supports", Q, "you")},
+                               {"You bind": "taken_off"})
+
+
+def test_what_cannot_be_placed_is_refused_in_a_sentence(home):  # noqa: F811
+    x = World(home)
+    x.gone, x.none = principle(home, "You hurry"), add(home, title="You glue")
+    x.drop(x.gone), x.drop(x.none)
+    before = challenge.path(home).exists()
+    for act in (lambda: page.place(home, x.none, x.p), lambda: page.place(home, x.c, x.gone), lambda: page.place(home, x.c, x.q, instead_of=x.gone),
+                lambda: page.place(home, x.q, x.p), lambda: page.place(home, x.c, x.c), lambda: page.place(home, x.c, x.p, instead_of=x.p),
+                lambda: page.place(home, x.c, x.p, how="none"), lambda: page.place(home, x.c, x.p, words=" "),
+                lambda: page.place(home, x.c, x.p, words="password: hunter2222"),
+                lambda: page.take_off(home, x.none, x.p), lambda: page.take_off(home, x.c, x.gone), lambda: page.take_off(home, x.c, "um-zzzz")):
+        with pytest.raises(page.PageError) as refused:
+            act()
+        assert voice.faults("it", str(refused.value)) == []
+    assert challenge.path(home).exists() == before is False
+    page.place(home, x.c, x.p)
+    page.take_off(home, x.c, x.p)
+
+
+def test_the_commands_are_the_persons_own(home, monkeypatch, capsys):  # noqa: F811
+    x = World(home)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    acts = (["place", x.c, "--under", x.p, "--how", "limits", "--words", "Not for toys."], ["place", x.c, "--under", x.q, "--instead-of", x.p],
+            ["take-off", x.c, "--under", x.q])
+    monkeypatch.setattr(settings, "agent_caller", lambda: True)
+    for act in acts:
+        assert cli.main(["user-model", *act]) == 1 and "Only the person" in capsys.readouterr().err
+    assert not challenge.path(home).exists()
+    monkeypatch.setattr(settings, "agent_caller", lambda: False)
+    after = []
+    for act in acts:
+        assert cli.main(["user-model", *act, "--json"]) == 0 and json.loads(capsys.readouterr().out)["message"]
+        after.append(shown(home)[0])
+    assert after == [{(C, "limits", P, "you")}, {(C, "supports", Q, "you")}, set()]
+
+
+def test_everything_is_looked_at_again_and_written_under_the_lock(home, monkeypatch):  # noqa: F811
+    x, seen = World(home), []
+    lock, read, wrote = gitops.commit_lock_path(home), links.now, user_model.commit_files
+    monkeypatch.setattr(links, "now", lambda *a: seen.append(("read", locks.held_here(lock))) or read(*a))
+    monkeypatch.setattr(user_model, "commit_files", lambda *a, **kw: seen.append(("written", locks.held_here(lock))) or wrote(*a, **kw))
+    sorter(monkeypatch, lambda c: goes(c, (x.p, "supports")))
+    for act in (lambda: links.refresh(home, at=1e9), lambda: page.place(home, x.c, x.q), lambda: page.take_off(home, x.c, x.q)):
+        seen.clear()
+        act()
+        at = seen.index(("written", True))
+        assert seen[at - 1] == ("read", True) and seen.count(("written", True)) == 1 and ("written", False) not in seen

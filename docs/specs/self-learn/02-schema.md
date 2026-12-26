@@ -7114,6 +7114,17 @@ prediction's or the rethink's.
     it is left alone, and the page says `could_not`, until its own text changes; a new principle does not start the count again.
     Without a login or quota nothing is counted against any. When any earlier step of that night found neither, also one that went on without
     (the predictions, a hearing, the look right after the rethink), the sorting is not begun.
+- **What the person can do.** `user-model place <conclusion> --under <principle> [--how supports | limits] [--instead-of <principle>]
+  [--words ...]` and `user-model take-off <conclusion> --under <principle>`. Both refuse an agent's shell, call no model and take effect at once.
+  - Both entries have to stand, looked at under the ledger lock. Only the principle that something is taken off may be gone, when a
+    sleeping placement still names it.
+  - `--instead-of` is a move: "not there" for the one pair and the placement for the other, added in one write and one commit.
+  - A new decision cancels, by its row id, every placement of theirs that is that pair today. So putting an older line back never
+    brings a cancelled one up again.
+  - Taking one off holds for that pair alone. The reply says so, and either what the conclusion is still under or that self-learn will look
+    for another perspective.
+  - `--words` go through the check for secrets and length that every text of theirs does.
+  - "Not my view" of a principle is `user-model answer ... --verdict not-me`, as for any entry. No case (§3a.16) can be made against a placement.
 
 ## 4. Managed sections (the compile targets' contract)
 

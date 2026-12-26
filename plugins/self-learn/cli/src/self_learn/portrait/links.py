@@ -21,6 +21,7 @@ import hashlib
 import json
 import re
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -461,6 +462,20 @@ def write(home: Path, make: Callable[[State], list[dict]], *, subject: str) -> l
             file = challenge.path(home)
             user_model.commit_files(home, {file: moments.with_rows(file, rows)}, op="user-model", subject=subject)
     return rows
+
+
+def decision(state: State, conclusion: str, principle: str, how: str, why: str | None = None) -> dict:
+    """The row for what the person decides about a pair as it stands. It names
+    every placement of theirs it takes the place of, so that none of them comes
+    back when an older line does."""
+    before = [row["id"] for row, c, p in state.placed if (c, p) == (conclusion, principle)]
+    if how == "none":  # also one that only slept
+        before += [row["id"] for row, about in state.asleep if row["under"] == principle and about == [conclusion]]
+    under = state.principles.get(principle)
+    return {"op": "placed", "id": f"tie-{uuid.uuid4().hex[:8]}", "at": chrono.now_iso(), "by": "you", "of": conclusion,
+            "reads": state.conclusions[conclusion]["title"], "mark": conclusion_mark(state.conclusions[conclusion]),
+            "under": principle, "under_reads": state.entries[principle]["title"], "under_mark": principle_mark(under) if under else None,
+            "how": how, "why": why, "cancels": before}
 
 
 def _still_so(row: dict, state: State) -> bool:

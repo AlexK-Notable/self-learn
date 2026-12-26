@@ -460,6 +460,65 @@ def restore(home: Path, entry_id: str) -> dict:
         f" What it had become, “{title}”, still stands as well." for title in beside)}
 
 
+def _pair(state: links.State, entry_id: str, *under: str, slept: str | None = None) -> None:
+    """Refuse a conclusion or a perspective that does not stand. *slept* may be
+    one that is gone, when a placement of theirs still names it."""
+    if entry_id not in state.conclusions:
+        raise PageError("That is a perspective itself, so it cannot go under one." if entry_id in state.principles else
+                        "That conclusion no longer stands. Reload the page to see what does.")
+    named = {row["under"] for row, about in state.asleep if entry_id in about}
+    if any(p not in state.principles for p in under) or slept not in (None, *state.principles, *named):
+        raise PageError("That perspective no longer stands. Reload the page to see what does.")
+
+
+def place(home: Path, entry_id: str, under: str, *, how: str = "supports", instead_of: str | None = None,
+          words: str | None = None) -> dict:
+    """Put a conclusion under a perspective, as a case of it or as a limit, or
+    turn one into the other. *instead_of* takes it off another in the same act.
+    No job changes what they decide here."""
+    _person_only()
+    if how not in links.HOWS:
+        raise PageError("Say whether it supports the perspective or limits it.")
+    if instead_of == under:
+        raise PageError("Those are the same perspective. Name another to move this to.")
+    why = user_model.one_line(_words(words)) if words is not None else None
+
+    def rows(state: links.State) -> list[dict]:
+        _pair(state, entry_id, under, slept=instead_of)
+        off = [links.decision(state, entry_id, instead_of, "none")] if instead_of else []
+        return [*off, links.decision(state, entry_id, under, how, why)]
+
+    made = links.write(home, rows, subject=f"self-learn: user-model {entry_id} {'moved' if instead_of else 'placed'}")
+    name = f"“{made[-1]['under_reads'].rstrip(' .')}”"
+    said = f"This is now under {name}" + (", as a limit" if how == "limits" else "")
+    if instead_of:
+        said += f", and no longer under “{made[0]['under_reads'].rstrip(' .')}”"
+    return {"entry": entry_id, "under": under, "message": f"{said}. Self-learn leaves that as you put it."}
+
+
+def take_off(home: Path, entry_id: str, under: str) -> dict:
+    """Say that a conclusion does not belong under a perspective. That holds for
+    the two of them only."""
+    _person_only()
+
+    def rows(state: links.State) -> list[dict]:
+        _pair(state, entry_id, slept=under)
+        return [links.decision(state, entry_id, under, "none")]
+
+    made = links.write(home, rows, subject=f"self-learn: user-model {entry_id} taken off")
+    state = links.now(home, user_model.show(home)["containers"])
+    said = f"Taken off “{made[0]['under_reads'].rstrip(' .')}”. Self-learn will not put this back there."
+    left = [f"“{state.principles[t.under]['title'].rstrip(' .')}”" for t in state.of(entry_id) if t.firm]
+    if left:
+        said += f" This is still under {' and '.join(left)}."
+    elif links.nights_failed(home, state).get(entry_id, 0) >= links.TRIES:
+        said += (" This is under no other perspective now. Self-learn tried on three nights to find one and could not, "
+                 "so you would have to choose one yourself.")
+    else:
+        said += " This is under no other perspective now, so self-learn will look for one."
+    return {"entry": entry_id, "under": under, "message": said}
+
+
 # ------------------------------------------------------------------ the talk
 
 TALK_TIMEOUT = 180.0
