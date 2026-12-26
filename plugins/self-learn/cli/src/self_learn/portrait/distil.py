@@ -374,7 +374,8 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
             good = [known[m] for m in behind.moments if m in named]
             note = f" ({', '.join(sorted(off))} said nothing about this line and cannot support it)" if off else ""
             note += f" (against it or a line it replaces, so no support for it: {', '.join(sorted(against))})" if against else ""
-            note += f" (different things were found about {', '.join(behind.differ)} for the lines it replaces)" if behind.differ else ""
+            if told := [m for m in behind.differ if m in known]:  # the others the session may not hear of
+                note += f" (different things were found about {', '.join(told)} for the lines it replaces)"
             if not good:
                 wrong.append(f"{what}: rests on no moment{note}")
             elif change["do"] == "principle" and (len(good) < 3 or len({moments.session_of(m) for m in good}) < 2):

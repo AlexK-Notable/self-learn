@@ -1,4 +1,4 @@
-"""What a new line that takes the place of others may not lose (S-NEXT-drop-merging).
+"""What a new line that takes the place of others may not lose (S-280).
 
 Each test starts from a sequence the reviewer of the change found. What would
 hurt: a moment that changes sides without anybody having judged it, evidence or
@@ -303,6 +303,27 @@ def test_a_line_with_evidence_still_to_be_guessed_stays(home, monkeypatch, line,
     assert not any(ahead in p for p in prompts)
 
 
+@pytest.mark.parametrize("hidden", [True, False])
+@pytest.mark.parametrize("answer", ["too little for a principle", "no support named", "nothing wrong"])
+def test_a_retry_never_names_a_moment_still_to_be_guessed(home, monkeypatch, line, hidden, answer):  # noqa: F811
+    """The first two answers go back from the check, the third from the write."""
+    (ahead,) = seed(home, 1, start=60, call="Glue or sew?")
+    a, b = (add(home, ahead, title=t, unfit_kept=f"{ahead} {f}", **ACTS) for t, f in (("You sew", "neither"), ("You sew.", "against")))
+    if hidden:
+        monkeypatch.setattr(foresight, "unlearned", lambda _home: [{"id": ahead}])
+    (i,), (n,) = missed(home, went_by=[line]), seed(home, 1, start=20)
+    before = held(home)
+    change = instead(a, b, title="You sew", **{"too little for a principle": {"do": "principle", "moments": [i, n]},
+                                               "no support named": {"moments": []}, "nothing wrong": {"moments": [i]}}[answer])
+    prompts = model(monkeypatch, changed(i, change), ruling(ruled(i)))
+    misses.look(home)
+    said = {"too little for a principle": "a principle needs three moments", "no support named": "rests on no moment",
+            "nothing wrong": f"{a}, {b} holds evidence that this session was not shown" if hidden else "stay as they are"}[answer]
+    assert len(prompts) == 2 and said in prompts[1] and held(home) == before
+    assert (f"different things were found about {ahead}" in prompts[1]) is not hidden
+    assert not hidden or not any(ahead in p or "different things were found" in p for p in prompts)
+
+
 @COUNTS
 def test_a_moment_that_cannot_be_read_costs_neither_the_line_nor_the_night(home, several):  # noqa: F811
     m, n, x, _ = seed(home)
@@ -471,6 +492,21 @@ def test_a_moment_that_findings_differ_about_supports_nothing(home):  # noqa: F8
     for change in (instead(a, b, title="You sew", moments=[m]), instead(b, a, title="You sew", moments=[m])):
         said = faults(home, change)
         assert "rests on no moment" in said and f"different things were found about {m}" in said
+
+
+@pytest.mark.parametrize("other_support", [True, False])
+def test_findings_that_differ_skip_a_sound_change_and_send_back_one_with_no_other_support(home, monkeypatch, other_support):  # noqa: F811
+    m, n, y, _ = seed(home)
+    a, b = (add(home, m, title=t, unfit_kept=f"{m} {f}", **ACTS) for t, f in (("You sew", "neither"), ("You sew.", "against")))
+    c = add(home, n, title="You bind", **ACTS)
+    before, more = held(home), evidence(c, y, side="moments")
+    prompts = model(monkeypatch, rethink(changes=[instead(a, b, title="You sew", moments=[n] if other_support else [m]), more]), rethink(changes=[more]))
+    done = distil.distil(home, calls=0)
+    assert [held(home, i) for i in (a, b)] == [before[i] for i in (a, b)] and y in held(home, c)["moments"]
+    if other_support:  # the answer is used, without that change
+        assert len(prompts) == 1 and m in done["left_out"][0]
+    else:  # none of it is, until it is put right
+        assert len(prompts) == 2 and "rests on no moment" in prompts[1] and not done.get("left_out")
 
 
 def test_a_case_is_told_that_the_findings_differ(home, monkeypatch, line):  # noqa: F811
