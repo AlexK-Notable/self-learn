@@ -5,6 +5,7 @@ import json
 import pytest
 
 import test_skill_write as sk1
+from _test_platform import is_folder_link
 from self_learn import cli, skill_registration as reg, skill_registry, skill_writer, skill_requests
 from self_learn.ledger_ops import create_record
 from self_learn.skill_scaffold import _read_frontmatter
@@ -24,7 +25,7 @@ def seed(env, path=None, *, text=None):
     for rel, value in sk1.draft().items():
         target = path / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text if rel == "SKILL.md" and text is not None else value)
+        target.write_text(text if rel == "SKILL.md" and text is not None else value, encoding="utf-8", newline="\n")
     if path.is_relative_to(env.root):
         commit_all(env.root, "seed user skill")
     return path
@@ -124,7 +125,7 @@ def test_build_request_with_broken_plugin(env, capsys, name):
     broken = "missing-plugin@unknown-market"
     (env.claude / "settings.json").write_text(json.dumps({
         "enabledPlugins": {"readable@sandbox": True, broken: True},
-    }))
+    }), encoding="utf-8", newline="\n")
     create_record(env.home, make_behavior(record_id=sk1.RID))
     commit_all(env.home, "seed build lesson")
     problem = f"enabled plugin {broken}: its folder could not be found"
@@ -203,18 +204,18 @@ def test_refusal_signals(env, monkeypatch, signal):
         "marker": "LOCAL ADDITIONS BELOW", "upstream": "metadata.upstream", "repo": "another git repository",
         "malformed-lock": "cannot check .skill-lock.json", "symlink": "symlinks", "layout": "not in plugins/"}[signal]
     if signal == "aws":
-        (path / ".aws-skill-metadata").write_text("{}")
+        (path / ".aws-skill-metadata").write_text("{}", encoding="utf-8", newline="\n")
     if signal in ("lock", "malformed-lock"):
         agents.mkdir(exist_ok=True)
-        (agents / ".skill-lock.json").write_text(json.dumps({"skills": {NAME: {}}}) if signal == "lock" else "broken")
+        (agents / ".skill-lock.json").write_text(json.dumps({"skills": {NAME: {}}}) if signal == "lock" else "broken", encoding="utf-8", newline="\n")
     if signal == "marker":
-        (path / "SKILL.md").write_text(sk1.draft(extra="LOCAL ADDITIONS BELOW")["SKILL.md"])
+        (path / "SKILL.md").write_text(sk1.draft(extra="LOCAL ADDITIONS BELOW")["SKILL.md"], encoding="utf-8", newline="\n")
     if signal == "upstream":
-        (path / "SKILL.md").write_text(sk1.draft(metadata={"upstream": "vendor"})["SKILL.md"])
+        (path / "SKILL.md").write_text(sk1.draft(metadata={"upstream": "vendor"})["SKILL.md"], encoding="utf-8", newline="\n")
     if signal == "repo":
         git(path.parent, "init")
     if signal == "symlink":
-        (env.tmp / "foreign.txt").write_text("Preserve this file.")
+        (env.tmp / "foreign.txt").write_text("Preserve this file.", encoding="utf-8", newline="\n")
         (path / "linked").symlink_to(env.tmp / "foreign.txt")
     if signal in ("agents", "plugin", "synced", "npm", "codex"):
         alias = env.claude / "skills" / NAME
@@ -234,9 +235,9 @@ def test_input_refusals(env, bad):
     if bad == "missing":
         (path / "SKILL.md").unlink()
     if bad == "frontmatter":
-        (path / "SKILL.md").write_text("no frontmatter")
+        (path / "SKILL.md").write_text("no frontmatter", encoding="utf-8", newline="\n")
     if bad == "name":
-        (path / "SKILL.md").write_text(sk1.draft("other-name")["SKILL.md"])
+        (path / "SKILL.md").write_text(sk1.draft("other-name")["SKILL.md"], encoding="utf-8", newline="\n")
     if bad == "owned":
         # Give an already present user skill a genuine writer-created owned peer.
         result = skill_writer.write(env.home, "other-name", sk1.draft("other-name"), case=None, by="human", no_push=True)
@@ -256,10 +257,10 @@ def test_adopt_backup_links_and_manifest(env, argument):
     assert result["adopted"]
     backup = Path(result["backup"])
     assert {p.relative_to(backup): p.read_bytes() for p in backup.rglob("*") if p.is_file()} == before
-    assert path.is_symlink() and path.resolve() == env.skill_dir()
+    assert is_folder_link(path) and path.resolve() == env.skill_dir()
     assert env.skill_md().read_bytes() == before[Path("SKILL.md")]
-    assert json.loads((env.plugin_dir() / ".claude-plugin/plugin.json").read_text())["name"] == NAME
-    assert any(p["name"] == NAME for p in json.loads(env.marketplace.read_text())["plugins"])
+    assert json.loads((env.plugin_dir() / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["name"] == NAME
+    assert any(p["name"] == NAME for p in json.loads(env.marketplace.read_text(encoding="utf-8"))["plugins"])
     assert result["host_commit"] == env.head(env.root)
     assert not env.status(env.root)
     assert not skill_registry.load(env.home).is_owned(NAME)
@@ -272,14 +273,14 @@ def test_registered_writer_hash_and_boundaries(env):
     assert result.ok and result.updating, result
     registry = skill_registry.load(env.home)
     assert registry.may_edit(NAME) and not registry.is_owned(NAME)
-    stamp = _read_frontmatter(env.skill_md().read_text()).mapping["metadata"]["self-learn"]
+    stamp = _read_frontmatter(env.skill_md().read_text(encoding="utf-8")).mapping["metadata"]["self-learn"]
     assert stamp["registered_by"] == "agent" and "authored_by" not in stamp
-    assert _read_frontmatter(env.skill_md().read_text()).mapping["name"] == NAME
+    assert _read_frontmatter(env.skill_md().read_text(encoding="utf-8")).mapping["name"] == NAME
     assert registry.row(NAME)["last_write"]["authored_sha256"] == skill_writer.deployed_authored_sha256(env.home, NAME)
     assert not skill_writer.rename(env.home, NAME, "new-name", case=None, by="human", no_push=True).ok
     assert not skill_writer.retire(env.home, NAME, case=None, by="human", no_push=True).ok
     assert not skill_requests.request_retire(env.home, NAME, by="human").ok
-    env.skill_md().write_text(env.skill_md().read_text() + "A person's later edit.\n")
+    env.skill_md().write_text(env.skill_md().read_text(encoding="utf-8") + "A person's later edit.\n", encoding="utf-8", newline="\n")
     fresh = skill_writer.deployed_authored_sha256(env.home, NAME)
     assert not skill_writer.write(env.home, NAME, sk1.draft(extra="Next edit"), case=None, by="human", no_push=True).ok
     assert not skill_writer.write(env.home, NAME, sk1.draft(extra="Next edit"), expect_sha=fresh, case=None, by="human", no_push=True).ok
@@ -293,7 +294,7 @@ def test_registered_writer_hash_and_boundaries(env):
 def test_first_write_preserves_intervening_edit(env):
     seed(env)
     register(env)
-    env.skill_md().write_text(env.skill_md().read_text() + "Person edited after registration.\n")
+    env.skill_md().write_text(env.skill_md().read_text(encoding="utf-8") + "Person edited after registration.\n", encoding="utf-8", newline="\n")
     commit_all(env.root, "person edits before first write")
     assert not skill_writer.write(env.home, NAME, sk1.draft(), case=None, by="human", no_push=True).ok
 
@@ -324,20 +325,20 @@ def test_adoption_refusal_and_rollback(env, monkeypatch, failure):
     if failure == "plain":
         hosts = env.home / "hosts.yaml"
         from ruamel.yaml import YAML
-        data = YAML(typ="safe").load(hosts.read_text())
+        data = YAML(typ="safe").load(hosts.read_text(encoding="utf-8"))
         data["skills_root"] = {"path": str(env.root), "mode": "plain"}
         import io
         stream = io.StringIO()
         YAML().dump(data, stream)
-        hosts.write_text(stream.getvalue())
+        hosts.write_text(stream.getvalue(), encoding="utf-8", newline="\n")
         commit_all(env.home, "plain root")
-        (env.root / ".self-learn-host").write_text("synthetic host marker")
+        (env.root / ".self-learn-host").write_text("synthetic host marker", encoding="utf-8", newline="\n")
     elif failure == "collision":
         env.plugin_dir().mkdir(parents=True)
     elif failure == "dirty":
         changed = json.loads(market)
         changed["metadata"]["description"] = "A person changed this."
-        env.marketplace.write_text(json.dumps(changed, indent=2) + "\n")
+        env.marketplace.write_text(json.dumps(changed, indent=2) + "\n", encoding="utf-8", newline="\n")
     else:
         real = gitops.stage_and_commit
         def fail(repo, *args, **kwargs):
@@ -348,7 +349,7 @@ def test_adoption_refusal_and_rollback(env, monkeypatch, failure):
         monkeypatch.setattr(gitops, "stage_and_commit", fail)
     with pytest.raises((reg.RegistrationError, gitops.GitOpsError)):
         register(env, path)
-    assert path.is_dir() and not path.is_symlink()
+    assert path.is_dir() and not is_folder_link(path)
     assert (path / "SKILL.md").read_bytes() == original
     assert not skill_registry.load(env.home).is_registered(NAME)
     if failure == "commit":
@@ -374,7 +375,7 @@ def test_registered_reference_reorganization(env):
 def test_adopt_arbitrary_location_and_resolve_existing_link(env):
     path = seed(env, env.tmp / "loose" / NAME)
     result = register(env, path)
-    assert result["adopted"] and path.is_symlink()
+    assert result["adopted"] and is_folder_link(path)
     assert path.resolve() == env.skill_dir()
     assert not env.link().exists()
     assert register(env, path)["state"] == "already registered"
@@ -400,13 +401,13 @@ def test_in_place_plain_root_uses_plain_host_lock(env):
     from ruamel.yaml import YAML
     root = env.tmp / "plain-root"
     path = seed(env, root / "plugins" / NAME / "skills" / NAME)
-    (root / ".self-learn-host").write_text("synthetic host marker")
+    (root / ".self-learn-host").write_text("synthetic host marker", encoding="utf-8", newline="\n")
     hosts = env.home / "hosts.yaml"
-    data = YAML(typ="safe").load(hosts.read_text())
+    data = YAML(typ="safe").load(hosts.read_text(encoding="utf-8"))
     data["skills_root"] = {"path": str(root), "mode": "plain"}
     stream = io.StringIO()
     YAML().dump(data, stream)
-    hosts.write_text(stream.getvalue())
+    hosts.write_text(stream.getvalue(), encoding="utf-8", newline="\n")
     commit_all(env.home, "plain root without git")
     assert not (root / ".git").exists()
     result = register(env, path)
@@ -453,7 +454,7 @@ def test_registered_frontmatter_shapes_preserved(env, name, extra):
     files["SKILL.md"] += "\nA clearer example.\n"
     result = skill_writer.write(env.home, name, files, case=None, by="human", no_push=True)
     assert result.ok, result
-    after = _read_frontmatter(env.skill_md(name).read_text()).mapping
+    after = _read_frontmatter(env.skill_md(name).read_text(encoding="utf-8")).mapping
     for key, value in before.items():
         assert after[key] == value if key != "metadata" else all(after[key][k] == v for k, v in value.items())
     assert "registered_by" in after["metadata"]["self-learn"]
@@ -486,7 +487,7 @@ def test_adoption_failure_recovery(env, monkeypatch, failure):
     real_link = skill_writer._place_link
     attempts = []
     if failure == "index":
-        (env.root / ".git" / "index.lock").write_text("test lock")
+        (env.root / ".git" / "index.lock").write_text("test lock", encoding="utf-8", newline="\n")
     elif failure == "partial-move":
         def partial_move(source, destination):
             import shutil
@@ -503,7 +504,7 @@ def test_adoption_failure_recovery(env, monkeypatch, failure):
         monkeypatch.setattr(skill_writer, "_place_link", link)
     if failure == "link-once":
         assert register(env, path)["state"] == "registered"
-        assert len(attempts) == 2 and path.is_symlink()
+        assert len(attempts) == 2 and is_folder_link(path)
     else:
         with pytest.raises(reg.RegistrationError, match="backup:") as error:
             register(env, path)
@@ -511,9 +512,9 @@ def test_adoption_failure_recovery(env, monkeypatch, failure):
             assert str(path) in str(error.value) and "repair link" in str(error.value)
             monkeypatch.setattr(skill_writer, "_place_link", real_link)
             assert register(env)["state"] == "registered"
-            assert path.is_symlink()
+            assert is_folder_link(path)
         else:
-            assert path.is_dir() and not path.is_symlink()
+            assert path.is_dir() and not is_folder_link(path)
             assert (path / "SKILL.md").read_bytes() == original
             assert not env.plugin_dir().exists()
             assert env.marketplace.read_bytes() == market
@@ -524,7 +525,7 @@ def test_adoption_failure_recovery(env, monkeypatch, failure):
 def test_reregister_repairs_link_and_moved_root_advice(env):
     seed(env)
     register(env)
-    assert env.link().is_symlink()
+    assert is_folder_link(env.link())
     env.link().unlink()
     assert register(env)["state"] == "already registered"
     assert env.link().resolve() == env.skill_dir()
@@ -596,17 +597,17 @@ def test_registered_mixed_routes_share_managed_section(env):
     key = compiled.region_key(env.root, env.skill_md())
     first_hash = compiled.load_record(env.home, slug)["targets"][key]["sha256"]
     assert verbs.route(env.home, sk1.RID2, dest=f"new-skill:{NAME}", no_push=True)
-    section = compiled.region_bytes(env.skill_md().read_text(), "managed")
+    section = compiled.region_bytes(env.skill_md().read_text(encoding="utf-8"), "managed")
     assert section
     entry = compiled.load_record(env.home, slug)["targets"][key]
     assert entry["based_on_sha256"] == first_hash
     assert entry["sha256"] == compiled.sha256_hex(section) != first_hash
-    assert sk1.RID in env.skill_md().read_text() and sk1.RID2 in env.skill_md().read_text()
+    assert sk1.RID in env.skill_md().read_text(encoding="utf-8") and sk1.RID2 in env.skill_md().read_text(encoding="utf-8")
     third = "lrn-0000cccc"
     create_record(env.home, make_behavior(scope="skill:" + NAME, record_id=third))
     commit_all(env.home, "seed another skill scoped lesson")
     assert verbs.route(env.home, third, dest="skill-md", no_push=True)
-    text = env.skill_md().read_text()
+    text = env.skill_md().read_text(encoding="utf-8")
     assert sk1.RID in text and sk1.RID2 in text
     assert text.count("<!-- self-learn:begin") == 1
     assert set(skill_writer.routed_lessons(env.home, NAME)) == {sk1.RID, sk1.RID2, third}
@@ -629,4 +630,4 @@ def test_registration_accepts_rewrite_fixable_description(env, description):
     assert result["adopted"]
     assert env.skill_md().read_bytes() == before
     assert skill_writer.write(env.home, NAME, sk1.draft(), case=None, by="human", no_push=True).ok
-    assert _read_frontmatter(env.skill_md().read_text()).mapping["description"] == sk1.DESCRIPTION
+    assert _read_frontmatter(env.skill_md().read_text(encoding="utf-8")).mapping["description"] == sk1.DESCRIPTION

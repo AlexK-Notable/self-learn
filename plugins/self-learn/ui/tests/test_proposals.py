@@ -679,11 +679,54 @@ class TestProposalRoutes:
         # verbs — no longer auto-redirects (§3.4's 4th site: the
         # pane-proposal confirm path).
         assert [
-            "defer", rec.id, "--until", "2026-09-01", "--json", "--note", "agent thought"
+            "defer", rec.id, "--until", "2026-09-01", "--json", "--note", "agent thought",
+            "--note-by", "agent",
         ] in runner.calls
         assert manager.proposal_slot.current is None
         assert "HX-Redirect" not in resp.headers
         assert 'data-verb-success="true"' in resp.text
+
+    @pytest.mark.parametrize("typed", [False, True])
+    def test_the_steward_is_told_whose_words_a_deferral_carries(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typed: bool
+    ) -> None:
+        """A draft the person only confirmed is never their own words; what
+        they typed into the form is. Followed from the click, through the
+        command the page runs, to the steward's brief."""
+        from self_learn import cli, settings, steward, steward_inputs
+        from self_learn.ledger_ops import find_record_path
+        from self_learn.records import Record
+
+        sb, (rec,) = _seed(tmp_path)
+        c, runner, manager = make_client(sb)
+        words, until = "expand the doctor skill with this", "2099-01-01"
+        if typed:
+            c.post(
+                f"/record/{rec.id}/action/confirm",
+                data={"verb": "defer", "kind": "detail", "until": until, "note": words},
+                headers=HX,
+            )
+        else:
+            _occupy(manager, rec, verb="defer", until=until, note=words)
+            armed_prop = manager.proposal_slot.arm(rec.id)
+            assert armed_prop is not None
+            c.post(
+                "/proposal/confirm",
+                data={"record_id": rec.id, "kind": "detail", "nonce": armed_prop.nonce},
+                headers=HX,
+            )
+        (argv,) = [call for call in runner.calls if call[0] == "defer"]
+        monkeypatch.setenv("SELF_LEARN_HOME", str(sb.ledger))
+        for marker in settings.AGENT_CALLER_MARKERS:
+            monkeypatch.delenv(marker, raising=False)
+        assert cli.main([*argv, "--no-push"]) == 0
+
+        note = steward_inputs.deferral_note(
+            sb.ledger, Record.from_path(find_record_path(sb.ledger, rec.id)))
+        assert note is not None and note.words == words and note.by == "human"
+        assert ("their own words" in steward_inputs.render_deferral_note(note)) is typed
+        early = [entry.record.id for entry, _row in steward._eligible_lessons(sb.ledger)]
+        assert (rec.id in early) is typed
 
     def test_route_proposal_with_dest_records_by_agent(self, tmp_path: Path) -> None:
         """FW-64: the SDK pane is a THIRD chooser, previously

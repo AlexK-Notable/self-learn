@@ -49,6 +49,8 @@ from test_steward_premise_moved import (
     _with_baseline,
 )
 
+pytestmark = pytest.mark.usefixtures("linux_probes")
+
 A = "lrn-f7a00001"
 
 

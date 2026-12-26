@@ -522,9 +522,9 @@ INACTIVE_KIND_WORDS = {
 
 
 def _inactive_here(report: dict) -> list[dict]:
-    """``inactive_here``: lessons and guards inactive on this machine
-    because of the operating system (S-203), read-only. A row
-    whose id starts with a lesson id links to that lesson."""
+    """``inactive_here``: lessons and guards inactive on this machine and
+    not broken (S-203, W-453), read-only. A row whose id starts with a
+    lesson id links to that lesson."""
     titles = {_text(r.get("id")): _lesson_title(r) for r in _list(report.get("routed_live"))}
     rows = []
     for r in _list(report.get("inactive_here")):

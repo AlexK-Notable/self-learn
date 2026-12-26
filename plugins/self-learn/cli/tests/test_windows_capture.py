@@ -257,7 +257,7 @@ teach: --allow-empty-glob --allow-unpathed --context --dest --env --evidence-ses
 init:
 route: --allow-empty-glob --allow-unpathed --by --collapse --dest --dry-run --follow-up --follow-up-note --json --no-push --note --rules-path --unblocks-on
 reject: --json --no-push --note
-defer: --json --no-push --note --until
+defer: --json --no-push --note --note-by --until
 retire: --covered-by --json --no-push --note
 rehome: --no-push --note --to
 rescope: --no-push --note --to
@@ -410,7 +410,7 @@ host list:
 host commit-drift: --dest --dry-run --json
 bucket:
 bucket prune: --dry-run --no-push
-recompile: --adopt --no-push
+recompile: --adopt --no-push --repair-hook
 sentinel:
 import: --backlog --memory
 prune-memory: --dry-run
@@ -469,7 +469,7 @@ def test_refusal_profile_precedes_dispatch(tmp_path, monkeypatch, capsys):
         assert cli.main(argv) == 1, argv
         captured = capsys.readouterr()
         assert (captured.out, captured.err) == ("", f"self-learn {verb}: unavailable in Windows capture mode\n"), argv
-    assert cli.main(["mine", "--unknown-option"]) == 2
+    assert cli.main(["mine", "--unknown-option"]) == cli.EXIT_USAGE == 64
     assert "unrecognized" in capsys.readouterr().err
     assert cli.main(["mine", "--help"]) == 0
     assert "usage:" in capsys.readouterr().out

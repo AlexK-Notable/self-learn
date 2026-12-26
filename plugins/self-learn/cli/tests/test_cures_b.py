@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import shlex
 from pathlib import Path
 
@@ -90,7 +91,7 @@ def test_plain_to_git_drops_the_mode_key_and_leaves_the_marker(tmp_path):
     env = make_env(tmp_path)
     proj = _project(env, tmp_path, "plainproj", "plain", repo=False)
     init_repo(proj)  # a git work tree now, so going to git is sound
-    assert load_hosts(env.ledger).project_modes == {str(proj.resolve()): "plain"}  # control
+    assert load_hosts(env.ledger).project_modes == {os.path.normcase(proj.resolve()): "plain"}  # control
 
     result = host_set_mode(env.ledger, proj, "git")
 
@@ -703,6 +704,10 @@ def test_the_overseer_respond_command_takes_a_session_for_an_agent_shell(tmp_pat
 # ------------------------------------------------ the register field's rules
 
 
+#: An absolute path as this system writes one, and one that ends in it.
+APP, LONGER = ("C:\\srv\\app", "XC:\\srv\\app") if os.name == "nt" else ("/srv/app", "/home/user/srv/app")
+
+
 def _register(path, mode="git", kind="project"):
     return {"path": path, "mode": mode, "kind": kind}
 
@@ -710,34 +715,34 @@ def _register(path, mode="git", kind="project"):
 @pytest.mark.parametrize(
     "register, text, fragment",
     [
-        (_register("/srv/app"), "Register /srv/app in git mode?", None),
-        (_register("/srv/app", "plain", "skills-root"), "Make /srv/app a PLAIN skills root?", None),
-        ({"path": "/srv/app", "mode": "git"}, "Register /srv/app in git mode?", None),
-        (_register("/srv/app"), "Enable the new feature? Yes turns it on (git mode).", "text must name"),
+        (_register(APP), f"Register {APP} in git mode?", None),
+        (_register(APP, "plain", "skills-root"), f"Make {APP} a PLAIN skills root?", None),
+        ({"path": APP, "mode": "git"}, f"Register {APP} in git mode?", None),
+        (_register(APP), "Enable the new feature? Yes turns it on (git mode).", "text must name"),
         # the path must be the whole path, and the mode a phrase, not a stray word
-        (_register("/srv/app"), "Register /srv/app-old in git mode?", "text must name"),
-        (_register("/srv/app"), "Register /srv/app/sub in git mode?", "text must name"),
-        (_register("/srv/app"), "Register /home/user/srv/app in git mode?", "text must name"),
-        (_register("/srv/app"), "Register /srv/app.git in git mode?", "text must name"),
-        (_register("/srv/app"), "Register /srv/app, a git repository?", "text must name"),
+        (_register(APP), f"Register {APP}-old in git mode?", "text must name"),
+        (_register(APP), f"Register {APP}/sub in git mode?", "text must name"),
+        (_register(APP), f"Register {LONGER} in git mode?", "text must name"),
+        (_register(APP), f"Register {APP}.git in git mode?", "text must name"),
+        (_register(APP), f"Register {APP}, a git repository?", "text must name"),
         # round 2: ordinary prose is not a mode, and a text naming the other mode names neither
-        (_register("/srv/app", "plain"), "Register /srv/app in plain words?", "text must name"),
-        (_register("/srv/app", "git"),
-         "Register /srv/app as a plain host? Its CLAUDE.md is tracked in git history.", "text must name"),
-        (_register("/srv/app", "plain"),
-         "Register /srv/app as a plain host? Its CLAUDE.md is tracked in git history.", None),
-        (_register("/srv/app", "git"), "Register /srv/app in git mode, not plain mode?", "text must name"),
-        (_register("/srv/app", "plain"), "Register /srv/app? A plain yes will do.", "text must name"),
-        (_register("/srv/app"), "Register /srv/app (git mode).", None),
-        (_register("/srv/app", "plain"), "Register /srv/app as a plain host.", None),
-        (_register("/srv/app", "plain"), "Register /srv/app?", "text must name"),
+        (_register(APP, "plain"), f"Register {APP} in plain words?", "text must name"),
+        (_register(APP, "git"),
+         f"Register {APP} as a plain host? Its CLAUDE.md is tracked in git history.", "text must name"),
+        (_register(APP, "plain"),
+         f"Register {APP} as a plain host? Its CLAUDE.md is tracked in git history.", None),
+        (_register(APP, "git"), f"Register {APP} in git mode, not plain mode?", "text must name"),
+        (_register(APP, "plain"), f"Register {APP}? A plain yes will do.", "text must name"),
+        (_register(APP), f"Register {APP} (git mode).", None),
+        (_register(APP, "plain"), f"Register {APP} as a plain host.", None),
+        (_register(APP, "plain"), f"Register {APP}?", "text must name"),
         (_register("srv/app"), "Register srv/app in git mode?", "absolute path"),
-        (_register("/srv/app\n/etc"), "Register /srv/app in git mode?", "absolute path"),
-        (_register("/srv/app", "both"), "Register /srv/app both?", "register.mode"),
-        (_register("/srv/app", "git", "workspace"), "Register /srv/app in git mode?", "register.kind"),
-        ({"path": "/srv/app"}, "Register /srv/app?", "path and mode"),
-        ({"path": "/srv/app", "mode": "git", "extra": 1}, "Register /srv/app in git mode?", "path and mode"),
-        ("/srv/app", "Register /srv/app in git mode?", "path and mode"),
+        (_register(APP + "\n/etc"), f"Register {APP} in git mode?", "absolute path"),
+        (_register(APP, "both"), f"Register {APP} both?", "register.mode"),
+        (_register(APP, "git", "workspace"), f"Register {APP} in git mode?", "register.kind"),
+        ({"path": APP}, f"Register {APP}?", "path and mode"),
+        ({"path": APP, "mode": "git", "extra": 1}, f"Register {APP} in git mode?", "path and mode"),
+        (APP, f"Register {APP} in git mode?", "path and mode"),
     ],
 )
 def test_normalize_register_accepts_only_what_the_question_says(register, text, fragment):
@@ -758,9 +763,9 @@ def test_the_runner_keeps_a_good_register_and_drops_one_the_text_does_not_name(t
     case_id = "case-12345678"
     good = {
         "id": "q-register-app", "kind": "ask", "cases": [case_id],
-        "text": "Register /srv/app as a canon host in git mode? Yes registers it; no does not.",
+        "text": f"Register {APP} as a canon host in git mode? Yes registers it; no does not.",
         "why": "decides whether its lessons can be routed there",
-        "register": {"path": "/srv/app", "mode": "git"},
+        "register": {"path": APP, "mode": "git"},
         # S-122 fix round 2: read as needs: user, so it offers
         # a register and a decline option and recommends one.
         "options": [{"id": "opt-register", "label": "Register it", "effect": "register"},
@@ -771,7 +776,7 @@ def test_the_runner_keeps_a_good_register_and_drops_one_the_text_does_not_name(t
         "id": "q-enable-feature", "kind": "ask", "cases": [case_id],
         "text": "Do you want the nightly report enabled? Yes enables it.",
         "why": "decides whether the report is built",
-        "register": {"path": "/srv/app", "mode": "git"},
+        "register": {"path": APP, "mode": "git"},
     }
     path = tmp_path / "questions.yaml"
     _dump(path, {"questions": [good, hidden]})
@@ -779,7 +784,7 @@ def test_the_runner_keeps_a_good_register_and_drops_one_the_text_does_not_name(t
     index, dropped = overseer_run._questions(path, {case_id})
 
     assert [row["id"] for row in index["questions"]] == ["q-register-app"]  # control: one kept
-    assert index["questions"][0]["register"] == {"kind": "project", "path": "/srv/app", "mode": "git"}
+    assert index["questions"][0]["register"] == {"kind": "project", "path": APP, "mode": "git"}
     assert len(dropped) == 1 and "q-enable-feature" in dropped[0] and "text must name" in dropped[0]
 
 

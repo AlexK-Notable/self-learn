@@ -11,7 +11,7 @@ from self_learn.mining import check, spine, tools
 
 
 def row(n, text, role="user"):
-    return {"uuid": f"u-{n}", "type": role, "message": {"content": text}}
+    return {"uuid": f"u-{n}", "type": role, "sessionId": "session", "message": {"content": text}}
 
 
 def put(tmp_path, rows):

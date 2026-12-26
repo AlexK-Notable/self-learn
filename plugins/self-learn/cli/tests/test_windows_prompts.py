@@ -163,6 +163,33 @@ def _texts(root: Path) -> dict[str, str]:
     }
 
 
+def test_the_overseers_example_project_is_a_path_of_its_system(tmp_path, monkeypatch):
+    """The overseer copies the shape of the examples it is given. A path
+    without a drive is not absolute on Windows, so the registration it wrote
+    after `/srv/example-project` was dropped."""
+    from ruamel.yaml import YAML
+
+    from self_learn.overseer import formats as overseer_formats
+
+    def written(name):
+        stage = tmp_path / name
+        stage.mkdir()
+        folder = overseer_formats.write(stage, "B")
+        files = {str(p.relative_to(folder)): p.read_text(encoding="utf-8") for p in folder.rglob("*") if p.is_file()}
+        load = YAML(typ="safe").load
+        return files, {load(files["hosts.yaml"])["registrations"][0]["path"],
+                       load(files["notices.yaml"])["notices"][0]["project"]}
+
+    _linux(monkeypatch)
+    linux, named = written("linux")
+    assert named == {overseer_formats.EXAMPLE_PROJECT} == {"/srv/example-project"}
+    monkeypatch.setattr(prompt_platform, "windows", lambda: True)
+    windows, named = written("windows")
+    assert named == {r"C:\work\example-project"}
+    assert [name for name, text in windows.items() if overseer_formats.EXAMPLE_PROJECT in text] == []
+    assert {name for name in linux if linux[name] != windows[name]} == {"README.md", "hosts.yaml", "notices.yaml"}
+
+
 def test_every_windows_delta_finds_its_passage(tmp_path, monkeypatch):
     """Each delta replaces an exact passage of the shared Linux text; all of
     them are still there, so no Windows prompt falls back to carrying the

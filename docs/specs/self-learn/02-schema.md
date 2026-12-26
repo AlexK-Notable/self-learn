@@ -405,7 +405,11 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   to back up); a `hook-deactivated` entry's `note` instead names the
   removed registration (its matcher and command) and the symlink path,
   or the same truthful "already absent"/"left untouched" string when
-  nothing changed. `reconsidered` is the
+  nothing changed. Each entry also records where it was written: `platform`
+  (`linux` or `windows`, S-203), `machine` (telemetry's machine name, to
+  read) and `installation` (a digest of the system's own identifier and the
+  account, which tells two machines, and two accounts of one, apart,
+  S-268); an older entry lacks them. `reconsidered` is the
   successor-case pointer a dependency-moved observation queues
   (`02-schema.md` §3a.2) — a decision, made once, here. *(S-109.)*
    A `reconsidered` entry also carries `by`, who decided the
@@ -628,7 +632,33 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   `scope`/`kind` (triage may re-classify — the filing is never frozen).
   `deferred` adds `deferred_until` (default: +30 days — the record is
   excluded from cards and pending counts until then) and `deferred_count`
-  (at 2, the review card suggests reject). All such writes are
+  (at 2, the review card suggests reject). A `defer` note is kept in the
+  ledger commit's body only, and the steward's brief for the lesson carries
+  it whole, saying who wrote it *(S-271)*. The commit's `By:` says
+  who put the lesson off; `Words-by:` in the same final block says who wrote
+  the note: `human` for what was typed into the page's form or at a terminal,
+  `agent` for an agent's draft the user confirmed and for everything from an
+  agent's shell. Without `Words-by: human` the note is never called the
+  user's: an older commit's note is shown as of unrecorded authorship. The
+  user's own note is read on the next nightly run instead of on the date: the
+  lesson is selected although its date is ahead, until a run has decided with
+  the note in front of it, and that run either acts on what they asked or
+  leaves a `note` line and their date. Just before an attempt the run reads
+  the lesson and its note together, records that deferral, and builds the
+  brief from that same reading, so a note changed since the selection is the
+  one read and the one counted. It reads both again when the file cannot be
+  read or the newest `defer` commit did not set the lesson's date. If they
+  still cannot be established, the lesson stays open with its deferral as
+  recorded and that attempt does not ask the steward about it; the attempt
+  counts, so a lesson that never can be read is parked at the attempt cap with
+  its note still unread. If git cannot say, the run stops before any attempt
+  and a later one resumes. *Limits, decided with this rule:*
+  `Words-by:` guards at the agent's shell, like every other person-only verb.
+  An agent that calls the library verb from Python with `by="human"`, or
+  submits the page's form in the owner's signed-in browser, is believed: it
+  can already write anything into the ledger. The field is believed in a
+  commit of any age, since no commit carried it before this change (counted on
+  the live ledger, 2026-12-25: none). All such writes are
   **human-triggered** — the worker writes only proposal files, merges
   included (blind re-review 2026-07-12) — and never per-session; nothing in
   this schema is touched by merely *using* Claude Code (the gen-1
@@ -753,8 +783,7 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   project move, "rescope" as a scope-literal move — but the widened
   grammar means either name now reaches every destination the other
   does.)* `--to` accepts `user` or `skill:<name>`, resolved
-  against the registered `skills_root` (a typo or an unregistered root
-  refuses, never silently creates a bucket). **Same as `rehome` now**
+  against the skills root and registered projects (13 §4). An unknown or ambiguous name is refused. **Same as `rehome` now**
   *(amended 2026-08-28, see the byte-untouched-apart-from-`scope:`
   amendment above)*: the scope literal lives in frontmatter and
   `bucket_dir_for_scope` maps `scope → bucket`, so a record whose
@@ -891,6 +920,17 @@ older home):*
   overseer/skills/{<week>.yaml,    # candidates + dispositions (S-107)
     <week>/drafts/<name>/}         # skills kept as drafts (writing off)
 ```
+
+**Skill lessons in registered projects (2026-12-25).** The first record in a
+project skill bucket commits `skills/<name>/meta.yaml` with exactly `path`
+(the canonical project directory), `plugin` (one directory name) and
+`mode` (`plain` or `git`). The scope stays `skill:<name>`. Only `skill-md`
+is available. The compiler derives both filenames from this binding (13 §4).
+It grants no permission to edit authored prose or to install helpers.
+A bucket with records and no metadata belongs to the original skills root.
+Older clients ignore this binding and may route to a same-named root skill.
+Upgrade all writers before capture. Keep the resolver when rolling back
+while any bound buckets remain.
 
 *(Added 2026-10-30, S-107.)* **Skills self-learn owns.** One
 registry file at the top of the ledger, `owned-skills.yaml`, committed under
@@ -2844,6 +2884,19 @@ dependency-moved | reconsider-queued | abandoned`. A `statement` or
 section-4 dependencies makes the CLI enqueue the case for the steward's next
 nightly run (a `kind: reconsider, trigger: reconsider` case, run through
 `reconsider`); the queue itself is cache, rebuildable from the observations.
+A `corrected` observation says the decision was wrong or never took effect,
+and brings its case back the same way, whatever its reference, with its words
+whole in the steward's brief *(S-271)*: until a run has decided with
+it, while the case is not superseded and the lesson can still be decided
+again. A run that was stopped, dropped the lesson as held, sent it back or
+gave up on it has not read it. The user's own decision is reopened only by
+the user's own correction, and a line that says `human` counts as theirs only
+where the commit that recorded it says so (its final block: `By: human`,
+`Observation: <obs-id>`, `Words-by: human`, written from a person's terminal);
+otherwise its author is unknown and it brings nothing back. An agent's shell
+may not record a `corrected` observation `--by human`, and no observation's
+text or reference may hold a line shaped like another observation. The page
+about the user asks the same question (`cases.correction_writer`; §3a.14).
 *(Amended 2026-11-01, S-132, the orchestrator's decision.)* A user's reply to a reading (`overseer respond` on an indexed reading) tells no case. It is recorded as the person's words (a statement answering `um-…@rN` as a proposition), exactly as the inbox and `statement add --answers-kind proposition` record a correction. Reopening is the overseer's phase-B judgement: the run that sees the correction in `answers.yaml` is also handed every current decision whose dependencies list that reading, at any revision and older than its selection included (`citing/<case>.md`), judges which rested on it, writes a `kind: reconsider` successor for each that did (a case selected this run may instead be sent back by a `dependency-moved` finding), and names in its report the decisions it reconsidered and why. Before, `respond` observed every case that listed the reading, or one of the statements it rests on, among its section-4 dependencies, and the steward reopened each; the overseer's 2026-11-01 run (notice `ntc-bf6e631b`) found decisions reopened that the reply could not change, and a check of the decision's `because` cannot tell a decision that mentions the reading from one that rests on it.
 
 **Two views.** `case show --evidence-only` is **blind by default** (no
@@ -3711,8 +3764,8 @@ S-114: `premise-review`, §3a.10.4 and §3a.10.7)*:
 
 | `kind` | What | Identity (`version`) |
 |---|---|---|
-| `lesson` | a queued record (pending, not deferred) whose version no committed run has decided — **with or without an analyst proposal** | the record file's committed blob; `legacy_version` carries the proposal file's blob when there is one |
-| `reconsider` | a record a later observation brought back (unchanged) | `observation:<obs-id>` |
+| `lesson` | a queued record (pending, not deferred) whose version no committed run has decided — **with or without an analyst proposal**; and, before its date, a record the user deferred with a note of their own that no run has used *(S-271)*. A row whose deferral carries a note names that commit in `deferral`; the note is used once a run ends the row `applied`, `parked`, `refused` or `overtaken`, and stays that run's while it is open | the record file's committed blob; `legacy_version` carries the proposal file's blob when there is one |
+| `reconsider` | a record a later observation brought back; `corrections` holds the `corrected` observations it was handed, whole, used on the same rule as `deferral` *(S-271)* | `observation:<obs-id>` |
 | `suspected-violation` | a ROUTED record that unhandled `fire` events with outcome `suspected-violation` name (a legacy `violated` reads as it, §4.3 of `11-telemetry-and-lifecycle.md`); the row carries the events (`nonce`, `ts`, `outcome`, `origin`, optional `presence`, optional `moment`, optional `line_format`). Also a ROUTED record whose occasions say it has to change (S-263, below) | `fires:<nonce>,<nonce>…`, sorted |
 
 For `fire` and `recurrence-suspect` event payloads, `moment` is the cited
@@ -3784,7 +3837,8 @@ run has started since the slot's mine target and the last start is at least
 record was committed, or the overseer released it, after the newest run's start
 (S-81), or when its `deferred_until` passed after that start: a due deferral's
 record is older than the last selection, so before this it waited for an
-unrelated input. A `reconsider`, `suspected-violation`, `premise-moved` or
+unrelated input. One selected for the user's unread deferral note is new work
+by being there, however old the deferral *(S-271)*. A `reconsider`, `suspected-violation`, `premise-moved` or
 `premise-extract` input is new work by being there.
 
 **The positive invariant, and its census** *(2026-10-31, S-115)*.
@@ -4710,6 +4764,8 @@ lesson's own premises do not.
 - **One exception to `@reach`:** a `hook` lesson whose reason is
   `not-registered` or `no-registrations` while `overseer.hook_activation` is
   false holds. It waits for a person's switch; its placement is not broken.
+  A guard that was switched off, or that only another machine switched on, is
+  `inactive` (`os_fit.guard_reason`), so its `@reach` is unavailable.
 - **`@intact` is about a person's hand edit inside the managed block.** The
   brief carries the region as it is on disk, the region the compiler renders
   from the ledger now, and the line diff between them. The input goes on each
@@ -5552,8 +5608,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   - `host-state`: `{sentinel_mtime, next_job, next}`: the autosync-pause
     sentinel's modification time (one per machine, under the cache root)
     and the heartbeat's `next_job`, only while the heartbeat is no older
-    than one tick (a service that stopped leaves its last heartbeat
-    behind). `next` lists `{job, at, why, held}` for mine, steward and
+    than one tick, or two while the host's own process exists (a service that
+    stopped leaves its last heartbeat behind). `next` lists `{job, at, why, held}` for mine, steward and
     overseer in that order, or `[]` without a fresh schedule. `at` is the
     same local ISO time as in the sentence, or null if the preview failed.
     `held` is true for an active due-check hold or a failed preview.
@@ -5766,7 +5822,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     of supporting and opposing moments, distinct supporting conversations,
     the first and last supporting dates, and a date per moment on each side.
     `dropped_total` counts all dropped beliefs. Each belief has `draft_hold`
-    with `held` and `since`, the timestamp of its oldest active draft or null.
+    with `held` and `since`, the timestamp of its oldest open draft or null, `joined`, true when it was brought together with another
+    (the reason is then `dropped_because`), and `went_into`, then `{id, title}` of the current entry that came of it, or null if none stands.
     Foresight verdicts are counted by decision week (Monday dates, oldest
     first), and each recent guess includes its reason and when it was made.
     Evidence dates, skipped dates, and decision weeks use the owner's local
@@ -5795,15 +5852,16 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     reason, §3a.14), `topic`, `blind` (false for a row that does not say) and
     `outcome`: `{kind, at, text, conclusions, question, case}`. `kind` is as stored (§3a.14), or `waiting` with a text that says self-learn has not looked at it
     yet, or `right`. Each of `conclusions` has `id`, `title`, `did` (as in `touched`, or `right`), its `standing` today (`yours`, `confirmed`,
-    `unreviewed`, `replaced`, `dropped`, or `gone`), `dropped_because`, and `now`, the entry that stands in its place at the end of the chain. `question`
+    `unreviewed`, `replaced`, `dropped`, or `gone`), `dropped_because`, `into` (`{id, title, standing}` of the entry that took its place in that change, also
+    after it was put back; else null), and `now`, the entry that stands in its place at the end of the chain. `question`
     has `text`, `state` (`open`, `answered`, `closed`) and `answer`; `case` has `id`, `was`, `now`, `upheld`, `why` and
     `answered`. An id in any stored text is given as that entry's title. `foresight.waiting` counts the misses without an outcome. Each belief has
     `changed_by`, the predictions and the reversed decisions that changed it (`{moment, decision, topic, situation, decided, decided_at, at, did, text}`; a
     decision has `decision`, its case, and `decided`, the same words as in `used`, and no `moment` or `situation`), and `predictions`, `{right, missed}`, those that
     went by it (the same first five keys, `at`, `verdict`), newest first. `used` also counts `stood`, `reversed` and `unknown`, and each of its
-    decisions has `result` (`stood`, `reversed`, `not known`), `events` (`{at, by, result, text}` and what is known of `lesson`, `quote`, `choice`, `note`),
+    decisions has `result` (`stood`, `reversed`, `not known`), `events` (`{at, by, result, text}` and what is known of `lesson`, `quote`, `choice`, `note`, `note_by`),
     `answer` (the event that decided it) and, when reversed, `came_of`, shaped like a prediction's `outcome`. A decision whose record is damaged is
-    listed as not known. `decisions` has the same counts over all of them, each once, and `waiting`, the reversed ones without an outcome. `dropped` lists the last 30; `past` has, by id, every entry that
+    listed as not known. `decisions` has the same counts over all of them, each once, and `waiting`, the reversed ones without an outcome. `dropped` lists the last 30 and every older one that went into another; `past` has, by id, every entry that
     no longer stands and that a prediction went by or changed, or that a decision leaned on, with the fields of one of `conclusions` but `did`, and its `changed_by`, `predictions` and `used`.
     Each of `unsure` has its `id`. `portrait.parts` gives each paragraph with
     its first sentence (`lead`) and the moment that shows it best, where the
@@ -6540,7 +6598,7 @@ from and the times it did not hold.
     for the same moment that keeps everything else in the old one. `kind` is `changed`, `kept` (nothing changed) or
     `asked`. `text` is the reason, told to the person, at most 500 characters. `touched` lists `{id, did, moments?, by?}`
     for the entries concerned: `wrote`, `replaced` (`by` the new one), `dropped` or `evidence` (with the `moments`
-    added) for `changed`; `kept`, or `same` where another miss of that run changed the entry, for `kept`; `asked` or
+    added; also for the entry that another went into, with the moments that came along) for `changed`; `kept`, or `same` where another miss of that run changed the entry, for `kept`; `asked` or
     `argued`. `question` is `{id, text}` of a question under `unsure`, `case` the id of a case (§3a.16). `at` says when it
     was looked at: an old miss is judged against the model as it stands then.
     `counted` lists the entries that stood and held the miss's own moment as evidence, for or against, when the session
@@ -6593,9 +6651,55 @@ from and the times it did not hold.
   Every entry the person wrote on their page, confirmed or put back
   (`user_model.vouched`) stands against ordinary changes: a job may add
   evidence to it, and move it only by winning a case (§3a.16).
+- **How many entries** *(S-272)*. The distiller is told how many principles and
+  beliefs are current and the aim (six to twelve, and about 50, `distil.BELIEFS`); which beliefs rest on fewer
+  than three moments; which no prediction or decision has gone by, counting those that went by an
+  entry it took the place of; and which entries share at least half of the smaller one's moments. Entries the
+  person settled are counted and named only as what another could go into. What is asked is the same whatever the number. The aim is told and never enforced: no code drops an entry for the count.
+  - *The switch.* Bringing entries together **ships off**: `distil.MERGING = False`, a constant in the code and not a setting. With it off neither
+    the rethink nor the session about a miss is asked to do it, and an answer that does so all the same is never refused for it, because a refusal costs
+    the whole night's rethink, or a case whose neighbour is written already. It is made as it was before this entry: a new entry that `replaces`
+    several takes over what supported them and not what spoke against them, needs no `why` and keeps none, and an `into` is not read, so that the drop is a
+    plain one. The next four points are about the switch being on. Drafts the person applies, and entries the overseer or
+    the steward end in favour of another, are not touched by it.
+    It is **not safe to switch on** as it is: a merge that waits for another night can leave a moment that only it would have kept standing without a current entry, and
+    when the person turns down a reopened "not them" case, an entry that went into the reopened one ends with it.
+  - *Two into a new one.* A principle or belief that `replaces` more than one entry gives a `why`. It is made of all of them or, when one is no
+    longer to be had at the time of writing, not at all.
+  - *One into a standing one.* `{do: drop, id, into, why}` ends an entry in favour of one that says it already,
+    which may be one the person confirmed. An entry in an open draft, or one that goes in the
+    same answer or that a case in it argues against, takes none.
+  - *What it may cost.* Nothing: it is refused, and every entry stays as it is, unless each moment of those that end reaches the other one on the side it was
+    on. So none goes into an entry in the person's own words, or into one that a moment of it was taken off, whose finding is never undone; nor into a new
+    one whose title a moment was found not to fit; nor where a moment would stand both for and against, counting the evidence the answer gives besides; nor
+    where a moment is not known to the session, or is only kept as the last one (`unfit_kept`). No entry that takes part ends by more than one change.
+    This is checked in the answer and again under the lock. What an ordinary drop, rewording or piece of evidence does is not changed by any of it.
+    *Open:* the fit check looks at the moments after they arrive, and may take one off that the ended entry had counted.
+  - *In a batch* of cases, an answer that brings entries together is made after all the others, and only if no other answer names an entry it is about and no
+    case is still to be asked about again. Otherwise it waits for the next night, which does not count as a failure. No other answer is ever left waiting by this;
+    each is made in its turn as if the first were not there.
+  - *What is kept.* Either way the ended entry is `consolidated-into:` the other, with the reason in
+    `joined_because`, at most 500 characters and kept word for word, which the page shows beside the title of the other. It is not listed for the agents as no longer held, because it is
+    still true, nor for the distiller as replaced by the person.
+  - *Putting one back.* A put-back ends the entry that took its place only when that one exists for no other reason: a job wrote it in place of
+    this one alone, which it keeps as `rewrote`, no other entry went into it since (that takes `rewrote` away), the person did not
+    write or confirm it, and no open draft of theirs would change it, checked under the lock. A principle that took the place of a belief
+    has no `rewrote`. In every other case both stand, and what the person is told says so, by the title of the current entry this one had become.
+    An entry without `rewrote`, from before it existed, is never ended. One that reads the same as the
+    current entry it had become, through as many as it takes, is not put back until the person has put that one in other words. Moments that a rewording was given after
+    it was written end with it. A draft cannot be
+    undone once another entry went into one that it made.
+  - *The session about a miss* (above) is told the counts too, though not which entries to look at, and to add evidence to a
+    standing entry, or word it better, before it writes a new one. An answer that
+    lets an entry go into one that changed since the session read it is refused.
+- **Links follow** *(S-272)*. An id in `yields_to` whose entry ended in favour of another
+  means the current entry that one became, through as many as it takes, whoever ended it (`user_model.became`). It is
+  followed each time the document is read, and the next write stores it. An entry never gives way to itself, and names
+  another once. A link to a dropped entry is left as it is, for when that is put back; neither
+  the page nor any agent is shown it until then. A put-back turns the links of dropped entries back too.
 - **Optional entry fields:** `about`, `limits`, `yields_to`, `moments`,
   `against`, `confirmed_at`; since S-264 also `acted_on`, `acted_against`,
-  `judged`, `unfit_kept` and `addressed`, below. Adding evidence does not bump `r`. How strong an
+  `judged`, `unfit_kept` and `addressed`, below; `joined_because` on an ended entry, and `rewrote` on one a job wrote in place of another, above. Adding evidence does not bump `r`. How strong an
   entry is gets counted from its moments when it is read and is never stored.
 - **Two phrases** *(S-264, `portrait/fit.py`)*. `acted_on` and `acted_against`
   each finish the sentence "In 7 conversations you ...": something concrete the
@@ -6633,12 +6737,23 @@ from and the times it did not hold.
     later, in a new row.
   - *The check* on every such rewrite: it must hold the same words, numbers and
     quoted words in the same order. Only four things may differ: the person
-    becomes "you", also where a line left that unsaid; a verb takes the form that goes with
-    it; "they" or "it" becomes a name that stands in the text itself or beside
+    becomes "you", also before the verb a text begins with ("Wants glue"), and nowhere else; a verb
+    of a fixed list, right after a subject that changed, takes the form that goes with
+    it; "they" or "it" becomes one word, a name that stands in the text itself or beside
     it ("the agent", "the books"); an article or a contraction. So a lost "not", two swapped
     numbers, or "before" for "after" is refused, as is one that uses one of the
     words above, names an id or trips the secret scan. Code cannot tell
     whether a "they" was the person or somebody else.
+  - *What is compared letter by letter* (S-270). The product's own names "the user
+    model", "the user-scope ..." and "the user scope" are names of things and stay; any other "the
+    user" is the person. What stands in square brackets, and every id, stays as it was. A noun never
+    loses or gains an "s", so no word that is also one is on the list of verbs. "Themselves" may stay
+    where it stood or become "yourself", and nothing else may change on its account: only the model can tell
+    whom it means. Beside one that stays, every comma, colon, semicolon, round bracket and dash stays where
+    it was too (all dashes count as one): "The user said the agents
+    themselves signed" is not "You, said the agents themselves, signed". A full stop is not compared.
+    An explicit "the user" becomes "you" and never a name, not even one of the product's own. A rewrite may not call self-learn "it", whenever it
+    is made; what is stored already is not checked for that again.
   - *An older line* that may speak about the person is read once by a session
     that either leaves it as it is or rewrites its title, reason and limits,
     under the same checks, with "you" in the title. It keeps its id, `r`,
@@ -6674,7 +6789,14 @@ from and the times it did not hold.
   twice. Two answers that cannot be used are a problem like a failed call: the
   page says so and the night's result is `failed`, the third time too. What failed on three runs is left
   as it is (`given_up` counts it, and evidence that waits for it is not called
-  work to do) until somebody runs the verb.
+  work to do) until somebody runs the verb, or the instructions for that kind of work
+  change: then the nights try it again, three times at most (S-270). The message of
+  the run in which it failed for the third time already says so, and counts it in `given_up`, not
+  under what the next run goes on with; so does a run by hand that fails on it once more. When the
+  night has no call left for the second answer, the next night's answer is the second, with
+  what was wrong with the first, and the failure is counted then. The good answers beside it wait in the cache.
+  Failures are counted for each kind of work under its instructions, and paid answers are kept whatever the
+  instructions, and checked before they are used.
 - **What became of decisions** *(S-264, `portrait/outcomes.py`)*. Read the
   steward's and overseer's cases (§3a.2) whose frozen text still checks out.
   Each case counts once for each conclusion in `Dependencies.user_model`.
@@ -6690,7 +6812,12 @@ from and the times it did not hold.
     the decision wrong or a later action undid the decision. If the action
     undid one of several lessons, say how many lessons the decision covered.
     Keep who, when, what changed and the source where known. A verdict alone
-    says nothing about whether a replacement was carried out.
+    says nothing about whether a replacement was carried out. A `corrected`
+    line that says `human` is the owner's only where its commit says they
+    wrote it (§3a.2). Otherwise the event stays, by nobody known, and settles
+    nothing *(S-271)*. A note says who wrote it apart from who
+    acted (`note_by`: `human`, `agent`, a job, or null when not known): the
+    owner's click on an agent's draft is the owner's act with the agent's words.
   - The owner's last explicit verdict or action wins. If the owner put the
     decision back or upheld it, the decision stood and stays out of the
     reversal queue. Keep earlier events visible. When only agents have acted,
@@ -6791,9 +6918,11 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   `settled` (questions answered) and `order_kept`. The distiller is told, its
   proposal is checked against them, and checked again under the lock. It also
   reads the person's side of these conversations, and runs the night after any
-  new one. For 14 days after the open draft was written, the distiller leaves
-  its proposed entry, paragraph and question changes to the person and
-  defers reading the conversation. After that, those holds end and the
+  new one. For as long as a draft is open, no job changes, ends or adds to an entry it would
+  change, or argues against it: the draft could not be applied any more *(S-272;
+  this ended after 14 days before)*. For 14 days after it was written, the distiller also leaves
+  its proposed paragraph and question changes to the person and
+  defers reading the conversation. After that, those two holds end and the
   conversation becomes eligible for the next nightly reading. The draft
   remains open and can still be applied if it fits. The You page's read
   always lists discussions with an open draft, alongside up to 12 others.

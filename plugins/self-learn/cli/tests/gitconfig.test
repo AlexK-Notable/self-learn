@@ -8,3 +8,8 @@
 	email = tests@example.invalid
 [init]
 	defaultBranch = main
+# A commit would otherwise start `git maintenance` in the background, and its
+# .git/objects/maintenance.lock comes and goes under tests that compare a
+# repository's files before and after a read (test_scratch_git_config.py).
+[maintenance]
+	auto = false

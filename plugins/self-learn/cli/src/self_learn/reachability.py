@@ -618,8 +618,8 @@ def _windows_rule_argument(hook: dict) -> str | None:
     return None
 
 
-#: S-203: a guard inactive on this machine because of the
-#: operating system (`os_fit.guard_reason`). Never a row of the
+#: S-203: a guard inactive on this machine because of the operating system,
+#: or switched off, or another machine's (`os_fit.guard_reason`). Never a row of the
 #: reachability domain: :func:`reachability_rows` keeps such verdicts aside
 #: on ``VerdictList.inactive``, so no count, no FAIL and no repair sheet
 #: ever sees them.
@@ -644,7 +644,7 @@ def _rp_hook(
 
         name = Path(str(rel)).name if rel else None
         reason = os_fit.guard_reason(home, record, meta, name)
-        return None if reason is None else (INACTIVE, "os", reason, script)
+        return None if reason is None else (INACTIVE, "not-for-here", reason, script)
 
     if rel is None or skills_root is None:
         if (inactive := _inactive(None)) is not None:
@@ -743,7 +743,21 @@ def _verdict_for(
 
     if destination in ("skill-md", "new-skill"):
         target = managed_target_for(home, bucket, record, user_claude_md=user_claude_md)
-        state, reason, detail = _rp_skill(claude_dir, instrument, target)
+        from . import project_skills
+
+        if target and target.name == project_skills.LOCAL:
+            state, reason, detail = _rp_skill(claude_dir, instrument, target.with_name("SKILL.md"))
+            if state == "reachable":
+                try:
+                    skill = project_skills.resolve(home, bucket.name)
+                    if skill is None or not project_skills.instructed(skill):
+                        raise HostsError(f"Missing instruction to read {target} in SKILL.md")
+                    if record.id not in target.read_text(encoding="utf-8"):
+                        raise HostsError(f"{record.id} is absent from {target}")
+                except (HostsError, OSError, ValueError) as exc:
+                    state, reason, detail = "unreachable", "skill-local-missing", str(exc)
+        else:
+            state, reason, detail = _rp_skill(claude_dir, instrument, target)
     elif destination == "claude-md":
         target = managed_target_for(home, bucket, record, user_claude_md=user_claude_md)
         if variant == "rules":
@@ -765,7 +779,7 @@ def _verdict_for(
 
         elsewhere = os_fit.lesson_host_reason(home, bucket, record)
         if elsewhere is not None:
-            state, reason, detail = INACTIVE, "os", elsewhere
+            state, reason, detail = INACTIVE, "not-for-here", elsewhere
 
     counts = evidence.for_lesson(record.id)
     # A silent guard leaves no trace. Its registration cannot tell us

@@ -93,14 +93,9 @@ class CanonReadRootsUnavailable(RuntimeError):
 
 def default_canon_read_roots(self_learn_home: Path) -> list[Path]:
     """Thin indirection over ``self_learn.hosts.canon_read_roots()`` (09
-    §11 Y-2 root 2) — imported lazily, at call time. Tests never call
-    this — they inject a fake root-list callable into
-    :func:`build_can_use_tool` instead.
-
-    Takes the resolved ledger home because the CLI helper's real
-    signature is ``canon_read_roots(hosts)`` — the host set loads from
-    ``<home>/hosts.yaml`` (wave-1 join reconciliation: U5 assumed
-    zero-arg; U0 built it hosts-parameterized).
+    §11 Y-2 root 2) — imported lazily, at call time. Supply the ledger
+    home so the helper can check project skill bindings alongside the
+    registrations from hosts.yaml.
     """
     try:
         from self_learn.hosts import (  # type: ignore[attr-defined]
@@ -114,7 +109,7 @@ def default_canon_read_roots(self_learn_home: Path) -> list[Path]:
             "scope to compensate."
         ) from exc
     hosts = load_hosts(self_learn_home)
-    return [Path(root).resolve() for root in canon_read_roots(hosts)]
+    return [Path(root).resolve() for root in canon_read_roots(hosts, home=self_learn_home)]
 
 
 @dataclass(frozen=True)

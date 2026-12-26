@@ -546,6 +546,7 @@ def _viewed(command: str) -> str:
     ("echo \"`ls`\"; git commit -m 'x'", "echo \"`ls`\"; git commit -m 'x'"),
     ("echo \"$(ls)\"; git commit -m 'x'", "echo \"$(ls)\"; git commit -m 'x'"),
 ])
+@requires.generated_hook
 def test_the_view_hides_only_what_it_understands(command, view):
     assert _viewed(command) == view
 
@@ -689,6 +690,7 @@ AT_CAP = {
 
 
 @pytest.mark.parametrize("name", sorted(AT_CAP))
+@requires.generated_hook
 def test_the_view_is_linear_at_the_size_cap(name):
     command = AT_CAP[name]
     assert len(command) <= COMMAND_VIEW_MAX_BYTES
@@ -770,6 +772,7 @@ def test_random_shell_text_never_breaks_the_hook(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("gawk") is None, reason="gawk not installed")
+@requires.generated_hook
 def test_the_view_program_is_posix_awk():
     """No gawk extension: the program runs the same under ``gawk --posix``."""
     for command, _ in CORPUS.values():

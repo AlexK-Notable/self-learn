@@ -13,9 +13,9 @@
    S-71 kind, so it is sent back, parked or retried like any other.
 
 2. A ``[reopen X, <verb> X]`` pair hid EVERY refusal of its second line
-   from the repair turn, not only the expected ``status`` one (the
-   preview cannot see the reopen land). A ``bad-line`` there was never
-   shown, and at apply the reopen landed alone. Gate-l10 probe P3.
+   from the repair turn. A ``bad-line`` there was never shown, and at
+   apply the reopen landed alone. Gate-l10 probe P3. (Since W-316 the
+   preview sees the reopen, so nothing on that line is excused.)
 
 Every scenario runs on a sandbox ledger (`support.make_env` under pytest's
 tmpdir, never the real ``~/.self-learn``) with fake model sessions that
@@ -624,26 +624,25 @@ def _pair_verdicts(tmp_path: Path, rid: str, dest: str):
     items = _reopen_pair_stage(stage, rid, dest)
     sheet = _sheet(base, items)
     preview = batch.dry_run(home, sheet, actor="steward")
-    assert [item.state for item in preview.items] == ["would-apply", "would-refuse"]  # control
+    assert preview.items[0].state == "would-apply"  # control
     return (
         preview.items[1].kind,
         steward._ledger_repair_message(home, stage, {rid: "rejected"}),
-        steward._held_refusals(preview, sheet),
-        steward._preview_is_clean_for_sequence(preview, sheet),
+        steward._held_refusals(preview),
+        preview.ok,
     )
 
 
-def test_only_the_expected_status_refusal_after_a_reopen_is_excused(tmp_path):
-    """Gate-l10 probe P3. In ``[reopen X, route X]`` the preview cannot see
-    the reopen land, so the route previews against the REJECTED lesson
-    and is refused ``status`` -- expected, and still excused (the control,
-    a good destination). A ``bad-line`` on that line (a destination
+def test_a_line_after_a_reopen_is_judged_on_the_reopened_lesson(tmp_path):
+    """Gate-l10 probe P3. In ``[reopen X, route X]`` the preview reads the
+    lesson as the reopen leaves it (W-316), so a good destination (the
+    control) is clean. A ``bad-line`` on that line (a destination
     qualifier that does not exist) is the model's own mistake: it reaches
     the repair turn, and at apply time the case is held rather than
     letting the reopen land alone."""
     rid = "lrn-c4d00001"
     kind, message, held, clean = _pair_verdicts(tmp_path, rid, "skill-md")
-    assert kind == "status"  # control: the expected refusal, and only it
+    assert kind is None  # control
     assert (message, held, clean) == (None, [], True)
 
     kind, message, held, clean = _pair_verdicts(tmp_path, rid, "claude-md:bogus")
@@ -704,8 +703,7 @@ def _reopen_run(tmp_path: Path, monkeypatch, rid: str, first: str, repair: str):
 def test_a_reopen_pair_with_a_bad_second_line_is_repaired_in_the_same_run(tmp_path, monkeypatch):
     """End to end. A rejected lesson comes back as a reconsider input; the
     model writes ``[reopen, route]``. The control pair (a good destination,
-    whose route previews only the expected ``status`` refusal) spends no
-    repair turn and applies. The bad pair names a destination qualifier
+    whose route previews clean) spends no repair turn and applies. The bad pair names a destination qualifier
     that does not exist: before, no repair turn, and at apply the reopen
     landed alone -- the lesson went back to pending without its
     re-decision. Now the repair turn names the line, and the fixed pair

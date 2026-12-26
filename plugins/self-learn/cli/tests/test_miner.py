@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from _test_locks import hold_lock
+from _test_platform import recorded
 from self_learn import cli, intents, miner, serve, telemetry, worker
 from self_learn.ledger_ops import create_record
 from self_learn.records import Record
@@ -103,7 +104,7 @@ def result(tid, text, is_error=False):
 
 def write_transcript(root, name, lines, project="-home-u-proj"):
     path = root / project / f"{name}.jsonl"
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path.write_text("\n".join(recorded(name, lines)) + "\n", encoding="utf-8")
     return path
 
 
@@ -841,3 +842,73 @@ def test_digest_omits_compact_provenance_note_keeps_user_control(tmp_path, encod
     assert not halt
     assert "Unverified:" not in digest
     assert "L1]" not in digest
+
+
+def test_watchdog_never_starts_first_mine_in_unregistered_ledger(tmp_path, monkeypatch):
+    home = tmp_path / "scratch"
+    home.mkdir()
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    monkeypatch.setenv("SELF_LEARN_MINER_AUTOKICK", "1")
+    spawned = []
+    monkeypatch.setattr(miner, "_spawn_run", lambda h, **kw: spawned.append(h) or 4242)
+    assert miner.maybe_kick(home) == "disabled"
+    (home / "hosts.yaml").write_text("projects: []\n")
+    assert miner.maybe_kick(home) == "disabled"
+    assert spawned == []
+    stamp = miner.miner_dir() / "miner.last-run"
+    stamp.touch()
+    old = time.time() - miner.KICK_AFTER_SECS - 60
+    os.utime(stamp, (old, old))
+    assert miner.maybe_kick(home) == "spawned"
+    assert spawned == [home]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX process groups")
+def test_watchdog_cools_while_detached_child_is_starting(kicks, monkeypatch):
+    monkeypatch.setenv("SELF_LEARN_MINER_AUTOKICK", "1")
+    for name in ("miner.last-run", "miner.last-attempt"):
+        os.utime(miner.miner_dir() / name, (1, 1))
+    assert miner.maybe_kick(kicks.home) == "spawned"
+    assert miner.maybe_kick(kicks.home) == "cooling"
+    assert len(kicks.spawned) == 1
+
+
+def test_first_status_after_init_makes_no_detached_mine(tmp_path, monkeypatch):
+    home = tmp_path / "new"
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    monkeypatch.setenv("SELF_LEARN_MINER_AUTOKICK", "1")
+    spawned = []
+    monkeypatch.setattr(miner, "_spawn_run", lambda h, **kw: spawned.append(h) or 4242)
+    assert cli.main(["init"]) == 0
+    assert cli.main(["status", "--json"]) == 0
+    assert spawned == []
+    stamp = miner.miner_dir() / "miner.last-run"
+    stamp.touch()
+    os.utime(stamp, (1, 1))
+    assert cli.main(["status", "--json"]) == 0
+    assert spawned == [home]
+
+
+def test_watchdog_rechecks_attempt_after_winning_spawn_lock(home, monkeypatch):
+    monkeypatch.setenv("SELF_LEARN_MINER_AUTOKICK", "1")
+    real = miner.locks.acquire
+    launches = []
+    monkeypatch.setattr(miner, "_spawn_run", lambda *a, **kw: launches.append(1) or 42)
+
+    def just_late(*args, **kwargs):
+        (miner.miner_dir() / "miner.last-attempt").touch()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(miner.locks, "acquire", just_late)
+    assert miner.maybe_kick(home) == "cooling"
+    assert launches == []
+
+
+def test_broken_hosts_never_starts_first_mine(tmp_path, monkeypatch):
+    home = tmp_path / "broken"
+    home.mkdir()
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    monkeypatch.setenv("SELF_LEARN_MINER_AUTOKICK", "1")
+    monkeypatch.setattr(miner, "_spawn_run", lambda *a, **kw: pytest.fail("spawned a mine"))
+    (home / "hosts.yaml").write_text("projects: [")
+    assert miner.maybe_kick(home) == "disabled"

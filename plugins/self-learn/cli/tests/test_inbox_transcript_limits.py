@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -148,13 +149,13 @@ def test_locked_hermes_is_retried_in_the_same_service(packet_store, tmp_path):
     db = harness(tmp_path, "hermes", f'hc send worker "{BRIEF}"', tmp_path) / "state.db"
     config = home / "config.yaml"
     config.write_text(config.read_text().replace(str(root), os.pathsep.join((str(root), str(db.parent)))))
-    with sqlite3.connect(db) as writer:
+    with closing(sqlite3.connect(db)) as writer, writer:
         writer.execute("BEGIN EXCLUSIVE")
         assert host(home, item).get("kind") == wire.KIND_COMMAND_ONLY
     fresh = command(item)
     assert context(fresh) == "agent: " + BRIEF
     assert _settled(host(home, item)["data"]) == _settled(fresh)
-    with sqlite3.connect(db) as writer:
+    with closing(sqlite3.connect(db)) as writer, writer:
         writer.execute("BEGIN EXCLUSIVE")
         assert context(host(home, item)["data"]) == "agent: " + BRIEF
 
@@ -778,7 +779,7 @@ def test_hermes_checks_the_database_it_queries(tmp_path, monkeypatch, race):
             p._HERMES_CACHE.clear()
             patch.setattr(p, "_read_hermes_sends", swapped)
         else:
-            with sqlite3.connect(admitted) as writer:
+            with closing(sqlite3.connect(admitted)) as writer, writer:
                 writer.execute("PRAGMA journal_mode=WAL")
                 patch.setattr(Path, "stat", unavailable)
                 assert role(root) == "agent"

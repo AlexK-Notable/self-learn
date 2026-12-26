@@ -34,6 +34,7 @@ from self_learn import gitops, miner, provider, serve, steward, worker
 from self_learn import overseer as overseer_package
 from self_learn.overseer import run as overseer_run
 from self_learn.invocation.contract import Outcome
+from self_learn.ledger_ops import create_record
 from self_learn.invocation_sdk import events as events_mod
 from self_learn.invocation_sdk import lifecycle as lifecycle_mod
 from self_learn.sdksession import events as sdk_events_mod
@@ -49,7 +50,7 @@ from datetime import datetime, timezone
 # edits `test_worker.py`; pytest resolves an imported fixture by name
 # exactly as if it were declared locally).
 from test_worker import env, sdk_fake_worker, seed_pending, shim_writes  # noqa: F401
-from support import commit_all, make_home
+from support import commit_all, make_behavior, make_home
 
 _SRC_DIR = Path(serve.__file__).resolve().parent
 
@@ -612,6 +613,10 @@ def test_hp6_fresh_heartbeat_pokes_and_spawns_nothing(monkeypatch, tmp_path):
     # (previously bare/ambient) -- the heartbeat this test writes must
     # therefore live under THIS `home`'s own cache_dir, matching what
     # `maybe_kick(home)` now actually checks.
+    stamp = worker.cache_dir(home) / "miner" / "miner.last-run"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    os.utime(stamp, (1, 1))
     cache_dir = worker.cache_dir(home)
     serve.write_heartbeat(cache_dir, pid=os.getpid(), next_job="idle", tick_secs=60.0)
 
@@ -620,6 +625,41 @@ def test_hp6_fresh_heartbeat_pokes_and_spawns_nothing(monkeypatch, tmp_path):
     assert result == "poked"
     assert calls == []
     assert (cache_dir / "serve.poke").is_file()
+
+
+def _age_the_beat(cache_dir, secs, **changes):
+    path = serve.heartbeat_path(cache_dir)
+    data = {**json.loads(path.read_text()), "ts": time.time() - secs}
+    data = {k: v for k, v in {**data, **changes}.items() if v is not None}
+    path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize(
+    "started, result",
+    [("same", "poked"), ("other", "spawned"), ("unrecorded", "spawned")],
+)
+def test_a_reused_process_id_does_not_stand_in_for_a_dead_host(monkeypatch, tmp_path, started, result):
+    """W-454, review finding 6: past one tick a heartbeat counts only while
+    its own process lives. The host died and an unrelated process got its id:
+    poking it would leave an overdue ledger unmined. A heartbeat from before
+    the start time was recorded cannot be checked, so one tick is its limit."""
+    monkeypatch.delenv("SELF_LEARN_MINER_AUTOKICK", raising=False)
+    monkeypatch.delenv("SELF_LEARN_MINER", raising=False)
+    monkeypatch.setattr(miner, "_spawn_run", lambda *a, **k: 4242)
+    home = tmp_path / "home"
+    cache_dir = worker.cache_dir(home)
+    # S-266: only a ledger that has mined before is caught up by a command.
+    stamp = cache_dir / "miner" / "miner.last-run"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    os.utime(stamp, (1, 1))
+    serve.write_heartbeat(cache_dir, pid=os.getpid(), next_job="idle", tick_secs=60.0)
+    changes = {"same": {}, "other": {"pid_started": 1}, "unrecorded": {"pid_started": None}}[started]
+    _age_the_beat(cache_dir, 90, **changes)
+
+    assert miner.maybe_kick(home) == result
+    assert (cache_dir / "serve.poke").is_file() == (result == "poked")
+    assert serve.host_is_alive(cache_dir) == (result == "poked")
 
 
 def _noon_today_epoch() -> float:
@@ -1222,6 +1262,35 @@ def test_sup2_all_four_verdict_legs(tmp_path, monkeypatch, setup, expected_verdi
 
 
 @requires.supervisor
+@pytest.mark.parametrize(
+    "age,pid_is_alive,verdict",
+    [
+        (62, True, "PASS"),    # the next beat is two seconds late: a healthy idle host
+        (62, False, "FAIL"),   # as late, but the process is gone
+        (125, True, "FAIL"),   # a whole beat missed: a stuck host
+    ],
+)
+def test_sup2_a_late_beat_of_a_living_host_is_not_a_dead_one(tmp_path, monkeypatch, age, pid_is_alive, verdict):
+    """W-454: an idle host beats once a tick, a little late each time, so for
+    a moment every minute its heartbeat is older than one tick."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("SELF_LEARN_SERVE_UNIT_DIR", str(tmp_path / "unitdir"))
+    cache_dir = worker.cache_dir()
+    pid = os.getpid() if pid_is_alive else 4194305  # above pid_max
+    serve.write_heartbeat(cache_dir, pid=pid, next_job="idle", tick_secs=60.0)
+    path = serve.heartbeat_path(cache_dir)
+    path.write_text(json.dumps({**json.loads(path.read_text()), "ts": time.time() - age}))
+
+    row = provider._serve_row(home)
+    assert row.verdict == verdict, row.detail
+    assert ("heartbeat is stale" in row.detail) == (verdict == "FAIL")
+    assert serve.heartbeat_is_fresh(cache_dir) == (verdict == "PASS")
+
+
+@requires.supervisor
 def test_sup3_the_alarm_is_genuinely_outside_the_daemon(tmp_path, monkeypatch):
     """`SUP3` -- start `serve`, KILL it (SIGKILL, no graceful shutdown
     chance to log anything), then observe `doctor`'s row read `FAIL` --
@@ -1765,6 +1834,8 @@ def test_u1_a19_a_zero_call_steward_run_arms_the_cooldown(monkeypatch, tmp_path)
     proposal_path = home / "proposals" / "lrn-deadbeef.yaml"
     proposal_path.parent.mkdir(parents=True, exist_ok=True)
     proposal_path.write_text("version: 1\n", encoding="utf-8")
+    # A real lesson: one that cannot be read is never put to the steward.
+    create_record(home, make_behavior(record_id="lrn-deadbeef"))
     commit_all(home, "u1 proposal")
     entry = type(
         "Entry",
@@ -2046,3 +2117,34 @@ def test_malformed_journal_and_manifest_attempts_age_out(tmp_path, monkeypatch):
         {"run_id": "run-unfinished", "status": "unfinished", "last_attempt_at": "banana"}])
     assert not serve._steward_is_due(home, cache, now)
     assert serve._steward_is_due(home, cache, now + steward.RETRY_SECS + 1)
+
+
+def test_stop_after_mine_leaves_worker_due_on_next_empty_mine(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    cache = worker.cache_dir(home)
+    stop = threading.Event()
+    ran = []
+
+    def mine(home, **kwargs):
+        if not ran:
+            stop.set()
+            ran.append("mine")
+            return miner.MineResult(status="ok", landed=["c1"])
+        ran.append("empty")
+        return miner.MineResult(status="ok", landed=[])
+
+    monkeypatch.setattr(serve, "_mine_is_due", lambda *a, **kw: True)
+    monkeypatch.setattr(miner, "run", mine)
+    monkeypatch.setattr(worker, "_enumerate", lambda *a, **kw: (["c1"], [], [], []))
+    monkeypatch.setattr(worker, "run", lambda *a, **kw:
+                        ran.append("worker") or worker.RunResult(status="ok"))
+    token = serve._scheduler_stop.set(stop)
+    try:
+        with pytest.raises(serve._StopRequested):
+            serve._run_tick(home, cache, now=time.time(), pid=os.getpid(), tick_secs=60)
+        assert ran == ["mine"]
+    finally:
+        serve._scheduler_stop.reset(token)
+    serve._run_tick(home, cache, now=time.time(), pid=os.getpid(), tick_secs=60)
+    assert ran == ["mine", "empty", "worker"]

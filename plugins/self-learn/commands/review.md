@@ -28,7 +28,9 @@ default value), and paths take backslashes.
 
 1. `self-learn sentinel hold` — pause autosync for the batch. (The verbs
    heartbeat it on every mutation; you release it at the end.)
-2. Read the routing doctrine — you will analyze with it:
+2. Read `SKILL.local.md` in the deployed self-learn skill folder if present.
+   Report any error reading an existing file.
+   Read the routing doctrine — you will analyze with it:
    `~/.claude/skills/self-learn/references/routing-doctrine.md` (the
    deployed skill's references dir)
    and the card-section registry beside it (`card-sections.yaml`) — the

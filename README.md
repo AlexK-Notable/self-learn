@@ -154,6 +154,11 @@ uv sync --locked --project plugins\self-learn\cli --extra desktop
 uv run --no-sync --project plugins\self-learn\cli self-learn-install
 ```
 
+The [Windows 11 VM run](docs/windows.md#what-the-windows-11-vm-run-showed)
+covered the tray, a toast that opened Edge, two reboots and a signed-in
+Claude Code session. Opening an inbox session in Windows Terminal remains
+untested.
+
 [`docs/windows.md`](docs/windows.md) has the requirements, every installer
 option and how to undo it, a feature-by-feature comparison with Linux, and
 the known limits. [`docs/windows-tester-checklist.md`](docs/windows-tester-checklist.md)
@@ -293,6 +298,43 @@ windowrule = center, class:^(self-learn-ui)$
 Adjust the rule type/size to taste — the only pinned contract is the
 window class, `self-learn-ui`, which the launcher's presence-detection
 also relies on.
+
+## Teach a lesson to a plugin skill
+
+A skill can live in the skills root or in a registered project's
+`plugins/<plugin>/skills/<name>/SKILL.md`. For example, from the checkout
+you installed self-learn from, register this project once in plain mode.
+Then teach from any directory.
+
+```bash
+self-learn host add "$PWD" --mode plain
+self-learn teach --skill self-learn --type knowledge --fact "Example routing fact" --route --dest skill-md
+```
+
+Omit `--route --dest skill-md` to leave the lesson pending. Move a pending
+lesson with `self-learn rescope <id> --to skill:self-learn`. For the first lesson,
+the name must identify just one skill across registrations. Later lessons
+and corrections keep using that bucket’s original host and publication
+mode if another copy appears.
+
+Plain projects keep lessons in an ignored file beside the skill. Self-learn
+ships the following instruction. Other plain projects need it in their
+authored `SKILL.md` before placement.
+
+```markdown
+Read [SKILL.local.md](SKILL.local.md) beside this file if present. Report any error reading it.
+```
+
+In a Git checkout, self-learn adds `SKILL.local.md` by name to Git’s
+private excludes. This protects it across folder renames in that worktree.
+The hosts self-check asks Git about these files, including moved copies.
+Never force-add a private file or override its ignore rule.
+
+Keep a live link to the skill directory, as installed by `install.sh`.
+A copied plugin won't see updates. Distribute tracked sources only.
+In a Git-mode project, placement **commits lesson text to SKILL.md**.
+Keep this public checkout in plain mode. Upgrade all writers sharing a
+ledger before using project skills.
 
 ## Lessons for another task runner
 

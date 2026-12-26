@@ -1110,16 +1110,18 @@ def test_8_menu_protocol_pending_restarts_and_notification_transport(env):
 
 
 @pytest.mark.parametrize(("item", "extra", "notice"), [
-    ("restart-host", {"FAKE_ACTIVE_SLEEP": "1"}, "no start or restart was requested"),
-    ("restart-host", {"FAKE_RESTART_SLEEP": "1"}, "not known whether the request was recorded; the service may still restart"),
-    ("restart-host", {"FAKE_ACTIVE_RC": "3", "FAKE_SYSTEMCTL_SLEEP": "1"}, "operation may still complete"),
-    ("restart-ui", {"FAKE_SYSTEMCTL_SLEEP": "1"}, "operation may still complete"),
+    ("restart-host", {"FAKE_ACTIVE_SLEEP": "30"}, "no start or restart was requested"),
+    ("restart-host", {"FAKE_RESTART_SLEEP": "30"}, "not known whether the request was recorded; the service may still restart"),
+    ("restart-host", {"FAKE_ACTIVE_RC": "3", "FAKE_SYSTEMCTL_SLEEP": "30"}, "operation may still complete"),
+    ("restart-ui", {"FAKE_SYSTEMCTL_SLEEP": "30"}, "operation may still complete"),
 ])
 def test_9_each_control_command_timeout_releases_item(env, item, extra, notice):
-    """Run sleeping command fixtures through real timeout, never signal a host."""
+    """Run sleeping command fixtures through real timeout, never signal a host.
+    The limit leaves a busy machine time to start the fake command, which must
+    record its call before it is stopped; 0.1 s did not on GitHub's runners."""
     started = time.monotonic()
-    out = env.pure("click", "--item", item, "--control-timeout-secs", "0.1", **extra)
-    assert time.monotonic() - started < .9
+    out = env.pure("click", "--item", item, "--control-timeout-secs", "1", **extra)
+    assert time.monotonic() - started < 15
     assert out["rc"] in (124, 137) or out["rc"] < 0
     row = next(row for row in out["menu"] if row["key"] == item)
     assert row["enabled"]

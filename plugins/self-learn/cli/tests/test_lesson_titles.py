@@ -76,7 +76,7 @@ def test_backfill_uses_a_single_fenced_turn_and_resumes(home, monkeypatch, capsy
     path = capture(home)
     another = capture(home, "lrn-eeee0002")
     damaged = path.with_name("lrn-eeee0003.md")
-    damaged.write_text("bad header", encoding="utf-8")
+    damaged.write_text("bad header", encoding="utf-8", newline="\n")
     backend = use_fake(monkeypatch, Text(ANSWER), Text(LITERAL))
 
     def apply():
@@ -94,7 +94,7 @@ def test_backfill_uses_a_single_fenced_turn_and_resumes(home, monkeypatch, capsy
     assert apply()["remaining"] == 0
     assert apply()["updated"] == []
     assert Record.from_path(another).display_title == LITERAL
-    rows = [json.loads(line) for line in (job.cache_dir(home) / "journal.jsonl").read_text().splitlines()]
+    rows = [json.loads(line) for line in (job.cache_dir(home) / "journal.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [row["id"] for row in rows] == [RID, another.stem]
     assert all(row["outcome"] == "valid" and row["duration_secs"] >= 0 and "cost_usd" in row for row in rows)
 
@@ -122,7 +122,7 @@ def test_invalid_then_valid_retries_once_and_redacts_both_ways(home, monkeypatch
     assert result["remaining"] == 0 and result["updated"][0]["title"] == "Paper index holds status"
     assert len(backend.specs) == 2
     assert all(token not in spec.prompt and "[redacted:" in spec.prompt for spec in backend.specs)
-    assert token not in (job.cache_dir(home) / "journal.jsonl").read_text()
+    assert token not in (job.cache_dir(home) / "journal.jsonl").read_text(encoding="utf-8")
 
 
 def test_service_bounds_attempts_and_retries_failed_lesson_later(home, monkeypatch):
@@ -184,7 +184,7 @@ def test_rename_is_idempotent_attributed_and_keeps_frozen_bytes(home, capsys):
     updated = Record.from_path(path)
     assert updated.status == "routed" and sha_anchor(updated.body) == anchor and entry_line(updated) == compiled
     assert "By: human" in git(home, "log", "-1", "--format=%B").stdout
-    assert "title_actor: human" in path.read_text()
+    assert "title_actor: human" in path.read_text(encoding="utf-8")
     assert attention._lesson_display(home, RID)["display_title"] == LITERAL
 
 
@@ -323,7 +323,7 @@ def test_replacement_is_eligible_and_model_metadata_passes_full_file_scan(home, 
     assert job.backfill(home, limit=1)["updated"][0]["id"] == replacement.id
     assert Record.from_path(predecessor).display_title == LITERAL
     assert Record.from_path(path).display_title == "Station logs include tide height"
-    assert not scan(path.read_text())
+    assert not scan(path.read_text(encoding="utf-8"))
 
 
 
@@ -336,7 +336,7 @@ def test_public_attention_keeps_the_item_id_and_title_origin_across_rename(home,
     (runs / "run-54d75dd2606a.json").write_text(json.dumps({
         "actor": "steward", "completed_at": now_iso(),
         "attention_effects": [{"lesson": RID, "hook_activated": True}],
-    }), encoding="utf-8")
+    }), encoding="utf-8", newline="\n")
     monkeypatch.setattr(attention, "_systemctl_active", lambda _unit: True)
 
     def hook():
@@ -402,13 +402,13 @@ def test_report_backfill_and_host_share_the_bounded_title_job(home, monkeypatch,
     run = "1234abcd"
     heading = f"# Overseer report — {day}" + (f"   run {run}" if with_run else "")
     source = folder / f"{day}-report.md"
-    source.write_text(heading + "\n## Examined\n- Checked the intake register.\n")
+    source.write_text(heading + "\n## Examined\n- Checked the intake register.\n", encoding="utf-8", newline="\n")
     if with_run:
         manifest = home / "cases" / "runs" / f"{run}.json"
         manifest.parent.mkdir(parents=True, exist_ok=True)
         from self_learn import report_titles
         manifest.write_text(json.dumps(report_titles.publication_facts(
-            {"actor": "overseer", "date": day, "population_count": 7}, source.read_text())))
+            {"actor": "overseer", "date": day, "population_count": 7}, source.read_text(encoding="utf-8"))), encoding="utf-8", newline="\n")
     labels = {"headline": "Checked the intake register", "gist": "The register matched the paper proof."}
     backend = use_fake(monkeypatch, Text('{"headline":"Too short","gist":"Invalid."}'), Text(json.dumps(labels)))
     assert cli.main(["title", "backfill", "--reports", "--dry-run", "--json"]) == 0
@@ -418,7 +418,7 @@ def test_report_backfill_and_host_share_the_bounded_title_job(home, monkeypatch,
         assert job.serve_due(home, now=0)
         result = job.run_serve_step(home, now=0)
         assert result and result["remaining"] == 0
-        assert json.loads(manifest.read_text())["population_count"] == 7
+        assert json.loads(manifest.read_text(encoding="utf-8"))["population_count"] == 7
     else:
         assert cli.main(["title", "backfill", "--reports", "--apply", "--limit", "1", "--json"]) == 0
         assert json.loads(capsys.readouterr().out)["remaining"] == 0
@@ -428,7 +428,7 @@ def test_report_backfill_and_host_share_the_bounded_title_job(home, monkeypatch,
                  reads._read_weekly_report(home, {"date": day, "detail": True}),
                  reads._read_weekly_archive(home, {})["rows"][0]):
         assert {key: view[key] for key in labels} == labels
-    journal = [json.loads(line) for line in (job.cache_dir(home) / "journal.jsonl").read_text().splitlines()]
+    journal = [json.loads(line) for line in (job.cache_dir(home) / "journal.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [row["outcome"] for row in journal] == ["invalid-title", "valid"]
     assert all("cost_usd" in row for row in journal)
 
@@ -439,11 +439,11 @@ def test_report_title_billing_hold_redaction_and_changed_publication(home, monke
     day = "2026-10-11"
     source = folder / f"{day}-report.md"
     secret = "ghp_" + "A1b2" * 9
-    source.write_text(f"# Review\n\nThe register includes {secret}.\n")
+    source.write_text(f"# Review\n\nThe register includes {secret}.\n", encoding="utf-8", newline="\n")
     from self_learn import report_titles
     facts = folder / f"{day}-facts.json"
-    pending = report_titles.publication_facts({}, source.read_text())
-    facts.write_text(json.dumps(pending))
+    pending = report_titles.publication_facts({}, source.read_text(encoding="utf-8"))
+    facts.write_text(json.dumps(pending), encoding="utf-8", newline="\n")
     commit_all(home, "publish review")
     report_id = "report-" + day
     valid = json.dumps({"headline": "Keep the intake register", "gist": "The handover was complete."})
@@ -454,7 +454,7 @@ def test_report_title_billing_hold_redaction_and_changed_publication(home, monke
             assert secret not in spec.prompt and "[redacted:" in spec.prompt
             if self.specs:
                 with gitops.commit_lock(home):
-                    source.write_text("# Revised review\n")
+                    source.write_text("# Revised review\n", encoding="utf-8", newline="\n")
                     commit_all(home, "republish review")
             return super().write_session(spec)
 
@@ -469,8 +469,8 @@ def test_report_title_billing_hold_redaction_and_changed_publication(home, monke
     result = job.run_serve_step(home, now=job.RETRY_SECONDS)
     assert result["skipped"][report_id] == "The publication changed during title generation."
     assert result["remaining"] == 1 and len(backend.specs) == 2
-    assert json.loads(facts.read_text()) == pending
-    assert secret not in (job.cache_dir(home) / "journal.jsonl").read_text()
+    assert json.loads(facts.read_text(encoding="utf-8")) == pending
+    assert secret not in (job.cache_dir(home) / "journal.jsonl").read_text(encoding="utf-8")
 
 
 def test_latest_publication_with_no_dated_copy_receives_one_title(home, monkeypatch):
@@ -480,7 +480,7 @@ def test_latest_publication_with_no_dated_copy_receives_one_title(home, monkeypa
     folder.mkdir(exist_ok=True)
     day = "2026-11-29"
     body = f"# Overseer report — {day}\n## Examined\n- Checked the intake register.\n"
-    (folder / "latest-report.md").write_text(body)
+    (folder / "latest-report.md").write_text(body, encoding="utf-8", newline="\n")
     labels = {"headline": "Check the intake register", "gist": "The signed entries matched."}
     backend = use_fake(monkeypatch, Text(json.dumps(labels)))
     assert not job.serve_due(home, now=0)
@@ -490,7 +490,7 @@ def test_latest_publication_with_no_dated_copy_receives_one_title(home, monkeypa
     assert archive["latest_only"] and archive["date"] == day
     detail = reads._read_weekly_report(home, {"detail": True})
     assert all(detail[key] == archive[key] == text for key, text in labels.items())
-    (folder / f"{day}-report.md").write_text(body)
+    (folder / f"{day}-report.md").write_text(body, encoding="utf-8", newline="\n")
     archived, = reads._read_weekly_archive(home, {})["rows"]
     assert not archived.get("latest_only") and archived["headline"] == labels["headline"]
     assert not job.backfill(home, reports=True, limit=1)["updated"] and len(backend.specs) == 1
@@ -501,7 +501,7 @@ def test_stopped_intent_prevents_title_generation_and_writes(home, monkeypatch):
     path = capture(home)
     bad = intents.intents_dir(home) / "deadbeef0000.json"
     bad.parent.mkdir(parents=True, exist_ok=True)
-    bad.write_text("{broken")
+    bad.write_text("{broken", encoding="utf-8", newline="\n")
     backend = use_fake(monkeypatch)
     assert not job.serve_due(home, now=0)
     assert job.run_serve_step(home) is None
@@ -572,7 +572,7 @@ def test_report_title_accepts_a_linked_home_but_refuses_a_redirected_report(home
     folder = home / "overseer"
     folder.mkdir(exist_ok=True)
     source = folder / "2026-10-11-report.md"
-    source.write_text("# Inventory review\n")
+    source.write_text("# Inventory review\n", encoding="utf-8", newline="\n")
     alias_source = folder / "2026-10-12-report.md"
     alias_source.symlink_to(source)
     use_fake(monkeypatch, Text(json.dumps({"headline": "Check the signed receipts", "gist": "The counts matched."})))
@@ -599,7 +599,7 @@ def test_repeated_billing_holds_leave_the_lesson_eligible(home, monkeypatch):
 def sample_report(home):
     folder = home / "overseer"
     folder.mkdir(exist_ok=True)
-    (folder / "2026-11-29-report.md").write_text("# Desk review\n\nCount the blue folders.\n")
+    (folder / "2026-11-29-report.md").write_text("# Desk review\n\nCount the blue folders.\n", encoding="utf-8", newline="\n")
     return "report-2026-11-29"
 
 
@@ -700,13 +700,13 @@ def test_rejection_labels_survive_to_dry_run_without_answer_text(home, monkeypat
     backend = use_fake(monkeypatch, Text(reply("canaryword")), Text(reply("Keep / canaryword copies")))
     assert job.backfill(home, reports=reports, limit=1)["remaining"] == 1
     folder = job.cache_dir(home)
-    journal = (folder / "journal.jsonl").read_text()
+    journal = (folder / "journal.jsonl").read_text(encoding="utf-8")
     assert [json.loads(line)["rule"] for line in journal.splitlines()] == ["word-count", "symbol-word"]
     argv = ["title", "backfill", "--dry-run"] + (["--reports"] if reports else [])
     assert cli.main(argv) == 0
     out = capsys.readouterr().out
     assert any(rid in line and "symbol-word" in line for line in out.splitlines() if line.startswith("Skipped"))
-    assert "canaryword" not in out + journal + (folder / "retry.json").read_text()
+    assert "canaryword" not in out + journal + (folder / "retry.json").read_text(encoding="utf-8")
     assert len(backend.specs) == 2
 
 
@@ -718,7 +718,7 @@ def test_prompt_change_releases_a_capped_source_and_preserves_new_cap(home, monk
         day = rid.removeprefix("report-")
         target = home / "overseer" / f"{day}-report.md"
         (target.parent / f"{day}-facts.json").write_text(json.dumps(
-            job.report_titles.publication_facts({}, target.read_text())))
+            job.report_titles.publication_facts({}, target.read_text(encoding="utf-8"))), encoding="utf-8", newline="\n")
         good = json.dumps({"headline": ANSWER, "gist": "The copies matched."})
     else:
         rid = capture(home).stem
@@ -730,7 +730,7 @@ def test_prompt_change_releases_a_capped_source_and_preserves_new_cap(home, monk
            "calls": 6, "retry_at": 999999, "reason": "The model returned an invalid title twice."}
     if old_version is not None:
         old["prompt_version"] = old_version
-    (folder / "retry.json").write_text(json.dumps({rid: old}))
+    (folder / "retry.json").write_text(json.dumps({rid: old}), encoding="utf-8", newline="\n")
     backend = use_fake(monkeypatch, *[Text("short")] * (2 * job.MAX_PASSES), Text(good))
     assert job.serve_due(home, now=0)
     for n in range(job.MAX_PASSES):
@@ -767,7 +767,7 @@ def test_title_diagnostic_matches_the_journalled_attempt(home, monkeypatch, bad,
     first, retry = backend.specs
     assert detail in retry.prompt and first.prompt != retry.prompt
     journal = job.cache_dir(home) / "journal.jsonl"
-    rejected, accepted = [json.loads(line) for line in journal.read_text().splitlines()]
+    rejected, accepted = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
     assert (rejected["rule"], rejected["outcome"]) == (rule, "invalid-title")
     assert accepted["outcome"] == "valid" and "rule" not in accepted
 
@@ -778,5 +778,5 @@ def test_the_journal_names_the_model_that_answered(home, monkeypatch):
     monkeypatch.setattr(ask, "summary_session", lambda spec: SimpleNamespace(
         ok=True, stdout=ANSWER, cost_usd=0, assistant_models=("m-1", "m-1")))
     assert job.backfill(home, limit=1)["updated"]
-    row, = [json.loads(line) for line in (job.cache_dir(home) / "journal.jsonl").read_text().splitlines()]
+    row, = [json.loads(line) for line in (job.cache_dir(home) / "journal.jsonl").read_text(encoding="utf-8").splitlines()]
     assert row["models"] == {"asked": row["model"], "answered": ["m-1"]}

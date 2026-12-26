@@ -4,6 +4,7 @@ import os
 import shutil
 import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -44,7 +45,7 @@ def test_bad_stored_paths_drop_only_the_bad_row(tmp_path, harness_name, bad_fiel
     inline = f"herdr agent prompt worker '{BRIEF}'"
     if harness_name == "hermes":
         calls = [{"function": {"name": "terminal", "arguments": json.dumps({"command": inline})}}]
-        with sqlite3.connect(bad / "state.db") as db:
+        with closing(sqlite3.connect(bad / "state.db")) as db, db:
             db.execute("INSERT INTO messages VALUES (?, ?, ?, ?)",
                        ("good", p._epoch(_ts(8)), "assistant", json.dumps(calls)))
     else:
@@ -206,7 +207,7 @@ def test_executable_and_verb_are_required_at_the_same_argument_positions(tmp_pat
 
 def set_hermes_args(root, command, **extra):
     calls = [{"function": {"name": "terminal", "arguments": json.dumps({"command": command, **extra})}}]
-    with sqlite3.connect(root / "state.db") as db:
+    with closing(sqlite3.connect(root / "state.db")) as db, db:
         db.execute("UPDATE messages SET tool_calls=?", (json.dumps(calls),))
 
 
@@ -265,7 +266,7 @@ def test_hermes_cache_detects_database_replacement_with_same_size_and_mtime(tmp_
     stamp = p._db_stamp(path)
     replacement = root / "replacement.db"
     shutil.copyfile(path, replacement)
-    with sqlite3.connect(replacement) as db:
+    with closing(sqlite3.connect(replacement)) as db, db:
         db.execute("DELETE FROM messages")
     os.utime(replacement, ns=(stamp[0], stamp[0]))
     os.replace(replacement, path)

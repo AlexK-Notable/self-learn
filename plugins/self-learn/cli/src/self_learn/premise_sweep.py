@@ -611,6 +611,12 @@ def _host_for(
     if record.scope == "user" and verdict.destination not in _SKILLS_ROOT_DESTINATIONS:
         host = _managed_host_for(home, bucket, record, user_claude_md=user_md)
         return (host, "plain") if host is not None else None
+    if verdict.destination == "skill-md" and (bucket.path / "meta.yaml").exists():
+        from . import project_skills
+
+        skill = project_skills.resolve(home, bucket.name)
+        if skill:
+            return skill.host, skill.mode
     if verdict.destination in _SKILLS_ROOT_DESTINATIONS or bucket.scope == "skill":
         root = load_hosts(home).skills_root
         host = Path(root) if root is not None else None

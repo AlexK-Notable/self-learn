@@ -130,7 +130,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import gitops
+from . import attribution, gitops
 from .compiled import sha256_hex
 from .primitives import chrono, fsops, locks, names
 
@@ -269,7 +269,8 @@ class Intent:
     steps: list[dict]
     commit_subject: str
     stopped: dict | None = None
-    # A restatement needs its reason and execution trailers on roll-forward.
+    # A restatement needs its reason and execution trailers on roll-forward,
+    # a correction who wrote it (`cases.observe`).
     commit_body: str | None = None
 
     @property
@@ -297,8 +298,12 @@ class Intent:
         return out
 
 
+#: The operations whose commit body is kept for a roll-forward.
+_BODY_OPS = frozenset({"restate", "case-observe"})
+
+
 def _from_dict(home: Path, data: dict) -> Intent:
-    body = data.get("commit_body") if isinstance(data, dict) and data.get("op") == "restate" else None
+    body = data.get("commit_body") if isinstance(data, dict) and data.get("op") in _BODY_OPS else None
     return Intent(
         home=home,
         op=data["op"],
@@ -325,13 +330,18 @@ def _write_intent(intent: Intent) -> None:
     )
 
 
-def begin(home: Path | str, op: str, paths: list[Path], commit_subject: str) -> Intent:
+def begin(
+    home: Path | str, op: str, paths: list[Path], commit_subject: str,
+    *, commit_body: str | None = None,
+) -> Intent:
     """Open a transaction: capture every *path*'s pre-mutation state and
     write the intent file. Call this BEFORE the first mutation, inside
     the same ``commit_lock``/``host_lock`` the transaction itself runs
     under (the docstring's "under the lock" pin) -- :func:`_write_intent`
     takes no lock of its own. *paths* are absolute (every existing caller
-    already has them that way); stored HOME-RELATIVE (gate r1 minor-2)."""
+    already has them that way); stored HOME-RELATIVE (gate r1 minor-2).
+    *commit_body*, for an operation in :data:`_BODY_OPS`, is the finished,
+    signed body a roll-forward must commit with."""
     home = Path(home)
     steps = []
     for p in paths:
@@ -352,6 +362,7 @@ def begin(home: Path | str, op: str, paths: list[Path], commit_subject: str) -> 
         started=_now_iso(),
         steps=steps,
         commit_subject=commit_subject,
+        commit_body=commit_body,
     )
     _write_intent(intent)
     return intent
@@ -549,7 +560,9 @@ def _recover_one(home: Path, intent: Intent, result: RecoverResult) -> None:
     if all(_step_verifies_final(home, s) for s in intent.steps):
         paths = [Path(home) / s["path"] for s in intent.steps]
         try:
-            gitops.stage_and_commit(home, paths, intent.commit_subject, intent.commit_body, allow_empty=True)
+            signed = intent.op == "case-observe" and intent.commit_body is not None
+            with attribution.already_signed() if signed else contextlib.nullcontext():
+                gitops.stage_and_commit(home, paths, intent.commit_subject, intent.commit_body, allow_empty=True)
         except gitops.HalfWrittenError as exc:
             reason = f"roll-forward commit failed: {exc}"
             marked = _mark_stopped(intent, reason)

@@ -189,7 +189,7 @@ def test_missing_home_not_empty_and_malformed_record_reported(home, tmp_path, mo
     (home / "user" / "resolved" / "lrn-99999999.md").write_text("broken")
     assert cli.main(["select", "--query", "Docker container", "--no-embed", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert ids(data) and data["unreadable"] == ["user/resolved/lrn-99999999.md"]
+    assert ids(data) and data["unreadable"] == [str(Path("user/resolved/lrn-99999999.md"))]
     missing = tmp_path / "missing"
     monkeypatch.setenv("SELF_LEARN_HOME", str(missing))
     assert cli.main(["select", "--query", "Docker container", "--json"]) == 5

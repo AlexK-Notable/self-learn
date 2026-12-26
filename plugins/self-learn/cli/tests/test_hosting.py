@@ -11,8 +11,11 @@ import json
 import subprocess
 from pathlib import Path
 
+import re
+
 import pytest
 
+import _test_platform as requires
 from self_learn import cli, gitops, miner, sentinel, verbs, worker
 from self_learn.compilers import BEGIN_MARKER, END_MARKER
 from self_learn.hosts import (
@@ -105,6 +108,7 @@ class TestDiscovery:
         scopes = {row["scope"] for row in status_infos(env.ledger)}
         assert scopes == {"skill", "project", "user"}  # "project+user" is dead
 
+    @requires.posix_filename
     def test_slug_for_keeps_readable_shape_and_disambiguates(self):
         # Claude Code's readable projects-dir shape is still the PREFIX,
         # but the slug now carries a digest of the resolved path: the
@@ -518,7 +522,7 @@ class TestTwoPhaseRoute:
         ledger_before = head(env.ledger)
         with pytest.raises(
             verbs.VerbError,
-            match=f"host not registered — self-learn host add {project_repo}",
+            match=re.escape(f"host not registered — self-learn host add {project_repo}"),
         ):
             verbs.route(env.ledger, record.id, dest="claude-md", no_push=True)
         # the refusal fired in PRE-FLIGHT: nothing committed, record pending

@@ -18,6 +18,10 @@ from _test_home_floor import home_floor, start_session_home_floor
 if os.name == "nt":
     _session_profile, _close_home_floor = start_session_home_floor()
 
+    import _test_script_programs
+
+    _test_script_programs.install()
+
     def pytest_configure(config):
         config.add_cleanup(_close_home_floor)
 else:
@@ -61,6 +65,18 @@ def _disable_sender_rebuild():
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(Listener, "warm_if_due", lambda self, *, startup=False: None)
         yield warm_if_due
+
+
+@pytest.fixture
+def linux_probes(monkeypatch):
+    """The premise catalogue as Linux runs it, for tests that answer its
+    commands themselves: what is done with an answer is the same code on
+    Windows, where most of the catalogue is switched off."""
+    if os.name == "nt":
+        from self_learn import _premises_windows, premises
+
+        monkeypatch.setattr(premises, "WINDOWS_UNAVAILABLE", {})
+        monkeypatch.setattr(_premises_windows, "check_argv", lambda _argv: None)
 
 
 @pytest.fixture

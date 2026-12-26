@@ -37,6 +37,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import (
     batch,
     cases,
@@ -423,7 +424,7 @@ _STEWARD_CASES_CALLS = {
     "observe": "adds an observation: a note for the overseer, or the runner's own "
                "`abandoned` line on its own case -- driven in test 1c (allowed)",
     **{name: "read" for name in (
-        "awaiting_overseer", "check_case_data", "held_lessons", "list_cases", "show",
+        "awaiting_overseer", "check_case_data", "correction_writer", "held_lessons", "list_cases", "show",
         "split_runner_evidence", "tampered_parked",
         # E3b (2026-10-11): a pure check of a staged case and its sheet
         "replace_items_problem",
@@ -732,6 +733,7 @@ def test_1b_the_stewards_direct_reconsider_is_refused_for_a_held_lesson(tmp_path
 
 
 @pytest.mark.parametrize("entry", ["recompile", "post_run_recompile"])
+@requires.generated_hook
 def test_1f_the_stewards_recompile_leaves_a_held_lessons_warning_hook(
     tmp_path, monkeypatch, entry
 ):

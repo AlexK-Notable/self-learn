@@ -344,9 +344,15 @@ on its account.
     host that never enables it keeps the timer topology exactly as
     before.
 - `miner.lock` flock; never shares `worker.lock`.
-- **The any-verb watchdog now has two dispositions, not one.** Every
-  `self-learn` verb except `mine` and `init` still opportunistically
-  reacts to a >24h-stale last-run, but what it *does* depends on
+- **The command watchdog (S-266).** A ledger with no completed
+  mine in this cache and no registered project or skills root never starts
+  or requests a catch-up mine. The first ordinary command in a scratch
+  ledger therefore leaves the user's transcripts alone. An explicit mine
+  and the host's own schedule remain available. For an eligible command,
+  a last run over 24 hours ago or a missing stamp on a registered ledger
+  triggers a check. A detached launch reserves the two-hour attempt
+  cooldown under the spawn lock before starting the child. The choice
+  between asking the host and launching a detached run depends on
   whether `serve` is both configured and alive: **poke** — if `serve`'s
   heartbeat is fresh, the verb asks `serve` to run its next job on its
   own next tick instead of spawning anything itself; **fall back to the

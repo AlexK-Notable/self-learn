@@ -218,8 +218,8 @@ def test_an_old_draft_stays_listed_and_applicable_after_its_hold_ends(learned, m
 
     now = "2099-01-15T12:00:01Z"
     shown = page.data(home)
-    assert shown["principles"][0]["draft_hold"] == {"held": False, "since": None}
-    assert discuss.in_hand(home) == (set(), [], set())
+    assert shown["principles"][0]["draft_hold"] == {"held": True, "since": opened}
+    assert discuss.in_hand(home) == ({entry}, [], set())  # the line stays theirs to change for as long as the draft is open
     assert discuss.talked_since(home, "2099-01-02T00:00:00Z")
     assert not discuss.talked_since(home, now)
     assert "toys are another matter" in discuss.for_distiller(home)

@@ -37,6 +37,8 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
+
 from self_learn import invocation, miner
 from self_learn.invocation_sdk import SdkBackend
 from self_learn.invocation_sdk import backend as backend_mod
@@ -615,6 +617,7 @@ def test_to2_rendered_log_line_carries_the_patched_value(reader_leg, monkeypatch
 # path AG1's tripwire then makes fatal.
 
 
+@requires.process_group
 def test_to6_kill_ladder_three_rungs_and_pgid_discrimination(monkeypatch):
     interrupt_calls: list[int] = []
     disconnect_calls: list[int] = []

@@ -31,6 +31,7 @@ import shutil
 
 import pytest
 
+import _test_platform as requires
 from self_learn import (
     cli,
     compiled,
@@ -91,6 +92,7 @@ def _head(home):
 
 
 class TestHookManualStepsText:
+    @requires.generated_hook
     def test_a_route_names_hook_activate(self):
         """Positive control for every absence assertion below. Since the
         attention round (congruence M4) a plain hook route names the one

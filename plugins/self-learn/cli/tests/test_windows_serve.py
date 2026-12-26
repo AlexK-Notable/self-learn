@@ -188,6 +188,18 @@ def test_stop_request_needs_a_live_host_and_goes_to_the_private_control_folder(h
         assert host.stop_file.parent.stat().st_mode & 0o777 == 0o700
 
 
+def test_a_stop_is_not_left_for_a_process_that_took_a_dead_hosts_id(host):
+    """Review finding 6: the request would stop the next host to start."""
+    serve.write_heartbeat(host.cache, pid=os.getpid(), next_job=None, tick_secs=60)
+    path = serve.heartbeat_path(host.cache)
+    late = {**json.loads(path.read_text()), "ts": time.time() - 90}
+    path.write_text(json.dumps({**late, "pid_started": 1}))
+    assert sw.request_stop(host.home, host.cache)["requested"] is False
+    assert not host.stop_file.exists()
+    path.write_text(json.dumps(late))  # control: the host's own process
+    assert sw.request_stop(host.home, host.cache)["requested"] is True
+
+
 def test_cli_stop_prints_a_receipt_and_never_starts_the_loop(host, monkeypatch, capsys):
     monkeypatch.setattr(cli, "os", _NtOs())
     monkeypatch.setattr(serve, "run_forever", lambda *a, **k: pytest.fail("started the loop"))
@@ -811,6 +823,9 @@ def kicks(tmp_path, monkeypatch):
     monkeypatch.setenv("SELF_LEARN_WORKER_AUTOKICK", "1")
     monkeypatch.setenv("SELF_LEARN_MINER_AUTOKICK", "1")
     monkeypatch.delenv(worker.FOLLOWON_DEPTH_ENV, raising=False)
+    stamp = miner.miner_dir() / "miner.last-run"
+    stamp.touch()
+    os.utime(stamp, (1, 1))
     monkeypatch.setattr(worker, "os", _NtOs())
     monkeypatch.setattr(miner, "os", _NtOs())
     monkeypatch.setitem(capabilities.AVAILABLE, "background", True)
@@ -1126,6 +1141,9 @@ def _leaf():
 
 @windows
 def test_windows_host_is_poked_then_stops_cleanly_on_the_launchers_event(win, monkeypatch):
+    stamp = miner.miner_dir() / "miner.last-run"
+    stamp.touch()
+    os.utime(stamp, (1, 1))
     name, out = _leaf(), win.out("poke")
     launcher = win.launcher(name, out, "--stop-grace", "60")
     pid = win.host_up(out)
@@ -1282,6 +1300,9 @@ def test_windows_kick_without_a_host_starts_detached_work_that_outlives_the_kick
     shadow.mkdir(parents=True)
     (shadow / "__init__.py").write_text("")
     (shadow / "cli.py").write_text(_STAND_IN_CLI)
+    stamp = miner.miner_dir() / "miner.last-run"
+    stamp.touch()
+    os.utime(stamp, (1, 1))
     out = win.out("kicked")
     kicker = tmp_path / "kicker.py"
     kicker.write_text(_KICKER)

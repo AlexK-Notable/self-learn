@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import _test_platform as requires
 from self_learn import cli, serve, worker
 
 
@@ -48,6 +49,7 @@ def test_cli_restart_is_cache_only_and_never_starts_loop(host, monkeypatch, caps
     assert serve.request_restart(cache)["id"] == request["id"], "a waiting request is joined"
 
 
+@requires.supervisor
 def test_request_during_real_tick_waits_for_all_jobs(host, monkeypatch):
     home, cache = host
     events, calls = [], []
@@ -98,6 +100,7 @@ def test_request_during_real_tick_waits_for_all_jobs(host, monkeypatch):
 
 
 @pytest.mark.parametrize("tick_secs", [2, .3])
+@requires.supervisor
 def test_idle_restart_wakes_within_about_one_second(host, monkeypatch, tick_secs):
     home, cache = host
     class Execed(BaseException):
@@ -122,6 +125,7 @@ def test_idle_restart_wakes_within_about_one_second(host, monkeypatch, tick_secs
 
 
 @pytest.mark.parametrize("failure", ["sync", "import", "exec"])
+@requires.supervisor
 def test_refusal_removes_request_and_is_not_retried(host, monkeypatch, failure):
     home, cache = host
     receipt = serve.request_restart(cache)
@@ -164,6 +168,7 @@ def test_malformed_request_is_refused_and_removed(host, monkeypatch, raw):
     assert not (cache / "serve.restart").exists()
 
 
+@requires.supervisor
 def test_new_request_survives_claim_and_both_images_acknowledge_in_order(host, monkeypatch):
     home, cache = host
     first = serve.request_restart(cache)
@@ -207,6 +212,7 @@ def test_new_request_survives_claim_and_both_images_acknowledge_in_order(host, m
 
 @pytest.mark.parametrize(("status", "ack"), [(None, False), ("restarting", False),
     (None, True), ("restarting", True), ("refused", False), ("restarted", False)])
+@requires.supervisor
 def test_startup_recovers_leftover_claim_before_any_tick(host, monkeypatch, status, ack):
     home, cache = host
     old = serve.request_restart(cache)
@@ -249,6 +255,7 @@ def test_result_writer_prunes_only_results_older_than_a_day(host):
     assert unrelated.read_text() == "keep"
 
 
+@requires.supervisor
 def test_explicit_request_reexecs_real_owned_fixture(host, tmp_path):
     """Adapted from gate-r2's fixture: actual exec, same PID, new-image acknowledgement."""
     home, cache = host
@@ -299,6 +306,7 @@ raise SystemExit(serve.run_forever(home,cache_dir=cache,tick_secs=.2,max_ticks=8
         assert not (cache / "serve.restart.claimed").exists()
 
 
+@requires.supervisor
 def test_refusal_keeps_newer_pending_request_and_its_result(host, monkeypatch):
     home, cache = host
     first = serve.request_restart(cache)
@@ -319,6 +327,7 @@ def test_refusal_keeps_newer_pending_request_and_its_result(host, monkeypatch):
     assert not (cache / "serve.restart").exists()
 
 
+@requires.supervisor
 def test_unexpected_failure_releases_the_claim(host, monkeypatch):
     """An unexpected error inside the restart check is reported as refused and
     clears the claim, so a later request is still taken. Mutation: drop the
@@ -345,6 +354,7 @@ def test_unexpected_failure_releases_the_claim(host, monkeypatch):
     assert taken == [second["id"]]
 
 
+@requires.supervisor
 def test_a_second_request_joins_the_waiting_one(host, monkeypatch):
     """Two requests before the service claims either: the second joins the
     first (same id, `joined`), so neither requester is left watching a result
@@ -365,6 +375,7 @@ def test_a_second_request_joins_the_waiting_one(host, monkeypatch):
     assert json.loads(Path(first["result_path"]).read_text())["status"] == "restarting"
 
 
+@requires.supervisor
 def test_a_failed_outcome_write_is_retried_at_the_next_request(host, monkeypatch):
     """When the refusal cannot be written, the claim stays; the next request's
     check finishes it (refused, with a reason) and then takes the new request,
@@ -397,3 +408,31 @@ def test_a_failed_outcome_write_is_retried_at_the_next_request(host, monkeypatch
     old = json.loads(Path(first["result_path"]).read_text())
     assert old["status"] == "refused" and "could not record" in old["error"]
     assert taken == [second["id"]]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX signal delivery")
+@pytest.mark.parametrize("when", ["mine", "imports", "settle"])
+def test_stop_during_job_or_restart_checks_wins(host, monkeypatch, when):
+    import signal
+    from self_learn import reads
+
+    home, cache = host
+    seen = []
+
+    def step(name):
+        seen.append(name)
+        if name == when:
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+    receipt = serve.request_restart(cache)
+    monkeypatch.setattr(serve, "_due_or_hold", lambda job, *a: job == "mine" and when == "mine")
+    monkeypatch.setattr(serve, "_run_mine_job", lambda h: step("mine") or SimpleNamespace(landed=["x"]))
+    monkeypatch.setattr(serve, "_run_worker_job", lambda h: step("worker"))
+    monkeypatch.setattr(serve, "_new_code_imports", lambda: step("imports") or (True, ""))
+    monkeypatch.setattr(reads, "settle_filing", lambda *a: step("settle"))
+    monkeypatch.setattr(serve, "_reexec", lambda *a: step("exec"))
+    assert serve.run_forever(home, cache_dir=cache, tick_secs=.01, max_ticks=2) == 0
+    assert when in seen
+    assert "worker" not in seen and "exec" not in seen
+    if when != "mine":
+        assert json.loads(Path(receipt["result_path"]).read_text())["status"] == "refused"

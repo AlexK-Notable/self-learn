@@ -7,6 +7,7 @@ ledger home. No real ~/.cache, no real ledger.
 
 import contextlib
 import json
+import os
 from datetime import datetime, timezone
 
 import pytest
@@ -136,7 +137,9 @@ def test_flush_scan_hit_holds_back_that_line_only(home):
     assert "hunter2secret" not in tracked.read_text()
     assert len(report.rejected) == 1 and "hunter2secret" not in report.rejected[0]
     assert "held back by the secret scan" in report.summary()
-    rejected = telemetry.rejected_dir() / "2026-07.testhost.jsonl"
+    rejected, = telemetry.rejected_dir().glob("*.jsonl")
+    if os.name != "nt":  # Windows gives each batch a file of its own name
+        assert rejected.name == "2026-07.testhost.jsonl"
     assert "hunter2secret" in rejected.read_text()
     assert spool.read_text() == ""
     # the next flush is not blocked by it

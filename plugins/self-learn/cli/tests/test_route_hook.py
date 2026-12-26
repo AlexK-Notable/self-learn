@@ -270,6 +270,7 @@ class TestHookRollback:
         rel = f"plugins/s-plugin/hooks/{NAME}"
         return env.host / rel, rel
 
+    @requires.generated_hook
     def test_supersede_git_rms_script_and_reminds(self, env):
         # M3-4: durable correction — script removed in the host phase,
         # un-registration reminder printed.

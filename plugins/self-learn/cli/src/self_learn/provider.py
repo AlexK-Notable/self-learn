@@ -396,7 +396,7 @@ DOCTOR_ROWS = (
     "sessions",
     # S-203 (`os_fit.doctor_rows`): whether Git can commit to the
     # ledger (its name and email), and what is inactive on this machine
-    # because of the operating system.
+    # without being broken.
     "git-identity",
     "inactive-here",
     # S-263: how the nightly reader is paid for.
@@ -1184,8 +1184,9 @@ def _serve_row(home: Path | str) -> Row:
     so there is no cycle either way.
 
     Four verdicts (`SUP2`): heartbeat fresh -> PASS naming the next job;
-    heartbeat present but stale (older than the daemon's own tick
-    interval) -> FAIL naming the age; no heartbeat and `serve` not
+    heartbeat present but stale (`serve.heartbeat_is_fresh`: older than the
+    daemon's own tick interval, and either its process is gone or a second
+    interval has passed) -> FAIL naming the age; no heartbeat and `serve` not
     configured -> SKIP (this machine does not use it); no heartbeat but
     `serve` IS configured -> FAIL. `SUP4`: when BOTH `self-learn-
     host.service` and `self-learn-miner.timer` are systemd-enabled, a
@@ -1254,7 +1255,7 @@ def _serve_row(home: Path | str) -> Row:
     age = serve_mod.heartbeat_age_secs(cache_dir)
     tick_secs = record.get("tick_secs")
     tick_secs = tick_secs if isinstance(tick_secs, (int, float)) and tick_secs > 0 else serve_mod.DEFAULT_TICK_SECS
-    if age is None or age > tick_secs:
+    if age is None or not serve_mod.heartbeat_is_fresh(cache_dir):
         age_detail = "unknown" if age is None else f"{age:.0f}s"
         task_detail = ""
         if os.name == "nt":

@@ -54,7 +54,7 @@ no event loop of its own and calls neither ``run_sync`` nor
 them, one level below anything this module calls), so it runs the same
 way under systemd, launchd, or a bare terminal, and exits cleanly on
 SIGINT/SIGTERM with no job left mid-flight (``HP1``): a job, once
-started, always runs to completion before the next tick's stop check.
+started, runs to completion. A stop blocks the next job in that tick.
 """
 
 from __future__ import annotations
@@ -72,6 +72,7 @@ import threading
 import time
 import traceback
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass, replace as _dataclass_replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -114,8 +115,8 @@ __all__ = [
 # --------------------------------------------------------------- schedule
 
 #: Q.14 (builder's call, spec): a one-minute tick is frequent enough
-#: that the `doctor` staleness alarm (`SUP2`: "older than one tick
-#: interval") fires within a human-noticeable bound, and cheap enough
+#: that the `doctor` staleness alarm (`SUP2`, :func:`heartbeat_is_fresh`)
+#: fires within a human-noticeable bound, and cheap enough
 #: that a daemon idling between the nightly mine pass costs nothing
 #: measurable. Env-overridable (`SELF_LEARN_SERVE_TICK_SECS`) the same
 #: way every other interval in this codebase is (a value that does not
@@ -251,6 +252,8 @@ def write_heartbeat(
     body: dict[str, Any] = {
         "ts": time.time(),
         "pid": pid,
+        # Which process had that id: `host_is_alive` compares it.
+        "pid_started": procs.process_started(pid),
         "next_job": next_job,
         "next": next_runs or [],
         "tick_secs": tick_secs if tick_secs is not None else DEFAULT_TICK_SECS,
@@ -339,16 +342,20 @@ def heartbeat_is_fresh(cache_dir: Path, *, now: float | None = None) -> bool:
     row AND `miner.maybe_kick`'s poke leg (§5.3) — one definition, so the
     two can never silently disagree about what "serve is running" means.
     Fresh iff a heartbeat exists and its age is within ONE tick interval
-    of the value THAT heartbeat itself recorded."""
-    record = read_heartbeat(cache_dir)
-    if record is None:
-        return False
+    of the value THAT heartbeat itself recorded, or within two while the
+    process that wrote it still exists (W-454, :func:`host_is_alive`): an
+    idle host beats once a tick, a little late each time, so one tick alone
+    read a healthy host as dead for a moment every minute."""
     age = heartbeat_age_secs(cache_dir, now=now)
     if age is None:
         return False
-    tick = record.get("tick_secs")
-    tick = tick if isinstance(tick, (int, float)) and tick > 0 else DEFAULT_TICK_SECS
-    return age <= tick
+    return age <= _recorded_tick(read_heartbeat(cache_dir)) or host_is_alive(cache_dir, now=now)
+
+
+def _recorded_tick(record: dict[str, Any] | None) -> float:
+    """The tick interval a heartbeat says its host keeps."""
+    tick = (record or {}).get("tick_secs")
+    return tick if isinstance(tick, (int, float)) and tick > 0 else DEFAULT_TICK_SECS
 
 
 # ------------------------------------------------------------------- poke
@@ -376,21 +383,26 @@ def _consume_poke(cache_dir: Path) -> bool:
 # ------------------------------------------------------------ mine request
 
 
-def host_is_alive(cache_dir: Path) -> bool:
+def host_is_alive(cache_dir: Path, *, now: float | None = None) -> bool:
     """Whether a host is there to take a request left in *cache_dir*: its last
     heartbeat is at most two ticks old and its process still exists.
 
-    :func:`heartbeat_is_fresh` allows one tick, and an idle host beats once a
-    tick, a little late each time (the due checks come first), so for a moment
-    every minute a healthy host reads as absent there. The process check is
-    what makes the second tick safe, and it also tells a host stopped a few
-    seconds ago from a live one, which the age alone cannot."""
+    An idle host beats once a tick, a little late each time (the due checks
+    come first), so a beat older than one tick is not a missed one. The
+    process check is what makes the second tick safe, and it also tells a
+    host stopped a few seconds ago from a live one, which
+    :func:`heartbeat_is_fresh` does not: it takes any beat within one tick.
+    It is the process that wrote the beat, not another that got its id since:
+    its start time must match. Where that cannot be told (an older heartbeat,
+    a system that gives no start time) one tick is the limit."""
     record = read_heartbeat(cache_dir) or {}
-    age, pid, tick = heartbeat_age_secs(cache_dir), record.get("pid"), record.get("tick_secs")
-    if age is None or not isinstance(pid, int) or pid <= 0:
+    age, pid = heartbeat_age_secs(cache_dir, now=now), record.get("pid")
+    if age is None or not isinstance(pid, int) or pid <= 0 or not procs.pid_alive(pid):
         return False
-    tick = tick if isinstance(tick, (int, float)) and tick > 0 else DEFAULT_TICK_SECS
-    return age <= 2 * tick and procs.pid_alive(pid)
+    started = record.get("pid_started")
+    if started is None:
+        return age <= _recorded_tick(record)
+    return age <= 2 * _recorded_tick(record) and procs.process_started(pid) == started
 
 
 def _mine_request_path(cache_dir: Path) -> Path:
@@ -1712,6 +1724,9 @@ def _steward_has_work(
     # new work by itself, however old its record.
     if _owed_again(home, input_paths, manifests):
         return True
+    # So are words the user left with a deferral that no run has used.
+    if steward.unread_note_waits(home, input_paths, manifests):
+        return True
     # S-81 (gate S1d R2): an input is new work when no run has SELECTED
     # inputs since its record -- or the overseer's release of it -- was
     # committed. A run selects its inputs when it starts (`started_at`); a
@@ -1916,6 +1931,26 @@ _JOB_ACTORS = {
 }
 
 
+# Only a running scheduler has a stop request. A standalone job or
+# restart check must never inherit a previous run's signal.
+_scheduler_stop: ContextVar[threading.Event | None] = ContextVar("scheduler_stop", default=None)
+
+
+class _StopRequested(Exception):
+    """Leave the tick at a job boundary."""
+
+
+def _stopping(cache_dir: Path) -> bool:
+    stop = _scheduler_stop.get()
+    if stop is None:
+        return False
+    if os.name == "nt":
+        from . import _serve_windows
+
+        return _serve_windows.stop_wanted(cache_dir, stop)
+    return stop.is_set()
+
+
 def run_one_job(
     cache_dir: Path, job: Job, *, pid: int | None = None, tick_secs: float | None = None,
     home: Path | None = None,
@@ -1927,6 +1962,8 @@ def run_one_job(
     through this exact function, so "a real serve scheduler loop" means
     the same code path in both places."""
     global _jobs_in_flight
+    if _stopping(cache_dir):
+        raise _StopRequested
     started = time.time()
     beat_pid = pid if pid is not None else os.getpid()
     actor = _JOB_ACTORS.get(job.name)
@@ -2380,9 +2417,17 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
                 and mine_record.result.status not in ("disabled", "busy")
                 and _due_or_hold("worker", home, cache_dir, now, lambda: worker.retry_due(home))
             ):
-                worker_record = run_one_job(
-                    cache_dir, Job("worker", "worker", lambda: _run_worker_job(home)), pid=pid, tick_secs=tick_secs, home=home
-                )
+                try:
+                    worker_record = run_one_job(
+                        cache_dir, Job("worker", "worker", lambda: _run_worker_job(home)),
+                        pid=pid, tick_secs=tick_secs, home=home,
+                    )
+                except _StopRequested:
+                    # The miner's kick was disabled for this tick. Leave
+                    # work for retry_due even if the next mine lands nothing.
+                    if landed:
+                        (cache_dir / "worker.dirty").touch()
+                    raise
                 ran.append(worker_record)
                 _log_stopped_refusal("worker", getattr(worker_record.result, "stopped", None) or [])
         elif requested:
@@ -2935,6 +2980,17 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
             assert current is not None  # automatic code-change path requires a fingerprint
             _refuse_reexec(home, cache_dir, watch, current, why, moment)
 
+    def cancelled() -> bool:
+        if os.name == "nt":
+            return _serve_windows.stop_overrides(cache_dir, request_id)
+        if not _stopping(cache_dir):
+            return False
+        if request_id is not None:
+            refuse("the host is stopping")
+        return True
+
+    if cancelled():
+        return
     if os.name == "nt":
         # Before any sync: a host nobody would start again must not change
         # the environment it keeps running from.
@@ -2950,11 +3006,12 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
             refuse(f"uv sync failed: {why}")
             return
         synced = True
-    if os.name == "nt":
-        if _serve_windows.stop_overrides(cache_dir, request_id):
-            return
+    if cancelled():
+        return
     ok, why = _new_code_imports()
     if not ok and not synced and project is not None and _is_import_failure(why):
+        if cancelled():
+            return
         synced_ok, sync_why = _sync_venv(project)
         if synced_ok:
             ok, why = _new_code_imports()
@@ -2963,9 +3020,8 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     if not ok:
         refuse(why)
         return
-    if os.name == "nt":
-        if _serve_windows.stop_overrides(cache_dir, request_id):
-            return
+    if cancelled():
+        return
     # Fix r2 (gate NIT 5): the hold notice is not marked done here; the new
     # image marks it done as it starts (`run_forever`), so a failed exec
     # below leaves it live.
@@ -2999,6 +3055,8 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
             env[_RESTART_ID_ENV] = request_id
             _restart_result(cache_dir, request_id, "restarting", None)
         with reads.settling_rebuild(reads.REBUILD_REEXEC_WAIT_SECS):
+            if cancelled():
+                return
             _reexec(_exec_argv(), env)
     except OSError as exc:
         watch.refused, watch.refused_at = current, moment
@@ -3123,6 +3181,7 @@ def run_forever(
     # `human` its command line would otherwise stamp.
     actor = attribution.process("serve")
     actor.__enter__()
+    token = _scheduler_stop.set(stop)
     try:
         ticks = 0
         next_sweep = 0.0
@@ -3140,6 +3199,8 @@ def run_forever(
             # are untouched: the counter below advances either way.
             try:
                 _run_tick(home, cd, now=time.time(), pid=pid, tick_secs=secs)
+            except _StopRequested:
+                break
             except Exception as exc:  # noqa: BLE001 — a tick must never end the daemon
                 print(
                     f"serve: tick failed — {_short_cause(exc)}; continuing "
@@ -3163,6 +3224,7 @@ def run_forever(
                           file=sys.stderr)
             _wait_between_ticks(stop, secs, home, cd, watch, pid=pid)
     finally:
+        _scheduler_stop.reset(token)
         if listener is not None:
             listener.close()
         actor.__exit__(None, None, None)

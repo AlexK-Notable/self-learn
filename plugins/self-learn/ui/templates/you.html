@@ -87,7 +87,7 @@
     {%- if view.unsure %}<li><a href="#unsure" data-toc>Where it isn’t sure</a></li>{% endif %}
     {%- if view.foresight %}<li><a href="#foresight" data-toc>How well it knows you</a></li>{% endif %}
     <li><a href="#told-fold" data-toc>What you’ve told it</a></li>
-    {%- if view.dropped %}<li><a href="#dropped-fold" data-toc>What it no longer believes</a></li>{% endif %}
+    {%- if view.dropped %}<li><a href="#dropped-fold" data-toc>What it dropped or brought together</a></li>{% endif %}
   </ul>
 </nav>
 {%- endif %}
@@ -215,7 +215,7 @@
   </details>
   {%- if view.dropped %}
   <details class="you-fold" id="dropped-fold">
-    <summary><h2>What it no longer believes</h2></summary>
+    <summary><h2>What it dropped or brought together</h2></summary>
     <ul class="belief-list">{% for b in view.dropped %}{{ y.belief(b, "dropped") }}{% endfor %}</ul>
   </details>
   {%- endif %}

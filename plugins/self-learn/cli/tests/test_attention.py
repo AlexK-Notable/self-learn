@@ -401,6 +401,26 @@ def test_ask_rows_are_classified_with_legacy_inference(home, monkeypatch):
 # ------------------------------------------------------------------ 3. read-only
 
 
+def _stopped_host(tmp_path, monkeypatch, calls: list[list[str]]) -> list[list[str]]:
+    """A registered host that is stopped, with no heartbeat, and every program
+    this process starts recorded in *calls*. Returns the programs the list
+    may start to learn that: on Windows none, it asks Task Scheduler."""
+    if os.name == "nt":
+        from self_learn.primitives import _procs_windows, capabilities, supervisor
+
+        launch = _procs_windows._launch  # noqa: SLF001
+        monkeypatch.setattr(_procs_windows, "_launch",
+                            lambda handles, argv, *a: calls.append(list(argv)) or launch(handles, argv, *a))
+        monkeypatch.setattr(supervisor, "status",
+                            lambda name, *, timeout: supervisor.ServiceStatus("stopped", "Ready", None))
+        monkeypatch.setitem(capabilities.AVAILABLE, "desktop", True)
+        return []
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    (unit_dir / "self-learn-host.service").write_text("[Unit]\n", encoding="utf-8")
+    return [["systemctl", "--user", "is-active", "self-learn-host.service"]]
+
+
 def test_attention_json_reads_only_and_never_ticks_the_miner_watchdog(home, tmp_path, monkeypatch, capsys):
     """No subprocess but the one bounded `systemctl --user is-active`, no
     ledger write, no model call, no watchdog tick. Mutations: a `git log`
@@ -418,11 +438,9 @@ def test_attention_json_reads_only_and_never_ticks_the_miner_watchdog(home, tmp_
     monkeypatch.setattr(invocation, "text_session", no_model)
     # The host unit is installed and its heartbeat is missing: the one
     # subprocess the reader may run is asked, and answers "inactive".
-    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
-    unit_dir.mkdir(parents=True)
-    (unit_dir / "self-learn-host.service").write_text("[Unit]\n", encoding="utf-8")
-    _login_hold(home, _iso(-timedelta(hours=1)))
     calls: list[list[str]] = []
+    allowed = _stopped_host(tmp_path, monkeypatch, calls)
+    _login_hold(home, _iso(-timedelta(hours=1)))
     real_run = subprocess.run
     real_popen = subprocess.Popen
 
@@ -451,14 +469,14 @@ def test_attention_json_reads_only_and_never_ticks_the_miner_watchdog(home, tmp_
         from self_learn import gitops
 
         gitops._git(home, "log", "-1")  # noqa: SLF001
-        assert any(argv[:1] == ["git"] for argv in calls)
+        assert any(Path(argv[0]).stem == "git" for argv in calls)
         calls.clear()
         assert cli.main(["attention", "--json"]) == 0
         document = json.loads(capsys.readouterr().out)
     finally:
         monkeypatch.setattr(subprocess, "run", real_run)
         monkeypatch.setattr(subprocess, "Popen", real_popen)
-    assert calls == [["systemctl", "--user", "is-active", "self-learn-host.service"]]
+    assert calls == allowed
     assert {i["kind"] for i in document["items"]} >= {"broken.host", "hold.credentials"}
     assert document["state"] == "broken" and document["cache_dir"]
     assert kicks == [], "attention ticked the miner watchdog"

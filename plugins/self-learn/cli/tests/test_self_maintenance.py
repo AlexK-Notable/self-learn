@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
 from self_learn import (
     compiled,
     config,
@@ -88,6 +89,7 @@ def _stub_exec(monkeypatch, calls: list) -> None:
 # ------------------------------------------------------------------ re-exec
 
 
+@requires.supervisor
 def test_an_uncommitted_code_change_with_no_job_running_re_execs(tmp_path, monkeypatch):
     """The landing case without a landing: the checkout's HEAD never moves,
     one source file gets an uncommitted edit, and the daemon picks it up
@@ -140,6 +142,7 @@ def test_unchanged_code_never_re_execs(tmp_path, monkeypatch):
     assert calls == []
 
 
+@requires.supervisor
 def test_a_running_job_holds_the_re_exec_until_it_ends(tmp_path, monkeypatch):
     """Never mid-job: the check, asked while a job runs, does nothing however
     long the new code has been stable; asked again once the job is over, it
@@ -169,6 +172,7 @@ def test_a_running_job_holds_the_re_exec_until_it_ends(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
+@requires.supervisor
 def test_new_code_that_does_not_import_is_not_run_and_not_retried_within_the_hour(tmp_path, monkeypatch):
     pkg = _code_tree(tmp_path)
     monkeypatch.setattr(serve, "_code_root", lambda: pkg)
@@ -243,6 +247,7 @@ def test_the_rollback_switch_keeps_the_running_code(tmp_path, monkeypatch):
     assert watch.seen >= serve.REEXEC_STABLE_TICKS  # control: only the switch held it
 
 
+@requires.supervisor
 def test_a_real_serve_process_re_execs_onto_new_code_in_place(tmp_path):
     """End to end, no stubs: a `serve` subprocess running a copy of the
     package; a source edit in that copy makes the same process (same pid)
@@ -600,6 +605,7 @@ def _watch_now() -> "serve._CodeWatch":
 
 
 @pytest.mark.parametrize("changed", ["uv.lock", "pyproject.toml"])
+@requires.supervisor
 def test_a_changed_lock_file_syncs_the_venv_before_the_re_exec(tmp_path, monkeypatch, changed):
     """Fix r2 (gate NIT 4): either project file alone is a change the venv
     must follow."""
@@ -626,6 +632,7 @@ def test_a_changed_lock_file_syncs_the_venv_before_the_re_exec(tmp_path, monkeyp
     assert len(calls) == 1
 
 
+@requires.supervisor
 def test_a_failed_sync_keeps_the_running_code(tmp_path, monkeypatch):
     """The lock changed and `uv sync` failed: the import check could still
     pass on the old venv (a lazy import of the new dependency), so the
@@ -647,6 +654,7 @@ def test_a_failed_sync_keeps_the_running_code(tmp_path, monkeypatch):
     assert rows[0]["error"] == "uv sync failed: error: no network"
 
 
+@requires.supervisor
 def test_a_code_only_change_does_not_sync(tmp_path, monkeypatch):
     """Control for the test above: same tree, a Python edit only."""
     project, pkg = _project_tree(tmp_path)
@@ -664,6 +672,7 @@ def test_a_code_only_change_does_not_sync(tmp_path, monkeypatch):
     assert synced == [] and len(calls) == 1
 
 
+@requires.supervisor
 def test_a_missing_dependency_syncs_the_venv_and_then_runs(tmp_path, monkeypatch):
     """The venv is behind the lock with the lock unchanged (a sync skipped
     since the last start): the import fails on the dependency, the venv is
@@ -715,6 +724,7 @@ def test_a_syntax_error_is_not_synced_for(tmp_path, monkeypatch):
     assert watch.refused is not None
 
 
+@requires.supervisor
 def test_a_refused_fingerprint_is_tried_again_after_the_retry_interval(tmp_path, monkeypatch):
     """The environment is fixed while the code stays the same: the refused
     code is tried again once `REEXEC_RETRY_SECS` have passed, not before.
@@ -767,6 +777,7 @@ def test_a_refused_fingerprint_is_tried_again_after_the_retry_interval(tmp_path,
     assert after.done_at is not None
 
 
+@requires.supervisor
 def test_the_sync_runs_the_uv_that_started_the_process(tmp_path, monkeypatch):
     """`_sync_venv` against a stand-in `uv` named by `UV` (what `uv run`
     sets): the exact command, and a failure's last line as the reason."""
@@ -948,6 +959,10 @@ def _held(tmp_path, monkeypatch, why="ImportError: cannot import name 'x'"):
     monkeypatch.setattr(serve, "_new_code_imports", lambda timeout=120.0: (False, why))
     calls: list = []
     _stub_exec(monkeypatch, calls)
+    if os.name == "nt":  # a host its launcher would start again
+        from self_learn import _serve_windows
+
+        monkeypatch.setattr(_serve_windows, "relaunch_refusal", lambda: None)
     home, cache = tmp_path / "home", tmp_path / "cache"
     watch = _watch_now()
     (pkg / "serve.py").write_text("from os import x\n", encoding="utf-8")
@@ -1013,6 +1028,7 @@ def test_a_live_new_skill_lesson_whose_plugin_is_gone_is_rebuilt_not_counted_gon
 # Gate r2 finding 2 (MINOR): the hold notice ends when the hold ends.
 
 
+@requires.supervisor
 def test_a_fresh_start_marks_the_hold_notice_done(tmp_path, monkeypatch):
     """A reboot or a restart of the unit starts the process on the code on
     disk: the notice an earlier image left is done at start-up."""
@@ -1048,6 +1064,7 @@ def test_a_later_refusal_for_another_reason_replaces_the_notice_words(tmp_path, 
     assert "SyntaxError" in now.text and "ImportError" not in now.text
 
 
+@requires.supervisor
 def test_a_failed_exec_leaves_the_hold_notice_live(tmp_path, monkeypatch):
     pkg = _code_tree(tmp_path)
     monkeypatch.setattr(serve, "_code_root", lambda: pkg)

@@ -11,6 +11,7 @@ import json
 
 import pytest
 
+import _test_platform as requires
 from self_learn import cli
 from self_learn.hook_compiler import generate_script, script_name
 from self_learn.selfcheck import Verdict, _check_hooks, claude_runtime_dir
@@ -92,6 +93,7 @@ class TestLedgerSide:
         assert ok is Verdict.FAIL
         assert "missing" in reason and "recompile" in reason
 
+    @requires.posix_permissions
     def test_non_executable_script_fails(self, env):
         script = seed_hook_routed(env)
         script.chmod(0o644)
@@ -146,6 +148,7 @@ class TestSettingsSide:
             encoding="utf-8",
         )
 
+    @requires.generated_hook
     def test_registration_with_dangling_symlink_fails(self, env):
         seed_hook_routed(env)
         self.write_settings(env, f"$HOME/.claude/hooks/{NAME}")

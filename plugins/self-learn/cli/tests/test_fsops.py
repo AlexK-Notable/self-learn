@@ -35,9 +35,10 @@ from pathlib import Path
 import pytest
 
 import _test_platform as requires
+from _test_platform import PRIVATE_MODE
 from self_learn import config, worker
 from self_learn.hosts import Hosts, load_hosts, save_hosts
-from self_learn.primitives import fsops
+from self_learn.primitives import fsops, links
 
 
 # --------------------------------------------------------- (a) crash / replace
@@ -261,7 +262,7 @@ def test_g_private_write_yields_0600_and_refuses_symlink(tmp_path):
     target = tmp_path / "token"
     fsops.private_write(target, "secret-token")
 
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert stat.S_IMODE(target.stat().st_mode) == PRIVATE_MODE
     assert target.read_text(encoding="utf-8") == "secret-token"
 
     real = tmp_path / "real-token"
@@ -363,7 +364,7 @@ def test_save_hosts_follows_a_symlinked_hosts_yaml(tmp_path):
 
     # the link survives, unretargeted...
     assert link.is_symlink()
-    assert Path(os.readlink(link)) == real
+    assert Path(links.read_target(link)) == real
     # ...and the REAL file was rewritten (not the link replaced with a
     # plain file, and not a no-op against stale content).
     assert load_hosts(home).skills_root == marker_root
@@ -395,7 +396,7 @@ def test_dump_editable_follows_a_symlinked_config_yaml(tmp_path):
     config.dump_editable(home, data)
 
     assert link.is_symlink()
-    assert Path(os.readlink(link)) == real
+    assert Path(links.read_target(link)) == real
     assert "new-value" in real.read_text(encoding="utf-8")
     assert "old-value" not in real.read_text(encoding="utf-8")
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -70,9 +71,14 @@ def _evidence(entry: dict, known: dict[str, dict], show: int) -> list[str]:
     return lines
 
 
-def entry_text(entry: dict, known: dict[str, dict], *, show: int = 1, record: str = "") -> str:
-    """One entry with its reason, its limits and what stands behind it.
-    *record* is how the predictions that went by it came out."""
+def standing(containers: dict[str, list[dict]]) -> set[str]:
+    return {e["id"] for entries in containers.values() for e in entries if e.get("status") == "CURRENT"}
+
+
+def entry_text(entry: dict, known: dict[str, dict], stands: Collection[str], *, show: int = 1, record: str = "") -> str:
+    """One entry with its reason, its limits and what stands behind it. Of what
+    it gives way to, only what *stands*: nobody can weigh it against a dropped
+    line. *record* is how the predictions that went by it came out."""
     seen = ("" if entry.get("source") == "own-words"
             else "they have confirmed this" if entry.get("confirmed_at")
             else "not yet seen by them" if entry.get("provisional") is not False else "shown to them")
@@ -81,8 +87,8 @@ def entry_text(entry: dict, known: dict[str, dict], *, show: int = 1, record: st
         lines.append(f"    limits: {entry['limits']}")
     if entry.get("conditions"):
         lines.append(f"    holds while: {', '.join(entry['conditions'])}")
-    if entry.get("yields_to"):
-        lines.append(f"    gives way to: {', '.join(entry['yields_to'])}")
+    if ways := [i for i in entry.get("yields_to") or [] if i in stands]:
+        lines.append(f"    gives way to: {', '.join(ways)}")
     lines.append(f"    behind it: {moments.strength(entry, known, 'they')}" + f" Held since {entry.get('held_since')}."
                  + (f" {record}" if record else "") + (f" ({seen})" if seen else ""))
     return "\n".join(lines + _evidence(entry, known, show))
@@ -110,7 +116,7 @@ def for_agents(home: Path, *, predictions: bool = True) -> str:
     def held(letters: str) -> list[dict]:
         return [e for c in letters for e in containers.get(c, []) if e.get("status") == "CURRENT"]
 
-    parts = [HOW_TO_USE]
+    stands, parts = standing(containers), [HOW_TO_USE]
     if doc.get("portrait"):
         parts.append("WHO THEY ARE (written to them)\n" + "\n\n".join(doc["portrait"]))
     for title, entries, show in (
@@ -120,7 +126,7 @@ def for_agents(home: Path, *, predictions: bool = True) -> str:
         ("WHAT ELSE HAS BEEN NOTICED", held("BCD"), 1),
     ):
         if entries:
-            parts.append(title + "\n" + "\n\n".join(entry_text(e, known, show=show, record=record(e["id"])) for e in entries))
+            parts.append(title + "\n" + "\n\n".join(entry_text(e, known, stands, show=show, record=record(e["id"])) for e in entries))
     if unsure := [u["text"] for u in doc.get("unsure") or [] if predictions or not u.get("misses")]:
         parts.append("NOT SURE\n" + "\n".join(
             f"- {t if len(t) <= QUESTION_CHARS else t[:QUESTION_CHARS].rstrip() + '...'}" for t in unsure[-QUESTIONS:])

@@ -141,6 +141,7 @@ class TestHookHomeWarning:
         assert "uninitialized" in proc.stdout
         assert "ledger home" in proc.stdout
 
+    @requires.posix_shell
     def test_healthy_home_prints_nothing_and_exits_zero(self, tmp_path):
         """Attention round (design r2 §3.9): a healthy home with a pending
         lesson prints nothing at session start -- the pending count is the

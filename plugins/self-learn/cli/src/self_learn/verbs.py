@@ -77,13 +77,14 @@ import os
 import re
 import sys
 import tempfile
+import uuid
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from functools import partial
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from . import cases
 from . import config as policy_config
@@ -92,6 +93,7 @@ from . import (
     execution_evidence,
     gitops,
     hook_activation,
+    hook_pending,
     intents,
     ledger_ops,
     model_failures,
@@ -126,6 +128,7 @@ from .skill_scaffold import (
 from . import compiled
 from .compilers import (
     BEGIN_MARKER,
+    END_MARKER,
     DEFAULT_REFERENCE_BASENAME,
     FORBIDDEN_REFERENCE_BASENAME,
     CompileError,
@@ -160,6 +163,7 @@ from .compilers import (
     _reference_block,
     _text_names_target,
 )
+from . import project_skills
 from .hosts import (
     HostsError,
     ancestors_of,
@@ -190,12 +194,14 @@ from .ledger_ops import (
     bucket_dir_for_scope,
     bucket_project_path,
     create_record,
+    current_record,
     defer_record,
     ensure_project_meta,
     find_record_path,
     glob_reaches,
     globs_may_intersect,
     move_record,
+    proposal_file_exists,
     proposal_info,
     read_proposal,
     reopen_record,
@@ -658,7 +664,7 @@ def _scan_or_refuse(
         raise SheetLineError(str(exc)) from exc
     findings: list[tuple[str, list]] = []
     for path in paths:
-        hits = secret_scan(path.read_text(encoding="utf-8"))
+        hits = secret_scan(ledger_ops.record_file_text(path))
         if hits:
             findings.append((str(path), hits))
     caller_labels = {"--note"}
@@ -689,7 +695,7 @@ def _orphaned_followup_warning(path: Path, record_id: str) -> list[str]:
     open-follow-up list (status gate) — say so loudly instead of letting
     the planned upgrade dead-letter (E-2; audit 2026-07-15)."""
     try:
-        record = Record.from_path(path)
+        record = current_record(path)
     except RecordError:
         return []
     fu = record.follow_up
@@ -1765,7 +1771,7 @@ def _resolve_destination(
         ):
             topic = qualifier[len("rules:") :]
             sibling_path = bucket_dir / "proposals" / f"{record_id}.yaml"
-            if sibling_path.is_file():
+            if proposal_file_exists(sibling_path):
                 try:
                     sibling = read_proposal(sibling_path)
                     validate_proposal(sibling)
@@ -1780,7 +1786,7 @@ def _resolve_destination(
                     rules_paths = sibling.get("rules_paths")
         return _Destination(destination, qualifier, rules_paths=rules_paths)
     proposal_path = bucket_dir / "proposals" / f"{record_id}.yaml"
-    if not proposal_path.is_file():
+    if not proposal_file_exists(proposal_path):
         raise NoProposalError(
             f"{NO_PROPOSAL_MARKER} {record_id} — pass --dest or run review"
         )
@@ -1912,6 +1918,7 @@ class TargetSpec:
     #: import time; MODE9's AST sweep is what actually enforces "every
     #: site threads it".
     mode: str = "git"
+    project_skill: project_skills.Binding | None = None
 
     def __post_init__(self) -> None:
         # U-hostmode USER4: host_path is NEVER None after Phase 1 — the
@@ -2097,6 +2104,11 @@ def managed_target_for(
     destination = (record.routing or {}).get("destination")
     if destination == "skill-md" and bucket.scope == "skill":
         try:
+            # A tracked entry can vanish while the private file still
+            # carries several live records. Include them all during cleanup.
+            skill = project_skills.resolve(home, bucket.name, removal=True)
+            if skill is not None:
+                return skill.target
             return (skill_dir_for(load_hosts(home), bucket.name) / "SKILL.md").resolve()
         except HostsError:
             return None
@@ -2405,6 +2417,12 @@ def _owned_skills(home: Path):
         ) from exc
 
 
+class SkillNotOwned(SheetLineError):
+    """`new-skill:<name>` names a skill self-learn neither owns nor may edit
+    (SK2). The one refusal a preview sets aside for a skill the same overseer
+    run is about to write (`batch.dry_run`'s *building*)."""
+
+
 def owned_skill_refusal(home: Path | str, name: str | None) -> VerbError | None:
     """SK2 (S-107; skill-writing plan D5): why ``new-skill:<name>``
     cannot take a lesson from the steward or the overseer, or by a
@@ -2434,7 +2452,7 @@ def owned_skill_refusal(home: Path | str, name: str | None) -> VerbError | None:
     except VerbError as exc:
         return exc
     if not registry.may_edit(name):
-        return SheetLineError(
+        return SkillNotOwned(
             f"new-skill:{name} is not a skill self-learn owns or is registered to edit (no live row in "
             "owned-skills.yaml), and a route never creates a skill for an agent: "
             "`self-learn skill write` does. A lesson for a skill self-learn does not "
@@ -2536,6 +2554,32 @@ def _resolve_target(
     return spec
 
 
+def _project_skill(home: Path, scope: str, destination: str, *, removal: bool = False) -> project_skills.Binding | None:
+    if not scope.startswith("skill:"):
+        return None
+    try:
+        skill = project_skills.resolve(home, scope.partition(":")[2], removal=removal)
+    except HostsError as exc:
+        raise DestinationUnavailable(str(exc)) from exc
+    if skill and destination != "skill-md":
+        raise DestinationUnavailable(
+            "A project skill accepts only skill-md. To change the audience, change the lesson's scope."
+        )
+    return skill
+
+
+def _check_project_skill(spec: TargetSpec, *, removal: bool, writing: bool = False) -> None:
+    if spec.project_skill:
+        try:
+            if writing:
+                home = spec.bucket_dir.parent.parent
+                if project_skills.resolve(home, spec.bucket_dir.name, removal=removal) != spec.project_skill:
+                    raise HostsError(f"Project skill binding changed: {spec.bucket_dir}")
+            project_skills.check_write(spec.project_skill, removal=removal, writing=writing)
+        except (HostsError, OSError, ValueError, gitops.GitOpsError) as exc:
+            raise DestinationUnavailable(str(exc)) from exc
+
+
 def _resolve_target_unguarded(
     home: Path,
     bucket_dir: Path,
@@ -2566,6 +2610,15 @@ def _resolve_target_unguarded(
     fresh-route entrypoints reach. ``variant=None`` and a plain
     ``ref_name`` (or none) reproduces today's three-scope claude-md
     resolution byte-identically (P-A6)."""
+    skill = _project_skill(home, scope, destination, removal=removal)
+    if skill:
+        spec = TargetSpec("skill-md", "skill", bucket_dir, skill.target, skill.host,
+                          mode=skill.mode, project_skill=skill)
+        if check_dirty:
+            _check_project_skill(spec, removal=removal)
+            _abort_if_unsound(home, skill.host, skill.mode, skill.target, "managed",
+                              scope_kind="skill", spec=spec)
+        return spec
     if destination == "skill-md":
         if not scope.startswith("skill:"):
             raise SheetLineError(
@@ -2690,6 +2743,8 @@ def _resolve_target_unguarded(
             name = validate_skill_name(ref_name)
         except SkillScaffoldError as exc:
             raise VerbError(str(exc)) from exc
+        if (home / "skills" / name / "meta.yaml").exists():
+            raise DestinationUnavailable(f"{name} belongs to a project skill. Use skill:{name} and skill-md.")
         hosts = _load_hosts_or_refuse(home)
         if hosts.skills_root is None:
             raise DestinationUnavailable(
@@ -2911,6 +2966,7 @@ def _owns_hook_script(record: Record, root: Path, target: Path) -> bool:
 
 def _resolve_hook_target(home: Path, record: Record, bucket_dir: Path) -> TargetSpec:
     """PRE-FLIGHT the hook script path (raises before any commit)."""
+    _project_skill(home, record.scope, "hook")
     root, hooks_dir = _hooks_dir_for(home, record.scope)
     trigger = record_title(record)
     try:
@@ -3191,7 +3247,7 @@ def _prepare_hook_route(
     (M3-2), CLI-stamped script, record_sha freshness, replay — every
     refusal lands before any commit."""
     proposal_path = bucket_dir / "proposals" / f"{record.id}.yaml"
-    if not proposal_path.is_file():
+    if not proposal_file_exists(proposal_path):
         raise NeedsPerson(
             f"hook routes apply a proposal-carried, approved script — no "
             f"proposal for {record.id}; author proposals/{record.id}.yaml "
@@ -3549,14 +3605,17 @@ def _hook_commit_or_undo(
     try:
         path = ledger_ops.find_record_path(home, record_id)
         record = Record.from_path(path)
-        # S-203: which system did it, so a ledger shared between
-        # Linux and Windows can tell the other machine's guard from one
-        # switched off here (`os_fit.guard_other_system`).
+        # S-203, W-453: which system and which machine did it, so a shared
+        # ledger can tell another machine's guard from one this machine lost
+        # (`os_fit.guard_history_reason`).
         from . import os_fit
 
-        record.append_history(
-            event, {"note": result.backup_note, os_fit.PLATFORM_KEY: os_fit.this_platform()}
-        )
+        installation = os_fit.this_installation()
+        record.append_history(event, {
+            "note": result.backup_note, os_fit.PLATFORM_KEY: os_fit.this_platform(),
+            os_fit.MACHINE_KEY: telemetry.actor(),
+            **({os_fit.INSTALLATION_KEY: installation} if installation is not None else {}),
+        })
         record.write(path)
         return _commit_ledger(home, [path], message, commit_body)
     except BaseException as exc:
@@ -3878,6 +3937,7 @@ def _target_matched_records(
         return []
     records: list[Record] = []
     seen: set[str] = set()
+    skill_targets: dict[str, Path | None] = {}
     for bucket in discover_buckets(home):
         resolved = bucket.path / "resolved"
         if not resolved.is_dir():
@@ -3893,10 +3953,13 @@ def _target_matched_records(
                 continue
             if (record.routing or {}).get("destination") not in destinations:
                 continue
-            if (
-                managed_target_for(home, bucket, record, user_claude_md=user_claude_md)
-                != target
-            ):
+            if bucket.scope == "skill" and (record.routing or {}).get("destination") == "skill-md":
+                if bucket.name not in skill_targets:
+                    skill_targets[bucket.name] = managed_target_for(home, bucket, record)
+                actual = skill_targets[bucket.name]
+            else:
+                actual = managed_target_for(home, bucket, record, user_claude_md=user_claude_md)
+            if actual != target:
                 continue
             seen.add(record.id)
             records.append(record)
@@ -4276,6 +4339,12 @@ def _retirement_preflight(
         return _Retirement()
     routing = record.routing or {}
     destination = routing.get("destination")
+    if destination == "skill-md" and record.scope.startswith("skill:") and (bucket_dir / "meta.yaml").is_file():
+        try:
+            if project_skills.nothing_to_remove(home, bucket_dir / "meta.yaml", record.id):
+                return _Retirement()
+        except (HostsError, OSError, ValueError) as exc:
+            raise DestinationUnavailable(str(exc)) from exc
     if destination in ("skill-md", "claude-md", "new-skill"):
         retiring = _Retirement(
             spec=_resolve_target(
@@ -5556,7 +5625,8 @@ def _plain_write_check(
         return repo, None, None
     if "\n" in rel or "\r" in rel:
         return repo, None, f"{shown} has a line break in its name, which no ignore line can name"
-    line = gitops.exclude_pattern(rel)
+    # Even the project itself may move inside a larger Git worktree.
+    line = project_skills.LOCAL if real.name == project_skills.LOCAL else gitops.exclude_pattern(rel)
     if not gitops.ignored_with_line(repo, rel, line):
         return repo, line, (
             f"{shown} would still not be ignored by git in {repo} with the line "
@@ -5807,6 +5877,8 @@ def _skills_root_of(spec: TargetSpec) -> Path | None:
     ``claude-md``, or a new skill -- else ``None``. Keyed off the spec's
     scope, never the path: claude-skills' PROJECT registration writes
     into the same repo, and a project lesson has ``claude-md:local``."""
+    if spec.project_skill:
+        return None
     if spec.destination == "new-skill" or spec.scope_kind in ("skill", "skill-root"):
         return spec.host_path
     return None
@@ -5821,6 +5893,7 @@ def _refuse_unsafe_plain_write(spec: TargetSpec, *, removal: bool = False) -> No
     the REGISTRATION the write goes through, never the repo's path."""
     if spec.mode != "plain":
         return
+    _check_project_skill(spec, removal=removal)
     _refuse_unsafe_plain_paths(
         _plain_guard_candidates(spec, removal=removal),
         removal=removal,
@@ -6015,6 +6088,7 @@ def _host_phase(
             if recovered is not None:
                 intents.announce_recovered(recovered)
             if spec.mode == "plain":
+                _check_project_skill(spec, removal=removal)
                 # G1 (D-DEPLOY §1.1): the ignore line goes in first, under
                 # this lock, just before the file is written -- and the
                 # guard runs once more here, since the file's tracking can
@@ -6026,6 +6100,7 @@ def _host_phase(
                     removal=removal,
                     skills_root=_skills_root_of(spec),
                 )
+            _check_project_skill(spec, removal=removal, writing=True)
             # S-89: a removal may take lines out of a tracked file; its bytes
             # are kept first, so a write that would do more is put back.
             tracked = (
@@ -6138,7 +6213,7 @@ def _load_cluster(
     still be pending in THIS bucket (any member resolved ⇒ the cluster is
     invalidated — the worker sweeps it; refuse here)."""
     merge_path = bucket_dir / "proposals" / f"{cluster_id}.yaml"
-    if not merge_path.is_file():
+    if not proposal_file_exists(merge_path):
         raise SheetLineError(f"no merge proposal {cluster_id} in {bucket_dir}")
     data = read_proposal(merge_path)
     validate_merge_proposal(data)
@@ -6149,7 +6224,7 @@ def _load_cluster(
             f"({', '.join(members)})"
         )
     for rid in members:
-        if not (bucket_dir / "pending" / f"{rid}.md").is_file():
+        if not ledger_ops.record_file_exists(bucket_dir / "pending" / f"{rid}.md"):
             raise SheetLineError(
                 f"cluster {cluster_id} is invalidated: member {rid} is no "
                 "longer pending — the worker sweeps it; nothing to collapse"
@@ -6301,7 +6376,7 @@ def route_dry_run(
     hook_input: dict | None = None,
     rules_paths: list[str] | None = None,
     allow_unpathed: bool = False,
-    record_override: Record | None = None,
+    collapse: str | None = None,
 ) -> RouteDryRunResult:
     """U-verbs §4.3: runs every preflight the real `route` runs, in the
     SAME order, and computes the bytes the compiler would write instead
@@ -6310,22 +6385,12 @@ def route_dry_run(
     second way. Takes NO lock, holds NO sentinel, mutates nothing
     (`DRY3`) — every record touched is a fresh in-memory copy.
 
-    *record_override* (S-79 as amended, E0b): the lesson as the earlier
-    lines of the same sheet would leave it -- ``batch.dry_run``'s
-    in-memory copy after a ``revise`` that would apply. When given, it
-    stands in for the record read from disk in every check below that
-    reads the record (the loaded-text check, a hook's ``record_sha`` and
-    script, the supersede and rules-glob preflights, the target's scope)
-    and in the byte prediction, exactly as the real `route` reads the
-    revised file once the revise has run. The secret scan of the record
-    file and the status gate still read the disk: a revise changes no
-    status, and its own preview scanned its text. Never written; a copy
-    is taken, so the caller's record is never mutated."""
+    In a sheet's preview (``ledger_ops.previewing``; S-79 as amended, E0b,
+    W-316) every check reads the lesson, its proposals and a merge's members
+    as the earlier lines of the sheet would leave them, exactly as the real
+    `route` reads the files once those lines have run; and a route that would
+    apply leaves its own result there for the lines after it."""
     home = Path(home)
-    if record_override is not None and record_override.id != record_id:
-        raise ValueError(
-            f"route_dry_run: record_override is {record_override.id}, not {record_id}"
-        )
     path = find_record_path(home, record_id)  # unknown id: bare LedgerOpsError, 64
 
     # DRY4: every failed preflight is REPORTED, not just the first — so
@@ -6352,9 +6417,7 @@ def route_dry_run(
     except LedgerOpsError as exc:
         would_refuse.append(refusal_text(exc))
         errors.append(exc)
-        record = Record.from_path(path)  # still needed below (scope)
-    if record_override is not None:
-        record = Record.from_text(record_override.to_text())
+        record = current_record(path)  # still needed below (scope)
 
     # The predecessor preflight the real `route` runs — previewed through
     # the SAME helper, so a `teach --supersedes` record whose predecessor
@@ -6362,19 +6425,33 @@ def route_dry_run(
     # `would-refuse` here instead of `would-apply` followed by a real
     # refusal (that gap is what let the steward's 2026-09-21 sheet past
     # `batch --dry-run`).
+    old_id: str | None = None
     old_record: Record | None = None
     old_path: Path | None = None
     try:
-        _, old_record, old_path = _supersede_completion_preflight(home, record_id, record)
+        old_id, old_record, old_path = _supersede_completion_preflight(home, record_id, record)
     except (VerbError, LedgerOpsError) as exc:
         would_refuse.append(refusal_text(exc))
         errors.append(exc)
 
     bucket_dir = path.parent.parent
+    supersedes = [old_id] if old_id is not None else []
+    if collapse is not None:
+        # The real route's merge checks, in its place in the order (W-316).
+        try:
+            _merge_path, losers = _load_cluster(home, bucket_dir, record_id, collapse)
+            _scan_or_refuse([bucket_dir / "pending" / f"{rid}.md" for rid in losers], None)
+            supersedes += losers
+        except (VerbError, LedgerOpsError, ProposalError) as exc:
+            would_refuse.append(refusal_text(exc))
+            errors.append(exc)
+    resolved_by = by if by is not None else ("human" if dest is not None else "analyst")
     resolved_dest: _Destination | None = None
     try:
         resolved_dest = _resolve_destination(bucket_dir, record_id, dest, rules_paths)
+        _project_skill(home, record.scope, resolved_dest.destination)
     except (VerbError, LedgerOpsError, ProposalError) as exc:
+        resolved_dest = None
         would_refuse.append(refusal_text(exc))
         errors.append(exc)
 
@@ -6417,10 +6494,16 @@ def route_dry_run(
         # runs in a scratch directory) -- is previewed as `route` runs it,
         # so a line whose replay fails previews as refused.
         try:
-            if hook_input is not None:
+            hook_route = (
                 _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
-            else:
-                _prepare_hook_route(home, bucket_dir, record)
+                if hook_input is not None
+                else _prepare_hook_route(home, bucket_dir, record)
+            )
+            if not would_refuse:
+                _leave_routed(
+                    home, path, record, hook_route.spec, hook_route, by=resolved_by,
+                    note=note, follow_up=follow_up, supersedes=supersedes,
+                )
         except (VerbError, LedgerOpsError, ProposalError) as exc:
             would_refuse.append(refusal_text(exc))
             errors.append(exc)
@@ -6467,14 +6550,9 @@ def route_dry_run(
         )
 
     # The AS-IF-ROUTED record the byte prediction is computed from — a
-    # fresh in-memory copy; the file on disk is never touched. With an
-    # override, a copy of the lesson as the earlier lines leave it.
-    simulated = (
-        Record.from_path(path) if record_override is None
-        else Record.from_text(record_override.to_text())
-    )
+    # fresh in-memory copy; the file on disk is never touched.
+    simulated = Record.from_text(record.to_text())
     routed_at = _now_iso()
-    resolved_by = by if by is not None else ("human" if dest is not None else "analyst")
     routing: dict = {
         "routed_at": routed_at,
         "destination": destination,
@@ -6541,6 +6619,11 @@ def route_dry_run(
             unified, added, removed = _unified_diff_stats(current, expected)
     # new-skill: scaffolds a directory, not a single region — no diff to
     # preview; destination/target/host are still reported below.
+    if not would_refuse:
+        _leave_routed(
+            home, path, record, spec, None, by=resolved_by, note=note,
+            follow_up=follow_up, supersedes=supersedes,
+        )
 
     return RouteDryRunResult(
         id=record_id,
@@ -6595,7 +6678,7 @@ def _show_canon_info(home: Path, bucket, record: Record) -> dict:
         target = managed_target_for(home, bucket, record)
         try:
             if bucket.scope == "skill":
-                root = load_hosts(home).skills_root
+                root = bucket_project_path(bucket.path) or load_hosts(home).skills_root
                 host = Path(root) if root is not None else None
             elif record.scope == "project":
                 h = bucket_project_path(bucket.path)
@@ -6633,7 +6716,7 @@ def _show_canon_info(home: Path, bucket, record: Record) -> dict:
         try:
             info["mode"] = host_mode(
                 home, host,
-                registration="skills-root" if bucket.scope == "skill" else "project",
+                registration="skills-root" if bucket.scope == "skill" and not (bucket.path / "meta.yaml").exists() else "project",
             )
         except Exception:  # noqa: BLE001 — a resolution problem here must
             info["mode"] = None  # never break a read-only detail view
@@ -6946,6 +7029,48 @@ def _supersede_precheck(home: Path, old_id: str, new_id: str, *, verb: str) -> N
     require_status(home, old_id, RESOLVABLE_STATUSES, verb=verb)
 
 
+def _routing_fields(spec: TargetSpec, hook_route: "_HookRoute | None") -> dict[str, Any]:
+    """The routing a route or a reroute into *spec* stores, as keywords for
+    `ledger_ops` -- persisted FROM the RESOLVED spec, not a pre-resolve
+    value: the one source that can never diverge from what was actually
+    written (A2 §4.3/§4.4). The preview of a sheet reads it too."""
+    return {
+        "destination": spec.destination,
+        "reference_file": spec.ref_name if spec.destination == "reference" else None,
+        "hook": hook_route.meta if hook_route is not None else None,
+        "new_skill": spec.new_skill if spec.destination == "new-skill" else None,
+        "variant": spec.variant,
+        "rules_topic": spec.rules_topic,
+        "rules_paths": list(spec.rules_paths) if spec.rules_paths else None,
+        "rules_paths_from": spec.rules_paths_from,
+        "allow_empty_glob": spec.glob_bypass,
+        "glob_bypass_reason": spec.glob_bypass_reason,
+    }
+
+
+def _leave_routed(
+    home: Path, path: Path, record: Record, spec: TargetSpec, hook_route: "_HookRoute | None",
+    *, by: str, note: str | None, follow_up: dict | None, supersedes: list[str],
+) -> None:
+    """W-316: leave in the open preview what a route that would apply leaves
+    in the ledger: the lesson routed, and *supersedes* -- the predecessor it
+    completes and the lessons a merge takes in -- superseded by it. Nothing
+    outside a preview (`route --dry-run`)."""
+    if not ledger_ops.in_preview():
+        return
+    fields = _routing_fields(spec, hook_route)
+    record.set_routing(ledger_ops.routing_block(
+        fields.pop("destination"), by=by, follow_up=follow_up, **fields
+    ))
+    ledger_ops.resolve_in_memory(record, "routed", note=note)
+    ledger_ops.leave_in_preview(path, record)
+    for old_id in supersedes:
+        old_path = find_record_path(home, old_id)
+        old = current_record(old_path)
+        ledger_ops.resolve_in_memory(old, "superseded", superseded_by=record.id)
+        ledger_ops.leave_in_preview(old_path, old)
+
+
 def _execute_route(
     home: Path,
     record: Record,
@@ -7104,6 +7229,10 @@ def _execute_route(
 
     with _ledger_write(home) as recovered, gitops.host_lock(spec.host_path, spec.mode):
         intents.announce_recovered(recovered)
+        if record.scope.startswith("skill:"):
+            if _project_skill(home, record.scope, spec.destination) != spec.project_skill:
+                raise DestinationUnavailable("Skill registration changed during routing. Retry the route.")
+            _check_project_skill(spec, removal=False)
         # Observe the region NOW — before anything below mutates the
         # ledger — so the compile record's `based_on_sha256` is the state
         # THIS write is based on, never a later re-read (U-hostmode
@@ -7187,33 +7316,25 @@ def _execute_route(
                 home,
                 record_id,
                 "routed",
-                destination=spec.destination,
                 by=by,
                 routed_at=routed_at,
                 note=note,
                 follow_up=follow_up,
-                reference_file=spec.ref_name if spec.destination == "reference" else None,
-                hook=hook_route.meta if hook_route is not None else None,
-                new_skill=spec.new_skill if spec.destination == "new-skill" else None,
-                # persisted FROM the RESOLVED spec, not a pre-resolve
-                # value — the one source that can never diverge from
-                # what was actually written (A2 §4.3/§4.4).
-                variant=spec.variant,
-                rules_topic=spec.rules_topic,
-                rules_paths=list(spec.rules_paths) if spec.rules_paths else None,
-                rules_paths_from=spec.rules_paths_from,
-                allow_empty_glob=spec.glob_bypass,
-                glob_bypass_reason=spec.glob_bypass_reason,
                 verb="route",
+                **_routing_fields(spec, hook_route),
             )
             routed_record = Record.from_path(
                 bucket_dir / "resolved" / f"{record_id}.md"
             )
         elif on_first_write == "direct":
             resolved_path = bucket_dir / "resolved" / f"{record_id}.md"
+            touched = [resolved_path]
+            if record.scope.startswith("skill:"):
+                meta = project_skills.ensure(home, bucket_dir.name, expected=spec.project_skill)
+                if meta:
+                    touched.append(meta)
             resolved_path.parent.mkdir(parents=True, exist_ok=True)
             record.write(resolved_path)
-            touched = [resolved_path]
             if record.scope == "project":
                 touched.append(ensure_project_meta(bucket_dir, project_path))
             routed_record = record
@@ -7577,6 +7698,7 @@ def route(
             bucket_dir,
         )
         destination = resolved_dest.destination
+        _project_skill(home, record.scope, destination)
         ref_name = resolved_dest.ref_name
 
         # (c) PRE-FLIGHT: registry gates (H-3 / doc 13 Q2) + host-repo
@@ -7813,6 +7935,7 @@ def route_direct(
         # scan, and the M3-12 replay — every refusal lands before any
         # write.
         hook_route: _HookRoute | None = None
+        _project_skill(home, record.scope, destination)
         if destination == "hook" and sheet_hook:
             # S-243 fix round: a replace line's hook block, classed as a
             # route line's is (`_prepare_sheet_hook`).
@@ -7968,6 +8091,10 @@ class _ReplacePlan:
     warnings: list[str] = field(default_factory=list)
     #: S-243: the line's hook compile input when ``dest`` is ``hook``.
     hook_input: dict | None = None
+    #: Where the pre-flight resolved ``dest``, and the hook it prepared: what
+    #: a preview gives the new lesson as its routing (W-316).
+    spec: TargetSpec | None = None
+    hook_route: "_HookRoute | None" = None
 
 
 def _replace_text_sections(
@@ -8455,6 +8582,8 @@ def _preflight_replace(
         )
     destination: str | None = None
     ref_name: str | None = None
+    spec: TargetSpec | None = None
+    hook_route: _HookRoute | None = None
     if dest is not None and _parse_dest(dest)[0] == "hook":
         # S-243: a lesson (a fact, say) that becomes a hook-delivered
         # warning in one motion. The composed lesson must be a behavior
@@ -8470,9 +8599,10 @@ def _preflight_replace(
         # `bad-line`, sent back to the deciding agent, exactly as on a route
         # line -- never `unclassified` or a question for a person.
         hook_route = _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
+        spec = hook_route.spec
         _retirement_preflight(
             home, first, first_path.parent.parent, warnings,
-            user_claude_md=user_claude_md, after_route=(hook_route.spec, record),
+            user_claude_md=user_claude_md, after_route=(spec, record),
         )
     elif dest is not None:
         destination, ref_name = _parse_dest(dest)
@@ -8514,7 +8644,7 @@ def _preflight_replace(
         first_id=record_id, first=first, new_id=new_id, record=record, dest=dest,
         destination=destination, ref_name=ref_name, project_path=project_path,
         follow_up=follow_up, primary_done=False, also_todo=also_todo, warnings=warnings,
-        hook_input=hook_input,
+        hook_input=hook_input, spec=spec, hook_route=hook_route,
     )
 
 
@@ -9002,6 +9132,16 @@ def _preflight_restate(
     return _RestatePlan(record_id, key, record, project_path, False, note_by)
 
 
+def _note_restatement(anchor: Record, plan: _RestatePlan, because: str) -> None:
+    """What a restate changes in the closed lesson; shared with a sheet's
+    preview."""
+    assert plan.record is not None
+    anchor.append_note(
+        f"restated as {plan.record.id}: {' '.join(because.split())}",
+        by=plan.note_by, key=plan.key,
+    )
+
+
 def restate_lesson(
     home: Path | str,
     record_id: str,
@@ -9055,15 +9195,14 @@ def restate_lesson(
             bucket = bucket_dir_for_scope(home, record.scope, project_path=plan.project_path)
             touched = [bucket / "pending" / f"{record.id}.md"]
             meta = bucket / "meta.yaml"
-            if record.scope == "project" or meta.is_file():
+            if record.scope == "project" or meta.is_file() or (
+                record.scope.startswith("skill:") and project_skills.resolve(home, bucket.name)
+            ):
                 touched.append(meta)
             touched.append(anchor_path)
             intent = intents.begin(home, "restate", touched, message)
             create_record(home, record, project_path=plan.project_path)
-            anchor.append_note(
-                f"restated as {record.id}: {' '.join(because.split())}",
-                by=plan.note_by, key=plan.key,
-            )
+            _note_restatement(anchor, plan, because)
             anchor.write(anchor_path)
             intent.commit_body = _body_with_by_trailer(body, None, execution)
             intents.complete(intent)
@@ -9431,7 +9570,7 @@ def _reconsider_retirement_if_routed(
     locked section). The verbs run it under their hold; `batch.dry_run`
     calls it too (S-71 fold), so a hook-routed lesson, which
     `_reconsider_retirement_preflight` refuses, previews as refused."""
-    pre_record = Record.from_path(path)
+    pre_record = current_record(path)
     if extra_allowed is not None and pre_record.status == "routed":
         return _reconsider_retirement_preflight(home, pre_record, path, verb=verb)
     return None, []
@@ -9684,6 +9823,7 @@ def defer(
     *,
     until=None,
     note: str | None = None,
+    note_by: str | None = None,
     by: str | None = None,
     no_push: bool = False,
     reconsider_case: str | None = None,
@@ -9700,7 +9840,10 @@ def defer(
     contract `reject`/`route` pin.
 
     Fold r1 (F3): *by*, when given, rides the commit body as its own
-    trailing ``By:`` paragraph — see :func:`reject`'s docstring.
+    trailing ``By:`` paragraph — see :func:`reject`'s docstring. *note_by*
+    says who WROTE the note (``human``/``agent``, :func:`attribution.
+    words_writer`) in the same block; without it the steward is told the
+    writer is not recorded (:func:`steward_inputs.deferral_note`).
 
     U5 (`reconsider_case`, default ``None``): same widening `reject`
     gains, and the same reasoning — see its docstring. A record admitted
@@ -9709,11 +9852,19 @@ def defer(
     moves it to ``pending/`` as part of the same write (deferred records
     live there — 02 §2), and its compiled entry drops through the SAME
     retirement leg `reject` takes, in the SAME locked section."""
+    from . import attribution  # local: kept off verbs' import-time graph
+
     home = Path(home)
+    if by is None and attribution.current_actor() in attribution.SHELL_ACTORS:
+        # The verb signs for the shell itself, so the final block is never one
+        # the note brought along (`attribution.stamp` would keep that one).
+        by = attribution.current_actor()
     path, body, extra_allowed = _preflight_reject_or_defer(
         home, record_id, verb="defer", note=note, by=by,
         reconsider_case=reconsider_case, execution=execution,
     )
+    if note and note.strip() and by is not None and execution is None and note_by is not None:
+        body = f"{body}\n{attribution.WORDS_BY}: {note_by}"
     hold = sentinel.hold()
     sentinel.heartbeat()
     try:
@@ -9830,7 +9981,8 @@ def _resolve_move_target(home: Path, to: str) -> tuple[str, Path, Path | None]:
         hosts = _load_hosts_or_refuse(home)
         try:
             bucket = names.component_path(home / "skills", name)
-            skill_dir_for(hosts, name)  # validity gate only
+            if project_skills.resolve(home, name, capture=True) is None:
+                skill_dir_for(hosts, name)  # root skill
         except (HostsError, ValueError) as exc:
             raise VerbError(str(exc)) from exc
         return f"skill:{name}", bucket, None
@@ -9948,7 +10100,7 @@ def _preflight_move(
     # again inside, since a duplicated id is corruption to surface,
     # never to merge into.
     for sub in ("pending", "resolved"):
-        if (target_bucket / sub / f"{record_id}.md").exists():
+        if ledger_ops.record_file_exists(target_bucket / sub / f"{record_id}.md"):
             raise NeedsPerson(
                 f"record {record_id} already exists in {target_bucket} — "
                 "a duplicated id is corruption to surface, never to merge "
@@ -10149,8 +10301,7 @@ def undefer(
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
             record = Record.from_path(path)
-            record.set_status("pending")
-            record.set_deferred_until(None)
+            ledger_ops.undefer_in_memory(record)
             record.write(path)
             staged, sha = _commit_ledger(home, [path], message, body)
         push = _push_ledger(home, no_push)
@@ -10452,7 +10603,7 @@ def person_reject_case(
     not only those naming the lesson."""
     hand = "no case an agent recorded covers it, so it was rejected by hand"
     try:
-        record = Record.from_path(find_record_path(home, record_id))
+        record = current_record(find_record_path(home, record_id))
     except (LedgerOpsError, RecordError, OSError, ValueError):
         record = None
     recorded = record.resolution_by if record is not None else None
@@ -10531,14 +10682,14 @@ def _preflight_reopen(
     note: str | None,
     by: str | None,
     actor: str = "human",
-) -> None:
+) -> Record:
     """S-71 §6: `reopen`'s checks before any lock (status, then the replacement
     gate) — moved here verbatim so the verb and `batch.dry_run` run the SAME
     checks, in the same order. *actor* is the runner's own (`batch.run`'s,
     never a sheet line's `by`): an actor in
     :data:`REOPEN_PERSON_REJECT_REFUSED_ACTORS` may not reopen a lesson a
     person rejected (S-108), checked after the status gate so its
-    words name a rejected lesson."""
+    words name a rejected lesson. Returns the lesson as it is, still closed."""
     path = find_record_path(home, record_id)  # pending OR resolved
     _scan_or_refuse([path], note)
     _by_trailer(by)  # validates `by` before any lock/mutation
@@ -10571,6 +10722,7 @@ def _preflight_reopen(
                 "ask the user a question in questions.yaml that names "
                 f"{record_id} and its reject"
             )
+    return record
 
 
 def reopen(
@@ -11055,18 +11207,10 @@ def reroute(
             touched = reroute_record(
                 home,
                 record_id,
-                destination=destination,
                 by=by,
                 routed_at=routed_at,
-                reference_file=ref_name if destination == "reference" else None,
-                variant=spec.variant,
-                rules_topic=spec.rules_topic,
-                rules_paths=list(spec.rules_paths) if spec.rules_paths else None,
-                rules_paths_from=spec.rules_paths_from,
-                allow_empty_glob=spec.glob_bypass,
-                glob_bypass_reason=spec.glob_bypass_reason,
-                hook=hook_route.meta if hook_route is not None else None,
-                new_skill=spec.new_skill if destination == "new-skill" else None,
+                **{**_routing_fields(spec, hook_route), "destination": destination,
+                   "reference_file": ref_name if destination == "reference" else None},
             )
             routed_record = Record.from_path(path)  # AS RESOLVED — routed_at now set
 
@@ -11748,6 +11892,14 @@ def _preflight_followup_done(
     return path, record
 
 
+def _followup_done_in_memory(record: Record, note: str | None) -> None:
+    """What the verb changes in the lesson; shared with a sheet's preview."""
+    try:
+        record.complete_follow_up(done_note=note)
+    except RecordError as exc:
+        raise VerbError(str(exc)) from exc
+
+
 def followup_done(
     home: Path | str,
     record_id: str,
@@ -11772,10 +11924,7 @@ def followup_done(
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
             path, record = _preflight_followup_done(home, record_id, note=note)
-            try:
-                record.complete_follow_up(done_note=note)
-            except RecordError as exc:
-                raise VerbError(str(exc)) from exc
+            _followup_done_in_memory(record, note)
             record.write(path)
             staged, sha = _stage_and_commit(
                 home, [path], message,
@@ -11877,6 +12026,19 @@ def _preflight_confirm_recurrence(
     return event, path, record
 
 
+def _confirm_recurrence_in_memory(
+    record: Record, event: dict, event_ref: str, note: str | None
+) -> None:
+    """What the verb changes in the lesson; shared with a sheet's preview."""
+    entry = {"ts": event.get("ts"), "origin": event.get("origin"), "ref": event_ref}
+    if note is not None:
+        entry["note"] = note
+    try:
+        record.append_recurrence(entry)
+    except RecordError as exc:
+        raise VerbError(str(exc)) from exc
+
+
 def confirm_recurrence(
     home: Path | str,
     record_id: str,
@@ -11903,17 +12065,7 @@ def confirm_recurrence(
     hold = sentinel.hold()
     sentinel.heartbeat()
     try:
-        entry = {
-            "ts": event.get("ts"),
-            "origin": event.get("origin"),
-            "ref": event_ref,
-        }
-        if note is not None:
-            entry["note"] = note
-        try:
-            record.append_recurrence(entry)
-        except RecordError as exc:
-            raise VerbError(str(exc)) from exc
+        _confirm_recurrence_in_memory(record, event, event_ref, note)
         message = f"self-learn: recurrence confirmed on {record_id}"
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
@@ -12798,6 +12950,29 @@ def _preflight_dismiss_suspect(
     return event, path, record
 
 
+def _dismiss_suspect_in_memory(
+    record: Record, event: dict, event_ref: str, why: str | None, note: str | None
+) -> None:
+    """What the verb changes in the lesson; shared with a sheet's preview."""
+    entry = {
+        "ref": event_ref,
+        "ts": event.get("ts"),
+        "why": why,
+        "origin": event.get("origin"),
+        "basis": event.get("basis")
+        or (None if event.get("kind") != "fire"
+            else FIRE_SUSPECT_BASIS if event.get("outcome") == "suspected-violation"
+            else HOOK_SILENT_BASIS),
+        "dismissed_at": _now_iso()[:10],
+    }
+    if note is not None:
+        entry["note"] = note
+    try:
+        record.append_dismissed_suspect(entry)
+    except RecordError as exc:
+        raise VerbError(str(exc)) from exc
+
+
 def dismiss_suspect(
     home: Path | str,
     record_id: str,
@@ -12827,23 +13002,7 @@ def dismiss_suspect(
     hold = sentinel.hold()
     sentinel.heartbeat()
     try:
-        entry = {
-            "ref": event_ref,
-            "ts": event.get("ts"),
-            "why": why,
-            "origin": event.get("origin"),
-            "basis": event.get("basis")
-            or (None if event.get("kind") != "fire"
-                else FIRE_SUSPECT_BASIS if event.get("outcome") == "suspected-violation"
-                else HOOK_SILENT_BASIS),
-            "dismissed_at": _now_iso()[:10],
-        }
-        if note is not None:
-            entry["note"] = note
-        try:
-            record.append_dismissed_suspect(entry)
-        except RecordError as exc:
-            raise VerbError(str(exc)) from exc
+        _dismiss_suspect_in_memory(record, event, event_ref, why, note)
         message = f"self-learn: suspect dismissed on {record_id}"
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
@@ -12893,8 +13052,16 @@ def _preflight_link_contradicts(
             secret_scan(target),
             where="item",
         )
-    record = Record.from_path(path)
+    record = current_record(path)
     return path, record
+
+
+def _link_contradicts_in_memory(record: Record, target: str) -> None:
+    """What the verb changes in the lesson; shared with a sheet's preview."""
+    try:
+        record.append_contradicts(target)
+    except RecordError as exc:
+        raise VerbError(str(exc)) from exc
 
 
 def link_contradicts(
@@ -12920,10 +13087,7 @@ def link_contradicts(
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
             path, record = _preflight_link_contradicts(home, record_id, target, note=note)
-            try:
-                record.append_contradicts(target)
-            except RecordError as exc:
-                raise VerbError(str(exc)) from exc
+            _link_contradicts_in_memory(record, target)
             record.write(path)
             staged, sha = _stage_and_commit(
                 home, [path], message,
@@ -13106,8 +13270,7 @@ class RecompileResult:
     #: Suite-fix gate r1 MINOR-3: hook-routed lessons whose placed file did
     #: not hold the stored bytes and which this run's hook re-apply wrote
     #: (H-2's repair), other than the ones in ``hooks_regenerated`` and
-    #: ``hooks_placed``: a missing or changed file, or a regeneration whose
-    #: pending entry a STOP kept from being recorded.
+    #: ``hooks_placed``: a missing or changed file.
     hooks_reapplied: list[str] = field(default_factory=list)
 
     @property
@@ -13140,6 +13303,9 @@ def _retired_target_gone(
             if path is None or Path(path).expanduser().exists():
                 return False
             return not is_project_host(load_hosts(home), path)
+        if destination == "skill-md" and (bucket_dir / "meta.yaml").exists():
+            skill = project_skills.read(bucket_dir / "meta.yaml")
+            return project_skills.dormant(bucket_dir / "meta.yaml", skill)
         if destination not in ("skill-md", "new-skill"):
             return False
         root = load_hosts(home).skills_root
@@ -13154,7 +13320,7 @@ def _retired_target_gone(
         if not isinstance(name, str) or not name or "/" in name:
             return False
         return not (Path(root) / "plugins" / name).exists()
-    except (HostsError, OSError, ValueError):
+    except (HostsError, OSError, ValueError, RecordError, gitops.GitOpsError):
         return False
 
 
@@ -13532,12 +13698,6 @@ class HookRefreshResult:
     regenerated: list[str] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)
     commit_subject: str | None = None
-    #: Gate r2 G2: record id -> sha256 of the stored bytes it replaced, i.e.
-    #: the bytes self-learn had placed before this regeneration.
-    previous: dict[str, str] = field(default_factory=dict)
-    #: The planned hooks whose placed file was already missing: a recompile
-    #: run by hand places those, and no other missing file.
-    missing: set[str] = field(default_factory=set)
 
 
 def _is_deny_guard(home: Path, record_id: str) -> bool:
@@ -13574,7 +13734,7 @@ def _refreshed_hook_script(record: Record, meta: dict) -> str:
 
 
 def _warn_refresh_refusal(
-    home: Path, record: Record, meta: dict, stored: str, new: str
+    record: Record, meta: dict, stored: str, new: str
 ) -> str | None:
     """Why an outdated hook must NOT be refreshed, or ``None``.
 
@@ -13585,9 +13745,7 @@ def _warn_refresh_refusal(
     file's name; the new bytes pass the secret scan; a deny guard still
     parses and fails closed (many store no examples); the record's stored
     examples, which a warning hook must have, replay clean against the new
-    bytes (M3-12, as at the route); and the placed file holds the
-    stored bytes, the new ones, or nothing -- anything else is a person's
-    edit, which is left as it is."""
+    bytes (M3-12, as at the route). The host observation is separate."""
     deny = hook_mode(meta) != "warn"
     marker = f"warning hook, generated by self-learn from {record.id}."
     for label, text in () if deny else (("stored", stored), ("regenerated", new)):
@@ -13622,235 +13780,250 @@ def _warn_refresh_refusal(
             else "its stored examples do not replay against the new script"
         )
         return f"{what}: " + " ".join(str(exc).split())
-    warnings: list[str] = []
-    try:
-        where = _hook_script_location(home, record, warnings)
-    except VerbError as exc:
-        return f"its script cannot be located ({exc})"
-    if where is None:
-        return "its script cannot be located (" + "; ".join(warnings) + ")"
-    script_abs = where[1]
-    if script_abs.is_symlink():
-        return f"{WARN_HOOK_HAND_EDITED}: {script_abs} is a symlink, not the placed script"
-    if script_abs.exists():
-        try:
-            on_disk = script_abs.read_bytes()  # bytes: a CRLF-only edit is an edit
-        except OSError:
-            on_disk = None
-        if os.name == "nt":
-            # Native Windows (lane w5-activation): a CRLF checkout of either
-            # script (Git for Windows' core.autocrlf) is that script.
-            on_disk = _native_script_bytes(on_disk, stored, new)
-        if on_disk not in (stored.encode("utf-8"), new.encode("utf-8")):
-            return (
-                f"{WARN_HOOK_HAND_EDITED}: {script_abs} matches neither its approved "
-                "bytes nor the new ones — left as it is; remove the file "
-                "(the next recompile writes the current hook) or route the lesson again"
-            )
     return None
 
 
-def _pending_verdicts(
-    home: Path, only_records: Iterable[str] | None = None
-) -> tuple[list[str], dict[str, str], list[str]]:
-    """S-133 gate r2 (G2, G4), read only: what the recorded pending
-    placements (:mod:`hook_pending`) mean now. Returns ``(place, left,
-    done)``:
+@dataclass
+class HookPlan:
+    """One observation shared by selection, regeneration and re-apply."""
+    repair_hook: str | None = None
+    entries: hook_pending.Entries = field(default_factory=dict)
+    todo: list[tuple[Path, Record, str]] = field(default_factory=list)
+    refused: dict[str, str] = field(default_factory=dict)
+    pending_left: dict[str, str] = field(default_factory=dict)
+    place: list[str] = field(default_factory=list)
+    done: hook_pending.Entries = field(default_factory=dict)
+    keys: dict[str, hook_pending.Key] = field(default_factory=dict)
+    observed: dict[str, str | None] = field(default_factory=dict)
+    host_commits: dict[str, str | None] = field(default_factory=dict)
+    error: str | None = None
 
-    - ``place``: the recorded hooks whose placed file is still as the
-      failed write left it -- holding the bytes self-learn had placed
-      (``placed_sha256``), or missing when the failed write left it
-      missing. Recompile places them.
-    - ``left``: record id -> why. The file holds anything else, or was
-      deleted afterwards: a person's change, left alone and reported.
-    - ``done``: entries to forget -- the file already holds the stored
-      bytes, or the lesson is no longer a live hook.
-
-    A hook not recorded pending is never placed by this rule."""
-    if os.name == "nt":  # hooks off: pending placements are left as recorded
-        from . import _windows_integration as _win
-
-        if _win.hooks_off():
-            return [], {}, []
-    from . import hook_pending
-
-    wanted = set(only_records) if only_records is not None else None
-    place: list[str] = []
-    left: dict[str, str] = {}
-    done: list[str] = []
-    for rid, entry in sorted(hook_pending.read(home).items()):
-        if wanted is not None and rid not in wanted:
-            continue
-        try:
-            record = Record.from_path(ledger_ops.find_record_path(home, rid))
-        except (LedgerOpsError, *ledger_ops.UNREADABLE_RECORD_ERRORS):
-            done.append(rid)
-            continue
-        meta = (record.routing or {}).get("hook") or {}
-        stored = meta.get("script")
-        if (
-            (record.routing or {}).get("destination") != "hook"
-            or not domain.is_canon_live(record)
-            or not isinstance(stored, str)
-        ):
-            done.append(rid)
-            continue
-        try:
-            where = _hook_script_location(home, record, [])
-        except VerbError:
-            where = None
-        if where is None:
-            continue  # cannot be located now: kept, recompile names it
-        script_abs = where[1]
-        if script_abs.is_symlink():
-            left[rid] = f"{script_abs} became a symlink after self-learn's write failed"
-            continue
-        if not script_abs.exists():
-            if entry.get("missing"):
-                place.append(rid)
-            else:
-                left[rid] = (
-                    f"{script_abs} was deleted after self-learn's write failed — left as it is"
+    def unattended(self) -> None:
+        for rid, key in self.keys.items():
+            if key not in self.entries and self.observed[rid] is None and any(
+                old[0] == rid for old in self.done
+            ):
+                self.pending_left[rid] = (
+                    "obsolete placement discarded — run self-learn recompile to restore the missing file"
                 )
-            continue
-        try:
-            on_disk = script_abs.read_bytes()
-        except OSError:
-            continue
-        if on_disk == stored.encode("utf-8"):
-            done.append(rid)
-        elif compiled.sha256_hex(on_disk) == entry.get("placed_sha256"):
-            place.append(rid)
-        else:
-            left[rid] = (
-                f"{script_abs} was changed after self-learn's write failed — left as it "
-                "is; self-learn places it only if the file is put back as it was"
-            )
-    return place, left, done
+        for _, record, _ in self.todo:
+            rid = record.id
+            if self.observed[rid] is None and rid not in self.place:
+                self.refused[rid] = (
+                    "the hook file is missing (a person's deletion) — left as it is; "
+                    "a recompile run by hand writes the current hook"
+                )
+        self.todo = [item for item in self.todo if item[1].id not in self.refused]
+
+    def settle(self, home: Path, earlier_commits: list[str] | None = None) -> None:
+        """Keep refusals even if a link or edit subsequently disappears."""
+        for rid, why in self.pending_left.items():
+            key = self.keys.get(rid)
+            if (key and key in self.entries and not self.entries[key].get("refused")
+                    and self.observed[rid] != self.entries[key].get("placed_sha256")):
+                hook_pending.record(home, key, self.entries[key], why=why,
+                                    refused=True, earlier_commits=earlier_commits)
+        hook_pending.drop(home, self.done, earlier_commits=earlier_commits)
+
+
+def _hook_path_commit(host: Path, rel: str, mode: str) -> str | None:
+    """Git history can veto a retry, never grant permission to write."""
+    if mode != "git":
+        return None
+    return gitops._git_ok(host, "log", "-1", "--format=%H", "--", f":(literal){rel}").stdout.strip()
+
+
+def _observe_hook(home: Path, path: Path, record: Record, stored: str,
+                  new: str, plan: HookPlan) -> str | None:
+    """Bind any permission to the precise destination and observed state."""
+    rid = record.id
+    try:
+        where = _hook_script_location(home, record, [])
+    except (VerbError, HostsError) as exc:
+        return f"its script cannot be located ({exc})"
+    if where is None:
+        return "its script cannot be located"
+    host, target, rel, mode = where
+    try:
+        plan.host_commits[rid] = _hook_path_commit(host, rel, mode)
+    except gitops.GitOpsError as exc:
+        return f"cannot verify the hook's commit history ({exc})"
+    key = plan.keys[rid] = (rid, str(host), rel)
+    previous = plan.entries.get(key)
+    state = plan.observed[rid] = _placed_hook_state(target, host)
+    current = compiled.sha256_hex(stored.encode())
+    if previous is None:
+        obsolete = {k: e for k, e in plan.entries.items() if k[0] == rid}
+        if obsolete:
+            # No authority transfers between roots. Keep an unresolved
+            # mismatch safe even on a subsequent full recompile.
+            if state not in (None, current):
+                return "different or unknown host or path — inspect the file and move it aside to repair"
+            plan.done.update(obsolete)
+        if state == "a link":
+            return f"{WARN_HOOK_HAND_EDITED}: {target} is a symlink, not the placed script"
+        if state not in (None, current, compiled.sha256_hex(new.encode())):
+            return f"{WARN_HOOK_HAND_EDITED}: {target} matches neither its approved bytes nor the new ones"
+        return None
+
+    if state == current and (previous.get("target") == current or new == stored):
+        plan.done[key] = previous
+        return None
+    if state == "a link":
+        return f"{target} became a symlink after self-learn's write failed"
+    if state == "unreadable":
+        return f"{target} cannot be read as a regular file"
+    retry = rid == plan.repair_hook and state in (None, previous.get("placed_sha256"))
+    if not retry:
+        if previous.get("refused"):
+            return str(previous.get("why") or "previously refused placement")
+        if state is None and not previous.get("missing"):
+            return "the file was deleted after self-learn's write failed — left as it is"
+        if state != previous.get("placed_sha256"):
+            return "the file was changed after self-learn's write failed — left as it is"
+        if previous.get("host_commit") != plan.host_commits[rid]:
+            return (f"the hook's Git history changed or was not recorded. After inspection, "
+                    f"run self-learn recompile --repair-hook {rid}")
+    if previous.get("target") != current:
+        # Interrupted before the ledger commit. Only resume a regeneration
+        # of the exact input recorded, never replay a superseded target.
+        if retry and state is None:
+            plan.done[key] = previous
+            return None
+        if previous.get("source") != current or new == stored:
+            return "the stored hook changed since placement was planned"
+        return None
+    try:
+        if gitops.paths_dirty(home, path):
+            return "the hook record has uncommitted changes"
+    except gitops.GitOpsError as exc:
+        return f"cannot verify the hook record ({exc})"
+    plan.place.append(rid)
+    return None
 
 
 def pending_warn_hook_placements(
     home: Path | str, only_records: Iterable[str] | None = None
 ) -> tuple[list[str], dict[str, str]]:
-    """S-133 gate r2, read only: the recorded pending hooks a recompile
-    would place now, and the ones it leaves (a person changed or deleted
-    the file after the failed write), with why. The daily maintenance job
-    adds the first to its recompile and reports the second."""
-    place, left, _done = _pending_verdicts(Path(home), only_records)
-    return place, left
+    """Read-only view of pending work and refusals."""
+    plan = plan_hook_placements(Path(home), only_records)
+    return plan.place, plan.pending_left
 
 
-def _plan_warn_hook_refresh(
-    home: Path, only_records: Iterable[str] | None = None
-) -> tuple[list[tuple[Path, Record, str]], dict[str, str]]:
-    """S-133, read only: every live hook lesson whose stored
-    ``routing.hook.script`` is outdated (:func:`_refreshed_hook_script`): a
-    warning hook the current compiler writes differently, or a deny guard
-    with the older blank-input test. Returns ``(todo, refused)``: ``todo``
-    holds ``(record path, record, new script)`` for the hooks that may be
-    refreshed, ``refused`` the ones :func:`_warn_refresh_refusal` stops. On
-    native Windows deny guards are left out: nothing runs their script there
-    (the rule evaluator decides), nor could Bash prove the new one."""
+def plan_hook_placements(home: Path, only_records: Iterable[str] | None = None,
+                         *, repair_hook: str | None = None) -> HookPlan:
+    """One check for the nightly job and a hand recompile alike."""
+    if os.name == "nt":
+        from . import _windows_integration as _win
+
+        if _win.hooks_off():
+            return HookPlan()
+    return _plan_warn_hook_refresh(home, only_records, repair_hook=repair_hook)
+
+
+def _plan_warn_hook_refresh(home: Path, only_records: Iterable[str] | None = None,
+                            *, repair_hook: str | None = None) -> HookPlan:
+    plan = HookPlan(repair_hook=repair_hook)
+    try:
+        plan.entries = hook_pending.read(home)
+    except (OSError, gitops.GitOpsError) as exc:
+        plan.error = str(exc)
+        return plan
     wanted = set(only_records) if only_records is not None else None
-    todo: list[tuple[Path, Record, str]] = []
-    refused: dict[str, str] = {}
+    pending = {key[0] for key in plan.entries}
+    seen: set[str] = set()
     for bucket in discover_buckets(home):
-        resolved = bucket.path / "resolved"
-        if not resolved.is_dir():
-            continue
-        for path in sorted(resolved.glob("lrn-*.md")):
+        for path in sorted((bucket.path / "resolved").glob("lrn-*.md")):
+            if wanted is not None and path.stem not in wanted:
+                continue
             try:
                 record = Record.from_path(path)
             except ledger_ops.UNREADABLE_RECORD_ERRORS:
-                continue  # recompile's own enumeration names it
-            if wanted is not None and record.id not in wanted:
+                if path.stem in pending:
+                    seen.add(path.stem)
+                    plan.pending_left[path.stem] = "the hook record cannot be read"
                 continue
+            rid = record.id
             routing = record.routing or {}
             if routing.get("destination") != "hook" or not domain.is_canon_live(record):
                 continue
+            seen.add(rid)
             meta = routing.get("hook") or {}
-            deny = hook_mode(meta) != "warn"
-            if deny and os.name == "nt":
-                continue
             stored = meta.get("script")
             if not isinstance(stored, str) or not stored:
+                if rid in pending:
+                    plan.pending_left[rid] = "the hook record has no stored script"
                 continue
+            deny = hook_mode(meta) != "warn"
             try:
-                new = _refreshed_hook_script(record, meta)
+                new = stored if deny and os.name == "nt" else _refreshed_hook_script(record, meta)
             except HookCompileError as exc:
-                refused[record.id] = (
+                plan.refused[rid] = (
                     str(exc) if deny else f"the compiler refuses its stored hook block ({exc})"
                 )
                 continue
+            if new == stored and rid not in pending:
+                continue
+            why = _observe_hook(home, path, record, stored, new, plan)
+            if why and rid in pending:
+                key = plan.keys.get(rid)
+                if (key is not None and key in plan.entries and "--repair-hook" not in why
+                        and (plan.entries[key].get("refused")
+                             or plan.observed[rid] != plan.entries[key].get("placed_sha256")
+                             or plan.entries[key].get("target") != compiled.sha256_hex(stored.encode()))):
+                    why += f". After inspection, move edits aside and run self-learn recompile --repair-hook {rid}"
+                plan.pending_left[rid] = why
             if new == stored:
                 continue
-            # Gate r1 MINOR-2: the record file passes P2-7's scan here as it
-            # must at the commit (`_refresh_commit`'s `_scan_or_refuse`), so
-            # a record that would be refused there is never offered as work.
             try:
                 record_text = path.read_text(encoding="utf-8")
             except OSError:
-                record_text = ""
-            if secret_scan(record_text):
-                refused[record.id] = WARN_HOOK_RECORD_SECRET
+                plan.refused[rid] = "the hook record cannot be read"
                 continue
-            reason = _warn_refresh_refusal(home, record, meta, stored, new)
-            if reason is not None:
-                refused[record.id] = reason
+            reason = (WARN_HOOK_RECORD_SECRET if secret_scan(record_text) else
+                      _warn_refresh_refusal(record, meta, stored, new)) or why
+            if reason:
+                plan.refused[rid] = reason
+                if rid in plan.place:
+                    plan.place.remove(rid)
             else:
-                todo.append((path, record, new))
-    return todo, refused
+                plan.todo.append((path, record, new))
+    for key, entry in plan.entries.items():
+        if key[0] not in seen and (wanted is None or key[0] in wanted):
+            plan.done[key] = entry
+    return plan
 
 
 def stale_warn_hooks(
     home: Path | str, only_records: Iterable[str] | None = None
 ) -> tuple[list[str], dict[str, str]]:
-    """S-133, read only: the ids of the hooks (warning hooks and deny guards)
-    a :func:`refresh_warn_hooks` run would refresh, and the outdated ones
-    it would leave, with why. The daily maintenance job reads it to know
-    which lessons its recompile must cover.
-
-    Gate r2 G4: an outdated hook whose placed file is MISSING is left here
-    (a person's deletion; the unattended job never recreates it), although
-    a recompile run by hand still regenerates and places it."""
-    home = Path(home)
-    todo, refused = _plan_warn_hook_refresh(home, only_records)
-    missing = _missing_hook_files(home, todo)
-    refused.update(missing)
-    return [record.id for _, record, _ in todo if record.id not in missing], refused
+    """Read-only view of outdated hooks safe to refresh unattended."""
+    plan = plan_hook_placements(Path(home), only_records)
+    plan.unattended()
+    return [record.id for _, record, _ in plan.todo], plan.refused
 
 
-def _missing_hook_files(
-    home: Path, todo: list[tuple[Path, Record, str]]
-) -> dict[str, str]:
-    """The planned hooks whose placed file is missing: record id -> why the
-    unattended job leaves it."""
-    missing: dict[str, str] = {}
-    for _, record, _ in todo:
-        try:
-            where = _hook_script_location(home, record, [])
-        except VerbError:
-            continue
-        if where is not None and not where[1].exists() and not where[1].is_symlink():
-            missing[record.id] = (
-                f"{where[1]} is missing (a person's deletion) — left as it is; "
-                "a recompile run by hand writes the current hook"
-            )
-    return missing
-
-
-def _placed_hook_state(script_abs: Path) -> str | None:
+def _placed_hook_state(script_abs: Path, host: Path) -> str | None:
     """What a placed hook's file is right now: the sha256 of its bytes,
     ``None`` when there is no file, and a word no digest equals for a link
     or a file that cannot be read. On native Windows a CRLF checkout reads
-    as the LF script it is one of (:func:`_native_script_bytes`)."""
-    if script_abs.is_symlink():
-        return "a link"
+    as the corresponding LF script only for an all-CRLF checkout."""
     try:
+        rel = script_abs.relative_to(host)
+        if ".." in rel.parts:
+            return "unreadable"
+        cursor = host
+        for part in rel.parts:
+            cursor = cursor / part
+            if fsops.is_link(cursor):
+                return "a link"
+        if not script_abs.is_file():
+            script_abs.stat()  # distinguish missing from unreadable/non-regular
+            return "unreadable"
         data = script_abs.read_bytes()
     except FileNotFoundError:
         return None
-    except OSError:
+    except (OSError, ValueError):
         return "unreadable"
     if os.name == "nt":
         lf = data.replace(b"\r\n", b"\n")
@@ -13866,6 +14039,7 @@ def refresh_warn_hooks(
     commit_note: str | None = None,
     earlier_commits: list[str] | None = None,
     recreate_missing: bool = True,
+    plan: HookPlan | None = None,
 ) -> HookRefreshResult:
     """S-133 (the orchestrator's decision, amending 08 §8.1 M3-2
     for warning hooks): a placed warning hook whose stored script is not
@@ -13894,19 +14068,16 @@ def refresh_warn_hooks(
 
         if _win.hooks_off():
             return result
-    todo, result.refused = _plan_warn_hook_refresh(home, only_records)
-    missing = _missing_hook_files(home, todo)
-    if recreate_missing:
-        result.missing = set(missing)
-    else:
-        result.refused.update(missing)
-        todo = [item for item in todo if item[1].id not in missing]
-    if not todo:
+    plan = plan or _plan_warn_hook_refresh(home, only_records)
+    if not recreate_missing:
+        plan.unattended()
+    result.refused = dict(plan.refused)
+    if not plan.todo:
         return result
     hold = sentinel.hold()  # the autosync pause every mutating verb takes
     sentinel.heartbeat()
     try:
-        _refresh_commit(home, todo, result, commit_note, earlier_commits)
+        _refresh_commit(home, plan, result, commit_note, earlier_commits)
     finally:
         hold.release()
     return result
@@ -13914,7 +14085,7 @@ def refresh_warn_hooks(
 
 def _refresh_commit(
     home: Path,
-    todo: list[tuple[Path, Record, str]],
+    plan: HookPlan,
     result: HookRefreshResult,
     commit_note: str | None,
     earlier_commits: list[str] | None,
@@ -13934,21 +14105,34 @@ def _refresh_commit(
         touched: list[Path] = []
         warn_lines: list[str] = []
         deny_lines: list[str] = []
-        for path, planned, new in todo:
-            current = Record.from_path(path)
+        batch: list[tuple[Path, Record]] = []
+        placements: hook_pending.Entries = {}
+        for path, planned, new in plan.todo:
+            try:
+                current = Record.from_path(path)
+                where = _hook_script_location(home, current, [])
+            except (HostsError, VerbError, *ledger_ops.UNREADABLE_RECORD_ERRORS) as exc:
+                result.refused[planned.id] = f"hook changed during planning ({exc})"
+                continue
             routing = current.routing or {}
             meta = dict(routing.get("hook") or {})
             # Re-derived under the lock: a record that changed since the
             # plan (another route, a retirement) is left for the next run.
             planned_meta = (planned.routing or {}).get("hook") or {}
             if (
-                not domain.is_canon_live(current)
+                current.id != planned.id or not domain.is_canon_live(current)
                 or routing.get("destination") != "hook"
-                or hook_mode(meta) != hook_mode(planned_meta)
-                or meta.get("script") != planned_meta.get("script")
-                or meta.get("script_path") != planned_meta.get("script_path")
+                or meta != planned_meta or record_title(current) != record_title(planned)
                 or _refreshed_hook_script(current, meta) != new
+                or where is None or (current.id, str(where[0]), where[2]) != plan.keys[planned.id]
             ):
+                result.refused[planned.id] = "the hook changed during planning"
+                continue
+            observed = plan.observed[current.id]
+            if _placed_hook_state(where[1], where[0]) != observed:
+                result.refused[current.id] = (
+                    "the hook file is missing" if not where[1].exists() else HOOK_FILE_CHANGED_LATE
+                )
                 continue
             try:
                 _scan_or_refuse([path], None)
@@ -13960,16 +14144,29 @@ def _refresh_commit(
             except SheetLineError as exc:  # S-81: the overseer holds it
                 result.refused[current.id] = " ".join(str(exc).split())
                 continue
-            result.previous[current.id] = compiled.sha256_hex(
-                str(meta.get("script") or "").encode("utf-8")
-            )
+            placements[plan.keys[current.id]] = {
+                "source": compiled.sha256_hex(meta["script"].encode()),
+                "target": compiled.sha256_hex(new.encode()),
+                "placed_sha256": observed, "missing": observed is None,
+                "host_commit": plan.host_commits[current.id],
+                "attempt": uuid.uuid4().hex,
+            }
             current.set_hook_script(new)
-            current.write(path)
-            touched.append(path)
-            result.regenerated.append(current.id)
+            batch.append((path, current))
             (warn_lines if hook_mode(meta) == "warn" else deny_lines).append(
                 f"{current.id}: {meta.get('script_path')}"
             )
+        try:
+            hook_pending.prepare(home, plan.entries, placements)
+        except OSError as exc:
+            for _, current in batch:
+                result.refused[current.id] = f"cannot save hook placement ({exc})"
+            return
+        plan.entries.update(placements)
+        for path, current in batch:
+            current.write(path)
+            touched.append(path)
+            result.regenerated.append(current.id)
         if touched:
             did: list[str] = []
             paragraphs: list[str] = []
@@ -13998,6 +14195,80 @@ def _refresh_commit(
             result.commit_subject = subject
 
 
+_EMPTY_REGION = f"{BEGIN_MARKER}\n{END_MARKER}\n"
+#: Every destination whose lessons are entries of a managed region.
+_MANAGED_DESTINATIONS = ("claude-md", "skill-md", "new-skill")
+
+
+def _holds_empty_region(target: Path) -> bool | None:
+    """Whether *target*'s managed region is self-learn's empty marker pair;
+    ``None`` when the file has no region at all. ``False`` for anything
+    else, a broken pair or an unreadable file included: those go to the
+    ordinary guards, which name the file and carry on with the next."""
+    try:
+        region = compiled.region_bytes(target.read_text(encoding="utf-8"), "managed")
+    except (OSError, UnicodeDecodeError, compiled.CompiledRecordError):
+        return False
+    return None if region is None else region == compiled.region_bytes(_EMPTY_REGION, "managed")
+
+
+def _nothing_to_write(home: Path, spec: TargetSpec) -> bool:
+    """Whether a plain host's managed target is a file git tracks that
+    self-learn has nothing to write to: no live lesson compiles there and
+    the file holds no region, or an empty one. ``recompile`` then leaves it
+    without the tracked-file refusal, which would ask for another
+    destination for a lesson that does not exist."""
+    target = spec.target
+    if spec.mode != "plain" or target is None or not target.is_file():
+        return False
+    if _holds_empty_region(target) is False:
+        return False
+    try:
+        return _git_tracked(target) and not _compile_set(home, spec)
+    except (OSError, gitops.GitOpsError):
+        return False
+
+
+def leftover_markers(home: Path | str) -> list[Path]:
+    """The files a plain project host's owner tracks in git that still hold
+    self-learn's empty marker pair after their last lesson left. Read-only,
+    and nothing in self-learn takes the pair out: it is two harmless lines
+    in a file of theirs (S-80 keeps every later lesson out of it), so the
+    self-check names the file and its owner may delete them. A file outside
+    the host, through a link included, is never named."""
+    home = Path(home)
+    try:
+        hosts = load_hosts(home)
+    except HostsError:
+        return []
+    found: list[Path] = []
+    for host in hosts.projects:
+        if host_mode(home, host, registration="project") != "plain":
+            continue
+        try:
+            slug = host_slug(home, host, scope_kind="project")
+            targets = compiled.load_record(home, slug).get("targets") or {}
+        except compiled.CompiledRecordError:
+            continue
+        for key, entry in targets.items():
+            target = host / str(key)
+            try:
+                if (
+                    entry.get("region") == "managed"
+                    and target.is_file()
+                    and target.resolve().is_relative_to(host.resolve())
+                    and _holds_empty_region(target)
+                    and _git_tracked(target)
+                    and not _target_matched_records(
+                        home, target.resolve(), _MANAGED_DESTINATIONS, user_claude_md=None
+                    )
+                ):
+                    found.append(target)
+            except (OSError, gitops.GitOpsError):
+                continue
+    return found
+
+
 def recompile(
     home: Path | str,
     *,
@@ -14008,6 +14279,8 @@ def recompile(
     moved_from: Iterable[tuple[str, Path]] = (),
     commit_note: str | None = None,
     recreate_missing_hooks: bool = True,
+    hook_plan: HookPlan | None = None,
+    repair_hook: str | None = None,
 ) -> RecompileResult:
     """The doc-13 drift repair (H-2: recompile is always safe and repairs
     any two-phase interruption). For every ROUTED record, recompute each
@@ -14100,28 +14373,29 @@ def recompile(
     # re-apply too (lane w5-activation, B1: a refused regeneration writes
     # nothing to that file).
     hand_edited_hooks: set[str] = set()
-    regenerated_from: dict[str, str] = {}
     pending_place: list[str] = []
-    # Record id -> the states (:func:`_placed_hook_state`) of its file that
-    # this run may replace, for the hooks it refreshed or places as pending.
-    replaceable: dict[str, set[str | None]] = {}
+    plan = HookPlan()
     if not _adopt_list(adopt):
+        if repair_hook is not None:
+            only_records = [repair_hook]
+        plan = hook_plan or plan_hook_placements(home, only_records, repair_hook=repair_hook)
+        if repair_hook is not None and not (
+            repair_hook in plan.keys and any(k[0] == repair_hook for k in plan.entries)
+        ):
+            result.warnings.append(plan.error or plan.pending_left.get(repair_hook)
+                                   or f"{repair_hook}: no pending hook to repair")
+            return result
+        if plan.error:
+            result.warnings.append(f"hook placement check failed — {plan.error}")
         refresh = refresh_warn_hooks(
-            home,
-            only_records=only_records,
-            commit_note=commit_note,
-            earlier_commits=span_commits,
-            recreate_missing=recreate_missing_hooks,
+            home, only_records=only_records, commit_note=commit_note,
+            earlier_commits=span_commits, recreate_missing=recreate_missing_hooks,
+            plan=plan,
         )
         if refresh.commit_subject is not None:
             span_commits.append(refresh.commit_subject)
         result.hooks_regenerated = list(refresh.regenerated)
-        result.hooks_refused = dict(refresh.refused)
-        regenerated_from = dict(refresh.previous)
-        for rid in refresh.regenerated:
-            replaceable[rid] = {refresh.previous[rid]}
-            if rid in refresh.missing:
-                replaceable[rid].add(None)
+        result.hooks_refused = {**plan.pending_left, **refresh.refused}
         for rid, why in sorted(refresh.refused.items()):
             left = (
                 "blocking guard not updated" if _is_deny_guard(home, rid)
@@ -14129,27 +14403,16 @@ def recompile(
             )
             result.warnings.append(f"{rid}: {left} — {why}")
             hand_edited_hooks.add(rid)
-        # Gate r2: hooks recorded pending by an earlier failed write.
-        pending_place, pending_left, pending_done = _pending_verdicts(home, only_records)
-        if pending_place:
-            from . import hook_pending
-
-            recorded = hook_pending.read(home)
-            for rid in pending_place:
-                entry = recorded.get(rid, {})
-                states = replaceable.setdefault(rid, set())
-                if entry.get("placed_sha256"):
-                    states.add(entry["placed_sha256"])
-                if entry.get("missing"):
-                    states.add(None)
-        for rid, why in sorted(pending_left.items()):
+        pending_place = [rid for rid in plan.place
+                         if rid not in refresh.regenerated and rid not in refresh.refused]
+        for rid, why in sorted(plan.pending_left.items()):
             kind = "blocking guard" if _is_deny_guard(home, rid) else "warning hook"
             result.warnings.append(f"{rid}: pending {kind} not placed — {why}")
             hand_edited_hooks.add(rid)
-        if pending_done:
-            from . import hook_pending
-
-            hook_pending.drop(home, pending_done, earlier_commits=span_commits)
+        try:
+            plan.settle(home, span_commits)
+        except OSError as exc:
+            result.warnings.append(f"could not update hook placements ({exc})")
 
     # Enumerate targets off ALL resolved records that ever landed in canon
     # (the ledger is the source of truth — targets are derived, never
@@ -14231,7 +14494,7 @@ def recompile(
                     continue
                 try:
                     removal = _hook_script_location(home, record, result.warnings)
-                except VerbError as exc:
+                except (VerbError, HostsError) as exc:
                     result.warnings.append(f"{record.id}: {exc}")
                     continue
                 if removal is not None:
@@ -14299,6 +14562,19 @@ def recompile(
                 entry = ref_work.setdefault((spec.host_path, probe), (spec, []))
                 entry[1].append(record)
                 continue
+            if retired and spec.project_skill:
+                # No live lesson will be added by this record. Do not bootstrap
+                # an empty block in an absent file or after a mode change.
+                try:
+                    prior_skill_text = spec.project_skill.target.read_text(encoding="utf-8")
+                except FileNotFoundError:
+                    prior_skill_text = ""
+                except (OSError, ValueError) as exc:
+                    result.warnings.append(f"{record.id}: {exc}")
+                    continue
+                if BEGIN_MARKER not in prior_skill_text:
+                    result.gone.append(record.id)
+                    continue
             specs.setdefault((spec.host_path, spec.target), spec)
             spec_owners.setdefault((spec.host_path, spec.target), set()).add(record.id)
 
@@ -14342,8 +14618,18 @@ def recompile(
         specs.setdefault(key, spec)
         moved_keys.add(key)
 
-    if hand_edited_hooks:
-        hook_work = [w for w in hook_work if w[0].id not in hand_edited_hooks]
+    guarded = set(result.hooks_regenerated) | set(pending_place)
+    # A nightly selection never falls through to a hand recompile's
+    # unconditional repair, even if the lesson changed between phases.
+    if plan.error:
+        # A broken journal cannot authorize replacing anything. A full
+        # hand recompile may still restore a missing approved script.
+        hook_work = [w for w in hook_work
+                     if hook_plan is None and only_records is None and recreate_missing_hooks
+                     and _placed_hook_state(w[2], w[1]) is None]
+    else:
+        hook_work = [w for w in hook_work if w[0].id not in hand_edited_hooks
+                     and (hook_plan is None or w[0].id in guarded)]
 
     if only_records is not None:
         # Sweep 2, R2 (2026-09-27): the narrow form steward/overseer crash
@@ -14617,6 +14903,7 @@ def recompile(
                         keep_rules = not _recompile_may_remove_rules(home, spec)
                         snapshot = _snapshot_host_files(_host_write_candidates(spec))
                         try:
+                            _check_project_skill(spec, removal=False, writing=True)
                             rendered, host_paths = _apply_target(
                                 home, spec, None, notes=result.warnings, keep_empty_rules=keep_rules,
                             )
@@ -14639,6 +14926,8 @@ def recompile(
                                 result.warnings.append(f"{target}: {reason}")
                                 continue
                         _record_host_result(home, target)
+                elif region_kind == "managed" and _nothing_to_write(home, spec):
+                    continue
                 else:
                     try:
                         _refuse_unsafe_plain_write(spec)
@@ -15013,6 +15302,15 @@ def recompile(
         for record, host_repo, script_abs, rel, hook_mode in sorted(
             hook_work, key=lambda item: str(item[2])
         ):
+            # Avoid opening a replacement FIFO or following a link in
+            # either the snapshot or the drift observer.
+            if (plan.error or record.id in plan.observed) and _placed_hook_state(script_abs, host_repo) in (
+                "a link", "unreadable"
+            ):
+                result.entries.append(RecompileEntry(
+                    target=script_abs, changed=False, skipped=HOOK_FILE_CHANGED_LATE
+                ))
+                continue
             # U-hostmode: a plain host has no `git status` to consult —
             # the dirty gate is git-only, unchanged for git (UN2/UN3).
             if (
@@ -15055,22 +15353,29 @@ def recompile(
                         continue
                 hook_snapshot = _snapshot_host_files([script_abs])
                 script_text = (record.routing or {})["hook"]["script"]
-                allowed = replaceable.get(record.id)
-                if allowed is not None and _placed_hook_state(script_abs) not in (
-                    *allowed, compiled.sha256_hex(script_text.encode("utf-8"))
-                ):
-                    # The plan's check is old by now (other hooks replayed,
-                    # a commit ran): a person got here first.
+                protected = record.id in guarded
+                # A crash can also leave a completed placement awaiting
+                # confirmation. Its bytes may change after that observation.
+                changed_after_confirmation = (
+                    not protected and record.id in plan.observed and (
+                        plan.keys[record.id] != (record.id, str(host_repo), rel)
+                        or _placed_hook_state(script_abs, host_repo) != plan.observed[record.id]
+                    )
+                )
+                problem = HOOK_FILE_CHANGED_LATE if changed_after_confirmation else None
+                if protected or plan.error:
+                    problem = _placement_problem(
+                        home, plan, record, host_repo, script_abs, rel, script_text
+                    )
+                if problem:
                     result.entries.append(
-                        RecompileEntry(
-                            target=script_abs, changed=False, skipped=HOOK_FILE_CHANGED_LATE
-                        )
+                        RecompileEntry(target=script_abs, changed=False, skipped=problem)
                     )
                     continue
                 try:
                     apply_result = _write_hook_script(script_abs, script_text)
                 except OSError as exc:
-                    if allowed is None:
+                    if not protected:
                         raise
                     # This hook stays pending (`_confirm_regenerated`); the
                     # others are still placed.
@@ -15236,7 +15541,7 @@ def recompile(
         # this run did not place, or no later run would know to place them.
         try:
             _confirm_regenerated(
-                home, result, regenerated_from, pending_place, span_commits, replaceable
+                home, result, plan, pending_place, span_commits
             )
         except Exception as second:  # noqa: BLE001 -- the first error is the one to raise
             exc.add_note(f"the hooks still to place could not be recorded ({second})")
@@ -15244,65 +15549,66 @@ def recompile(
     finally:
         hold.release()
     _confirm_regenerated(
-        home, result, regenerated_from, pending_place, span_commits, replaceable
+        home, result, plan, pending_place, span_commits
     )
-    if os.name == "nt":
+    if os.name == "nt" and not plan.error:
         _refresh_rule_files(home, result, only_records, span_commits)
     return result
+
+
+def _placement_problem(home: Path, plan: HookPlan, record: Record, host: Path,
+                       target: Path, rel: str, script: str) -> str | None:
+    """Last check under the host lock. Never acquire the ledger lock here."""
+    try:
+        path = ledger_ops.find_record_path(home, record.id)
+        current = Record.from_path(path)
+        where = _hook_script_location(home, current, [])
+        if not (
+            where is not None and where[:3] == (host, target, rel)
+            and domain.is_canon_live(current) and current.routing == record.routing
+        ):
+            return "the hook record or placement changed during the run"
+        if gitops.paths_dirty(home, path):
+            return "the hook record has uncommitted changes"
+        if plan.error:
+            return None if _placed_hook_state(target, host) is None else HOOK_FILE_CHANGED_LATE
+        if _hook_path_commit(host, rel, where[3]) != plan.host_commits[record.id]:
+            return "the hook's Git history changed during the run"
+        key = plan.keys[record.id]
+        entry = plan.entries[key]
+        if (key != (record.id, str(host), rel) or hook_pending.read(home).get(key) != entry
+                or compiled.sha256_hex(script.encode()) != entry["target"]):
+            return "the pending placement changed during the run"
+    except (HostsError, VerbError, LedgerOpsError, gitops.GitOpsError,
+            OSError, *ledger_ops.UNREADABLE_RECORD_ERRORS):
+        return "cannot verify the hook record or pending placement"
+    if _placed_hook_state(target, host) not in (plan.observed[record.id], entry["target"]):
+        return HOOK_FILE_CHANGED_LATE
+    return None
 
 
 def _confirm_regenerated(
     home: Path,
     result: RecompileResult,
-    previous: dict[str, str],
+    plan: HookPlan,
     pending_place: list[str],
     span_commits: list[str],
-    replaceable: dict[str, set[str | None]],
 ) -> None:
-    """S-133 gate r1 F2 / r2 G2: keep in ``hooks_regenerated`` only the
-    hooks whose placed file now holds the regenerated (stored) bytes. One
-    whose host write did not land -- a refused host commit, the dirty gate,
-    a plain-host exclude error -- moves to ``hooks_pending`` with why and a
-    warning, and is RECORDED pending (:mod:`hook_pending`: the bytes
-    self-learn had placed before, and whether the file is missing), so the
-    next maintenance run or recompile places exactly it. A file missing now
-    is recorded so only if this run might have created it (*replaceable*):
-    a deletion made meanwhile is a person's, never leave to recreate it. The
-    recorded hooks this run set out to place (*pending_place*) are forgotten
-    once placed (``hooks_placed``), and stay recorded otherwise."""
-    from . import hook_pending
-
+    """Confirm only this run's destinations. Never widen permission after failure."""
     confirmed: list[str] = []
     placed: list[str] = []
+    completed: hook_pending.Entries = {}
     for rid in [*result.hooks_regenerated, *pending_place]:
-        why = "the host file was not written"
-        where = None
-        stored = ""
-        try:
-            record = Record.from_path(ledger_ops.find_record_path(home, rid))
-            stored = str(((record.routing or {}).get("hook") or {}).get("script") or "")
-            where = _hook_script_location(home, record, [])
-        except (LedgerOpsError, VerbError, *ledger_ops.UNREADABLE_RECORD_ERRORS) as exc:
-            why = f"its placed file could not be read ({exc})"
-        ok = False
-        if where is not None:
-            script_abs = where[1]
-            try:
-                ok = (
-                    not script_abs.is_symlink()
-                    and script_abs.read_bytes() == stored.encode("utf-8")
-                )
-            except OSError:
-                ok = False
-            if not ok:
-                skipped = [
-                    e.skipped for e in result.entries if e.target == script_abs and e.skipped
-                ]
-                if skipped:
-                    why = " ".join(str(skipped[0]).split())
-        if ok:
+        key = plan.keys[rid]
+        entry = plan.entries[key]
+        target = Path(key[1]) / key[2]
+        skipped = [e.skipped for e in result.entries if e.target == target and e.skipped]
+        state = _placed_hook_state(target, Path(key[1]))
+        if state == entry["target"] and not skipped:
             (placed if rid in pending_place else confirmed).append(rid)
+            completed[key] = entry
             continue
+        why = " ".join(str(skipped[0]).split()) if skipped else "the host file was not written"
         result.hooks_pending[rid] = why
         done = (
             "blocking guard updated" if _is_deny_guard(home, rid) else "warning hook regenerated"
@@ -15312,32 +15618,23 @@ def _confirm_regenerated(
             "the next maintenance run (or recompile) places it, if its file is as "
             "self-learn left it"
         )
-        if rid in previous and where is not None:
+        try:
             hook_pending.record(
-                home, rid, placed_sha256=previous[rid],
-                missing=not where[1].exists() and None in replaceable.get(rid, set()),
-                script_path=str(where[2]), why=why, earlier_commits=span_commits,
+                home, key, entry, why=why, earlier_commits=span_commits,
+                refused=state != plan.observed[rid] or why == HOOK_FILE_CHANGED_LATE,
             )
+        except OSError as exc:
+            result.warnings.append(f"{rid}: could not update pending hook ({exc})")
     result.hooks_regenerated = confirmed
     result.hooks_placed = placed
     result.hooks_reapplied = [
         rid for rid in dict.fromkeys(result.hooks_reapplied)
         if rid not in confirmed and rid not in placed
     ]
-    hook_pending.drop(home, placed, earlier_commits=span_commits)
-
-
-def _native_script_bytes(on_disk: bytes | None, stored: str, new: str) -> bytes | None:
-    """Native Windows (lane w5-activation): *on_disk* as the LF script it
-    is a checkout of (:func:`hook_activation.approved_script_bytes`: the
-    exact bytes, or every LF turned into CRLF), else unchanged -- so a CRLF
-    checkout is regenerated, and any other difference is still an edit."""
-    from .hook_activation import approved_script_bytes
-
-    for text in (stored, new):
-        if approved_script_bytes(on_disk, text):
-            return text.encode("utf-8")
-    return on_disk
+    try:
+        hook_pending.drop(home, completed, earlier_commits=span_commits)
+    except OSError as exc:
+        result.warnings.append(f"could not confirm hook placements ({exc})")
 
 
 def _refresh_rule_files(
@@ -15368,6 +15665,8 @@ def _refresh_rule_files(
             meta = routing.get("hook")
             if (
                 (wanted is None or record.id in wanted)
+                and record.id not in result.hooks_refused
+                and record.id not in result.hooks_pending
                 and routing.get("destination") == "hook"
                 and domain.is_canon_live(record)
                 and isinstance(meta, dict) and meta.get("script")
@@ -15906,7 +16205,6 @@ def _preflight_revise(
     text: str,
     because: str,
     by: str | None,
-    record_override: Record | None = None,
 ) -> tuple[Path, Record]:
     """S-71 §6: `revise`'s checks before any lock (fields, scans, status, the
     splice, the simulated body) — moved here verbatim so the verb and
@@ -15915,12 +16213,8 @@ def _preflight_revise(
     Returns the record file's path and the simulated record: an in-memory
     copy carrying the revised body, which ``batch.dry_run`` keeps so the
     later lines of the same sheet are previewed against it (S-79 as
-    amended, E0b). *record_override* is that copy from an EARLIER revise of
-    the same lesson in the same preview; the splice and the "nothing to
-    revise" check then start from it instead of the file on disk. The
-    status gate and the secret scan of the record file still read the disk:
-    a revise changes no status, and the earlier revise's own preview
-    scanned its text. The verb passes none."""
+    amended, E0b). In that preview the splice and the "nothing to revise"
+    check start from the lesson as the earlier lines leave it."""
     if not isinstance(section, str) or not section.strip():
         raise SheetLineUsageError("revise needs --section")
     if not isinstance(text, str) or not text.strip():
@@ -15937,7 +16231,7 @@ def _preflight_revise(
     # never a lying "not found" for an existing but wrongly-staged id.
     _scan_or_refuse([path], text)
     _scan_or_refuse([], because)  # P2-7: `because` rides the commit body
-    record = Record.from_path(path) if record_override is None else record_override
+    record = current_record(path)
     try:
         require_status(home, record_id, records_mod.DRAFT_STATUSES, verb="revise")
     except LedgerOpsError as exc:

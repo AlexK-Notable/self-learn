@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_script_programs import register
 import self_learn
 from self_learn import gitops, ledger_ops, verbs
 from self_learn.hosts import host_add, slug_for
@@ -147,6 +148,7 @@ def _failing_rm_shim_for_path(tmp_path: Path, monkeypatch, needle: str) -> None:
     shim = d / "git"
     shim.write_text(_PATH_FAILING_RM_SHIM.format(needle=needle, real=real))
     shim.chmod(0o755)
+    register(shim)
     monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ['PATH']}")
 
 
@@ -348,8 +350,8 @@ def test_every_remove_file_call_site_converts_to_half_written():
     (its own definition excluded) must sit inside a `try` whose
     `except gitops.GitOpsError:` handler raises
     `gitops.HalfWrittenError.for_commit(...)` — the shape M-D fold r3
-    hand-applied at four sites (`bucket_prune`; `route`'s merge-path
-    cleanup; `remove_proposal_siblings` x2). A fifth call site added
+    hand-applied (`bucket_prune`; `route`'s merge-path cleanup;
+    `remove_proposal_siblings`). Another call site added
     later without the wrapper reddens HERE, naming its file:line,
     instead of silently reopening the exit-6-over-a-half-written-ledger
     bug this whole lane exists to close."""
@@ -365,12 +367,12 @@ def test_every_remove_file_call_site_converts_to_half_written():
             total += 1
             if lineno not in protected:
                 offenders.append(f"{rel}:{lineno}")
-    # positive control: this assertion passes at HEAD with exactly 4 —
+    # positive control: this assertion passes at HEAD with exactly 3 —
     # `test_it_catches_a_planted_violation`-style tests (test_lock_
     # invariant.py, test_bounded_children.py) already prove THIS test's
     # sibling scanners bite; the fold's own red/green mutation (see
     # build-ledger-git.md "Fold r4") proves this one does too.
-    assert total == 4, f"expected exactly 4 _remove_file(...) call sites, found {total}"
+    assert total == 3, f"expected exactly 3 _remove_file(...) call sites, found {total}"
     assert not offenders, (
         "_remove_file(...) call site(s) not wrapped in a `try` whose "
         "`except gitops.GitOpsError:` handler raises "

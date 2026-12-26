@@ -693,6 +693,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     defer.add_argument("id", metavar="ID")
     defer.add_argument("--until", metavar="YYYY-MM-DD", help="explicit defer date")
+    defer.add_argument(
+        "--note-by", choices=sorted(attribution.SHELL_ACTORS), dest="note_by",
+        help="who wrote the note, when a program passes it on for them (at a terminal it is "
+        "you; from an agent's shell it is always the agent)",
+    )
 
     retire = _verb(
         "retire",
@@ -1668,7 +1673,13 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="no_push",
         help="commit host changes exactly as pinned, skip only the pushes",
     )
-    recompile_p.add_argument(
+    repair = recompile_p.add_mutually_exclusive_group()
+    repair.add_argument(
+        "--repair-hook", metavar="ID",
+        help="retry one pending hook after inspecting it. Leave the file missing "
+        "or restore its original bytes first. Other edits are preserved.",
+    )
+    repair.add_argument(
         "--adopt",
         metavar="TARGET",
         action="append",
@@ -2712,7 +2723,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     or locks; enforcement belongs to recompile and maintenance.
     A pristine home with no script index still requires no lock — `Doc-c`)."""
     home = resolve_home()
-    from . import skill_scripts
+    from . import hook_pending, skill_scripts
+    for issue in hook_pending.problems(home):
+        print("doctor: FAIL hook-placement: " + issue)
     for notice in skill_scripts.inspect(home):
         print("doctor: FAIL script-integrity: " + notice)
     if args.doctor_command == "settings":
@@ -3670,7 +3683,7 @@ def _run_verb(args: argparse.Namespace) -> int:
                     return EXIT_USAGE
             result = verbs.defer(
                 home, args.id, until=until, note=args.note, by=runner,
-                no_push=args.no_push,
+                note_by=attribution.words_writer(args.note_by), no_push=args.no_push,
             )
             # pinned subject: "self-learn: defer lrn-… until <date>"
             until_str = result.commit_message.rsplit(" until ", 1)[1]
@@ -4151,7 +4164,7 @@ def _cmd_host_inner(args: argparse.Namespace, home) -> int:
         if bypassed:
             print(
                 f"  --gate-only: {len(bypassed)} routed record(s) still "
-                "compiled into this host — that canon is now UNMANAGED; "
+                "compiled into this host — that canon is now UNMANAGED and may still be read; "
                 "`recompile` will WARN and skip it"
             )
         return EXIT_OK
@@ -4278,6 +4291,7 @@ def _cmd_recompile(args: argparse.Namespace) -> int:
             home,
             no_push=args.no_push,
             adopt=args.adopt or None,
+            repair_hook=args.repair_hook,
         )
     except intents.LedgerStoppedError as exc:
         # Gate r1 MAJOR-1 (§7.2a.5(4)/(5)): `recompile` is THE named
@@ -4296,6 +4310,10 @@ def _cmd_recompile(args: argparse.Namespace) -> int:
         return EXIT_GIT_FAILED
     for warning in result.warnings:
         print(f"recompile: WARNING {warning}", file=sys.stderr)
+    if args.repair_hook and (not result.entries or result.hooks_pending
+                             or any(entry.skipped for entry in result.entries)):
+        print(f"recompile: could not repair {args.repair_hook}", file=sys.stderr)
+        return EXIT_BATCH_PARTIAL
     if result.adopt_only:
         return _report_adopt_only(result)
     regenerated, updated = verbs.split_hooks(home, result.hooks_regenerated)
@@ -5147,6 +5165,15 @@ def _cmd_case(args: argparse.Namespace) -> int:
                     print(f"{row['case']}  {row['actor']}  {row['kind']}  {row['outcome']}  provisional={row['provisional']}{tampered}")
             return EXIT_OK
         if args.case_command == "observe":
+            if args.kind == "corrected" and args.by == "human" and settings.agent_caller():
+                print(
+                    "self-learn case observe: an agent's shell records its own correction -- "
+                    "pass --by agent; the user's own words go in with `statement add` and the "
+                    "transcript line they typed them on (agent shell detected: "
+                    f"{', '.join(settings.agent_caller_markers())})",
+                    file=sys.stderr,
+                )
+                return EXIT_USAGE
             obs_id = cases.observe(
                 home,
                 args.id,
@@ -5159,6 +5186,7 @@ def _cmd_case(args: argparse.Namespace) -> int:
                 entries=_csv(args.entries),
                 outcome=args.outcome,
                 via=args.via,
+                words_by=attribution.words_writer(),
             )
             if args.as_json:
                 print(json.dumps({"obs": obs_id}))
@@ -5880,7 +5908,7 @@ def _main(argv: list[str] | None = None) -> int:
 
         if _extra:
             print(f"self-learn {args.command}: unrecognized arguments: {' '.join(_extra)}", file=sys.stderr)
-            return 2
+            return EXIT_USAGE
         refused = capabilities.refused(args, parser)
         if refused:
             print(f"self-learn {refused}: unavailable in Windows capture mode", file=sys.stderr)

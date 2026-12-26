@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+import _test_platform as requires
+from _test_platform import remove_tree
 from self_learn import cli, gitops, telemetry, verbs, worker
 from self_learn.hosts import (
     HostsError,
@@ -553,7 +555,7 @@ class TestHostPushReporting:
         create_record(env.ledger, record)
         commit_all(env.ledger, "seed record")
         # the host repo vanishes after registration
-        subprocess.run(["rm", "-rf", str(env.host)], check=True)
+        remove_tree(env.host)
 
         rc = cli.main(["push"])
 
@@ -886,7 +888,7 @@ class TestVanishedHostPreflight:
         create_record(env.ledger, record, project_path=project_repo)
         commit_all(env.ledger, "seed record")
         before = head(env.ledger)
-        subprocess.run(["rm", "-rf", str(project_repo)], check=True)
+        remove_tree(project_repo)
 
         with pytest.raises(verbs.VerbError, match="does not exist on disk"):
             verbs.route(env.ledger, record.id, dest="claude-md", no_push=True)
@@ -901,7 +903,7 @@ class TestVanishedHostPreflight:
         host_add(env.ledger, project_repo, "project")
         record = make_knowledge(scope="project")
         create_record(env.ledger, record, project_path=project_repo)
-        subprocess.run(["rm", "-rf", str(project_repo)], check=True)
+        remove_tree(project_repo)
         with pytest.raises(verbs.VerbError, match="host rebind"):
             verbs.route(env.ledger, record.id, dest="claude-md", no_push=True)
 
@@ -927,7 +929,7 @@ class TestHostRemove:
 
     def test_remove_works_for_a_vanished_repo(self, env, project_repo):
         host_add(env.ledger, project_repo, "project")
-        subprocess.run(["rm", "-rf", str(project_repo)], check=True)
+        remove_tree(project_repo)
         assert project_repo.resolve() not in host_remove(
             env.ledger, project_repo
         ).projects
@@ -1509,6 +1511,7 @@ def test_padded_absolute_paths_in_registry(env, project_repo, mapping):
     assert registry.skills_root == project_repo and registry.projects == [project_repo]
 
 
+@requires.posix_filename
 def test_registered_directory_with_significant_final_space(env, tmp_path):
     repo = tmp_path / "final space "
     repo.mkdir()

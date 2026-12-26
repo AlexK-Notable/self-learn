@@ -45,6 +45,8 @@ from self_learn.premises import CommandResult, ProbeEnv
 from self_learn.records import Record
 from support import commit_all, git, make_behavior, make_env, make_home
 
+pytestmark = pytest.mark.usefixtures("linux_probes")
+
 DAY = 24 * 3600
 T0 = datetime(2026, 10, 31, 3, 30, tzinfo=timezone.utc).timestamp()
 BASELINE_AT = "2026-09-22T06:24:50Z"

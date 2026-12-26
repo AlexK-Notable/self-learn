@@ -158,6 +158,7 @@ def test_pin1_pin2_cli_abandoned_disconnect_all_three_outcomes(monkeypatch):
     assert logs_x == [_CLI_DISCONNECT_TIMEOUT, _CLI_ABANDONED_CANCELLED], logs_x
 
 
+@requires.procfs
 def test_pin1_pin2_cli_orphan_sweep_six_messages(tmp_path, monkeypatch):
     """`PIN1`/`PIN2` -- all six orphan-sweep lines, driven through the
     REAL `lifecycle.sweep_orphans`, one sidecar shape per line."""

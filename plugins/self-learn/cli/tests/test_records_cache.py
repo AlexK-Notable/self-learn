@@ -22,12 +22,12 @@ def empty_parse_cache():
 def test_same_size_same_mtime_rewrite_is_read(tmp_path):
     path = tmp_path / "lesson.md"
     original = FIXTURE.read_text(encoding="utf-8")
-    path.write_text(original, encoding="utf-8")
+    path.write_bytes(original.encode())
     before = path.stat()
     assert Record.from_path(path).sightings == 2
     changed = original.replace("sightings: 2", "sightings: 3")
     assert changed != original and len(changed.encode()) == before.st_size
-    path.write_text(changed, encoding="utf-8")
+    path.write_bytes(changed.encode())
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
     assert path.stat().st_mtime_ns == before.st_mtime_ns
     assert path.stat().st_size == before.st_size
@@ -50,7 +50,7 @@ extra_alias: *key
 """
     original = original.replace("---\n\n## Trigger", extras + "---\n\n## Trigger")
     original = Record.from_text(original).to_text()
-    path.write_text(original, encoding="utf-8")
+    path.write_bytes(original.encode())
     first = Record.from_path(path)
     assert first.to_text() == original  # comments, quotes and timestamps survive
     assert first.created_at == Record.from_text(original).created_at

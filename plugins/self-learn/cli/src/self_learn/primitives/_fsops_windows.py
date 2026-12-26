@@ -134,6 +134,12 @@ def owned_by_current_user(path: Path) -> bool:
                 return bool(security.CheckTokenMembership(membership, administrators))
 
 
+def current_account() -> str:
+    with _winerrors("process token"):
+        with closing(security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)) as token:
+            return security.ConvertSidToStringSid(security.GetTokenInformation(token, security.TokenUser)[0])
+
+
 def _refuse_links(path: Path) -> None:
     _refuse_link(path.parent)
     _refuse_link(path)

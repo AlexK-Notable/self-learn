@@ -62,19 +62,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence, cast
+from typing import Any, Iterable, Iterator, Mapping, Sequence, cast
 
-from . import refs, telemetry
+from . import attribution, gitops, refs, scan, telemetry
 from .index import hybrid
 from .index.related import MAX_GROUP, MAX_UNRELATED, Relatedness, group_for_steward
 from .index.store import LessonIndex
 from .occasions import states
 from .primitives import chrono
-from .records import Record
+from .records import Record, RecordError
 
 __all__ = [
     "INPUT_LESSON",
@@ -2975,6 +2977,164 @@ def render_links(record_id: str, links: list[dict]) -> str:
     return "\n".join(lines)
 
 
+# ------------------------------- the notes left on a deferral or a decision
+
+
+@dataclass(frozen=True)
+class DeferralNote:
+    """What was written when a lesson was put off. *by* put it off;
+    *writer* wrote the words: ``human`` only where the deferral was signed
+    so (:data:`attribution.WORDS_BY`), ``""`` where nothing shows it. *commit*
+    is the deferral itself, which is how a run says it was handed this note."""
+
+    words: str
+    writer: str
+    by: str
+    until: str
+    commit: str
+
+
+def deferral_note(home: Path, record: Record) -> DeferralNote | None:
+    """The note left with the deferral *record* stands under, or ``None``:
+    it is not deferred, or the deferral carried no note. Raises
+    :class:`gitops.GitOpsError` when git cannot say, which is not ``None``.
+    ``verbs.defer`` keeps the note in the ledger commit's body only (02
+    section 2), so it is read there: from the newest `defer` commit of this
+    lesson, told by its subject (another lesson's note may quote one), and
+    only when that commit set the date the record now carries, so an older
+    deferral's words never stand for a later one."""
+    return _deferral_note(home, record)[0]
+
+
+def _deferral_note(home: Path, record: Record) -> tuple[DeferralNote | None, bool]:
+    """:func:`deferral_note`, and whether the log agrees with *record*: its
+    newest deferral set the date the record carries. When it did not, one of
+    the two may have been read before a change and the other after it."""
+    if record.status != "deferred":
+        return None, True
+    until = chrono.to_dt(record.deferred_until)
+    if until is None:
+        return None, True
+    day = until.date().isoformat()
+    subject = f"self-learn: defer {record.id} until "
+    entries = gitops.log_entries(
+        home, "--extended-regexp", f"--grep=^{re.escape(subject)}", "--format=%H%x1f%s%x1f%b",
+    )
+    newest = next(
+        (parts for entry in entries
+         if len(parts := entry.split("\x1f", 2)) == 3 and parts[1].startswith(subject)),
+        None,
+    )
+    if newest is None or newest[1] != subject + day:
+        return None, False
+    from .report import _split_trailers  # late: report is heavier than a brief needs
+
+    words, trailers = _split_trailers(newest[2])
+    if not words.strip():
+        return None, True
+    hits = scan.scan(words)
+    if hits:
+        words = f"(withheld: the secret scan matched {hits[0].rule})"
+    by = trailers.get("By", "")
+    writer = by
+    if by == "human":
+        said = trailers.get(attribution.WORDS_BY)
+        writer = said if said in attribution.SHELL_ACTORS else ""
+    return DeferralNote(words, writer, by, day, newest[0]), True
+
+
+@dataclass(frozen=True)
+class ReadLesson:
+    """A lesson and the note on its deferral, read together (:func:`read_lesson`)."""
+
+    path: Path
+    record: Record
+    note: DeferralNote | None
+
+
+def read_lesson(
+    home: Path, rid: str, *, find_record_path: Any, selected: str | None
+) -> ReadLesson | None:
+    """*rid* with the note on its deferral, for a brief: both are read again,
+    up to three times, while the file cannot be read or the log's newest
+    deferral is not the one that set the record's date. ``None`` when they
+    cannot be established.
+
+    *selected* is the deferral the run took the lesson with. When there is
+    none and the dates still differ, the date was set some other way and no
+    note stands under it: the lesson is answered without one, as it was
+    selected. Raises :class:`gitops.GitOpsError` when git cannot say."""
+    from .ledger_ops import LedgerOpsError  # late: ledger_ops is heavier than a brief needs
+
+    found: ReadLesson | None = None
+    for wait in (0.0, 0.2, 0.5):
+        if wait:
+            time.sleep(wait)
+        found = None
+        try:
+            path = Path(find_record_path(home, rid))
+            record = Record.from_path(path)
+        except (LedgerOpsError, RecordError, OSError, UnicodeError):
+            continue
+        note, agrees = _deferral_note(home, record)
+        found = ReadLesson(path, record, note)
+        if agrees:
+            return found
+    return found if selected is None else None
+
+
+def _quoted(words: str) -> str:
+    """Someone's words on one line of a brief, whole: a JSON string, so its
+    line breaks and spacing survive and nothing is cut."""
+    return json.dumps(words, ensure_ascii=False)
+
+
+def render_deferral_note(note: DeferralNote, *, now: datetime | None = None) -> str:
+    """The brief's lines for *note*: whose words, and what is asked of the
+    run that reads them."""
+    now = now or datetime.now(timezone.utc)
+    if note.writer == "human":
+        head = f"The user put this lesson off until {note.until} and wrote (their own words): "
+    elif note.by != "human":
+        head = f"Put off until {note.until} by {note.by or 'an unnamed writer'}, with this note: "
+    elif note.writer == "agent":
+        head = (
+            f"The user put this lesson off until {note.until}. An agent wrote the note they "
+            "confirmed it with; these are not the user's words: "
+        )
+    else:
+        head = (
+            f"The user put this lesson off until {note.until}. It is not recorded who wrote the "
+            "note, so do not take it for the user's words: "
+        )
+    text = f"[note on the deferral] {head}{_quoted(note.words)}"
+    if note.writer == "human" and note.until > now.date().isoformat():
+        text += (
+            " Their date is still ahead; the lesson is here now because of what they wrote. "
+            "If it asks for something that can be done now, decide the lesson accordingly. If it "
+            "says to wait, or nothing can be done yet, keep their date: one `note` line saying "
+            "what you made of it, and no `defer` line."
+        )
+    return text
+
+
+_CORRECTION_WRITERS = {
+    "human": "the user noted", "agent": "an agent noted",
+    "unknown": "someone noted (it is not recorded who wrote this; do not take it for the user's words)",
+}
+
+
+def render_corrections(rows: Sequence[Mapping]) -> str:
+    """The corrections recorded on the case that brought a lesson back, one
+    per line, whole, each with who wrote it."""
+    return "\n".join(
+        f"[correction] {row.get('observation')}: "
+        f"{_CORRECTION_WRITERS.get(str(row.get('by')), 'the ' + str(row.get('by')) + ' noted')}: "
+        f"{_quoted(str(row.get('text') or ''))}"
+        for row in rows
+    )
+
+
 # ------------------------------------------------------------- the briefs
 
 
@@ -3008,6 +3168,7 @@ def build_briefs(
     head: str | None = None,
     roots: Sequence[Path] | None = None,
     packet_budget: int = PACKET_PACK_CHARS,
+    lessons: Mapping[str, ReadLesson] | None = None,
 ) -> dict[str, LessonBrief]:
     """One brief per input (``{"id", "kind", ...}``), keyed by record id.
 
@@ -3015,7 +3176,9 @@ def build_briefs(
     there is none). ``links``: the packet's relatedness links
     (:class:`PacketPlan`). Each lesson's pack gets
     ``min(LESSON_PACK_CHARS, packet_budget // len(inputs))`` characters of
-    excerpt."""
+    excerpt. ``lessons``: the inputs as the run read them, each with the note
+    it recorded as handed over; given, the briefs are made of those and no
+    input is read again."""
     home = Path(home)
     resolved_roots = list(roots) if roots is not None else refs.transcript_roots(home)
     share = min(LESSON_PACK_CHARS, packet_budget // max(1, len(inputs)))
@@ -3038,13 +3201,16 @@ def build_briefs(
         kind = str(row.get("kind") or INPUT_LESSON)
         parts: list[str] = [f"[input] {kind}"]
         stats: dict = {"kind": kind}
-        try:
-            path = Path(find_record_path(home, rid))
-            record = Record.from_path(path)
-        except Exception as exc:  # noqa: BLE001
-            parts.append(f"[lesson] not found in the ledger: {_one_line(exc)[:200]}")
-            out[rid] = LessonBrief(rid, kind, "\n".join(parts), {**stats, "pack_chars": 0})
-            continue
+        if lessons is not None:
+            path, record = lessons[rid].path, lessons[rid].record
+        else:
+            try:
+                path = Path(find_record_path(home, rid))
+                record = Record.from_path(path)
+            except Exception as exc:  # noqa: BLE001
+                parts.append(f"[lesson] not found in the ledger: {_one_line(exc)[:200]}")
+                out[rid] = LessonBrief(rid, kind, "\n".join(parts), {**stats, "pack_chars": 0})
+                continue
         try:
             rel = path.resolve().relative_to(home.resolve()).as_posix()
         except ValueError:
@@ -3060,6 +3226,11 @@ def build_briefs(
             parts.append(f"[why it is here] {_one_line(row['reason'])}")
         elif kind == INPUT_SUSPECTED_VIOLATION and isinstance(row.get("occasions"), dict):
             parts.append(render_occasions(row["occasions"]))
+        if row.get("corrections"):
+            parts.append(render_corrections(row["corrections"]))
+        deferral = deferral_note(home, record) if lessons is None else lessons[rid].note
+        if deferral is not None:
+            parts.append(render_deferral_note(deferral))
         parts.append(render_record(
             record, path=rel, head=head, bucket=_bucket_of(home, path),
             closed_followup=kind != INPUT_PREMISE_MOVED and rid in undecided,
@@ -3131,6 +3302,26 @@ def packet_stats(briefs: Iterable[LessonBrief], plan: dict | None = None) -> dic
 #: A tool call whose input names one of these touches a session transcript
 #: (the 2026-09-26 audit's rule, `steward_transcript_calls.py`).
 TRANSCRIPT_MARKS = (".claude/projects", "archive/sessions", ".jsonl")
+#: Whether this machine's own paths are Windows paths.
+WINDOWS = os.name == "nt"
+
+
+def _strings(value: object) -> Iterator[str]:
+    """Every string in a tool call's input."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _strings(item)
+
+
+def _windows_spelling(text: str) -> str:
+    """*text* with its Windows paths spelled one way: a model writes either
+    separator, doubles a backslash it quotes, and uses any case."""
+    return re.sub(r"[\\/]+", "/", text).casefold()
 
 
 def tool_reads(outcome: object, home: Path) -> dict | None:
@@ -3142,13 +3333,18 @@ def tool_reads(outcome: object, home: Path) -> dict | None:
     if events is None:
         return None
     home_text = str(Path(home))
+    if WINDOWS:
+        home_text = _windows_spelling(home_text)
     uses = [e for e in events if isinstance(e, dict) and e.get("kind") == "tool_use"]
     transcript = ledger = 0
     by_name: dict[str, int] = {}
     for use in uses:
         name = str(use.get("name"))
         by_name[name] = by_name.get(name, 0) + 1
-        text = json.dumps(use.get("input"), default=str)
+        if WINDOWS:
+            text = _windows_spelling("\n".join(_strings(use.get("input"))))
+        else:
+            text = json.dumps(use.get("input"), default=str)
         if any(mark in text for mark in TRANSCRIPT_MARKS) and "telemetry" not in text:
             transcript += 1
         elif home_text in text and "lrn-" in text:

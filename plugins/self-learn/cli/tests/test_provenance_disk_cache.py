@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from _test_platform import PRIVATE_MODE
 from self_learn import provenance as p, refs
 from test_provenance import BRIEF, ORCH, write
 from test_provenance_senders import bash, brief_file, typed
@@ -141,7 +142,7 @@ def test_the_file_is_private_and_holds_the_parsing_codes_hash(tmp_path):
     root = transcripts(tmp_path)
     assert role(root) == "agent"
     path = p._disk_path()
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.stat().st_mode) == PRIVATE_MODE
     assert path.is_relative_to(tmp_path / "xdg-cache"), "the file follows XDG_CACHE_HOME"
     assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
     data = json.loads(path.read_text())

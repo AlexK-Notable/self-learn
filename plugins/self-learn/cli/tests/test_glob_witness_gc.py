@@ -3,6 +3,7 @@ import os
 
 import pytest
 
+from _test_platform import set_own_times
 from self_learn import cache_gc, ledger_ops, serve
 from self_learn.primitives import fsops
 
@@ -48,7 +49,7 @@ def test_witness_cleanup_does_not_follow_symlinks(tmp_path):
     outside.write_text('keep')
     link = files['old'].parent / ('e' * 64 + '.json')
     link.symlink_to(outside)
-    os.utime(link, (0, 0), follow_symlinks=False)
+    set_own_times(link, 0)
     result = cache_gc.prune(root=root, now=now)
     assert files['old'].name in result.removed_glob_witnesses
     assert link.is_symlink() and outside.read_text() == 'keep'

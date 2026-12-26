@@ -235,9 +235,17 @@ def _read(path: Path) -> dict[str, Any]:
     except FileNotFoundError:
         # The lock file holds a byte once a record has been written.
         lock = path.with_suffix(".lock")
-        if path.is_symlink() or (lock.exists() and lock.stat().st_size):
+        if path.is_symlink():
             raise ValueError("the record is missing") from None
-        return {}
+        if not (lock.exists() and lock.stat().st_size):
+            return {}
+        # A look made without the lock can fall between the two: the first
+        # record ever, and its byte, written after the read above. The record
+        # is written before the byte, so a second read settles it.
+        try:
+            data = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            raise ValueError("the record is missing") from None
     if not isinstance(data, dict) or not data or not all(_valid(*item) for item in data.items()):
         raise ValueError("not a record")
     return data

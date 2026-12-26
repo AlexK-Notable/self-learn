@@ -39,6 +39,7 @@ import contextlib
 import contextvars
 import functools
 import re
+import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
@@ -60,7 +61,10 @@ __all__ = [
     "process",
     "refuse_unless_authorized",
     "SHEET_RUNNERS",
+    "WORDS_BY",
+    "already_signed",
     "stamp",
+    "words_writer",
 ]
 
 #: Every value a stamped ``By:`` trailer may carry. ``human``/``agent`` are
@@ -78,11 +82,21 @@ ACTORS = frozenset(
 #: The actors that are a shell someone typed into, not a job.
 SHELL_ACTORS = frozenset({"human", "agent"})
 
+#: The trailer that says who WROTE a commit's own text, apart from who ran
+#: the command (``By:``). A person who confirms an agent's draft on the page
+#: runs the command; the words are still the agent's.
+WORDS_BY = "Words-by"
+
 _PROCESS: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "self_learn_process_actor", default=None
 )
 _JOB: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "self_learn_job_actor", default=None
+)
+
+
+_SIGNED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "self_learn_already_signed", default=False
 )
 
 
@@ -173,6 +187,18 @@ def job(actor: str) -> Iterator[None]:
         yield
     finally:
         _JOB.reset(token)
+
+
+@contextlib.contextmanager
+def already_signed() -> Iterator[None]:
+    """For finishing someone else's interrupted commit (`intents.recover`):
+    its body was signed when the work was done, and whoever happens to
+    recover it did not do that work, so :func:`stamp` adds nothing."""
+    token = _SIGNED.set(True)
+    try:
+        yield
+    finally:
+        _SIGNED.reset(token)
 
 
 def as_job(actor: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
@@ -279,6 +305,24 @@ def _final_block(body: str) -> tuple[str, dict[str, str]]:
     return head, pairs
 
 
+def words_writer(claimed: str | None = None) -> str | None:
+    """Who wrote the text handed to this command: ``human``, ``agent``, or
+    ``None`` when nothing shows it. An agent's shell is always ``agent``,
+    whatever it claims. Otherwise the caller's own word (*claimed*, which the
+    page passes because it knows what was typed into it), then a terminal
+    someone is sitting at. A command another program ran says nothing."""
+    from . import settings  # late: settings imports this module's callers
+
+    if settings.agent_caller():
+        return "agent"
+    if claimed in SHELL_ACTORS:
+        return claimed
+    try:
+        return "human" if sys.stdin.isatty() else None
+    except (AttributeError, ValueError):  # no stdin, or a closed one
+        return None
+
+
 def _with_paragraph(body: str | None, paragraph: str) -> str:
     if body is None or not body.strip():
         return paragraph
@@ -342,7 +386,10 @@ def stamp(body: str | None) -> str | None:
       gets this one after it.
     * Otherwise the current actor, as ``By: <actor>``, unless the body
       already ends in that actor's own block (:func:`_owns`).
-    * No actor: *body* unchanged."""
+    * No actor, or a body signed before an interruption
+      (:func:`already_signed`): *body* unchanged."""
+    if _SIGNED.get():
+        return body
     granted = _AUTHORITY.get()
     text = body if body is not None else ""
     pairs = _final_block(text)[1] if text.strip() else {}

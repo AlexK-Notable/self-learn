@@ -140,7 +140,7 @@ prints `1` or more.
 
 **[spends usage]**: since the host is not registered yet, the kick after
 `teach` starts a detached worker that analyses this fact with a real model
-call, and the miner's watchdog may start a catch-up mine as well.
+call.
 
 ## 4. Guards in a real Claude Code session
 

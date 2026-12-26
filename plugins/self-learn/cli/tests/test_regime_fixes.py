@@ -252,6 +252,7 @@ def test_route_direct_duplicate_id_refused(env):
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses file permissions")
+@requires.posix_permissions
 def test_spool_quiet_failure_never_breaks_teach(env, tmp_path, capsys):
     """Cache unwritable (the spool_quiet swallow path): teach must still
     capture and exit 0, with a loud stderr warning."""
@@ -321,6 +322,7 @@ INSTALL_SH = Path(__file__).resolve().parent / "install-commands-test.sh"
 
 
 @pytest.mark.skipif(not INSTALL_SH.is_file(), reason="script absent")
+@requires.posix_shell
 def test_install_commands_shell_suite_xdg_config_home_positive_control(tmp_path):
     """`install-commands-test.sh`'s own header claims it touches nothing
     outside its fake `$HOME` -- that claim went false the moment

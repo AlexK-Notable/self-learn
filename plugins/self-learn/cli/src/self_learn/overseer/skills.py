@@ -112,7 +112,7 @@ __all__ = [
     "draft_entry",
     "draft_files",
     "drafts_dir",
-    "preview_for_step",
+    "refuse_empty_build",
     "relink_owned",
     "renamed_from",
     "report_lines",
@@ -986,144 +986,28 @@ def unclaimed_folders(
     return lines
 
 
-#: The words of SK2's refusal of an agent's route into a skill self-learn
-#: does not own (`verbs.owned_skill_refusal`: "new-skill:<name> is not a
-#: skill self-learn owns ..."). In a build pair's preview, a line into the
-#: skill being built meets that refusal only because the skill is written
-#: later in the same pair. The build tests in
-#: `tests/test_overseer_skill_build.py` fail if these words drift.
-_NOT_OWNED_YET = "is not a skill self-learn owns"
-
-
-def _is_placed(home: Path, record_id: str) -> bool:
-    """Whether the lesson is routed now; ``False`` when it cannot be read
-    (``route --dry-run`` then names why)."""
-    from ..ledger_ops import find_record_path
-    from ..records import Record
-
-    try:
-        return Record.from_path(find_record_path(home, record_id)).status == "routed"
-    except Exception:  # noqa: BLE001 -- unreadable: left to route --dry-run's own refusal
-        return False
-
-
-def _preview_once_written(
-    home: Path, item: Any, line: Any, name: str, reconsidered: Collection[str] = (),
-) -> Any:
-    """A ``would-refuse`` preview item whose only refusal said the skill
-    being built is not owned yet, judged as it will be once the skill is
-    written. A ``route`` line of a pending or deferred lesson is previewed
-    again by ``route --dry-run``'s own checks (the lesson's status, its
-    scope, the destination), which the batch runs after the ownership check
-    and so never reached; its refusal there is believed.
-
-    A ``route`` line of a placed (routed) lesson that the pair's own ``kind:
-    reconsider`` case covers (*reconsidered*, ``steward._reconsidered_by``)
-    is that lesson's reroute at apply time (``batch._dispatch_reroute``,
-    S-72), not a route: ``route --dry-run``'s status check refuses every
-    routed lesson, so it is not asked (fix round 2, gate r2 MAJOR: before,
-    every reroute into the skill being built was believed refused, and a
-    skill made of placed lessons could never be built). The reroute's own
-    checks need the skill to exist, so the line goes on to apply, where
-    they run for real, as does any other verb."""
-    from dataclasses import replace
-
-    from .. import batch, verbs
-
-    once = f"previewed before {name} is written; checked when it applies"
-    if item.verb != "route":
-        return replace(item, state="would-apply", kind=None, detail=once)
-    if item.id in reconsidered and _is_placed(home, item.id):
-        # S-110 (SK-F): the reroute's checks on its OLD side
-        # need no skill, so they run now; a line doomed there is dropped
-        # before the skill is written.
-        problem = verbs.reroute_old_side_problem(home, item.id, note=line.fields.get("note"))
-        if problem is not None:
-            return replace(item, detail=f"reconsider: reroute refused on its old side: {problem}")
-        return replace(
-            item, state="would-apply", kind=None,
-            detail=f"reconsider: reroute; {once}",
-        )
-    try:
-        dr = verbs.route_dry_run(
-            home, item.id, dest=line.fields.get("dest"),
-            note=line.fields.get("note"),
-            follow_up=batch._sheet_follow_up(line.fields),  # noqa: SLF001 -- the real run's own mapping
-            hook_input=line.fields.get("hook"),
-            rules_paths=line.fields.get("rules_paths"),
-            allow_empty_glob=bool(line.fields.get("allow_empty_glob", False)),
-        )
-    except Exception as exc:  # noqa: BLE001 -- believed as a refusal, never the run's
-        return replace(item, detail=f"{item.id}: {type(exc).__name__}: {exc}")
-    if dr.would_refuse:
-        return replace(
-            item, detail="; ".join(dr.would_refuse),
-            kind=batch._preview_kind(dr.refusal_errors),  # noqa: SLF001 -- the batch's own classification
-        )
-    return replace(item, state="would-apply", kind=None, detail=once)
-
-
-def preview_for_step(
-    home: Path | str, preview: Any, sheet: Any, step: SkillStep | None,
-    *, reconsidered: Collection[str] = (), building: Collection[str] = (),
-) -> Any:
-    """The preview a pair's sheet is judged by when it routes lessons into a
-    skill being built this run.
-
-    A line that routes a lesson into a skill a pair of this run builds
-    (``dest: new-skill:<name>``: this pair's own build, or, S-110
-    SK-F, any name in *building*) is previewed before the skill exists, so
-    the refusal "not a skill self-learn owns" says nothing about the line
-    after the write: that one refusal is set aside and the line is judged as
-    it will be once the skill is written (:func:`_preview_once_written`).
-    Any other refusal is believed, as S-101 believes every preview refusal
-    (fix round 1, gate r1). *reconsidered* is the record ids the pair's
-    ``kind: reconsider`` case covers: a placed one among them moves in by
-    reroute (fix round 2), after its old side's checks (SK-F).
-
-    For a build pair, raises :class:`SkillPairError` when no line would move
-    a lesson into the new skill: the skill would be written first and then
-    stand live and owned with no lesson in it."""
-    building_here = step is not None and step.action == "write" and not step.updating
-    names = set(building)
-    if building_here:
-        assert step is not None
-        names.add(step.name)
-    if not names:
-        return preview
-    from dataclasses import replace
-
-    home = Path(home)
-    lines = {line.n: line for line in sheet}
-    items = []
-    for item in preview.items:
-        line = lines.get(item.n)
-        dest = line.fields.get("dest") if line is not None else None
-        name = dest[len("new-skill:"):] if isinstance(dest, str) and dest.startswith("new-skill:") else None
-        if (
-            item.state == "would-refuse" and line is not None and name in names
-            and f"{dest} {_NOT_OWNED_YET}" in (item.detail or "")
-        ):
-            item = _preview_once_written(home, item, line, name, reconsidered)
-        items.append(item)
-    if not building_here:
-        return replace(preview, items=items)
-    assert step is not None
-    target = f"new-skill:{step.name}"
+def refuse_empty_build(preview: Any, sheet: Any, step: SkillStep | None) -> None:
+    """Raises :class:`SkillPairError` when *step* builds a new skill and no
+    line of *sheet* would move a lesson into it, by *preview* (made with the
+    skill in ``batch.dry_run``'s *building*): the skill would be written first
+    and then stand live and owned with no lesson in it."""
+    if step is None or step.action != "write" or step.updating:
+        return
     from .. import batch
 
+    target = f"new-skill:{step.name}"
+    into = {line.n for line in sheet if line.fields.get("dest") == target}
     # A refusal of a retried kind (git or lock trouble) may clear by apply
     # time, as `run._preview_refusals` lets it.
     if not any(
-        (item.state != "would-refuse" or item.kind in batch.RETRIED_REFUSAL_KINDS)
-        and (lines.get(item.n) is not None and lines[item.n].fields.get("dest") == target)
-        for item in items
+        item.n in into
+        and (item.state != "would-refuse" or item.kind in batch.RETRIED_REFUSAL_KINDS)
+        for item in preview.items
     ):
         raise SkillPairError(
             f"no line of the sheet would move a lesson into {target}, so {step.name} is not "
             "built: a new skill is built with the lessons it takes in"
         )
-    return replace(preview, items=items)
 
 
 def draft_entry(step: SkillStep, case_name: str, lessons: list[str]) -> dict[str, Any]:

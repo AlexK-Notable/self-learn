@@ -1355,6 +1355,8 @@ def _preflight(
         link = link_path(name)
         if links.is_any_link(link) or link.exists():
             taken.append(f"{link} already exists")
+        if (home / "skills" / name / "meta.yaml").exists():
+            taken.append(f"{name} is bound to a project skill")
         held = _bucket_records(home, name)
         if held:
             # S-110 (SK-C1): a new skill never silently starts
@@ -2600,6 +2602,8 @@ def _rename_bucket_check(home: Path, plan: _RenamePlan) -> None:
     bucket = names.component_path(home / "skills", plan.new)
     if not bucket.is_dir():
         return
+    if (bucket / "meta.yaml").exists():
+        raise _Refused(KIND_BAD_LINE, [f"{plan.new} is bound to a project skill"])
     others = sorted(
         path.stem for path in bucket.rglob("lrn-*.md")
         if path.is_file() and not _carried_by_this_rename(home, plan.old, path.stem, path)

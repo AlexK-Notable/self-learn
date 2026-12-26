@@ -496,6 +496,7 @@ def test_h_unknown_flag_is_rejected_with_usage_error(tmp_path):
     assert "Usage: install.sh" in result.stderr
 
 
+@requires.posix_shell
 def test_help_flag_prints_usage_and_exits_zero(tmp_path):
     """Positive control for (h): --help is a KNOWN flag, must exit 0,
     without needing systemctl or uv to do anything. The env below omits

@@ -177,6 +177,27 @@ def test_windows_ordinary_account_owns_its_root_only(tmp_path, monkeypatch, ordi
 
 
 @windows
+def test_windows_two_accounts_of_one_machine_sign_their_hook_entries_apart(monkeypatch, ordinary_account):
+    import win32security as security
+
+    from self_learn import os_fit
+
+    ordinary_token, ordinary_owned = ordinary_account
+    mine = os_fit.this_installation()
+    assert mine and mine == os_fit.this_installation()
+    assert fsops.current_account() != security.ConvertSidToStringSid(_windows_owner(ordinary_owned))
+
+    def ordinary_process_token(process, access):
+        return security.DuplicateTokenEx(
+            ordinary_token, security.SecurityImpersonation, access, security.TokenPrimary, None
+        )
+
+    monkeypatch.setattr(security, "OpenProcessToken", ordinary_process_token)
+    assert fsops.current_account() == security.ConvertSidToStringSid(_windows_owner(ordinary_owned))
+    assert os_fit.this_installation() not in (None, mine)
+
+
+@windows
 @pytest.mark.parametrize("deny_only", [False, True], ids=["requires-elevation", "requires-membership"])
 def test_windows_admin_owner_requires_elevation_and_enabled_membership(tmp_path, monkeypatch, deny_only):
     import ntsecuritycon

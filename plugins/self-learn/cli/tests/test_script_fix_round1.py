@@ -27,7 +27,7 @@ def active(env, monkeypatch, name='count'):
 @pytest.mark.parametrize('route', ['audit', 'cli', 'overseer'])
 def test_approved_activation_retries_without_spending(env, monkeypatch, route, capsys):
     calls = original.fake(monkeypatch)
-    env.skill_md().write_text(env.skill_md().read_text() + '\nUncommitted prose.\n')
+    env.skill_md().write_text(env.skill_md().read_text(encoding="utf-8") + '\nUncommitted prose.\n', encoding="utf-8", newline="\n")
     row = scripts.review(env.home, original.held(env)['id'], note='test')
     assert row['state'] == 'approved' and row['activation_error']
     assert cli.main(['skill', 'script', 'list']) == 0
@@ -52,7 +52,7 @@ def test_new_draft_preserves_active_until_approved_swap(env, monkeypatch):
     assert scripts.get(env.home, old['id'])['state'] == 'active'
     assert scripts.review(env.home, new['id'], note='upgrade')['state'] == 'active'
     assert scripts.get(env.home, old['id'])['state'] == 'drafted'
-    assert original.line() in env.skill_md().read_text()
+    assert original.line() in env.skill_md().read_text(encoding="utf-8")
     assert scripts.audit(env.home) == []
     rejected = original.held(env, text=GOOD + 'echo rejected\n')
     original.fake(monkeypatch, verdict='reject')
@@ -63,7 +63,7 @@ def test_new_draft_preserves_active_until_approved_swap(env, monkeypatch):
 @pytest.mark.parametrize('change', ['skill-link', 'git-failure', 'corrupt-index', 'unreadable-index', 'missing-md'])
 def test_integrity_contains_damage_and_keeps_other_work(env, monkeypatch, change):
     row = active(env, monkeypatch)
-    folder, clean = env.skill_dir(), env.skill_md().read_text()
+    folder, clean = env.skill_dir(), env.skill_md().read_text(encoding="utf-8")
     moved = env.tmp / 'moved-original'
     if change == 'skill-link':
         folder.rename(moved)
@@ -71,7 +71,7 @@ def test_integrity_contains_damage_and_keeps_other_work(env, monkeypatch, change
     elif change == 'missing-md':
         env.skill_md().unlink()
     elif change in {'corrupt-index', 'unreadable-index'}:
-        (env.home / scripts.INDEX).write_text('{broken')
+        (env.home / scripts.INDEX).write_text('{broken', encoding="utf-8", newline="\n")
         assert 'index unreadable' in ' '.join(scripts.review_pending(env.home, 'run-test'))
         if change == 'unreadable-index':
             real_read = Path.read_bytes
@@ -81,7 +81,7 @@ def test_integrity_contains_damage_and_keeps_other_work(env, monkeypatch, change
                 return real_read(path)
             monkeypatch.setattr(Path, 'read_bytes', unreadable_index)
     else:
-        (env.home / row['review']['transcript']).write_text('{}\n')
+        (env.home / row['review']['transcript']).write_text('{}\n', encoding="utf-8", newline="\n")
         real = gitops.commit
         def fail(root, *a, **kw):
             if root == env.root: raise gitops.GitOpsError('simulated host failure')
@@ -95,7 +95,7 @@ def test_integrity_contains_damage_and_keeps_other_work(env, monkeypatch, change
         # The runner reads the ledger's committed state, whatever SKILL.md still says.
         assert '"state": "active"' not in git(env.home, 'show', 'HEAD:' + scripts.INDEX).stdout
     if change == 'skill-link':
-        assert (moved / 'SKILL.md').read_text() == clean and folder.is_symlink()  # nothing written through the link
+        assert (moved / 'SKILL.md').read_text(encoding="utf-8") == clean and folder.is_symlink()  # nothing written through the link
     if change == 'git-failure':
         assert 'still in SKILL.md' in notices
         monkeypatch.setattr(gitops, 'commit', real)
@@ -106,7 +106,7 @@ def test_integrity_contains_damage_and_keeps_other_work(env, monkeypatch, change
 
 
 def test_corrupt_index_does_not_block_unrelated_retirement(env):
-    (env.home / scripts.INDEX).write_text('{broken')
+    (env.home / scripts.INDEX).write_text('{broken', encoding="utf-8", newline="\n")
     result = skill_writer.retire(env.home, sk1.NAME, case=None, by='human', no_push=True)
     assert result.ok, result
 
@@ -118,16 +118,16 @@ def test_transcript_required_for_activation_audit_and_listing(env, monkeypatch, 
     if damage == 'missing':
         transcript.unlink()
     elif damage == 'changed':
-        transcript.write_text(transcript.read_text() + '{}\n')
+        transcript.write_text(transcript.read_text(encoding="utf-8") + '{}\n', encoding="utf-8", newline="\n")
     else:
         records = scripts.rows(env.home)
         if damage == 'forged': records[0]['review']['session'] = 'made-up'
         else: records[0]['review']['version'] = '0' * 64
-        (env.home / scripts.INDEX).write_text(json.dumps({'version': 1, 'scripts': records}))
+        (env.home / scripts.INDEX).write_text(json.dumps({'version': 1, 'scripts': records}), encoding="utf-8", newline="\n")
     assert scripts.listed(env.home)[0]['state'] == 'unverified'
     assert 'unverified' in ' '.join(scripts.audit(env.home, enforce=False))
     scripts.audit(env.home)
-    assert scripts.BEGIN not in env.skill_md().read_text()
+    assert scripts.BEGIN not in env.skill_md().read_text(encoding="utf-8")
 
 
 def test_tool_use_rejected_from_real_outcome_field(env, monkeypatch):
@@ -155,7 +155,7 @@ def test_fenced_verdict_is_accepted(env, monkeypatch):
 def test_doctor_read_only_and_nightly_enforcement(env, monkeypatch, capsys):
     row = active(env, monkeypatch)
     target = env.skill_md()
-    target.write_text(target.read_text().replace(row['usage'], 'hand edit'))
+    target.write_text(target.read_text(encoding="utf-8").replace(row['usage'], 'hand edit'), encoding="utf-8", newline="\n")
     before = env.head(env.home), env.head(env.root), target.read_bytes(), (env.home / scripts.INDEX).read_bytes()
     cli.main(['doctor', 'settings'])
     assert 'FAIL script-integrity' in capsys.readouterr().out
@@ -166,7 +166,7 @@ def test_doctor_read_only_and_nightly_enforcement(env, monkeypatch, capsys):
     monkeypatch.setattr(verbs, 'pending_warn_hook_placements', lambda _: ([], {}))
     maintenance.run(env.home, env.tmp / 'maintenance-cache')
     assert scripts.get(env.home, row['id'])['state'] == 'active'
-    assert row['usage'] in target.read_text() and 'hand edit' not in target.read_text()
+    assert row['usage'] in target.read_text(encoding="utf-8") and 'hand edit' not in target.read_text(encoding="utf-8")
 
 
 def test_the_daily_maintenance_removes_old_script_folders(env, monkeypatch):
@@ -178,7 +178,7 @@ def test_the_daily_maintenance_removes_old_script_folders(env, monkeypatch):
     old = [cache / parent / 'run' for parent in (script_box.OUTPUT_DIR, script_box.PRIVATE_DIR)]
     for folder in old:
         folder.mkdir(parents=True)
-        (folder / 'file').write_text('made by a script\n')
+        (folder / 'file').write_text('made by a script\n', encoding="utf-8", newline="\n")
     maintenance.run(env.home, cache)
     assert all(folder.exists() for folder in old)  # control: today's folders stay
     monkeypatch.setattr(script_box, 'KEEP_DAYS', -1)
@@ -214,8 +214,8 @@ def test_a_repair_and_a_deactivation_preserve_uncommitted_prose_and_damaged_stag
     row = active(env, monkeypatch)
     md = env.skill_md()
     marker_like = original.line() + 'Example outside the managed block.'
-    md.write_text(marker_like + '\n' + md.read_text() + '\nUser uncommitted prose.\n')
-    md.write_text(md.read_text().replace(scripts.END, '').replace(row['usage'], 'Changed managed usage.'))
+    md.write_text(marker_like + '\n' + md.read_text(encoding="utf-8") + '\nUser uncommitted prose.\n', encoding="utf-8", newline="\n")
+    md.write_text(md.read_text(encoding="utf-8").replace(scripts.END, '').replace(row['usage'], 'Changed managed usage.'), encoding="utf-8", newline="\n")
     assert skill_writer.draft_view(skill_writer.deployed_files(env.home, sk1.NAME))
     assert skill_writer.deployed_authored_sha256(env.home, sk1.NAME)
     for state in ('active', 'drafted'):
@@ -223,11 +223,11 @@ def test_a_repair_and_a_deactivation_preserve_uncommitted_prose_and_damaged_stag
             scripts.audit(env.home)
         else:
             scripts.deactivate(env.home, row['id'], note='test')
-        assert marker_like in md.read_text() and 'User uncommitted prose.' in md.read_text()
-        assert 'Changed managed usage.' not in md.read_text()
+        assert marker_like in md.read_text(encoding="utf-8") and 'User uncommitted prose.' in md.read_text(encoding="utf-8")
+        assert 'Changed managed usage.' not in md.read_text(encoding="utf-8")
         committed = git(env.root, 'show', 'HEAD:' + str(md.relative_to(env.root))).stdout
         assert marker_like not in committed and 'User uncommitted prose.' not in committed
-        assert (scripts.BEGIN in committed) == (scripts.BEGIN in md.read_text()) == (state == 'active')
+        assert (scripts.BEGIN in committed) == (scripts.BEGIN in md.read_text(encoding="utf-8")) == (state == 'active')
         assert scripts.get(env.home, row['id'])['state'] == state
 
 
@@ -242,8 +242,8 @@ def test_usage_draft_fake_overseer_run_and_resume(env, monkeypatch, usage):
         build._rewrite_b('Prose rewrite applied.')(stage)
         folder = stage / 'skills' / sk1.NAME / 'scripts'
         folder.mkdir()
-        (folder / 'count').write_text(GOOD)
-        if usage is not None: (folder / 'count.usage.md').write_text(usage)
+        (folder / 'count').write_text(GOOD, encoding="utf-8", newline="\n")
+        if usage is not None: (folder / 'count.usage.md').write_text(usage, encoding="utf-8", newline="\n")
         build._build_b([build.RID2], name='later-skill')(stage)
     build._phases(monkeypatch, phase)
     if usage == 'holding-fails':
@@ -265,7 +265,7 @@ def test_usage_draft_fake_overseer_run_and_resume(env, monkeypatch, usage):
     monkeypatch.setattr(skill_writer, 'write', pause_later)
     first = build._run(env)
     first_report = build._report(first)
-    assert 'Prose rewrite applied.' in env.skill_md().read_text()
+    assert 'Prose rewrite applied.' in env.skill_md().read_text(encoding="utf-8")
     assert deferred and build.overseer_run._unfinished_manifest(env.home) is not None
     second = build._run(env)
     assert build.overseer_run._unfinished_manifest(env.home) is None

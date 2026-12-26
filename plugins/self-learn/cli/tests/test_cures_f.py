@@ -568,7 +568,8 @@ def test_the_overseers_reconsider_of_a_stewards_reject_can_reopen_it(env):
     (open reject cases only) called that a hand reject and refused the reopen
     as `needs-person`, finally; the preview, taken first, agreed with the run
     only because the case did not exist yet. The reading now follows the
-    supersede chain through a reconsider case."""
+    supersede chain through a reconsider case. W-316: the preview shows the
+    route applying too; refused, the overseer drops the whole correction."""
     _rejected(env, A)
     prior = _applied(env, _record_case(env, "steward-reject", [A], "reject", actor="steward"), A)
     assert verbs.person_reject_case(env.home, A) == ""  # control: the steward's case is read
@@ -583,13 +584,13 @@ def test_the_overseers_reconsider_of_a_stewards_reject_can_reopen_it(env):
     assert verbs.person_reject_case(env.home, A) == ""
     items = [_reopen(A), {"id": A, "verb": "route", "dest": "skill-md"}]
 
-    shown = _preview(env, items[:1], name="reconsider-preview")
+    shown = _preview(env, items, name="reconsider-preview")
     got = batch.run(
         env.home, _sheet(env.tmp, items, case=successor, name="reconsider-run"),
         no_push=True, actor="overseer",
     )
 
-    assert [(i.state, i.kind) for i in shown.items] == [("would-apply", None)], shown.items
+    assert [(i.state, i.kind) for i in shown.items] == [("would-apply", None)] * 2, shown.items
     assert [(i.state, i.rc) for i in got.items] == [("applied", 0), ("applied", 0)], got.items
     assert _rec(env.home, A).status == "routed"
 

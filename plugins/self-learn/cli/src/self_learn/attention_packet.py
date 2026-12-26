@@ -42,6 +42,9 @@ from . import attention, provenance, refs
 from .primitives import chrono
 from .scan import scan as secret_scan
 
+#: Whether this machine is a Windows one.
+WINDOWS = os.name == "nt"
+
 __all__ = [
     "MAX_BYTES",
     "MAX_CONTEXT_CHARS",
@@ -509,6 +512,8 @@ def _case_file_now(
     except Exception:  # noqa: BLE001 -- a missing case is no entry
         return None
     text = raw.decode("utf-8", errors="replace")
+    if WINDOWS:  # line endings as self-learn writes them: editors there save CRLF
+        text = text.replace("\r\n", "\n")
     frontmatter: dict = {}
     sections: dict[str, str] = {}
     frozen: str | None = None

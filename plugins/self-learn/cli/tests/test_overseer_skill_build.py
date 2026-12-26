@@ -25,6 +25,7 @@ import pytest
 from ruamel.yaml import YAML
 
 import test_skill_write as sk1
+from _test_platform import is_folder_link
 from self_learn import batch, cases, scan, settings, skill_registry, skill_writer, verbs
 from self_learn.compilers import BEGIN_MARKER
 from self_learn.ledger_ops import create_record, find_record_path
@@ -277,7 +278,7 @@ def test_a_writing_on_a_folder_and_its_pair_deploy_the_skill_and_move_the_lesson
     assert cases.show(env.home, case_id).frontmatter["kind"] == "maintenance"  # the pair's case
     text = env.skill_md().read_text(encoding="utf-8")
     assert BEGIN_MARKER in text and f"({RID})" in text and f"({RID2})" in text
-    assert env.link().is_symlink() and env.link().resolve() == env.skill_dir().resolve()
+    assert is_folder_link(env.link()) and env.link().resolve() == env.skill_dir().resolve()
     assert _status(env, RID) == "routed" and _status(env, RID2) == "routed"
     decided = _section(_report(result), "Decided in the user's stead")
     assert f"[new skill] {NAME}" in decided and case_id in decided
@@ -451,7 +452,7 @@ def test_the_first_completed_run_deploys_its_build_pair(env, monkeypatch, value)
     assert result.status == "applied", _report(result)
     row = env.row()
     assert row is not None and row["status"] == "live"
-    assert env.skill_md().is_file() and env.link().is_symlink()
+    assert env.skill_md().is_file() and is_folder_link(env.link())
     assert _status(env, RID) == "routed"
     decided = _section(_report(result), "Decided in the user's stead")
     assert f"[new skill] {NAME}" in decided
@@ -915,55 +916,42 @@ def test_a_case_naming_a_skill_it_does_not_build_is_an_ordinary_pair(env, monkey
     assert not (env.root / "plugins" / UNOWNED).exists()
 
 
-def _sk2_refusal(rid: str, name: str = NAME) -> str:
-    """SK2's words for an agent's route into a skill self-learn does not
-    own (`verbs.owned_skill_refusal`, carried by the batch's refusal)."""
-    return (
-        f"{rid}: a route to new-skill:{name} is refused for the overseer — new-skill:{name} "
-        "is not a skill self-learn owns (no live row in owned-skills.yaml)"
-    )
+def _into(*rids: str, name: str = NAME, **fields) -> list[batch.SheetItem]:
+    return [
+        batch.SheetItem(n=n, id=rid, verb="route", fields={"dest": f"new-skill:{name}", **fields})
+        for n, rid in enumerate(rids, 1)
+    ]
+
+
+def _shown(env, sheet, **kwargs) -> dict[int, str]:
+    preview = batch.dry_run(env.home, sheet, actor="overseer", **kwargs)
+    return {item.n: item.state for item in preview.items}
 
 
 def test_a_build_preview_sets_aside_only_the_not_owned_yet_refusal(env):
     """Gate r1 MINOR: in a build pair's preview only SK2's "not a skill
-    self-learn owns" refusal is set aside, and the line is judged again by
-    route's own checks; any other refusal is believed. Red on 270d0e7:
-    items 2 and 3 became would-apply."""
+    self-learn owns" refusal is set aside, and the line is judged by route's
+    own checks; any other refusal is believed. Red on 270d0e7: items 2 and 3
+    became would-apply."""
     _lesson(env, RID)
-    target = f"new-skill:{NAME}"
-    sheet = [batch.SheetItem(n=n, id=rid, verb="route", fields={"dest": target})
-             for n, rid in ((1, RID), (2, RID2), (3, RID3))]
-    preview = batch.DryRunResult(items=[
-        # a pending lesson: only ownership stood in its way
-        batch.DryRunItem(n=1, id=RID, verb="route", state="would-refuse",
-                         detail=_sk2_refusal(RID), kind="bad-line"),
-        # another reason: believed as previewed
-        batch.DryRunItem(n=2, id=RID2, verb="route", state="would-refuse",
-                         detail=f"{RID2}: status is routed, not pending", kind="bad-line"),
-        # ownership refused first, but there is no such lesson: route's own
-        # checks refuse it once the ownership refusal is set aside
-        batch.DryRunItem(n=3, id=RID3, verb="route", state="would-refuse",
-                         detail=_sk2_refusal(RID3), kind="bad-line"),
-    ])
-    step = skills.SkillStep(action="write", name=NAME)
-
-    out = skills.preview_for_step(env.home, preview, sheet, step)
-
-    assert {item.n: item.state for item in out.items} == {
+    _lesson(env, RID2)
+    verbs.route(env.home, RID2, dest="skill-md", no_push=True)
+    # a pending lesson; one placed already; one that does not exist
+    sheet = _into(RID, RID2, RID3)
+    assert _shown(env, sheet, building={NAME}) == {
         1: "would-apply", 2: "would-refuse", 3: "would-refuse",
     }
-    # control: a rewrite of an owned skill is judged as previewed
-    rewrite = skills.SkillStep(action="write", name=NAME, updating=True)
-    assert skills.preview_for_step(env.home, preview, sheet, rewrite) is preview
+    # controls: nobody builds it, or another skill is what is being built
+    for building in (set(), {"another-skill"}):
+        preview = batch.dry_run(env.home, _into(RID), actor="overseer", building=building)
+        assert preview.items[0].state == "would-refuse"
+        assert "is not a skill self-learn owns" in preview.items[0].detail
 
 
 def test_a_build_preview_refuses_a_secret_in_a_line_s_follow_up(env):
     _lesson(env, RID)
-    sheet = [batch.SheetItem(n=1, id=RID, verb="route", fields={
-        "dest": f"new-skill:{NAME}", "follow_up": "rotate " + "ghp_" + "Ab1" * 12})]
-    preview = batch.DryRunResult(items=[batch.DryRunItem(
-        n=1, id=RID, verb="route", state="would-refuse", detail=_sk2_refusal(RID), kind="bad-line")])
-    item, = [skills._preview_once_written(env.home, i, line, NAME) for i, line in zip(preview.items, sheet)]
+    sheet = _into(RID, follow_up="rotate " + "ghp_" + "Ab1" * 12)
+    item, = batch.dry_run(env.home, sheet, actor="overseer", building={NAME}).items
     assert item.state == "would-refuse" and "secret scan hit" in item.detail
 
 
@@ -977,13 +965,15 @@ def test_a_build_no_line_of_which_would_move_a_lesson_in_drops_its_pair(env):
                          detail=f"{RID2}: status is routed, not pending", kind="bad-line"),
     ])
     with pytest.raises(skills.SkillPairError, match="no line of the sheet would move"):
-        skills.preview_for_step(env.home, preview, sheet, skills.SkillStep(action="write", name=NAME))
+        skills.refuse_empty_build(preview, sheet, skills.SkillStep(action="write", name=NAME))
+    # a rewrite of an owned skill needs no line
+    skills.refuse_empty_build(preview, sheet, skills.SkillStep(action="write", name=NAME, updating=True))
     # control: the same line refused with a retried kind may still apply
     busy = batch.DryRunResult(items=[
         batch.DryRunItem(n=1, id=RID2, verb="route", state="would-refuse",
                          detail=f"{RID2}: the target is busy", kind="target-busy"),
     ])
-    skills.preview_for_step(env.home, busy, sheet, skills.SkillStep(action="write", name=NAME))
+    skills.refuse_empty_build(busy, sheet, skills.SkillStep(action="write", name=NAME))
 
 
 def test_e_a_retirement_whose_line_met_a_retried_refusal_waits_for_the_resume(env, monkeypatch):
@@ -1115,40 +1105,78 @@ def test_a_reconsider_build_pair_moves_a_placed_lesson_into_the_new_skill(env, m
     assert f"[new skill] {NAME}" in _section(report, "Decided in the user's stead")
 
 
+@pytest.mark.parametrize("then", ["route", "revise-route", "bad-route"])
+def test_a_rejected_lesson_is_reopened_into_the_skill_being_built(env, monkeypatch, then):
+    """W-316, review finding 4: the overseer corrects the steward's reject
+    with [reopen, route] into the skill its own case builds. The route was
+    judged a second time without the reopen, against the rejected lesson, so
+    the correction was dropped. The control: a route that is refused for
+    another reason still drops the pair, and nothing is reopened."""
+    from test_steward_refusals import _case as steward_case
+    from test_u3b_steward_authority import _record_case
+
+    _set_writing(env, '"on"')
+    setup = env.tmp / "setup"
+    setup.mkdir()
+    two_lines = then != "route"
+    create_record(env.home, make_behavior(
+        scope="skill:s", record_id=RID, **({"instruction": "One.\nTwo."} if two_lines else {})
+    ))
+    commit_all(env.home, f"seed {RID}")
+    prior = _record_case(env.home, setup, steward_case([RID], "reject", "reject"))
+    _dump(setup / "reject.yaml", {"version": 1, "case": prior, "items": [{"id": RID, "verb": "reject"}]})
+    done = batch.run(env.home, batch.load_sheet(setup / "reject.yaml", home=env.home),
+                     no_push=True, actor="steward")
+    assert done.items[0].state == "applied"
+    route = {"id": RID, "verb": "route", "dest": f"new-skill:{NAME}"}
+    revise = {"id": RID, "verb": "revise", "section": "Instruction", "text": "One, then two.",
+              "because": "one line"}
+
+    def write_b(stage):
+        _write_folder(stage, NAME, sk1.draft())
+        case = _case([RID], kind="reconsider", supersedes=prior)
+        case["evidence"] = [{"ref": f"record:{RID}", "quote": "status: rejected"}]
+        _dump(stage / "case-build.yaml", case)
+        _dump(stage / "sheet-build.yaml", {"version": 1, "items": [
+            {"id": RID, "verb": "reopen"}, *([revise] if then == "revise-route" else []), route,
+        ]})
+
+    _phases(monkeypatch, write_b)
+
+    refused = _section(_report(_run(env)), "Refused / could not do")
+
+    if then == "bad-route":
+        assert "case-build.yaml" in refused
+        assert _status(env, RID) == "rejected" and env.row() is None
+        return
+    assert "case-build.yaml" not in refused, refused
+    assert _status(env, RID) == "routed"
+    assert f"({RID})" in env.skill_md().read_text(encoding="utf-8")
+
+
 def test_a_build_preview_lets_a_reconsidered_placed_lesson_move_in_by_reroute(env):
-    """Gate r2 MAJOR, the preview alone (no SK2 needed: the preview is
-    built by hand). A routed lesson the pair's reconsider case covers is
-    not sent to ``route --dry-run``; the control, the same line with no
-    reconsider case, still is, and its routed-status refusal is believed."""
+    """Gate r2 MAJOR, the preview alone. A routed lesson the pair's
+    reconsider case covers is previewed as its reroute; the control, the same
+    line with no reconsider case, meets route's routed-status refusal."""
     from test_u3b_steward_authority import _route_through_a_case
 
     setup = env.tmp / "setup"
     setup.mkdir()
     _route_through_a_case(env.home, setup, RID)
-    target = f"new-skill:{NAME}"
-    sheet = [batch.SheetItem(n=1, id=RID, verb="route", fields={"dest": target})]
-    preview = batch.DryRunResult(items=[
-        batch.DryRunItem(n=1, id=RID, verb="route", state="would-refuse",
-                         detail=_sk2_refusal(RID), kind="bad-line"),
-    ])
-    step = skills.SkillStep(action="write", name=NAME)
+    sheet = _into(RID)
 
-    out = skills.preview_for_step(env.home, preview, sheet, step, reconsidered={RID})
+    out = batch.dry_run(env.home, sheet, actor="overseer", building={NAME}, reconsidered={RID})
     assert [item.state for item in out.items] == ["would-apply"]
     assert "reroute" in (out.items[0].detail or "")
 
     # control: not reconsidered, the routed lesson cannot be routed again
-    with pytest.raises(skills.SkillPairError, match="no line of the sheet would move"):
-        skills.preview_for_step(env.home, preview, sheet, step)
+    assert _shown(env, sheet, building={NAME}) == {1: "would-refuse"}
 
 
 def test_the_run_hands_the_batch_preview_the_records_its_reconsider_covers(env, monkeypatch):
     """Integration mutation gap (side finding of item 73): the run passes
-    `reconsidered=` to `batch.dry_run` as well as to `skills.preview_for_step`.
-    Dropping it from the `dry_run` call alone left the build pair above green,
-    because that pair's route line is refused by SK2's "not owned yet" either
-    way and `preview_for_step` sets the refusal aside. Pinned at the call; the
-    real `dry_run` still runs behind the spy (the control that it was reached)."""
+    `reconsidered=` to `batch.dry_run`. Pinned at the call; the real `dry_run`
+    still runs behind the spy (the control that it was reached)."""
     from test_u3b_steward_authority import _route_through_a_case
 
     _set_writing(env, '"on"')
@@ -1490,7 +1518,7 @@ def test_sk_c2_1_a_vetoed_skill_is_renamed_by_the_run(env, monkeypatch):
     row = registry.row(NEW_NAME)
     assert row is not None and row["status"] == "live" and row["renamed_from"] == [NAME]
     assert registry.row(NAME) is None
-    assert env.link(NEW_NAME).is_symlink() and not env.link(NAME).exists()
+    assert is_folder_link(env.link(NEW_NAME)) and not env.link(NAME).exists()
     assert f'"name": "{NEW_NAME}"' in env.marketplace.read_text(encoding="utf-8")
     assert skill_writer.routed_lessons(env.home, NEW_NAME) == [RID]
     report = _report(result)
@@ -1639,8 +1667,8 @@ def test_sk_e_1_a_missing_link_is_made_again_and_a_person_s_folder_is_left(env, 
 
     result = _run(env)
 
-    assert env.link().is_symlink() and env.link().resolve() == env.skill_dir().resolve()
-    assert env.link("other-skill").is_dir() and not env.link("other-skill").is_symlink()
+    assert is_folder_link(env.link()) and env.link().resolve() == env.skill_dir().resolve()
+    assert env.link("other-skill").is_dir() and not is_folder_link(env.link("other-skill"))
     report = _report(result)
     assert f"[skill relinked] {NAME}" in _section(report, "Decided in the user's stead")
     refused = _section(report, "Refused / could not do")
@@ -1917,27 +1945,17 @@ def test_sk_f_2_a_line_doomed_on_its_old_side_drops_before_the_skill_is_written(
     setup = env.tmp / "setup"
     setup.mkdir()
     _route_through_a_case(env.home, setup, RID)
-    target = f"new-skill:{NAME}"
-    sheet = [
-        batch.SheetItem(n=1, id=RID, verb="route", fields={"dest": target}),
-        batch.SheetItem(n=2, id=RID2, verb="route", fields={"dest": target}),
-    ]
     _lesson(env, RID2)
-    preview = batch.DryRunResult(items=[
-        batch.DryRunItem(n=n, id=rid, verb="route", state="would-refuse",
-                         detail=_sk2_refusal(rid), kind="bad-line")
-        for n, rid in ((1, RID), (2, RID2))
-    ])
-    step = skills.SkillStep(action="write", name=NAME)
-    ok = skills.preview_for_step(env.home, preview, sheet, step, reconsidered={RID})
-    assert ok.items[0].state == "would-apply"  # control: the placed lesson passes
+    sheet = _into(RID, RID2)
+    kwargs = {"building": {NAME}, "reconsidered": {RID}}
+    assert _shown(env, sheet, **kwargs)[1] == "would-apply"  # control: the placed lesson passes
 
     def doomed(home, record_id, *, note=None):
         return f"{record_id}: the old placement cannot be retired"
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(verbs, "reroute_old_side_problem", doomed)
-        out = skills.preview_for_step(env.home, preview, sheet, step, reconsidered={RID})
+        out = batch.dry_run(env.home, sheet, actor="overseer", **kwargs)
     assert out.items[0].state == "would-refuse"
     assert "old side" in (out.items[0].detail or "")
 

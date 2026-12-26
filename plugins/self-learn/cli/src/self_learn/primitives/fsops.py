@@ -332,6 +332,12 @@ def owned_by_current_user(path: Path) -> bool:
     return _backend().owned_by_current_user(path)
 
 
+def current_account() -> str:
+    """The system's fixed identifier of the account this process runs as: the
+    real uid, or on Windows the SID. Raises ``OSError`` when it cannot be read."""
+    return _backend().current_account()
+
+
 def is_link(path: Path) -> bool:
     """Whether the final entry redirects lookup (including Windows junctions)."""
     return _backend().is_link(path)

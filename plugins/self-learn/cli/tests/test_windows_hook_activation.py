@@ -1406,3 +1406,21 @@ def test_windows_activation_requires_its_own_exact_registration(win, monkeypatch
     rc, _, err = win.code("hook", "activate", RID, "--no-push")
     assert rc == 1 and "did not verify as live" in err and "placed but not registered" in err, err
     assert win.snapshot() == before and win.settings.read_bytes() == seed
+
+
+@windows
+def test_windows_interrupted_warning_placement_recovers_script_and_rule(win, monkeypatch):
+    from self_learn import hook_pending, maintenance
+
+    script = win.seed(RID, WARN, WARN_EXAMPLES, previous=True)
+    win.run("hook", "activate", RID, "--no-push")
+    older = _older_rule(win, WARN)
+    old = script.read_bytes()
+    assert verbs.refresh_warn_hooks(win.ledger).regenerated == [RID]
+    assert script.read_bytes() == old and win.rule(RID).read_bytes() == older
+    monkeypatch.setenv("XDG_CACHE_HOME", str(win.root / "empty-cache"))
+    job = maintenance.run(win.ledger, win.root / "maintenance")
+    assert job.hooks_placed == [RID]
+    assert script.read_bytes().replace(b"\r\n", b"\n") == script_for_hook(RID, TRIGGER, WARN).encode()
+    assert win.rule(RID).read_bytes() == _current_rule(win)
+    assert hook_pending.read(win.ledger) == {}

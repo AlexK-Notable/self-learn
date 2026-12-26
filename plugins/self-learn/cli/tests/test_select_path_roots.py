@@ -1,6 +1,7 @@
 """User path reachability and a shared inventory deadline."""
 from types import SimpleNamespace
 
+from _test_platform import set_user_home
 from self_learn import select
 from support import init_repo
 from test_select import home, put, ids
@@ -8,7 +9,7 @@ from test_select import home, put, ids
 
 def test_user_gates_include_registered_hosts_outside_home(home, tmp_path, monkeypatch):
     user = tmp_path / 'person'; user.mkdir()
-    monkeypatch.setenv('HOME', str(user))
+    set_user_home(monkeypatch, user)
     project = tmp_path / 'external-host'; project.mkdir()
     (project / 'src').mkdir(); (project / 'src/component.py').touch()
     (home / 'hosts.yaml').write_text(f'projects:\n  - path: {project}\n')
@@ -49,7 +50,7 @@ def test_absolute_path_groups_share_inventory_budget(tmp_path, monkeypatch):
     user = tmp_path / 'person'; init_repo(user)
     project = user / 'project'; init_repo(project)
     other = user / 'other'; other.mkdir()
-    monkeypatch.setenv('HOME', str(user))
+    set_user_home(monkeypatch, user)
     for folder in (project, other):
         (folder / 'one.py').touch(); (folder / 'two.py').touch()
     patterns = [str(project / '*.py'), str(other / '*.py')]

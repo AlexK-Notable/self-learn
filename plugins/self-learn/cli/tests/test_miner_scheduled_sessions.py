@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from _test_platform import recorded
 from self_learn import miner, settings
 from test_session_shim import shim_reader
 from support import commit_all, make_home
@@ -87,7 +88,7 @@ def assistant_row(text):
 
 def write_session(root, folder, name, lines):
     path = root / folder / f"{name}.jsonl"
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path.write_text("\n".join(recorded(name, lines)) + "\n", encoding="utf-8")
     return path
 
 

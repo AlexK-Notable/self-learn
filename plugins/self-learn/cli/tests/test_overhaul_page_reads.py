@@ -149,12 +149,12 @@ def test_host_add_info_checks_only_the_registered_bucket_target(home, tmp_path):
     bucket = home / "projects" / "s"
     bucket.mkdir()
     meta = bucket / "meta.yaml"
-    meta.write_text(f"path: {target}\n")
+    meta.write_text(f"path: {target}\n", encoding="utf-8", newline="\n")
     assert answer(home, "host-add-info", scope="project", name="s") == {
         "default_mode": "git", "error": None, "needs_init": False, "path": str(target), "registered": True}
     plain = tmp_path / "plain"
     plain.mkdir()
-    meta.write_text(f"path: {plain}\n")
+    meta.write_text(f"path: {plain}\n", encoding="utf-8", newline="\n")
     assert answer(home, "host-add-info", scope="project", name="s")["needs_init"]
     plain.rmdir()
     assert answer(home, "host-add-info", scope="project", name="s")["error"]
@@ -166,15 +166,15 @@ def test_history_seeks_beyond_packet_and_verifies_the_case(tmp_path, monkeypatch
                            phases={1: {"phase": "refused"}})
     run = "run-cccccccccccc"
     path = home / "cases/runs" / f"{run}.json"
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     donor = cases._case_path_for_id(home, ids[0])
     for i in range(70):
         cid = f"case-{i:08x}"
         data["cases"][cid] = {"phase": "complete"}
         if i:
             # Same frozen decision, different fixture case identity.
-            donor.with_name(cid + ".md").write_text(donor.read_text().replace(ids[0], cid, 1))
-    path.write_text(json.dumps(data))
+            donor.with_name(cid + ".md").write_text(donor.read_text(encoding="utf-8").replace(ids[0], cid, 1), encoding="utf-8", newline="\n")
+    path.write_text(json.dumps(data), encoding="utf-8", newline="\n")
     monkeypatch.setattr(attention_packet, "MAX_RUN_BYTES", 1200)
     item = {"kind": "decided.steward-run", "_manifest_path": str(path)}
     assert attention_packet._run_decisions(home, item, attention_packet._Limits())["omitted"] > 0
@@ -191,7 +191,7 @@ def test_history_seeks_beyond_packet_and_verifies_the_case(tmp_path, monkeypatch
     assert answer(home, "case-reason", case_id=real_target)["because"].startswith("Reason 0")
     assert answer(home, "case-reason", case_id=ids[0])["because"].startswith("Reason 0")
     case_path = cases._case_path_for_id(home, ids[0])
-    case_path.write_text(case_path.read_text().replace("Reason 0", "Changed reason"))
+    case_path.write_text(case_path.read_text(encoding="utf-8").replace("Reason 0", "Changed reason"), encoding="utf-8", newline="\n")
     denied = answer(home, "case-reason", case_id=ids[0])
     assert "freeze" in denied["error"] and "because" not in denied
     changed = answer(home, "nightly-run", run_id=run)
@@ -233,10 +233,10 @@ def test_decisions_counts_deduplicate_digest_and_keep_effects(home, monkeypatch)
     runs.mkdir(parents=True)
     (runs / f"{run}.json").write_text(json.dumps({"actor": "overseer", "run_id": run, "status": "complete",
         "date": day, "progress_at": day + "T12:00:00+00:00",
-        "attention_effects": [{"lesson": "lrn-aabbcccc", "always_loaded": True}]}))
+        "attention_effects": [{"lesson": "lrn-aabbcccc", "always_loaded": True}]}), encoding="utf-8", newline="\n")
     folder = home / "overseer"
     folder.mkdir()
-    (folder / f"{day}-report.md").write_text(f"# Overseer report — {day}   run {run}   actor overseer   model testing\n")
+    (folder / f"{day}-report.md").write_text(f"# Overseer report — {day}   run {run}   actor overseer   model testing\n", encoding="utf-8", newline="\n")
     def denied(*args, **kwargs):
         pytest.fail("a directory read tried to write or gather an evidence packet")
     monkeypatch.setattr(fsops, "atomic_write", denied)
@@ -264,13 +264,13 @@ def test_weekly_archive_and_detail_sources(home, monkeypatch):
     run = "1234abcd"
     day = "2026-10-04"
     text = f"# Overseer report — {day}   run {run}   actor overseer   model testing\n\n## In short\nA counted result.\n\n## Questions for you\n- q-sample: Keep the sample?\n"
-    (folder / f"{day}-report.md").write_text(text)
-    (folder / "latest-report.md").write_text(text)
-    (folder / "2026-09-27-report.md").write_text("# Older format\n")
+    (folder / f"{day}-report.md").write_text(text, encoding="utf-8", newline="\n")
+    (folder / "latest-report.md").write_text(text, encoding="utf-8", newline="\n")
+    (folder / "2026-09-27-report.md").write_text("# Older format\n", encoding="utf-8", newline="\n")
     runs = home / "cases/runs"
     runs.mkdir(parents=True)
     (runs / f"{run}.json").write_text(json.dumps({"date": day, "actor": "overseer", "population_count": 15,
-                                                 "findings": [], "status": "complete"}))
+                                                 "findings": [], "status": "complete"}), encoding="utf-8", newline="\n")
     with monkeypatch.context() as m:
         m.setattr(inbox_page, "weekly_report", lambda *a: pytest.fail("archive fetched a full report"))
         head = answer(home, "weekly-archive", limit=1)
@@ -397,14 +397,14 @@ def test_placement_and_rechecks_use_the_actual_lesson_id(tmp_path, monkeypatch):
     run = "run-cccccccccccc"
     folder = home / "cases/runs"
     path = folder / f"{run}.json"
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     data["cases"][cid]["result"] = {"items": [{"verb": "route", "state": "applied", "id": lesson}]}
-    path.write_text(json.dumps(data))
+    path.write_text(json.dumps(data), encoding="utf-8", newline="\n")
     day = "2026-10-04"
     (home / "overseer").mkdir(exist_ok=True)
-    (home / "overseer" / f"{day}-report.md").write_text(f"# Report\n## Findings\n{lesson}\n")
+    (home / "overseer" / f"{day}-report.md").write_text(f"# Report\n## Findings\n{lesson}\n", encoding="utf-8", newline="\n")
     (folder / "1234abcd.json").write_text(json.dumps({"actor": "overseer", "date": day, "status": "complete",
-                                                       "findings": [{"case": cid, "kind": "examined"}]}))
+                                                       "findings": [{"case": cid, "kind": "examined"}]}), encoding="utf-8", newline="\n")
     title = dict(display_title="A checked title", title_origin="owner", title_revision=2)
     monkeypatch.setattr(lesson_titles, "resolve_title", lambda r: title)
     read = answer(home, "record", record_id=lesson)
@@ -434,7 +434,7 @@ def test_report_question_inbox_and_dated_report_use_one_receipt(home, monkeypatc
     item = {"id": "att-aaaaaaaaaaaa", "subject": "q-example", "kind": "ask.sudo"}
     day = "2026-10-04"
     (home / "overseer").mkdir()
-    (home / "overseer" / f"{day}-report.md").write_text("# Report\n## Questions for you\n- q-example: Go ahead?\n")
+    (home / "overseer" / f"{day}-report.md").write_text("# Report\n## Questions for you\n- q-example: Go ahead?\n", encoding="utf-8", newline="\n")
     monkeypatch.setattr(attention, "read_with_items", lambda h: ({"items": [item]}, [item]))
     monkeypatch.setattr(attention, "_src_asks", lambda *a: [item])
     def project(h, d, rows, *, items):
@@ -456,7 +456,7 @@ def test_direct_summary_marks_a_command_only_packet(home, monkeypatch):
 def test_existing_runner_observations_keep_timestamp_and_outcome_separate(home):
     journal = attention.cache_dir(home) / "steward" / "journal.jsonl"
     journal.parent.mkdir(parents=True, exist_ok=True)
-    journal.write_text(json.dumps({"ts": "2026-10-01T05:00:00Z", "status": "held-environment"}) + "\n")
+    journal.write_text(json.dumps({"ts": "2026-10-01T05:00:00Z", "status": "held-environment"}) + "\n", encoding="utf-8", newline="\n")
     job = answer(home, "health-detail")["jobs"][0]
     assert job["state"] == "held" and job["observed_at"] == "2026-10-01T05:00:00Z"
     assert job["started_at"] is None and job["finished_at"] is None
@@ -471,12 +471,12 @@ def test_health_lists_refused_decisions_written_before_the_push_row(home):
     rows = [held, row(2, "run-bbbbbbbbbbbb", "applied", coverage={}), row(3, "run-bbbbbbbbbbbb", "push", ok=True)]
     journal = attention.cache_dir(home) / "steward" / "journal.jsonl"
     journal.parent.mkdir(parents=True, exist_ok=True)
-    journal.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    journal.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8", newline="\n")
     job = answer(home, "health-detail")["jobs"][0]
     assert job["result"] == "push" and job["notes"] == ["lrn-aa000001: held"]
     # The run that held it finished later: nothing is held any more.
     rows += [row(4, "run-aaaaaaaaaaaa", "applied", coverage={}), row(5, "run-aaaaaaaaaaaa", "push", ok=True)]
-    journal.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    journal.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8", newline="\n")
     job = answer(home, "health-detail")["jobs"][0]
     assert (job["job"], job["result"], job["observed_at"]) == ("steward", "push", "2026-10-01T05:05:00Z")
     assert "notes" not in job
@@ -486,20 +486,20 @@ def test_older_route_effect_requires_one_matching_frozen_case(tmp_path, monkeypa
     home, ids = _run_world(tmp_path, monkeypatch, ("route", "route"))
     lesson = cases.show(home, ids[0], evidence_only=True).frontmatter["records"][0]
     path = home / "cases/runs/run-cccccccccccc.json"
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     data["attention_effects"] = [{"verb": "route", "lesson": lesson, "always_loaded": True}]
-    path.write_text(json.dumps(data))
+    path.write_text(json.dumps(data), encoding="utf-8", newline="\n")
     assert answer(home, "record", record_id=lesson)["links"]["placement"]["case_id"] == ids[0]
     data["cases"][ids[0]]["phase"] = "refused"
-    path.write_text(json.dumps(data))
+    path.write_text(json.dumps(data), encoding="utf-8", newline="\n")
     assert answer(home, "record", record_id=lesson)["links"]["placement"] is None
 
 
 def test_unreadable_question_index_leaves_archive_state_unknown(home):
     folder = home / "overseer"
     folder.mkdir()
-    (folder / "2026-10-04-report.md").write_text("# Report\n## Questions for you\n- q-paper: Keep it?\n")
-    (folder / "open-questions.yaml").write_text("bad: data")
+    (folder / "2026-10-04-report.md").write_text("# Report\n## Questions for you\n- q-paper: Keep it?\n", encoding="utf-8", newline="\n")
+    (folder / "open-questions.yaml").write_text("bad: data", encoding="utf-8", newline="\n")
     row = answer(home, "weekly-archive")["rows"][0]
     assert row["unknown"] == 1 and row["closed"] == 0
 
@@ -522,10 +522,10 @@ def test_legacy_missing_cases_cannot_claim_a_measured_zero(home):
     run = "run-decade123456"
     path = folder / f"{run}.json"
     data = {"actor": "steward", "completed_at": "2026-10-04T12:00:00Z", "cases": {}}
-    path.write_text(json.dumps(data))
+    path.write_text(json.dumps(data), encoding="utf-8", newline="\n")
     assert answer(home, "nightly-run", run_id=run)["total"] == 0
     del data["cases"]
-    path.write_text(json.dumps(data))
+    path.write_text(json.dumps(data), encoding="utf-8", newline="\n")
     reply = reads.answer_without_upkeep(home, dict(v=1, home=str(home), read="nightly-run", args={"run_id": run}))
     assert reply["kind"] == reads_wire.KIND_FAILED
     assert answer(home, "nightly-week", end="2026-10-04")["rows"][-1]["total"] is None
@@ -536,7 +536,7 @@ def test_open_inbox_item_can_find_a_question_outside_the_archive_excerpt(home, m
     folder.mkdir()
     day = "2026-10-04"
     doc = "# Report\n## Questions for you\n- q-shift: Keep the note?\n## Notes\n" + "Filed.\n" * 2000
-    (folder / f"{day}-report.md").write_text(doc)
+    (folder / f"{day}-report.md").write_text(doc, encoding="utf-8", newline="\n")
     item = {"id": "att-aaaaaaaaaaaa", "kind": "ask.sudo", "subject": "q-shift"}
     monkeypatch.setattr(attention, "read_with_items", lambda h: ({"items": [item]}, [item]))
     assert answer(home, "weekly-archive")["rows"][0]["open"] is None
@@ -609,7 +609,7 @@ def test_a_nightly_review_that_never_completed_is_unfinished_not_absent(home):
     folder.mkdir(parents=True)
     (folder / "run-aaaaaaaaaaaa.json").write_text(json.dumps({
         "actor": "steward", "run_id": "run-aaaaaaaaaaaa", "status": "running", "cases": {},
-        "started_at": "2026-10-04T12:00:00Z", "completed_at": None}))
+        "started_at": "2026-10-04T12:00:00Z", "completed_at": None}), encoding="utf-8", newline="\n")
     nights = {r["date"]: r for r in answer(home, "nightly-week", end="2026-10-05")["rows"]}
     assert (nights["2026-10-04"]["state"], nights["2026-10-04"]["unfinished"]) == ("unfinished", 1)
     assert nights["2026-10-04"]["runs"] == 0 and nights["2026-10-04"]["total"] is None
@@ -627,12 +627,12 @@ def test_inbox_run_selects_its_own_edition_or_reports_it_missing(home):
     for number, run in enumerate(["11111111", "22222222"], 1):
         (runs / f"{run}.json").write_text(json.dumps({
             "date": day, "actor": "overseer", "run_id": run, "status": "complete",
-            "progress_at": day + "T12:00:00Z"}))
+            "progress_at": day + "T12:00:00Z"}), encoding="utf-8", newline="\n")
         text = f"# Overseer report — {day}   run {run}   actor overseer   model testing\n\n## Hooks\nEdition {number}\n"
         name = f"{day}-report" + ("" if number == 1 else "-2") + ".md"
-        (folder / name).write_text(text)
+        (folder / name).write_text(text, encoding="utf-8", newline="\n")
         if number == 1:
-            (folder / "latest-report.md").write_text(text)
+            (folder / "latest-report.md").write_text(text, encoding="utf-8", newline="\n")
     from self_learn import attention
     item = attention.item_id("decided.overseer-run", "22222222")
     page = inbox_page.item_page(home, item, with_packet=True, with_report=True)

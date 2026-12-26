@@ -432,10 +432,18 @@ def overseer_phase_b(prompt: str) -> str:
     return prompt.rstrip("\n") + "\n" + _HELPER_WINDOWS.replace("\n", " ").strip() + ".\n"
 
 
+#: Stands for ``overseer.formats.EXAMPLE_PROJECT``.
+_EXAMPLE_PROJECT = r"C:\work\example-project"
+
+
 def overseer_formats(files: dict[str, str]) -> dict[str, str]:
     """The overseer's format files for native Windows: the README's helper
-    rule as in :func:`overseer_phase_b`, and the guard note after it."""
-    out = dict(files)
+    rule as in :func:`overseer_phase_b`, and the guard note after it. The
+    examples name a project on a drive: without one a path is not absolute
+    here, and an entry that copies it is dropped."""
+    from .overseer.formats import EXAMPLE_PROJECT
+
+    out = {name: text.replace(EXAMPLE_PROJECT, _EXAMPLE_PROJECT) for name, text in files.items()}
     readme = out.get("README.md")
     if readme is not None:
         out["README.md"] = overseer_phase_b(readme).rstrip("\n") + "\n" + _FORMATS_GUARD_NOTE

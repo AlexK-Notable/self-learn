@@ -299,6 +299,15 @@ def _validate_meta(path: Path) -> None:
     ensure_project_meta`, always writes exactly ``{"path": <resolved
     project path>}``; this checks the one key its only reader,
     :func:`ledger_ops.bucket_project_path`, relies on."""
+    if path.parent.parent.name == "skills":
+        from . import project_skills
+        from .hosts import HostsError
+
+        try:
+            project_skills.read(path)
+        except HostsError as exc:
+            raise ledger_ops.ProposalError(str(exc)) from exc
+        return
     data = ledger_ops._load_yaml_map(path)  # noqa: SLF001 — this check's only owner
     value = data.get("path")
     if not isinstance(value, str) or not value.strip():

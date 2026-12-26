@@ -387,7 +387,7 @@ def miner_enabled(home: Path | str | None = None) -> bool:
 
 def stale() -> bool:
     """SessionStart alarm predicate (R1 layer 3): no completed run in 36 h.
-    A missing marker counts as infinitely old — self-healing, because the
+    A missing marker counts as infinitely old. On an established ledger the
     verb watchdog spawns a run on the next CLI use, which touches the
     marker even when idle. A deliberately disabled miner never alarms.
 
@@ -1516,19 +1516,35 @@ def _rejected_mark_landed(rid: str, home: Path | None = None) -> None:
 
 
 def _valid_skill_scope(home: Path, scope: str) -> bool:
-    """The SKILL directory must exist in the registered skills-root HOST
+    """The skill directory must exist on a registered host
     (doc 13 H-3) — not the bucket (which only exists after a first
     capture; create_record creates it on demand). The name is regex-gated
     BEFORE it reaches any glob (audit: `skill:s*` would otherwise
     validate against a real skill and land with a nonsense scope
-    string). No skills root registered → no skill scope is valid."""
+    string). A project skill needs no separate skills root."""
     name = scope.partition(":")[2]
     if not _SKILL_NAME_RE.match(name):
         return False
-    root = load_hosts(home).skills_root
-    if root is None:
+    from . import project_skills
+    from .hosts import SkillNotFound, hosts_path, skill_dir_for
+
+    # False is terminal. Let a registry parse error reach _write_lesson,
+    # and keep ambiguous or temporarily unreachable bindings for retry.
+    if not hosts_path(home).is_file():
+        raise _LandingHeld("hosts.yaml is unavailable")
+    hosts = load_hosts(home)
+    try:
+        if project_skills.resolve(home, name, capture=True) is None:
+            skill_dir_for(hosts, name)
+    except SkillNotFound:
+        if (any((home / "skills" / name).glob("*/lrn-*.md"))
+                or any(not p.is_dir() for p in hosts.projects)
+                or (hosts.skills_root is not None and not hosts.skills_root.is_dir())):
+            raise _LandingHeld("a registered host or previously recorded skill is unavailable") from None
         return False
-    return any(p.is_dir() for p in root.glob(f"plugins/*/skills/{name}"))
+    except (HostsError, ValueError, OSError) as exc:
+        raise _LandingHeld(f"skill scope cannot be resolved ({type(exc).__name__})") from None
+    return True
 
 
 
@@ -2791,15 +2807,10 @@ def _spawn_run(home: Path, *, no_push: bool = False, trigger: str = "kick") -> i
     env.pop(worker.NO_PUSH_ENV, None)
     if no_push:
         env[worker.NO_PUSH_ENV] = "1"
+    # Reserve the cooldown under miner.spawn.lock before either platform
+    # launches. The child can take seconds to reach the attempt marker.
+    (miner_dir() / "miner.last-attempt").touch()
     if os.name == "nt":
-        # The same command, cwd, environment and log, detached the Windows
-        # way (breaking away from a job when allowed).
-        # The attempt is recorded before the spawn, under the caller's spawn
-        # lock: the kicked worker's own watchdog runs a moment later, while
-        # this child may still be starting (and has not touched the marker
-        # itself yet), and must read it as cooling rather than start a
-        # second run beside this one.
-        (miner_dir() / "miner.last-attempt").touch()
         child = procs.spawn_detached(
             [sys.executable, "-m", "self_learn.cli", "mine", "run", "--trigger", trigger],
             cwd=str(home), env=env, log_path=miner_dir() / "miner.log",
@@ -2994,6 +3005,18 @@ def maybe_kick(home: Path | str, *, no_push: bool = False) -> str:
     autokick, _a_source = settings.resolve_setting(home, settings.by_name("miner.autokick"))
     if not enabled or not autokick:
         return "disabled"
+    # A watchdog catches up an established installation. A first command
+    # in a scratch ledger must never start mining the user's transcripts.
+    # Check this ledger's stamp even if the ambient home differs.
+    if not (worker.cache_dir(home) / "miner" / "miner.last-run").is_file():
+        from .hosts import HostsError, load_hosts
+
+        try:
+            registered = load_hosts(home)
+        except HostsError:
+            return "disabled"
+        if not registered.projects and registered.skills_root is None:
+            return "disabled"
     if _last_run_age_secs() <= KICK_AFTER_SECS:
         return "fresh"
     if _last_attempt_age_secs() <= ATTEMPT_COOLDOWN_SECS:
@@ -3018,6 +3041,10 @@ def maybe_kick(home: Path | str, *, no_push: bool = False) -> str:
             if serve_mod.heartbeat_is_fresh(worker.cache_dir(home)):
                 serve_mod.request_poke(worker.cache_dir(home))
                 return "poked"
+            # Another caller can finish launching between our first
+            # cooldown check and taking this lock.
+            if _last_attempt_age_secs() <= ATTEMPT_COOLDOWN_SECS:
+                return "cooling"
             pid = _spawn_run(Path(home), no_push=no_push)
             _note_spawned(pid, f"watchdog: last run >24h — spawned run (pid {pid})")
             return "spawned"

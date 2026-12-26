@@ -533,7 +533,7 @@ def _project_label(bucket: Bucket) -> str:
 
 def _file_label(kind: str, target: Path) -> str:
     if kind == KIND_SKILL:
-        return f"Skill {target.parent.name}: SKILL.md"
+        return f"Skill {target.parent.name}: {target.name}"
     if kind == KIND_REFERENCE:
         return f"Reference shelf {target.name}"
     if kind == KIND_RULES:
@@ -934,7 +934,7 @@ def _lessons_by_skill_file(placed: PlacedLessons) -> Counter[Path]:
     counts: Counter[Path] = Counter()
     for surface in placed.surfaces.values():
         if surface.kind == KIND_SKILL:
-            counts[_resolved(surface.target)] += len(surface.lessons)
+            counts[_resolved(surface.target.with_name("SKILL.md"))] += len(surface.lessons)
     return counts
 
 

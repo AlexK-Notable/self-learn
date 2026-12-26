@@ -51,6 +51,7 @@ from self_learn.compilers import (
     compile_reference,
     retire_reference,
 )
+from self_learn.primitives import links
 from self_learn.verbs import POINTER_LABELS, TargetSpec
 
 from test_compilers import golden_records, rules_record
@@ -74,7 +75,7 @@ def test_compile_managed_file_follows_symlinked_target(tmp_path):
     compile_managed_file(link, golden_records())
 
     assert link.is_symlink()
-    assert Path(os.readlink(link)) == real
+    assert Path(links.read_target(link)) == real
     text = real.read_text(encoding="utf-8")
     assert "lrn-4c1e9a2f" in text and "lrn-77ab01cd" in text
 
@@ -101,7 +102,7 @@ def test_apply_paths_frontmatter_follows_symlinked_target(tmp_path):
 
     assert result.changed is True
     assert link.is_symlink()
-    assert Path(os.readlink(link)) == real
+    assert Path(links.read_target(link)) == real
     assert "b/**" in real.read_text(encoding="utf-8")
 
 
@@ -130,7 +131,7 @@ def test_apply_pointer_follows_symlinked_surface(tmp_path):
     apply_pointer(link_surface, target, label=POINTER_LABELS["skill"])
 
     assert link_surface.is_symlink()
-    assert Path(os.readlink(link_surface)) == real_surface
+    assert Path(links.read_target(link_surface)) == real_surface
     assert POINTER_BEGIN_MARKER in real_surface.read_text(encoding="utf-8")
 
 
@@ -156,7 +157,7 @@ def test_compile_reference_follows_symlinked_target(tmp_path):
 
     assert result.applied is True
     assert link.is_symlink()
-    assert Path(os.readlink(link)) == real
+    assert Path(links.read_target(link)) == real
     assert record.id in real.read_text(encoding="utf-8")
 
 
@@ -184,7 +185,7 @@ def test_retire_reference_follows_symlinked_target(tmp_path):
 
     assert result.applied is True
     assert link.is_symlink()
-    assert Path(os.readlink(link)) == real
+    assert Path(links.read_target(link)) == real
     assert record.id not in real.read_text(encoding="utf-8")
 
 
@@ -214,7 +215,7 @@ def test_write_host_marker_follows_symlinked_marker(tmp_path, monkeypatch):
     hosts_mod._write_host_marker(home, plain_host)
 
     assert link.is_symlink()
-    assert Path(os.readlink(link)) == real
+    assert Path(links.read_target(link)) == real
     assert str(home.resolve()) in real.read_text(encoding="utf-8")
 
 
@@ -249,7 +250,7 @@ def test_apply_target_bootstrap_follows_symlinked_target(tmp_path, monkeypatch):
     verbs._apply_target(tmp_path / "home", spec, None)
 
     assert link.is_symlink()
-    assert Path(os.readlink(link)) == real
+    assert Path(links.read_target(link)) == real
     text = real.read_text(encoding="utf-8")
     assert "lrn-4c1e9a2f" in text and "lrn-77ab01cd" in text
 
@@ -291,6 +292,6 @@ def test_apply_new_skill_skill_md_follows_symlinked_target(tmp_path, monkeypatch
     verbs._apply_new_skill(tmp_path / "home", spec)
 
     assert target.is_symlink()
-    assert Path(os.readlink(target)) == real
+    assert Path(links.read_target(target)) == real
     assert real.is_file()
     assert "widget-b" in real.read_text(encoding="utf-8")

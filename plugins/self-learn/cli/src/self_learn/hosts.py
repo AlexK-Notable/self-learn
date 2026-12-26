@@ -145,6 +145,10 @@ class HostsError(Exception):
     """hosts.yaml is malformed, or a registration was refused."""
 
 
+class SkillNotFound(HostsError):
+    """No matching root skill. Ambiguity and registry errors stay distinct."""
+
+
 class HostRemoveRefused(HostsError):
     """U-verbs S-54 / HOST1: ``host remove`` refused because >= 1 ROUTED
     record still compiles into the target host. A :class:`HostsError`
@@ -1078,6 +1082,12 @@ def _add_locked(
         # already registered, same mode — nothing else to do
         return HostAddResult(hosts=hosts, marker_restored=marker_restored)
 
+    if kind == "project":
+        from . import project_skills
+        for _, skill in project_skills.bindings(home, target):
+            if mode != skill.mode:
+                raise HostsError(f"Project skill {skill.name} requires its original {skill.mode} mode")
+
     if mode == "plain":
         _write_host_marker(home, target)
 
@@ -1240,6 +1250,10 @@ def _set_mode_locked(
     problem = host_path_problem(home, target, kind, mode=mode, check_marker=False)
     if problem is not None:
         raise HostsError(problem)
+    updates = {}
+    if kind == "project" and old_mode != mode:
+        from . import project_skills
+        updates = project_skills.mode_updates(home, target, old_mode, mode)
     routed = tuple(records_targeting(home, target, registration=kind))
 
     if old_mode == mode:
@@ -1278,10 +1292,14 @@ def _set_mode_locked(
         )
 
     message = f"self-learn: host set-mode {kind} {target} {old_mode} → {mode}{subject_suffix}"
-    intent = intents.begin(home, "host_set_mode", [hosts_path(home)], message)
+    from .ledger_ops import _dump_yaml
+
+    intent = intents.begin(home, "host_set_mode", [hosts_path(home), *updates], message)
     yaml_path = save_hosts(home, hosts)
+    for meta, skill in updates.items():
+        _dump_yaml(skill.data(), meta)
     intents.complete(intent)
-    _commit_or_half_written(home, [yaml_path], message, note)
+    _commit_or_half_written(home, [yaml_path, *updates], message, note)
     intents.finish(intent)
     unexcluded: tuple[str, ...] = ()
     unexclude_error: str | None = None
@@ -1302,7 +1320,7 @@ def _set_mode_locked(
 
 #: Files a git-mode host still keeps out of git: the private
 #: ``CLAUDE.local.md`` (claude-md:local is never committed) and the marker.
-_KEEP_EXCLUDED = ("CLAUDE.local.md", MARKER_FILENAME)
+_KEEP_EXCLUDED = ("CLAUDE.local.md", "SKILL.local.md", MARKER_FILENAME)
 
 
 def _unexclude_for_git(hosts: Hosts, target: Path) -> tuple[str, ...]:
@@ -1464,9 +1482,21 @@ def _policy_note(change: PolicyChange) -> str:
     )
 
 
-_POLICY_SUBJECT_RE = re.compile(
-    r"^self-learn: host set-mode (project|skills-root) (/.*) (git|plain) → (git|plain) \(policy\)$"
-)
+#: Whether this machine's own paths are Windows paths.
+WINDOWS = os.name == "nt"
+#: The absolute path in a commit subject, as this machine's system writes
+#: one. A ledger is shared: a path of the other system names a folder on
+#: another machine, and read here it would name an unrelated one.
+_UNIX_SUBJECT_PATH = r"(/.*)"
+_WINDOWS_SUBJECT_PATH = r"((?:[A-Za-z]:[\\/]|\\\\).*)"
+
+
+def _match_subject(pattern: str, subject: str) -> re.Match[str] | None:
+    """*subject* against *pattern*, whose ``PATH`` is one of this machine's."""
+    return re.match(pattern.replace("PATH", _WINDOWS_SUBJECT_PATH if WINDOWS else _UNIX_SUBJECT_PATH), subject)
+
+
+_POLICY_SUBJECT = r"^self-learn: host set-mode (project|skills-root) PATH (git|plain) → (git|plain) \(policy\)$"
 
 
 def _ledger_log(home: Path, *args: str) -> list[tuple[str, str, str, dict[str, str]]]:
@@ -1510,7 +1540,7 @@ def policy_commits(home: Path | str, since: str | None = None) -> list[dict[str,
             cut = None
     out: list[dict[str, str]] = []
     for short, stamp, subject, trailers in _ledger_log(Path(home)):
-        match = _POLICY_SUBJECT_RE.match(subject)
+        match = _match_subject(_POLICY_SUBJECT, subject)
         if match is None or trailers.get("By") != POLICY_ACTOR:
             continue
         if cut is not None:
@@ -1529,24 +1559,36 @@ def policy_commits(home: Path | str, since: str | None = None) -> list[dict[str,
     return out
 
 
-_REMOVE_SUBJECT_RE = re.compile(r"^self-learn: host remove (?:(?:skills-root|project) )?(/.*)$")
+_REMOVE_SUBJECT = r"^self-learn: host remove (?:(?:skills-root|project) )?PATH$"
+
+
+def _removed_key(path: str) -> str:
+    """The registration key of a removed *path*. ``host remove`` records the
+    resolved path, so on Windows its spelling is enough and nothing is
+    opened: it may be a network path (docs/windows.md, Premises)."""
+    if not WINDOWS:
+        return names.registration_key(os.path.realpath(path))
+    import ntpath
+
+    from .premises import _windows_strip_long
+
+    return ntpath.normcase(ntpath.normpath(_windows_strip_long(path)))
 
 
 def removed_hosts(home: Path | str) -> dict[str, tuple[str, str]]:
     """Every path a ``host remove`` commit took out of the registry (either
     registration), with the most recent such commit's short sha and its
-    ``By:`` actor (``""`` when the commit records none): real path ->
+    ``By:`` actor (``""`` when the commit records none): registration key ->
     ``(sha, actor)``. Raises :class:`HostsError` when the history cannot be
     read. A removal is the user's undo of a registration (S-112, gate
     r1 MAJOR 1); :func:`registration_problem` reads it so self-learn never
     registers that path again on its own."""
     out: dict[str, tuple[str, str]] = {}
     for short, _stamp, subject, trailers in _ledger_log(Path(home)):
-        match = _REMOVE_SUBJECT_RE.match(subject)
+        match = _match_subject(_REMOVE_SUBJECT, subject)
         if match is None:
             continue
-        real = os.path.realpath(match.group(1))
-        out.setdefault(names.registration_key(real), (short, trailers.get("By", "")))  # newest first: the first wins
+        out.setdefault(_removed_key(match.group(1)), (short, trailers.get("By", "")))  # newest first: the first wins
     return out
 
 
@@ -1857,7 +1899,10 @@ def _rebind_compile_plan(home: Path, bucket: Path, target: Path, mode: str,
         record = Record.from_path(path)
         routing = record.routing or {}
         dest = routing.get("destination")
-        if dest not in ("claude-md", "reference") or record.scope != "project":
+        if dest == "skill-md" and record.scope == f"skill:{bucket.name}":
+            if not domain.is_canon_live(record):
+                continue
+        elif dest not in ("claude-md", "reference") or record.scope != "project":
             continue
         ref_name = routing.get("reference_file")
         if dest == "reference" and ref_name and old_path is not None:
@@ -2014,8 +2059,7 @@ def _rebind_locked(
             )
         old_mode = target_mode  # an unregistered source carries no mode
     target = validate_host_path(home, new_path, "project", mode=old_mode)
-    if old_path is not None and names.registration_key(old_path.resolve()) == names.registration_key(target):
-        raise HostsError(f"{target} is already this bucket's path — nothing to rebind")
+    same_host = old_path is not None and names.registration_key(old_path.resolve()) == names.registration_key(target)
     if (
         old_path is not None
         and hosts.skills_root is not None
@@ -2051,8 +2095,8 @@ def _rebind_locked(
     # `bucket.rename` fallback below) has its per-file old bytes
     # captured inline by `intents.begin` itself (untracked content is
     # not in git's object store for `recover()` to fall back to).
-    intent_paths: list[Path] = [hosts_path(home)]
-    if bucket is not None:
+    intent_paths: list[Path] = [] if same_host else [hosts_path(home)]
+    if bucket is not None and not same_host:
         assert new_bucket is not None
         if new_bucket != bucket:
             bucket_files = [p for p in bucket.rglob("*") if p.is_file()]
@@ -2062,15 +2106,44 @@ def _rebind_locked(
     from . import compiled, verbs
     from .ledger_ops import UNREADABLE_RECORD_ERRORS
 
+    from . import project_skills
+    from .ledger_ops import _dump_yaml
+
+    rebound = {}
+    renamed = {}
+    if old_path is not None:
+        for meta, skill in project_skills.bindings(home, old_path.resolve()):
+            if same_host:
+                if not is_project_host(hosts, target) or skill.mode != old_mode:
+                    raise HostsError(f"Project skill {skill.name} needs its original registration")
+                moved = project_skills.renamed_plugin(skill)
+                if moved is not None:
+                    renamed[meta] = skill
+                    rebound[meta] = moved
+                continue
+            if skill.entry.exists() or skill.target.exists():
+                raise HostsError(f"Project skill {skill.name} is still at {skill.entry}. Move the checkout first.")
+            if skill.mode != old_mode:
+                raise HostsError(f"Project skill {skill.name} must stay in {skill.mode} mode")
+            moved = project_skills.Binding(target, skill.plugin, skill.name, old_mode)
+            try:
+                if not project_skills.dormant(meta, moved):
+                    project_skills.check_write(moved, removal=False)
+            except UNREADABLE_RECORD_ERRORS as exc:
+                raise HostsError(f"Cannot verify lessons for {skill.name}: {exc}") from exc
+            rebound[meta] = moved
+    if same_host and not renamed:
+        raise HostsError(f"{target} is already this bucket's path — nothing to rebind")
+    intent_paths.extend(rebound)
     receipts: list[Path] = []
-    if old_path is not None and bucket != new_bucket:
+    if old_path is not None and (bucket != new_bucket or rebound):
         receipts = [compiled.compiled_record_path(home, slug_for(p)) for p in (old_path, target)]
         intent_paths.extend(receipts)
     intent_paths = list(dict.fromkeys(intent_paths))
     with gitops.host_lock(target, old_mode):
         intent = intents.begin(home, "host_rebind", intent_paths, message)
 
-        if bucket is not None:
+        if bucket is not None and not same_host:
             # `new_bucket` was reassigned to a real `Path` above, under
             # this SAME `bucket is not None` condition on the SAME
             # never-reassigned `bucket` — provably not None here, but
@@ -2113,22 +2186,33 @@ def _rebind_locked(
             skills_root = target
         if old_mode != "git" and (old_was_project or not root_moves):
             new_modes[names.registration_key(target.resolve())] = old_mode
-        save_hosts(
-            home,
-            Hosts(
-                skills_root=skills_root,
-                projects=projects,
-                skills_root_mode=skills_root_mode,
-                project_modes=new_modes,
-            ),
-        )
+        if not same_host:
+            save_hosts(
+                home,
+                Hosts(
+                    skills_root=skills_root,
+                    projects=projects,
+                    skills_root_mode=skills_root_mode,
+                    project_modes=new_modes,
+                ),
+            )
         try:
-            if receipts and old_path is not None:
+            for meta, moved in rebound.items():
+                _dump_yaml(moved.data(), meta)
+            for meta, previous in renamed.items():
+                compiled.rekey_prefix(
+                    home, slug_for(target),
+                    previous.entry.parent.relative_to(target).as_posix() + "/",
+                    rebound[meta].entry.parent.relative_to(target).as_posix() + "/",
+                )
+            if receipts and old_path is not None and not same_host:
                 _rebind_receipts(home, old_path, target, old_mode)
             skipped: list[str] = []
             work = (_rebind_compile_plan(home, new_bucket, target, old_mode, intent, old_path,
                                          skipped)
                     if new_bucket is not None and bucket != new_bucket else [])
+            for meta in rebound:
+                work.extend(_rebind_compile_plan(home, meta.parent, target, old_mode, intent, old_path, skipped))
         except (HostsError, verbs.VerbError, compiled.CompiledRecordError, OSError, ValueError,
                 verbs.CompileError, *UNREADABLE_RECORD_ERRORS) as exc:
             # No host writes yet. Restore the intent's pre-images now so a
@@ -2150,6 +2234,11 @@ def _rebind_locked(
                 f"{spec.target or spec.host_path}: {line}" for line in phase_notes
                 if line.startswith("HOST PHASE FAILED")
             )
+        for meta, previous in renamed.items():
+            try:
+                project_skills.finish_plugin_move(previous, rebound[meta])
+            except (HostsError, gitops.GitOpsError, OSError, ValueError) as exc:
+                warnings.append(f"Kept the old private file {previous.target}: {exc}")
     return new_bucket if new_bucket is not None else target
 
 
@@ -2191,11 +2280,12 @@ def records_targeting(
     )
     ids: list[str] = []
     for bucket in discover_buckets(home):
-        if registration is not None and bucket.scope != (
-            "skill" if registration == "skills-root" else "project"
-        ):
+        project_bound = bucket.scope == "project" or (
+            bucket.scope == "skill" and (bucket.path / "meta.yaml").exists()
+        )
+        if registration is not None and project_bound != (registration == "project"):
             continue
-        if bucket.scope == "project":
+        if project_bound:
             project_path = bucket_project_path(bucket.path)
             if project_path is None:
                 continue
@@ -2358,14 +2448,14 @@ def skill_dir_for(hosts: Hosts, name: str) -> Path:
     Raises :class:`HostsError` when no root is registered, the skill is
     missing, or the name is ambiguous across plugins."""
     if hosts.skills_root is None:
-        raise HostsError(
+        raise SkillNotFound(
             "no skills root registered — self-learn host add <path> --skills-root"
         )
     matches = sorted(
         p for p in hosts.skills_root.glob(f"plugins/*/skills/{name}") if p.is_dir()
     )
     if not matches:
-        raise HostsError(
+        raise SkillNotFound(
             f"no skill named {name!r} under skills root {hosts.skills_root}"
         )
     if len(matches) > 1:
@@ -2376,7 +2466,7 @@ def skill_dir_for(hosts: Hosts, name: str) -> Path:
     return matches[0]
 
 
-def canon_read_roots(hosts: Hosts) -> list[Path]:
+def canon_read_roots(hosts: Hosts, *, home: Path | None = None) -> list[Path]:
     """The pane charter's read-scope helper (09 §11 Y-2, built at 10 U0):
     given the registered host set, the CANON-SURFACE read prefixes — never
     a whole host repo (H-3's ``host add`` consents to compilers WRITING
@@ -2407,7 +2497,8 @@ def canon_read_roots(hosts: Hosts) -> list[Path]:
       ``reference`` branch resolves against — covers ``LEARNINGS.md`` and
       any other named reference file inside it; the compiler's own
       ``"references"`` literal is reused here rather than re-listing
-      individual filenames).
+      individual filenames). When given the ledger home, include the
+      specific files of recorded project skills, never their directories.
 
     User scope is deliberately absent: its ``~/.claude/CLAUDE.md`` target
     stays excerpt-only in the pane's first message (Y-2), never a read
@@ -2427,6 +2518,19 @@ def canon_read_roots(hosts: Hosts) -> list[Path]:
         host = Path(project).resolve()
         roots.append((host / "CLAUDE.md").resolve())
         roots.append((host / "references").resolve())
+    if home is not None:
+        from . import project_skills
+
+        for meta in sorted((home / "skills").glob("*/meta.yaml")):
+            try:
+                skill = project_skills.resolve(home, meta.parent.name)
+                if skill is None or skill.host not in hosts.projects:
+                    continue
+                roots.append(skill.entry)
+                if skill.mode == "plain" and skill.target.is_file():
+                    roots.append(skill.target)
+            except (HostsError, OSError, ValueError):
+                continue  # No read permission through a broken binding or link.
     return roots
 
 

@@ -9,7 +9,7 @@ name to THIS set, by identity, not a copy.
 
 `R-1` (§4.6): `run_kill_ladder`'s step 3 (the explicit child kill) is
 CONDITIONAL on `loop_closing`. The seam passes `True` (today's CLI
-behaviour, unconditional, byte-identical); the pane passes `False` and
+behaviour, including bounded POSIX child reaping); the pane passes `False` and
 lets the SDK's own shielded escalation finish on its own -- which is
 already exactly what `SdkPaneEngine.close()` does today (it never had a
 step 3), so `loop_closing=False` reproduces the UI's existing behaviour
@@ -165,3 +165,26 @@ async def run_kill_ladder(
 
     if loop_closing:
         kill_child(child_pid, log, pid_alive)
+        if child_pid is not None and child_pid > 0 and pid_alive(child_pid):
+            await _reap_before_close(child_pid)
+
+
+async def _reap_before_close(pid: int) -> None:
+    """Give asyncio its exit callback before run_sync closes the loop.
+
+    A pidfd watcher needs the loop to run even after SIGKILL. If no
+    watcher collects the child, reap only this PID, without blocking
+    on a child stuck in the kernel or a signal that failed.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 0.25
+    while True:
+        try:
+            # Let a ready watcher collect the actual exit status first.
+            await asyncio.sleep(0.01)
+            if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                return
+        except OSError:  # includes ECHILD when the watcher got there first
+            return
+        if loop.time() >= deadline:
+            return
