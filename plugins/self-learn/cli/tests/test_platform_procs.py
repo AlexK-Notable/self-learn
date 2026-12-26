@@ -1068,13 +1068,71 @@ def test_stuck_pipe_has_bounded_cleanup(monkeypatch, tmp_path, mode):
     _wait_for(lambda: not any(t.name.startswith("bounded-") for t in threading.enumerate()))
 
 
-@windows
-def test_interrupt_after_create_reaps_suspended_child(tmp_path, monkeypatch):
-    import win32api
-    import win32con
-    import win32event
-    import win32process
-    from self_learn.primitives import _procs_windows as backend
+@pytest.fixture
+def windows_backend(monkeypatch):
+    """Load the real launch and identity code with stand-in Win32 calls off Windows."""
+    if sys.platform == "win32":
+        return procs._backend()
+
+    import ctypes
+    import importlib.util
+    from unittest.mock import MagicMock
+
+    spec = importlib.util.find_spec("self_learn.primitives._procs_windows")
+    backend = importlib.util.module_from_spec(spec)
+    with monkeypatch.context() as patch:
+        for name in ("_winapi", "pywintypes", "win32api", "win32con", "win32event",
+                     "win32file", "win32job", "win32pipe", "win32process", "winerror"):
+            patch.setitem(sys.modules, name, MagicMock())
+        patch.setattr(ctypes, "WinDLL", MagicMock(), raising=False)
+        patch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 512, raising=False)
+        patch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+        patch.setattr(sys, "platform", "win32")
+        spec.loader.exec_module(backend)
+    backend.pywintypes.error = OSError
+    monkeypatch.setattr(procs, "_backend", lambda: backend)
+    return backend
+
+
+@pytest.mark.parametrize("unreadable", ["write", "read"])
+def test_windows_unreadable_start_time_limits_heartbeat_to_one_tick(
+    tmp_path, monkeypatch, windows_backend, unreadable,
+):
+    from self_learn import serve
+
+    pid = os.getpid()
+    monkeypatch.setattr(procs, "pid_alive", lambda p: p == pid)
+    identity = Mock(return_value=procs.ProcessIdentity(image="python.exe", created=123))
+    monkeypatch.setattr(windows_backend, "process_identity", identity)
+    error = PermissionError(31, "image unavailable")
+    if unreadable == "write":
+        identity.side_effect = error
+    serve.write_heartbeat(tmp_path, pid=pid, next_job=None, tick_secs=60)
+    beat = serve.read_heartbeat(tmp_path)
+    if unreadable == "read":
+        assert beat["pid_started"] == 123 and serve.host_is_alive(tmp_path, now=beat["ts"] + 90)
+        identity.side_effect = error
+    else:
+        assert beat["pid_started"] is None
+        assert serve.host_is_alive(tmp_path, now=beat["ts"] + 60)
+    assert not serve.host_is_alive(tmp_path, now=beat["ts"] + 61)
+
+
+def test_interrupt_after_create_reaps_suspended_child(tmp_path, monkeypatch, windows_backend):
+    backend = windows_backend
+    win32api, win32con = backend.win32api, backend.win32con
+    win32event, win32process = backend.win32event, backend.win32process
+    if sys.platform != "win32":
+        from unittest.mock import MagicMock
+
+        backend._pipe = lambda *args: (1, 2)
+        backend._stdin = lambda *args: 3
+        proc, primary = MagicMock(), MagicMock()
+        win32process.CREATE_SUSPENDED = 4
+        win32process.CREATE_UNICODE_ENVIRONMENT = 1024
+        win32process.CreateProcess.return_value = (proc, primary, 7, 8)
+        win32api.CloseHandle.side_effect = lambda h: setattr(h.__int__, "return_value", 0)
+        win32event.WaitForSingleObject.return_value = win32event.WAIT_OBJECT_0
 
     launch_lock = threading.Lock()
     monkeypatch.setattr(backend, "_launch_lock", launch_lock)
@@ -1082,36 +1140,43 @@ def test_interrupt_after_create_reaps_suspended_child(tmp_path, monkeypatch):
     created = []
     rescue = []
     real_create = win32process.CreateProcess
+
     def create(*args):
+        assert args[5] & win32process.CREATE_SUSPENDED
         result = real_create(*args)
         current = win32api.GetCurrentProcess()
         rescue.append(win32api.DuplicateHandle(current, result[0], current, 0, False,
                                                win32con.DUPLICATE_SAME_ACCESS))
         created.append(result)
         return result
+
     monkeypatch.setattr(win32process, "CreateProcess", create)
-    # Interrupt the first Python line with the native result in local variables.
-    def interrupt(frame, event, arg):
-        if (frame.f_code is backend._launch.__code__ and event == "line"
-                and created and frame.f_locals.get("process") is created[0][0]):
-            raise KeyboardInterrupt("after native creation")
-        return interrupt
+
+    # The first operation after CreateProcess returns, before the job
+    # owns the suspended child. Do not depend on a Python line trace.
+    def interrupt(job, process):
+        assert process is created[0][0]
+        raise KeyboardInterrupt("after native creation")
+
+    monkeypatch.setattr(backend.win32job, "AssignProcessToJobObject", interrupt)
+    wait = Mock(wraps=backend._wait_until)
+    monkeypatch.setattr(backend, "_wait_until", wait)
     argv = _python("import sys; from pathlib import Path; Path(sys.argv[1]).touch()", marker)
-    previous = sys.gettrace()
     try:
-        sys.settrace(interrupt)
         with pytest.raises(KeyboardInterrupt, match="after native creation"):
             procs.run_bounded(argv, timeout=5)
-    finally:
-        sys.settrace(previous)
-    process, thread, pid, _ = created[0]
-    try:
+        (process, thread, pid, _), = created
+        assert wait.call_count == 1 and wait.call_args.args[0] is process
         assert (procs.pid_alive(pid), launch_lock.locked()) == (False, False)
         assert int(process) == int(thread) == 0 and not marker.exists()
+        if sys.platform != "win32":
+            win32process.TerminateProcess.assert_called_once_with(process, 1)
+            win32process.ResumeThread.assert_not_called()
     finally:
-        if win32event.WaitForSingleObject(rescue[0], 0) == win32event.WAIT_TIMEOUT:
-            win32process.TerminateProcess(rescue[0], 1)
-        win32api.CloseHandle(rescue[0])
+        for handle in rescue:
+            if win32event.WaitForSingleObject(handle, 0) == win32event.WAIT_TIMEOUT:
+                win32process.TerminateProcess(handle, 1)
+            win32api.CloseHandle(handle)
 
 
 @windows
