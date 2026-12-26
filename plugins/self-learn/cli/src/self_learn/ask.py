@@ -232,24 +232,52 @@ _backend: Any = None
 _FALSE_VALUES = frozenset({"", "0", "false", "no", "off"})
 
 
+_CLOUDS = {"CLAUDE_CODE_USE_BEDROCK": "Amazon Bedrock", "CLAUDE_CODE_USE_VERTEX": "Google Vertex AI"}
+
+
 def billing_route(env: Mapping[str, str], *, provider: str = "anthropic") -> str | None:
     """``None`` when a session started with environment *env* would run on
     the person's Claude subscription; otherwise the reason it would bill
     money, naming what would bill. *env* is the session's FINAL
     environment (:func:`spec_billing` builds it); *provider* is the
     resolved provider, ``anthropic`` when the caller has none."""
+    billed = _billed(env, provider)
+    return billed[1] if billed else None
+
+
+def _billed(env: Mapping[str, str], provider: str) -> tuple[str, str] | None:
+    """What would bill, as the name of the variable that holds a key or as the
+    cloud, and :func:`billing_route`'s reason."""
     if provider != "anthropic":
-        return (f"the model provider is {provider}, which bills an account, not your Claude "
-                "subscription")
+        return "Amazon Bedrock" if provider == "bedrock" else provider, (
+            f"the model provider is {provider}, which bills an account, not your Claude subscription")
     for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         if str(env.get(key) or "").strip():
-            return (f"{key} is set, and Claude Code bills that key before it uses your "
-                    "subscription login")
-    for key, who in (("CLAUDE_CODE_USE_BEDROCK", "Amazon Bedrock"),
-                     ("CLAUDE_CODE_USE_VERTEX", "Google Vertex AI")):
+            return key, f"{key} is set, and Claude Code bills that key before it uses your subscription login"
+    for key, who in _CLOUDS.items():
         if str(env.get(key) or "").strip().lower() not in _FALSE_VALUES:
-            return f"{key} is set, so Claude Code would bill {who}"
+            return who, f"{key} is set, so Claude Code would bill {who}"
     return None
+
+
+def who_pays(home: Path | str) -> str | None:
+    """Who pays for a session self-learn starts from this process, in one
+    sentence for the settings page, by the rule of :func:`billing_route` (S-290).
+    ``None`` when the provider cannot be read. It names a variable, never its value."""
+    from . import provider as provider_mod
+    from .occasions import billing
+
+    try:
+        provider = provider_mod.resolve(home, "ask").provider
+        billed = _billed({**os.environ, **billing.child_env(home)}, provider)
+    except Exception:  # noqa: BLE001 -- nothing is said rather than something wrong
+        return None
+    if billed is None:
+        return "Self-learn's calls to Claude use your Claude plan, except where a setting is marked as costing real money."
+    if billed[0].startswith("ANTHROPIC_"):
+        return (f"{billed[0]} is set in self-learn's environment and would be charged for every call self-learn makes to "
+                "Claude, in place of your Claude plan.")
+    return f"Every call self-learn makes to Claude is paid for through {billed[0]}."
 
 
 def spec_billing(spec: invocation.SessionSpec) -> str | None:

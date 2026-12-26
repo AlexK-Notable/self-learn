@@ -1229,9 +1229,11 @@ returns, row for row; it computes no value and keeps no copy of the registry.
 - **What can cost real money is marked** (S-290). The CLI's `cost` is `yes`
   ("Costs real money"), `may` ("Can cost real money": it depends on another
   setting, which the text names) or empty, and the mark stands beside the source
-  chip. Who pays for the rest the page says once, under its heading, by the
-  provider that is set now: the person's Claude plan, or Amazon Bedrock for every
-  call. A sum in dollars says in its text when it is charged and when not.
+  chip. Who pays for the rest the page says once, under its heading: the
+  person's Claude plan; an API key or token in self-learn's environment, by the
+  name of its variable; or Amazon Bedrock (or Google Vertex AI). It is the `now` of
+  the row `provider.name`, by the rule of the inbox's Ask (`ask.who_pays`), worked
+  out by the process that answers the read, so by the host service when it runs. A sum in dollars says in its text when it is charged and when not.
 - **Where a value comes from** stands under the text, in words (Default, Set in
   config.yaml, Set in the environment, Set for this terminal only; any other source is shown as the
   CLI wrote it), and the key in small faint type for checking against the command

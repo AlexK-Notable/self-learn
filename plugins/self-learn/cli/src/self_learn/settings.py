@@ -2608,7 +2608,12 @@ def _fold_note(home: Path | str, setting: Setting, source: str) -> str | None:
 
 def _now_line(home: Path | str, setting: Setting) -> str | None:
     """What a setting comes to right now, where its value alone does not say:
-    for `occasions.route`, the route in use and this month's estimate."""
+    for `occasions.route`, the route in use and this month's estimate; for
+    `provider.name`, who pays, as the process that answers would start a session."""
+    if setting.name == "provider.name":
+        from . import ask  # deferred: it imports this module
+
+        return ask.who_pays(home)
     if setting.name != "occasions.route":
         return None
     from datetime import datetime, timezone

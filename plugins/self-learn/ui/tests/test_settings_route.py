@@ -762,13 +762,29 @@ def test_only_what_can_cost_real_money_is_marked(tmp_path: Path) -> None:
                     "user_model-findings_calls_per_night": (False, False), "miner-max_run_usd": (False, True)}
 
 
-@pytest.mark.parametrize("provider, says", [
-    (None, "Self-learn's calls to Claude use your Claude plan, except where a setting is marked as costing real money."),
-    ("bedrock", "Every call self-learn makes to Claude is paid for through Amazon Bedrock.")])
-def test_the_top_of_the_page_says_who_pays_now(tmp_path: Path, provider, says) -> None:
+PLAN = "Self-learn's calls to Claude use your Claude plan, except where a setting is marked as costing real money."
+KEY = "{} is set in self-learn's environment and would be charged for every call self-learn makes to Claude, in place of your Claude plan."
+CLOUD = "Every call self-learn makes to Claude is paid for through {}."
+
+
+@pytest.mark.parametrize("config, env, says", [
+    ({}, {}, PLAN),
+    ({}, {"ANTHROPIC_API_KEY": "placeholder-theirs"}, KEY.format("ANTHROPIC_API_KEY")),
+    ({}, {"ANTHROPIC_AUTH_TOKEN": "placeholder-theirs"}, KEY.format("ANTHROPIC_AUTH_TOKEN")),
+    ({"occasions": ("route", "api")}, {"ANTHROPIC_API_KEY": "placeholder-theirs"}, PLAN),  # taken out of every session then
+    ({"provider": ("name", "bedrock")}, {}, CLOUD.format("Amazon Bedrock")),
+    ({}, {"CLAUDE_CODE_USE_BEDROCK": "1"}, CLOUD.format("Amazon Bedrock")),
+    ({}, {"CLAUDE_CODE_USE_VERTEX": "1"}, CLOUD.format("Google Vertex AI"))])
+def test_the_top_of_the_page_says_who_pays_now(tmp_path: Path, monkeypatch, config, env, says) -> None:
+    """By the rule of the inbox's Ask, over what a session would start with (S-290)."""
     sb = make_env(tmp_path)
-    if provider:
-        _write_config(sb.ledger, "provider", "name", provider)
+    for section, (key, value) in config.items():
+        _write_config(sb.ledger, section, key, value)
     client, _ = make_client(sb)
-    top = html.unescape(client.get("/settings").text.split('class="astra-deck">')[1].split("</p>")[0])
-    assert top.endswith("groups. " + says)
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    text = client.get("/settings").text
+    top = html.unescape(text.split('class="astra-deck">')[1].split("</p>")[0])
+    assert top.endswith("groups. " + says) and "placeholder-theirs" not in text

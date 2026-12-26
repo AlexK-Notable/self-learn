@@ -88,13 +88,10 @@ _COST_WORDS = {"yes": "Costs real money", "may": "Can cost real money"}
 
 
 def paid_by(rows: list[dict[str, Any]]) -> str:
-    """Who pays for the calls to Claude, by the provider that is set now.
-    Empty when the rows do not say."""
-    now = next((row.get("value") for row in rows if row.get("name") == "provider.name"), None)
-    return {
-        "anthropic": "Self-learn's calls to Claude use your Claude plan, except where a setting is marked as costing real money.",
-        "bedrock": "Every call self-learn makes to Claude is paid for through Amazon Bedrock.",
-    }.get(str(now), "")
+    """Who pays for the calls to Claude, in the CLI's own words: the state of
+    the provider's row, worked out where the read was answered, which is the
+    service that runs the jobs. Empty when the row does not say."""
+    return next((str(row.get("now") or "") for row in rows if row.get("name") == "provider.name"), "")
 
 
 def value_words(row: dict[str, Any]) -> str:
