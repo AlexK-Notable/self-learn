@@ -910,7 +910,7 @@ older home):*
   user-foresight.jsonl             # their decisions, guessed before they were learned from
   user-portrait.json               # who they are, in prose, and the order of the principles
   user-talk.jsonl                  # what they asked the model about itself
-  user-challenges.jsonl            # cases against something the person settled, won or lost (§3a.16)
+  user-challenges.jsonl            # cases against something the person settled, won or lost (§3a.16); which principles a conclusion goes with (§3a.19)
   user-discussions/disc-<8hex>.jsonl  # conversations about the model, with their drafts (§3a.15)
   overseer/{<date>-report.md, latest-report.md, coverage.yaml,
     open-questions.yaml, withdrawn.yaml, evaluation-<date>.md,
@@ -6982,7 +6982,8 @@ the paragraphs it would change for the 14 days of its hold (§3a.15).
   at, target, kind: entry | not them | paragraph, since, was, now, new,
   moments, argument, for_keeping, upheld, why, r}` (`r`, on a won case about an entry, is the revision
   it ended that entry at; older rows lack it) and `{op: answered, id, at,
-  verdict: fair | put back}`. The `user-model` read lists the unanswered won
+  verdict: fair | put back}`. The ties of §3a.19 stand in the same file as rows of their own; neither reader minds the
+  other's. The `user-model` read lists the unanswered won
   ones as `argued`.
 - `user-model discuss start | say | outcomes | clear | apply | undo`; all but
   `outcomes` refuse an agent's shell. **Read:** `user-discussion`; the
@@ -7072,6 +7073,79 @@ A `config` row (§3a.10b) carries `now`: one plain line on what a setting comes 
 today, null for every setting but `occasions.route`, where it says the route in use,
 whether there is a key, the month's estimate against the limit and, when the
 reader may not run, why. `doctor settings` and the settings page show the same line.
+
+### 3a.19 Which principles a conclusion goes with *(S-277)*
+
+A conclusion is a current entry of containers A to D, a principle one of F (§3a.14). A conclusion **supports** a
+principle when it is a case of it, and **limits** it where following the principle would be the wrong thing to do there.
+It may go with several, or stand alone. The person reads "perspective" for principle. `portrait/links.py` holds all of it.
+
+**A tie is an opinion about two entries and never evidence for either.** Nothing here writes `user-model.md`, nothing that
+counts moments reads a tie, and no prompt but the sorting's own is told of one: not the steward's, the overseer's, the
+prediction's or the rethink's.
+
+- **Where.** Rows in `user-challenges.jsonl` (§3a.16), append only. An older version skips row kinds it does not know and
+  keeps them; an extra field on an entry would be lost at its next save.
+  - `{op: links, at, by: self-learn, of, reads, mark, to, alone, among}`: what one night answered about the conclusion `of`,
+    all of it. The last such row about a conclusion counts. `reads` is its title and `mark` a digest of its title, reason
+    and limits. `to` has at most two of each kind: `{id, reads, mark, how: supports, stretch, why}` or `{id, reads, mark,
+    how: limits, said, why}`, where `mark` is a digest of the principle's title and limits. `stretch`: only the subject is
+    close. `said`: the principle's own text names this exception. `alone` is the reason nothing fits, and then `to` is empty.
+    `among` holds the `mark` of every principle there was to choose from.
+  - `{op: placed, id: tie-<8 hex>, at, by: you, of, reads, mark, under, under_reads, under_mark, how: supports | limits |
+    none, why, cancels}`: what the person decided about one pair; `none` is "not there". `cancels` names the earlier
+    decisions it takes the place of, which never count again. `under_mark` is null when that principle no longer stood.
+  - A row that does not have exactly this shape is left out, and the one before it counts: every field there, also one that may be null, the
+    author, the flag of its kind and not the other, no principle twice and no more than two of a kind.
+- **What counts is worked out when it is read** (`links.now`), so nothing that ends, rewords or puts back an entry has to
+  know of ties.
+  - *One of the job's* counts while both entries stand and give the digests it was stored with. A new wording is another
+    entry to it, whether under the same id or a new one.
+  - *A decision of the person's* holds for its pair and for no other, whatever the job says before or after it. It goes
+    along when an entry ends in favour of another. A placement goes along only while exactly one current entry came of
+    each; otherwise it sleeps, and counts again when the entry is put back. "Not there" goes along to every entry that
+    one became, whether or not the principle still stood when it was said. So does each pair it takes the place of, by itself: a
+    conclusion of one pair with a principle of another is not decided about. Of two that meet in one pair, the later row holds. What a
+    draft split an entry into is read from its conversation (§3a.15), because the entry names only the first part.
+- **What the `user-model` read gives.** `perspectives`, every current principle in order, each with `supports`, `limits` and
+  `stretches`: `{id, by, at, sentence, note}`, with `said` on a limit (null for one the person placed: nobody looked)
+  and `counts_against` on the others, how many of the conclusion's own moments speak against the principle. `unplaced`,
+  each conclusion with no tie, `{id, reason, text, under}`; every current conclusion is either there or under a
+  perspective. `tie_notices`, the same shape, says what else happened to one: a tie that stopped counting, or a choice of
+  the person's that sleeps, also when the conclusion has another. The reasons are `waiting`, `reworded`,
+  `perspective_gone`, `taken_off`, `yours_sleeps`, `alone` and `could_not`. `placing` counts the conclusions: `placed`, `loosely`
+  (only a stretch), `alone`, `waiting`, `could_not`. With nothing stored and no failure counted the four are null, empty, empty and null, and
+  everything else the read gives is the same with ties and without.
+- **The sorting** (`links.refresh`) is the last step of the nightly run the host starts (`job.run(nightly=True)`), after the words are
+  caught up. A run by hand does none of it, nor does one that leaves the model as it is. It uses `models.user_distiller`.
+  - *Whose turn it is.* A conclusion no night answered about; one that reads differently since, or that a tie of the job's was
+    lost of; one whose last clean tie the person took off; and one that stands alone or has only a stretch, when a principle is new or reads
+    differently since. Those that failed least come first, then in this order, the longest held first.
+  - *How much.* Twenty conclusions in one call, and one more call for those the first answered badly: at most two calls in 20 hours,
+    each booked in `sortings.json` in the cache at the time it is made and before it is sent, so a run cut short has spent them.
+  - *What it is given.* Each principle and conclusion with its reason and limits, and the pairs the person decided about. Not how many
+    conclusions a principle has, nor which has none: the session would even that out. Standing alone is said to be a good answer.
+  - *Checked in code*, each conclusion by itself: answered once; standing principles only, none twice and none the person decided about; at most
+    two of a kind; `supports` or `limits` exactly; `stretch` and `said` real booleans; ties or `alone`, not both; every sentence there,
+    at most 200 characters, one that a file can hold, and fit for the person to read (`voice.faults`, which looks for secrets too). Good answers are kept, in one commit a call, and under the ledger lock only where
+    both entries still read as they did and the person has not decided about the pair meanwhile.
+  - *What fails.* A conclusion without a usable answer counts one failure a night (`link-tries.json` in the cache). After three
+    it is left alone, and the page says `could_not` as long as it would have its turn, also beside a tie that is left (as a notice) or an earlier
+    `alone` (as the reason, with that one as a notice), until its own text changes. A new principle does not start the count again, nor does a drop and a
+    put-back. The night's result says how many answers could not be used, and how many of those for the last time.
+    Without a login or quota nothing is counted against any. When any earlier step of that night found neither, also one that went on without
+    (the predictions, a hearing, the look right after the rethink), the sorting is not begun.
+- **What the person can do.** `user-model place <conclusion> --under <principle> [--how supports | limits] [--instead-of <principle>]
+  [--words ...]` and `user-model take-off <conclusion> --under <principle>`. Both refuse an agent's shell, call no model and take effect at once.
+  - Both entries have to stand, looked at under the ledger lock. Only the principle that something is taken off may be gone, when a
+    sleeping placement still names it.
+  - `--instead-of` is a move: "not there" for the one pair and the placement for the other, added in one write and one commit.
+  - A new decision cancels, by its row id, every placement of theirs that is that pair today. So putting an older line back never
+    brings a cancelled one up again.
+  - Taking one off holds for that pair alone. The reply says so, and either what the conclusion is still under or that self-learn will look
+    for another perspective.
+  - `--words` go through the check for secrets and length that every text of theirs does.
+  - "Not my view" of a principle is `user-model answer ... --verdict not-me`, as for any entry. No case (§3a.16) can be made against a placement.
 
 ## 4. Managed sections (the compile targets' contract)
 

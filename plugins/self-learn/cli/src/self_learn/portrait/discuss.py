@@ -258,6 +258,26 @@ def _order(now: list[str], entries: list[dict], gone: set[str], names: dict[str,
     return [i for i in order if i not in gone]
 
 
+def splits(home: Path) -> dict[str, list[list[str]]]:
+    """For each entry that a draft they applied put something in place of, what
+    that was. The entry itself names only the first of several."""
+    found: dict[str, list[list[str]]] = {}
+    for rows in _files(home):
+        for at, applied in enumerate(rows):
+            if applied.get("op") != "applied":
+                continue
+            # The last with that number before it, as `apply` takes it: a clear and a reply under way can share one.
+            draft = next((r.get("draft") for r in reversed(_of(rows[:at], "draft")) if r.get("n") == applied.get("draft")), None)
+            entries, new = _parts(draft, "entries"), _ids(applied, "made")
+            into: dict[str, list[str]] = {}
+            for e, made in zip(entries, new) if len(entries) == len(new) else ():  # a damaged one does not say which is which
+                for source in _ids(e, "from"):
+                    into.setdefault(source, []).append(made)
+            for source, made in into.items():
+                found.setdefault(source, []).append(made)
+    return found
+
+
 def _replaced(draft: dict) -> set[str]:
     return ({i for e in draft.get("entries") or [] for i in _ids(e, "from")}
             | {str(d.get("id")) for d in draft.get("drop") or []})

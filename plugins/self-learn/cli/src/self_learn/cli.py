@@ -442,7 +442,16 @@ def _add_user_model_parser(sub) -> None:
     udiscuss.add_argument("--words", help="say: what you say")
     udiscuss.add_argument("--draft", type=int, help="apply: the number of the draft you are looking at")
     udiscuss.add_argument("--stream", action="store_true", help="say: print the reply as it is written, one JSON event a line")
-    for verb in (ulearn, urefresh, utell, uanswer, urestore, uask, udiscuss):
+    uplace = um_sub.add_parser("place", help="put a conclusion under a perspective (a principle), or say that it limits one")
+    uplace.add_argument("id", metavar="um-...", help="the conclusion")
+    uplace.add_argument("--under", required=True, metavar="um-...", help="the perspective")
+    uplace.add_argument("--how", choices=("supports", "limits"), default="supports")
+    uplace.add_argument("--instead-of", dest="instead_of", metavar="um-...", help="take it off this perspective in the same act")
+    uplace.add_argument("--words", help="why, in your words")
+    utakeoff = um_sub.add_parser("take-off", help="say that a conclusion does not belong under a perspective")
+    utakeoff.add_argument("id", metavar="um-...", help="the conclusion")
+    utakeoff.add_argument("--under", required=True, metavar="um-...", help="the perspective")
+    for verb in (ulearn, urefresh, utell, uanswer, urestore, uask, udiscuss, uplace, utakeoff):
         verb.add_argument("--json", action="store_true", dest="as_json")
 
     ulapse = um_sub.add_parser("lapse", help="mark one entry LAPSED")
@@ -5350,6 +5359,10 @@ def _user_model_person(home: Path, args: argparse.Namespace) -> int:
             result = page.tell(home, args.words)
         elif verb == "restore":
             result = page.restore(home, args.id)
+        elif verb == "place":
+            result = page.place(home, args.id, args.under, how=args.how, instead_of=args.instead_of, words=args.words)
+        elif verb == "take-off":
+            result = page.take_off(home, args.id, args.under)
         else:
             result = page.answer(home, args.id, verdict=args.verdict, words=args.words)
     except job.Busy:
@@ -5411,7 +5424,8 @@ def _cmd_user_model(args: argparse.Namespace) -> int:
                     for e in entries:
                         print(f"  {e['id']} (r{e['r']}) {e['title']} — {e['status']}")
             return EXIT_OK
-        if args.user_model_command in ("learn", "refresh-words", "tell", "answer", "restore", "ask", "discuss"):
+        if args.user_model_command in ("learn", "refresh-words", "tell", "answer", "restore", "ask", "discuss",
+                                       "place", "take-off"):
             return _user_model_person(home, args)
         if args.user_model_command == "add":
             entry_id = user_model.add_entry(

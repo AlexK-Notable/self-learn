@@ -773,7 +773,8 @@ def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> 
     not. The links it
     adds are then held against what each entry says (`fit.py`), in at most
     *calls* model calls (a night's share); ``fit`` in the result tells how that
-    went, and what it did not get to waits for the job."""
+    went, and what it did not get to waits for the job. ``unheard`` is there when
+    a case could not be heard for want of a login or quota."""
     known = moments.load(home).moments
     seen = {i: m for i, m in known.items() if not upto or str(m["at"]) <= upto}
     if not seen:
@@ -801,9 +802,12 @@ def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> 
             wrong = [str(exc)]
         else:
             if not wrong:
-                cases = challenge.hear(home, proposed, containers, seen, stamp)
+                ended: list[str] = []
+                cases = challenge.hear(home, proposed, containers, seen, stamp, ended)
                 touched: set[str] = set()
                 counts = _apply(home, proposed, seen, learned, heard, cases, touched)
+                if ended:
+                    counts["unheard"] = ended[0]
                 if left_out:
                     counts["left_out"] = left_out
                 counts["fit"] = fit.refresh(home, only=touched, calls=fit.A_NIGHT if calls is None else calls)

@@ -243,6 +243,14 @@ def test_a_failed_guess_leaves_the_learning_job_as_the_host_saw_it(home):
     assert (seen["state"], seen["calls"], seen["failed_calls"], seen["failed_runs"]) == ("ran", 1, 1, 0)
 
 
+def test_sorting_conclusions_is_part_of_the_learning_job(home):
+    journal(home, "serve.journal.jsonl", finished("user-model", "2026-10-01T12:00:00+00:00", 600, None))
+    journal(home, "portrait/journal.jsonl", *({"at": f"2026-10-01T12:0{n}:00Z", "name": name, "ok": ok} for n, (name, ok) in enumerate(
+        (("read-1-0", True), ("links-1-1", True), ("links-1-2", False)), 1)))
+    seen = days(home, "2026-10-01", "2026-10-01")[1]["2026-10-01"]["user-model"]
+    assert (seen["calls"], seen["failed_calls"]) == (3, 1)
+
+
 def test_a_conversation_about_the_model_is_not_the_job_that_learns_it(home):
     def call(at, name, model):
         return {"at": at, "name": name, "ok": True, "models": {"asked": "opus", "answered": [model]}}

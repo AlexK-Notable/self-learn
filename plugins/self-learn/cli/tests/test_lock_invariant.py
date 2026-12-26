@@ -1069,6 +1069,10 @@ _ARGV_FOR = {
         ["user-model", "add", "--container", "A", "--title", "held lock title",
          "--because", "held lock because", "--source", "own-words",
          "--by", "human", "--ref", "stmt-11112222"],
+        # S-277: the fixture model holds both, and an agent's shell is not what is asked about here.
+        # The test itself checks that these get as far as the lock.
+        ["user-model", "place", "{conclusion}", "--under", "{principle}"],
+        ["user-model", "take-off", "{conclusion}", "--under", "{principle}"],
     ],  # U2
     # The transcripts folder is empty here, so nothing asks a model.
     "_cmd_occasions": [["occasions", "status"], ["occasions", "read"]],
@@ -1268,6 +1272,15 @@ class TestEveryCommandSurvivesAHeldLock:
             # surface. Seed the key it is about to remove, committed, so
             # this case actually reaches the lock.
             (home / "config.yaml").write_text("worker:\n  no_notify: true\n", encoding="utf-8")
+        ties = argv[:2] in (["user-model", "place"], ["user-model", "take-off"])
+        entries = {"conclusion": "D", "principle": "F"} if ties else {}
+        if ties:
+            # An agent's shell is refused before the lock, and an unknown entry once under it, so the calls after it need both.
+            from self_learn import settings, user_model
+
+            monkeypatch.setattr(settings, "agent_caller", lambda: False)
+            entries = {name: user_model.revise(home, lambda c, letter=letter: user_model.fresh_entry(
+                c, letter, title=f"a {name}", because="seed", ref="x"), by="distiller", message="seed")["id"] for name, letter in entries.items()}
         commit_all_local(home)
         clean_before = git(home, "status", "--porcelain").stdout
 
@@ -1312,6 +1325,7 @@ class TestEveryCommandSurvivesAHeldLock:
                 project_slug=str(env.host),
                 sheet=str(sheet_path),
                 stage=str(stage_path),
+                **entries,
             )
             for a in argv
         ]
@@ -1343,6 +1357,11 @@ class TestEveryCommandSurvivesAHeldLock:
             f"{out.err}"
         )
         assert isinstance(code, int)
+        if ties:  # it was the lock that stopped it: the same call goes through without
+            assert code == gitops.EXIT_GIT_FAILED and "lock" in out.err, out.err
+            assert not (home / "user-challenges.jsonl").exists()
+            assert cli.main(argv) == 0 and (home / "user-challenges.jsonl").exists()
+            capsys.readouterr()
         assert code not in (gitops.EXIT_HALF_WRITTEN,) or "Repair:" in out.err, (
             f"{cmd} reported the half-written state without naming a repair"
         )

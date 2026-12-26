@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from .. import attribution, intents, miner, settings, user_model
 from ..primitives import fsops, locks
-from . import discuss, fit, foresight, framing, misses, moments, reader, view
+from . import discuss, fit, foresight, framing, links, misses, moments, reader, view
 from .call import CallFailed, cache_dir
 from .distil import distil
 from .page import _state
@@ -69,6 +69,14 @@ def _catch_up(home: Path, done: dict[str, Any], say: Callable[[str], Any]) -> No
     done["problem"] = words["problem"] or done["looked"]["problem"]
 
 
+def _cut_off(done: dict[str, Any]) -> bool:
+    """Whether some step of this run found no login or no quota, also one that
+    went on without what it had asked for."""
+    distilled, looked = done["distilled"] or {}, done["looked"] or {}
+    return bool(done["cut_off"] or looked.get("stopped") or looked.get("unheard") or distilled.get("unheard")
+                or (distilled.get("fit") or {}).get("stopped") or (done["words"] or {}).get("stopped"))
+
+
 def _calls_left(done: dict[str, Any]) -> int:
     return max(0, fit.A_NIGHT - done["looked"]["calls"])
 
@@ -98,16 +106,18 @@ def refresh_words(home: Path, *, say: Callable[[str], Any] = lambda _line: None)
 
 @attribution.as_job("distiller")
 def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_NIGHT,
-        guesses: int = GUESSES_A_NIGHT, distilling: bool | None = None,
+        guesses: int = GUESSES_A_NIGHT, distilling: bool | None = None, nightly: bool = False,
         say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
-    """One run. *distilling* None lets the evidence decide."""
+    """One run. *distilling* None lets the evidence decide. Only the *nightly*
+    one, which the host starts, sorts conclusions under principles (`links.py`)."""
     now = time.time() if now is None else now
     folder = cache_dir(home)
     folder.mkdir(parents=True, exist_ok=True)
     with locks.repo_section(folder / "pass.lock", 0, "another reading", timeout_error=Busy):
         state = {"attempt": now, "problem": None}
         fsops.private_write(folder / "state.json", json.dumps(state))
-        done: dict[str, Any] = {"read": None, "guessed": 0, "looked": None, "distilled": None, "words": None, "problem": None}
+        done: dict[str, Any] = {"read": None, "guessed": 0, "looked": None, "distilled": None, "words": None,
+                                "links": None, "cut_off": False, "problem": None}
         try:
             done["read"] = reader.read(home, limit=chunks, say=say)
             done["problem"] = done["read"]["problem"]
@@ -119,6 +129,7 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
                         f"; {n} not guessed: {why}" for why, n in (done.get("not_guessed") or {}).items()))
                 except CallFailed as exc:  # a missed test never stops the learning
                     untested = f"The model could not be tested: {exc}"
+                    done["cut_off"] = exc.environment
                     say(untested)
                 if distilling is not False:
                     done["looked"] = misses.look(home, calls=min(misses.A_NIGHT, fit.A_NIGHT), say=say)
@@ -133,6 +144,9 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
                 if distilling is not False:
                     _catch_up(home, done, say)
                 done["problem"] = done["problem"] or untested
+                if nightly and distilling is not False and not _cut_off(done):
+                    done["links"] = links.refresh(home, say=say)
+                    done["problem"] = done["problem"] or done["links"]["problem"]
         except CallFailed as exc:
             done["problem"] = str(exc)
         except Exception as exc:

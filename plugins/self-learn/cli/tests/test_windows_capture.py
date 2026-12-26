@@ -68,7 +68,7 @@ SUBFORMS = {
     **dict.fromkeys(("statement add", "statement list"), {L}),
     **dict.fromkeys(("grant add", "grant revoke", "grant list"), {L}),
     **dict.fromkeys(("user-model show", "user-model add", "user-model lapse", "user-model tell",
-                     "user-model answer", "user-model restore"), {L}),
+                     "user-model answer", "user-model restore", "user-model place", "user-model take-off"), {L}),
     **dict.fromkeys(("user-model learn", "user-model refresh-words", "user-model ask", "user-model discuss"), {L, S}),
     "occasions status": {L}, **dict.fromkeys(("occasions read", "occasions search"), {L, S}),
     "doctor settings": {L},
@@ -383,6 +383,8 @@ user-model refresh-words: --json
 user-model tell: --json --words
 user-model answer: --json --verdict --words
 user-model restore: --json
+user-model place: --how --instead-of --json --under --words
+user-model take-off: --json --under
 user-model ask: --about --json --question
 user-model discuss: --about --draft --json --ref --stream --words
 occasions:
