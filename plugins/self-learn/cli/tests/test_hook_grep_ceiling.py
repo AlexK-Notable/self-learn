@@ -78,6 +78,19 @@ def test_empty_check_and_guard_processes_inherit_the_same_ceiling(monkeypatch, t
         assert f"self-learn {rid}: m" in result.stdout + result.stderr
         assert seen.read_text().splitlines() == [expected] * count
 
+        if mode == "deny":
+            # Lower only the caller's soft limit, so the wrapper could raise
+            # it back to 128 MiB if it stopped checking the inherited value.
+            seen.write_text("")
+            inherited = subprocess.run(
+                ["bash", "-c", 'ulimit -Sd 65536 && exec "$@"', "guard-limit", str(path)],
+                input=json.dumps(example), text=True, capture_output=True, timeout=5,
+            )
+            assert (inherited.returncode, inherited.stdout, inherited.stderr) == (
+                result.returncode, result.stdout, result.stderr,
+            )
+            assert seen.read_text().splitlines() == ["65536"] * count
+
         uncapped, *_ = hook_compiler.earlier_emitter_scripts(script, rid, mode)
         path.write_text(uncapped, encoding="utf-8")
         seen.write_text("")
