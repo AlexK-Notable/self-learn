@@ -258,37 +258,122 @@ def test_a_draft_is_not_undone_once_another_line_went_into_what_it_made(home, mo
     assert held(home, made)["status"] == "CURRENT"
 
 
-# ------------------------------------------- an answer that brings lines together
+# ------------------------------------------------------- one line for several
 
 
-def test_no_session_is_asked_to_bring_lines_together(home, monkeypatch, line):  # noqa: F811
-    add(home, *seed(home), title="You tape", **ACTS)
-    doctrines, plain = [], misses.answer
+def test_one_line_may_replace_several_and_nothing_pushes_for_it(home, monkeypatch, line):  # noqa: F811
+    ids = seed(home)
+    add(home, *ids, title="You tape", **ACTS)
+    twin = add(home, *ids, title="You sew by hand", **ACTS)  # the same evidence, and not pointed out
+    doctrines, plain = [distil.DOCTRINE], misses.answer
     monkeypatch.setattr(misses, "answer", lambda home, **k: doctrines.append(k["doctrine"]) or plain(home, **k))
     (i,) = missed(home, went_by=[line])
     prompts = model(monkeypatch, ruling(ruled(i)))
     misses.look(home)
-    prompt = distil._prompt(home, *state(home), None)
-    for text in (prompts[0], prompt):
-        assert '"into": "um-' not in text and distil.APART in text
-    assert "also stand behind" not in prompt
-    assert "Bring lines together" not in doctrines[0] and "ringing lines together" not in distil.DOCTRINE
+    for text in (prompts[0], distil._prompt(home, *state(home), None)):
+        flat = " ".join(text.split())
+        assert "Bringing lines together is not asked for" in flat and 'one new line that "replaces" both is fine, with a "why"' in flat
+        assert "Do not bring lines together" not in flat and "stay side by side" not in flat and '"into"' not in flat
+    assert twin in told(home) and "share" not in told(home) and "also stand behind" not in told(home)
+    assert len(doctrines) == 2 and not any("share their evidence" in d or "ring lines together" in d for d in doctrines)
 
 
-@pytest.mark.parametrize("why", [{}, {"why": WHY}, {"why": "x" * 600}])
-def test_one_line_for_several_costs_no_night(home, monkeypatch, why):  # noqa: F811
-    """The reviewer's first example. It is written as it always was: what spoke for them goes along, what spoke against does not."""
-    ids = seed(home, 6)
-    x, b, c = add(home, ids[0], title="You sew", **ACTS), add(home, ids[1], against=[ids[4]], title="You stitch"), add(home, ids[2], title="You bind")
-    prompts = model(monkeypatch, rethink(changes=[{"do": "evidence", "id": x, "moments": [ids[5]]}, {**BOTH, "moments": [ids[3]], "replaces": [b, c], **why}]))
-    distil.distil(home)
+@pytest.mark.parametrize("where", ["the rethink", "a case"])
+def test_one_line_for_several_takes_over_what_speaks_for_and_against_them(home, monkeypatch, line, where):  # noqa: F811
+    q, m, n, r, x = seed(home, 5, start=20)
+    a, b = add(home, q, against=[m], title="You sew", **ACTS), add(home, n, against=[r, m], title="You stitch", **ACTS)
+    both = {**BOTH, "moments": [x], "replaces": [a, b]}
+    if where == "a case":
+        (i,) = missed(home, went_by=[line])
+        prompts = model(monkeypatch, changed(i, both), changed(i, {**both, "why": WHY}))
+        misses.look(home)
+        assert left(home) == [] and {t["did"] for t in stored(home)[-1]["outcome"]["touched"]} == {"wrote", "replaced"}
+    else:
+        prompts = model(monkeypatch, rethink(changes=[both]), rethink(changes=[{**both, "why": WHY}]))
+        distil.distil(home)
+        # The evidence check reads each of them against the new words the same night.
+        assert all(i in prompts.judged[0] for i in (q, m, n, r, x))
+    assert len(prompts) == 2 and "say why" in prompts[1]  # without a reason it goes back once, like a drop
     (new,) = [e for e in held(home).values() if e["title"] == BOTH["title"]]
-    assert len(prompts) == 1 and held(home, x)["moments"] == [ids[0], ids[5]]
-    assert (set(new["moments"]), new.get("against") or []) == ({ids[1], ids[2], ids[3]}, [])
-    assert {held(home, i)["changed_condition"] for i in (b, c)} == {f"consolidated-into:{new['id']}"}
-    assert not any(held(home, i).get("joined_because") for i in (b, c)) and lines(home)[b]["dropped_because"] == f"Became: {BOTH['title']}"
-    page.restore(home, b)  # it is more than that one in other words
-    assert held(home, new["id"])["status"] == "CURRENT"
+    assert (new["status"], set(new["moments"]), set(new["against"])) == ("CURRENT", {x, q, n}, {m, r})
+    # The person is told of each what it became and why, however long ago, and can have it back.
+    for old in (a, b):
+        gone = lines(home)[old]
+        assert (gone["joined"], gone["went_into"], gone["dropped_because"]) == (True, {"id": new["id"], "title": BOTH["title"]}, WHY)
+    page.restore(home, b)
+    assert held(home, new["id"])["status"] == held(home, b)["status"] == "CURRENT"
+
+
+@pytest.mark.parametrize("how", ["the lines differ", "the answer says for", "the answer says against", "the answer says both"])
+def test_no_moment_counts_for_and_against_one_line_for_several(home, how):  # noqa: F811
+    m, n, x, *_ = seed(home)
+    a = add(home, *([n] if how == "the answer says for" else [m, n]), against=[m] if how == "the answer says for" else [], title="You sew")
+    b = add(home, n, against=[m] if how == "the lines differ" else [], title="You stitch")
+    said = {"the answer says for": {"moments": [x, m]}, "the answer says against": {"against": [m]},
+            "the answer says both": {"moments": [x, m], "against": [m]}}.get(how, {})
+    change = {**BOTH, "moments": [x], "replaces": [a, b], "why": WHY, **said}
+    assert not faults(home, change)
+    distil._apply(home, rethink(changes=[change]), state(home)[1], "2026")
+    (new,) = [e for e in held(home).values() if e["title"] == BOTH["title"]]
+    assert (new["moments"], new["against"]) == ([x, n], [m])
+
+
+def test_a_case_that_would_turn_a_moment_round_by_the_way_goes_back(home, monkeypatch, line):  # noqa: F811
+    m, n = seed(home, 2, start=20)
+    twin, (i,) = add(home, n, against=[m], title="You tape", **ACTS), missed(home, went_by=[line])
+    both = {**BOTH, "moments": [i, m], "replaces": [line, twin], "why": WHY}
+    prompts = model(monkeypatch, changed(i, both), changed(i, {**both, "moments": [i]}))
+    misses.look(home)
+    assert "speaks against it or a line it replaces" in prompts[1] and left(home) == []
+    new = held(home, user_model.went_into(held(home, twin)))
+    assert m in new["against"] and m not in new["moments"]
+
+
+def test_lines_are_not_replaced_by_one_that_nothing_would_speak_for(home):  # noqa: F811
+    m, n, *_ = seed(home)
+    a, b = add(home, m, against=[n], title="You sew"), add(home, n, against=[m], title="You stitch")
+    change = {**BOTH, "moments": [m], "replaces": [a, b], "why": WHY}
+    before = state(home)
+    assert "rests on no moment" in faults(home, change) and f"no support for it: {m}" in faults(home, change)
+    distil._apply(home, rethink(changes=[change]), before[1], "2026")  # even unchecked
+    assert state(home) == before
+
+
+def test_a_principle_for_several_needs_three_that_do_not_speak_against_them(home):  # noqa: F811
+    m, n, x, y = seed(home)
+    a, b = add(home, n, against=[m], title="You sew"), add(home, n, title="You stitch")
+    change = {**BOTH, "do": "principle", "moments": [m, n, x], "replaces": [a, b], "why": WHY}
+    assert "needs three moments" in " ".join(distil.check(rethink(changes=[change], order=["both"]), *state(home)))
+    assert not distil.check(rethink(changes=[{**change, "moments": [m, n, x, y]}], order=["both"]), *state(home))
+    assert not distil.check(rethink(changes=[{**change, "replaces": [b]}], order=["both"]), *state(home))  # one line put in other words may answer it
+
+
+def test_only_a_finding_about_those_very_words_keeps_a_moment_off(home):  # noqa: F811
+    """What the evidence check found stays found, and the new line says so."""
+    m, n, x, y = seed(home)
+    earlier = add(home, x, title=BOTH["title"], judged=[m, x])
+    user_model.lapse_entry(home, earlier, changed_condition="You never do.", by="overseer")
+    a, b = add(home, n, against=[m], title="You sew"), add(home, y, title="You stitch")
+    distil._apply(home, rethink(changes=[{**BOTH, "moments": [x], "replaces": [a, b], "why": WHY}]), state(home)[1], "2026")
+    new = held(home, user_model.went_into(held(home, a)))
+    assert (new["moments"], new.get("against"), user_model.taken_off(new)) == ([x, n, y], None, [m])
+
+
+def test_the_reason_for_one_line_in_place_of_several_is_theirs_to_read(home):  # noqa: F811
+    ids = seed(home)
+    a, b = add(home, ids[0], title="You sew"), add(home, ids[1], title="You stitch")
+    both = {**BOTH, "moments": [ids[2]], "replaces": [a, b]}
+    assert "say why" in faults(home, both) and "names an id" in faults(home, {**both, "why": f"Both are {a}."})
+    assert not faults(home, {**both, "why": WHY}) and not faults(home, {**both, "replaces": [a]})
+
+
+def test_one_line_in_other_words_leaves_what_spoke_against_the_old_ones(home):  # noqa: F811
+    m, n, *_ = seed(home)
+    a = add(home, n, against=[m], title="You sew")
+    distil._apply(home, rethink(changes=[{**BOTH, "moments": [n], "replaces": [a], "why": WHY}]), state(home)[1], "2026")
+    new = held(home, user_model.went_into(held(home, a)))
+    assert not new.get("against") and new["rewrote"] == a
+    assert (lines(home)[a]["joined"], lines(home)[a]["dropped_because"]) == (False, f"Became: {BOTH['title']}")
 
 
 def test_one_line_for_several_brings_what_the_case_before_left_out(home, monkeypatch):  # noqa: F811
@@ -300,22 +385,21 @@ def test_one_line_for_several_brings_what_the_case_before_left_out(home, monkeyp
     model(monkeypatch, ruling(
         ruled(i, "changed", LEARNED, changes=[{**BOTH, "title": "You sew by hand", "moments": [q], "replaces": [a]},
                                               {"do": "evidence", "id": b, "moments": [p]}]),
-        ruled(j, "changed", LEARNED, changes=[{**BOTH, "title": "You tape a spine", "moments": [m], "replaces": [b, c]}])))
+        ruled(j, "changed", LEARNED, changes=[{**BOTH, "title": "You tape a spine", "moments": [m], "replaces": [b, c], "why": WHY}])))
     before = standing(home)
     assert misses.look(home)["calls"] == 1 and left(home) == []
     (d,) = [e for e in held(home).values() if e["title"] == "You tape a spine"]
     assert d["status"] == "CURRENT" and set(d["moments"]) == {m, n, p, r} and before <= standing(home)
 
 
-def test_a_line_they_settled_meanwhile_stays_and_the_other_is_replaced(home):  # noqa: F811
+def test_a_line_they_settled_meanwhile_stays_and_so_does_the_other(home):  # noqa: F811
     ids = seed(home)
-    a, b = add(home, ids[0], title="You sew"), add(home, ids[1], title="You stitch")
+    a, b = add(home, ids[0], title="You sew"), add(home, ids[1], against=[ids[3]], title="You stitch")
     page.answer(home, a, verdict="right")
-    distil._apply(home, rethink(changes=[{**BOTH, "moments": [ids[2]], "replaces": [b, a]}]), state(home)[1], "2026")
-    (new,) = [e for e in held(home).values() if e["title"] == BOTH["title"]]
-    assert (held(home, a)["status"], held(home, b)["status"], new["moments"]) == ("CURRENT", "LAPSED", [ids[2], ids[1]])
-    page.restore(home, b)  # it was written for more than this one
-    assert held(home, new["id"])["status"] == "CURRENT"
+    change, before = {**BOTH, "moments": [ids[2]], "replaces": [b, a], "why": WHY}, held(home)
+    assert f"{a}: the person wrote or confirmed it" in faults(home, change)
+    distil._apply(home, rethink(changes=[change]), state(home)[1], "2026")
+    assert held(home) == before
 
 
 @pytest.mark.parametrize("into", ["another", "itself", "none there", "argued against"])
@@ -408,7 +492,7 @@ def test_a_look_at_a_case_is_told_how_many_stand_and_to_use_what_is_there(home, 
     prompts = model(monkeypatch, ruling(ruled(i)))
     misses.look(home)
     assert "0 principles (the aim is six to twelve) and 1 beliefs (the aim is about 7)" in prompts[0]
-    assert "Write a new line only for what no line says yet" in " ".join(doctrines[0].split("On the cases:")[1].split())
+    assert "Write an additional line only for what no line says yet" in " ".join(doctrines[0].split("On the cases:")[1].split())
 
 
 def test_putting_back_what_a_case_brought_together_costs_no_other_line(home, monkeypatch, line):  # noqa: F811

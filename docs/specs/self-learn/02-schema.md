@@ -6663,11 +6663,28 @@ from and the times it did not hold.
   than three moments; and which no prediction or decision has gone by, counting those that went by an
   entry it took the place of. Entries the
   person settled are counted and not named. What is asked is the same whatever the number. The aim is told and never enforced: no code drops an entry for the count.
-  - *Several into one (S-279).* There is no mechanism for bringing entries together, and no switch for one. The rethink and the session about a
-    miss are told not to. An answer that does so all the same is not refused for it, because a refusal costs
-    the whole night's rethink, or a case whose neighbour is written already: a new entry that `replaces`
-    several takes over what supported them and not what spoke against them, and an `into` on a drop is not read, so that the drop is a
-    plain one. The overseer and the steward can end an entry in favour of another (`consolidated-into:`, §3a.4), and so can a draft the person applies.
+  - *Several into one (S-279, S-280).* There is no mechanism for bringing entries together. The rethink and the session about a miss are told in one
+    sentence that it is not asked for, and that one new entry that `replaces` two that plainly say the same thing is fine, with a `why` that tells the person why they
+    belong together. Nothing points at entries to bring together, and an `into` on a drop is not read. The overseer and the
+    steward can end an entry in favour of another (`consolidated-into:`, §3a.4), and so can a draft the person applies.
+  - *What a new entry takes over (S-280).* The same for one entry put in other words and for one in place of several, except where it says so:
+    - *Evidence* (`distil._behind`). What the answer names and all that spoke for the old entries speaks for it. What spoke against them speaks against it when they are several; one entry
+      put in other words may have answered that. A moment never counts on both sides: against wins, whatever the answer says, because the rethink is told how many such moments an
+      entry has and not which, and only the evidence check (below) reads each against the new words and moves it. What that check found about an entry that reads the same holds: a moment taken off stays off, and
+      a last moment kept though it does not fit (`unfit_kept`) goes where it was found to belong as soon as anything else speaks for the new entry. New evidence for a standing entry never moves a moment
+      that is there on the other side either; a moment that one answer names for an entry and against it, in one change or in two, counts against.
+    - *What it gives way to.* An answer that leaves `yields_to` out keeps what the old entries gave way to; `[]` means nothing.
+    - *A place the person chose* in the order of the principles passes to the principle that takes the entry over, the first place when it takes over several. The prompt, the check and the write
+      all read the order that way. A dropped principle's place is kept for when it is put back.
+    - *The `why`,* needed for several: one the person can read, of at most 500 characters, or the answer goes back. Each ended entry keeps it whole as `joined_because`.
+  - *All or none.* When any entry to be replaced is no longer to be had at the time of writing, or holds evidence the session was not shown (a decision still to be guessed, a moment that cannot be
+    read, or anything after the day a look at the past stops at), when nothing would speak for the new one, or when that check found different things about one moment for two of them
+    that read as the new entry does, none of them ends and nothing is written in their place. When nothing else is wrong with the answer, the rethink makes its other changes,
+    a question or a link that names the new entry means those that stayed, a principle that stayed keeps its place behind the one before it or what took that one's place, and `left_out` in the result says what was not made, which the job prints. The session about a miss is told and asked again.
+    When a moment that different things were found about is all the support the answer names for the new entry, the entry rests on nothing: that is a fault in the answer, so the whole answer goes back
+    to be corrected, in the rethink too, and nothing of it is written until it passes. If the session was not shown that moment, the correction does not mention it. In one answer an entry ends
+    once, and is not given evidence as well as ended; that goes back.
+    An entry the person wrote or confirmed, or has in an open draft, is not replaced, here as anywhere. A place the person gave an entry under a principle does not stop a replacement: it goes along (§3a.19).
   - *What is kept.* An entry that ended in favour of another is `consolidated-into:` that one, with the reason why the two belong together, if it has one, in
     `joined_because`, which the page shows beside the title of the other. It is not listed for the agents as no longer held, because it is
     still true, nor for the distiller as replaced by the person.

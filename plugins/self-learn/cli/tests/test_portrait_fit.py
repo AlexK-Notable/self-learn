@@ -244,13 +244,13 @@ def test_a_replacement_that_reads_the_same_cannot_bring_it_back(home, title, sta
     whole = {"changes": [change], "order": [], "portrait": ["You."]}
     containers, known = user_model.show(home)["containers"], moments.load(home).moments
     assert distil.check(whole, containers, known) == []
-    alone = {**whole, "changes": [{**change, "moments": [off]}]}
+    alone = {**whole, "changes": [{**change, "moments": [off], "against": []}]}
     assert any("rests on no moment" in w for w in distil.check(alone, containers, known)) == stays_off
     distil._apply(home, whole, known, "2026")
     (new,) = [e for e in held(home).values() if e["status"] == "CURRENT"]
-    assert new["id"] != entry and (off in new["moments"], off in (new.get("against") or [])) == ((False, False) if stays_off else (True, True))
+    assert new["id"] != entry and (off in new["moments"], off in (new.get("against") or [])) == (False, not stays_off)  # named for both, it counts against
     assert user_model.taken_off(new) == ([off] if stays_off else [])
-    assert new["ref"] == f"moment:{ids[0] if stays_off else off}"
+    assert new["ref"] == f"moment:{ids[0]}"
 
 
 def test_a_draft_that_reads_the_same_cannot_bring_it_back(home, monkeypatch):  # noqa: F811

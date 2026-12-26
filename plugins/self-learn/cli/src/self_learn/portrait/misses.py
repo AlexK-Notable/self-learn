@@ -101,8 +101,8 @@ On the cases:
   decision is not a moment: "moments" can only name moments you are shown, that bear on what you change.
 - Agents read the whole model before each decision, so a line that says what another says costs attention and adds
   nothing. Before you write a new line, look through all the lines you are shown. When a standing one says already
-  what the case shows, add the case to it as "evidence", or write a better wording that "replaces" it. Write a new
-  line only for what no line says yet.
+  what the case shows, add the case to it as "evidence", or write a better wording that "replaces" it. Write an
+  additional line only for what no line says yet.
 - How many lines there are is never a reason to change one, or a reason to give.
 """
 
@@ -134,7 +134,7 @@ Each of "changes" is one of these:
 That you also wanted the shelf cleared was for that day." Or: "Self-learn believed you would take any quick fix late
 at night. What you wanted was the short wait, not the patch, and the conclusion now says so."
 {distil.CHANGE_RULES}
-{distil.APART}
+{distil.TOGETHER}
 {voice.TO_THEM} This goes for every "why", the questions, and every title, reason and limit."""
 
 

@@ -82,9 +82,11 @@ def test_an_outcome_that_cannot_be_stored_takes_its_change_with_it(home, monkeyp
 def test_a_merge_is_made_whole_or_not(home, monkeypatch, line):  # noqa: F811
     b = add(home, *seed(home), title="You tape", **ACTS)
     (i,) = missed(home, went_by=[line])
-    model(monkeypatch, *[ruling(ruled(i, "changed", WHY, changes=[{**NEW, "moments": [i], "replaces": [line, b]}]))] * 2)
+    prompts = model(monkeypatch, *[ruling(ruled(i, "changed", WHY, changes=[
+        {**NEW, "moments": [i], "replaces": [line, b], "why": "Both say that you fix what is broken."}]))] * 2)
     meanwhile(monkeypatch, lambda: page.answer(home, b, verdict="right"))
     misses.look(home)
+    assert f"{b} changed while you were thinking" in prompts[1]  # it got as far as the write
     assert held(home, line)["status"] == held(home, b)["status"] == "CURRENT" and left(home) == [i]
     assert NEW["title"] not in [e["title"] for e in held(home).values()]
 
