@@ -1277,7 +1277,7 @@ returns, row for row; it computes no value and keeps no copy of the registry.
   values show in words (`session` as "Each session on its own", `digest`,
   `auto` as "Automatic"); any other value shows as the CLI sent it.
 
-### 2.8 You: the findings, and the pages behind them *(S-253; findings S-285; the pages added 2026-12-26, S-NEXT-findings-pages)*
+### 2.8 You: the findings, and the pages behind them *(S-253; findings S-285; the pages added 2026-12-26, S-288)*
 
 `/you` shows the few findings self-learn has written about the person, each with
 its conversation in the same panel. Everything self-learn has concluded about them

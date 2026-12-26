@@ -1027,24 +1027,31 @@ def test_a_deleted_deny_guard_is_not_recreated_by_maintenance(env, monkeypatch, 
 
 
 @requires.generated_hook
-def test_a_guard_approved_with_the_older_test_routes_as_approved(env, monkeypatch):
-    """M3-2: a proposal stamped before UI-B10 is routed byte for byte as
-    approved, not refused as hand-edited and not changed on the way; its one
-    line is replaced afterwards. Any other difference is still refused."""
+@pytest.mark.parametrize("fixture,older_test", [
+    ("pre-ceiling-deny.sh", False),
+    ("pre-blank-test-deny.sh", True),
+])
+def test_a_guard_approved_before_the_ceiling_routes_as_approved(
+        env, monkeypatch, fixture, older_test):
+    """The fixtures are generator output from 0b21162c and a2f1c648,
+    respectively, for test_route_hook.hook_proposal()."""
+    script = (Path(__file__).parent / "fixtures" / fixture).read_text(encoding="utf-8")
     with monkeypatch.context() as m:
-        _older_deny_compiler(m)
+        m.setattr(hook_compiler, "generate_script", lambda *args, **kwargs: script)
         seed_hook(env)
     proposal = env.bucket / "proposals" / f"{RID}.yaml"
     approved = proposal.read_text(encoding="utf-8")
     proposal.write_text(approved.replace("trap - ERR", "trap - ERR # mine"), encoding="utf-8")
-    assert proposal.read_text(encoding="utf-8") != approved  # control
+    assert proposal.read_text(encoding="utf-8") != approved
     with pytest.raises(verbs.NeedsPerson, match="does not match its"):
         verbs.route(env.home, RID)
     proposal.write_text(approved, encoding="utf-8")
+
     verbs.route(env.home, RID)
-    assert OLDER_TEST in _stored(env)
-    assert verbs.recompile(env.home, no_push=True).hooks_regenerated == [RID]
-    assert _stored(env) == _current(env)
+    placed = env.host / "plugins" / "s-plugin" / "hooks" / NAME
+    assert _stored(env) == placed.read_text(encoding="utf-8") == script
+    assert verbs.recompile(env.home, no_push=True).hooks_regenerated == ([RID] if older_test else [])
+    assert _stored(env) == placed.read_text(encoding="utf-8") == script.replace(OLDER_TEST, CURRENT_TEST)
 
 
 @requires.generated_hook

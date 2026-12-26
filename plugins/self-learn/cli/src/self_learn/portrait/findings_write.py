@@ -5,8 +5,10 @@ One session reads the whole model and offers a few findings. A second judges
 single moments against a sentence, without being told what the sentence is for.
 Code counts its answers and fills in every number, date and quotation
 (`findings.py`). A third then holds the finished text against the rows. What it
-faults is repaired once or cut, because whoever wrote a sentence is the last to
-see that it says too much.
+faults is mended or cut, because whoever wrote a sentence is the last to see
+that it says too much. A sentence that held is not judged again as long as all
+that was shown beside it is the same, and the mending goes on only while less is
+found wrong. A finding is finished in the run that takes it up, kept or refused.
 
 A finding whose rows were added to since goes through the same checks, and is
 kept with its facts brought up to date or withdrawn. Nothing is stored before
@@ -26,6 +28,7 @@ import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Literal
 
@@ -37,21 +40,24 @@ from . import page as model_page
 from .call import SESSION_OPENING, CallFailed, answer, as_json, cache_dir
 from .findings_types import Stock
 
-#: Findings on the page, offers in a writing run, and offers in the first one.
-PLACES, OFFERS, FIRST_OFFERS = 4, 3, 6
+#: Findings on the page, and how many more than there are places for may be offered.
+PLACES, SPARE = 4, 2
 #: How long one keeps its place, and how long the person's last message about it protects it.
 KEEPS, TALKING = timedelta(days=14), timedelta(days=14)
 #: Model calls in this many seconds, less than the time between two nights. Runs by hand are counted apart.
 SPAN = 20 * 3600
-CALLS = {"night": 5, "hand": 12}
-#: An offer that the model was asked about on this many nights, with no usable answer on any, is let go.
+CALLS = {"night": 9, "hand": 12}  # write, judge, check, and three times repair and check
+#: An offer that waits is tried again on this many later nights at most, and is let go then.
 TRIES = 3
+#: The most repairs of one finding, and the characters of one thing the check says that go into one.
+REPAIRS, SAID = 3, 600
 #: Runs that write and store, in a week, whoever starts them.
 WRITES, WEEK = 2, 7 * 86400
 #: Characters of a whole message, what the session is told to do included, and of one finding in the check.
 LIMITS = {"write": 360_000, "rows": 80_000, "text": 160_000, "repair": 160_000}
 ONE_CHECK = 40_000
 TASKS = {"write": "user_distiller", "rows": "user_reader", "text": "user_reader", "repair": "user_distiller"}
+_DOES = {"rows": "judge the moments of", "text": "check", "repair": "mend"}
 TIMEOUTS = {"write": 2400.0, "rows": 900.0, "text": 900.0, "repair": 1200.0}
 #: Characters as printed, so that a finding fits on one screen.
 MOST = {"headline": 180, "consequence": 320, "lead": 900, "settle": 320}
@@ -95,7 +101,7 @@ A finding:
 
 These are not findings: a count put into words; a conclusion or a principle said again; a single moment; praise;
 a guess at how they feel; a list of things for them to do; self-learn's own upkeep, such as how many lines there are
-or what waits to be sorted. When there is none, offer none. That is a good answer, and one true finding is worth more than three thin ones.
+or what waits to be sorted. When there is none, offer none. That is a good answer, and a thin one is worse than none.
 
 How such sentences go wrong. Each of these was written with care, by someone who had the rows in front of them:
 - "Agents lean hardest on this one." Another line had been used more, and only one agent had used this one.
@@ -134,9 +140,17 @@ included, and none of the marks ⟦ and ⟧, which are the code's own. An apostr
   {rank:p}       where a conclusion stands among all of them, with the days compared: more than by any of the other N
                  conclusions and perspectives between the first day and the last
   {title:um-...}   the wording of a conclusion or a perspective, in quotation marks
+  {reason:um-...}  the reason that is stored with it, "why" in the record, in quotation marks
+  {limits:um-...}  its limits, where it has any, in quotation marks
   {quote:mo-...}   the person's words from a moment of one of your sets, in quotation marks
-Every slot names something you define beside the text. Do not begin a sentence with a slot. "One of your own" or "the
-two things" is ordinary language and needs none."""
+The slots of sets, readings and ranks name something you define beside the text. Do not begin a sentence with a slot. "One
+of your own" or "the two things" is ordinary language and needs none.
+
+What is stored comes in by its slot, and you never retell it. A title, a reason or limits in other words say more than what
+is stored, or less, and the finding fails for it. The first time the text speaks of a particular conclusion, it stands there
+by its title, and the consequence is read before the lead. After that call it "that conclusion" or "that perspective", never
+by a short name of your own. Where two are named and that would not be clear, give the title again. A reason can be a few
+sentences long and counts toward the length, so its place is the lead."""
 
 _FORM = f"""\
   {{"issue": "the point of it in one plain sentence, for the record; the person does not read it",
@@ -188,9 +202,12 @@ At most {MOST['headline']} characters for the headline, {MOST['consequence']} fo
 "settle", all as printed, with the slots filled in."""
 
 
-def _ask(most: int) -> str:
+def _ask(free: int) -> str:
     return f"""\
-Offer at most {most} finding{'' if most == 1 else 's'}, the one most worth telling first. Fewer is fine, and so is none.
+The page has {free or 'no'} free place{'' if free == 1 else 's'}. Offer every finding that is worth telling, up to {free + SPARE}, the one most worth telling
+first. Each is checked by itself: one that is refused costs the others nothing. When more pass than there are places, the
+first of them take the places. Do not stop at the best one when there are others worth their time, and do not fill up with
+thin ones. None at all is a good answer.
 Answer with one JSON object and nothing else, {{"findings": []}} or
 {{"findings": [
 {_FORM}
@@ -246,10 +263,18 @@ known: when the text keeps quiet about something that changes what it says, that
 fault for being short, plain or unwelcome, or for leaving out what would change nothing.
 
 In the numbered sentences, what stands between ⟦ and ⟧ was filled in by code from the complete record, or stands there word for word as it was stored.
-It is right as it stands. What you judge is what the sentence makes of it; where a whole line stands between the marks, judge
-whether it belongs to this finding and fits the rest. In "outside", list every other number, date, amount, share, comparison
+It is right as it stands, and signs like \\n and \\u27e6 in it are JSON's way of writing them. What you judge is what the sentence makes of it; where a whole line stands between the marks, judge
+whether it belongs to this finding and fits the rest. A conclusion's title, the reason stored with it, its limits and a
+quotation come in that way: do not fault their wording. In "outside", list every other number, date, amount, share, comparison
 with other lines and quotation, also one in single quotation marks, that the sentence gives as a fact, in its own words,
 whether it is right or not. Ordinary language like "one of your own" or "the other way round" is none.
+
+Some findings were checked before and mended since. A sentence marked HELD passed then, in these very words and against
+these very rows, and that verdict stands: read it with the rest, and give none on it. What was reworded, moved or taken out
+since is listed under NO LONGER THERE. Judge the sentences without the mark, and where the whole now leaves a wrong impression, give
+the fault to one of those. Only when what was reworded or taken out makes a HELD sentence say something now that the rows do
+not bear out, as when it leaned on a sentence that is gone, name that one under "undone". What could have been said against
+it before is no reason.
 
 Then ask of each finding whether it is worth this person's time. "worth_reading" is false when the text only says a conclusion
 or a perspective again, puts a count into words, praises, or gives the person things to do, when it sorts missed
@@ -280,18 +305,23 @@ _CHECKED = """\
 the headline of a finding under "closed" that makes the same point, word for word as it stands there, or null. "why_not"
 says in one sentence why a finding is not worth reading, or is null when it is. "why" is one plain sentence for whoever has
 to mend the text: what the rows really show. It is null when the sentence holds. A "no" without its reason cannot be used.
-Answer with one JSON object and nothing else, with every finding and every numbered sentence of it exactly once, and every
-field in each. An answer that leaves one out, or gives one twice, cannot be used:
+"undone" is a list of sentences marked HELD, each once and as {"s": 3, "why": "..."}. It is always there and almost always
+empty. A sentence without the mark never stands in it.
+Answer with one JSON object and nothing else, with every finding exactly once, every numbered sentence of it that is not
+marked HELD exactly once, and every field in each. An answer that leaves one out, or gives one twice, cannot be used:
 {"findings": [{"n": 1, "sentences": [{"s": 1, "verdict": "holds", "outside": [], "why": null},
-    {"s": 2, "verdict": "more", "outside": ["twice as often"], "why": "..."}], "to_them": true, "repeats": null,
-    "worth_reading": true, "why_not": null}]}"""
+    {"s": 2, "verdict": "more", "outside": ["twice as often"], "why": "..."}], "undone": [],
+    "to_them": true, "repeats": null, "worth_reading": true, "why_not": null}]}"""
 
 REPAIR = f"""\
 {WRITE}
 You wrote the findings below. Since then their readings were judged moment by moment, the slots were filled in, and
 someone who had only the rows went through the text. What was found is listed under each. What could be left out has
 been left out already. Mend the rest and leave every other word alone. Say less, of fewer, or only of the time the rows cover. Where a sentence cannot be made true, leave it
-out. When what is left is no longer worth telling, drop the finding: that is a good answer too."""
+out. A sentence marked HELD has passed, and is not judged again as long as every word of it stays in its place and the
+sets, ranks, readings and exhibits stay as they are. So change those only where the mending needs it. A sentence that you
+add or reword is judged like the first ones, so add none that the mending does not need. When what is left is no longer
+worth telling, drop the finding: that is a good answer too."""
 
 _REPAIRED = f"""\
 Answer with one JSON object and nothing else, with every finding above under its number, either whole, in the form it is
@@ -420,6 +450,42 @@ def skipped(home: Path, reason: str) -> None:
 # ------------------------------------------------------------------------------ one offer
 
 
+@dataclass
+class _Course:
+    """What the checks of this run have found about an offer. None of it is kept for another run."""
+    ground: str | None = None                                        #: what the last check was given beside the sentences
+    #: each ground that the last verdict stands on, with the offer it is the ground of. A repair's "no" has two: what it
+    #: was shown, and what the check that found the faults was shown, which can be more, since a cut comes in between.
+    verdict_on: list[tuple[str | None, dict]] = field(default_factory=list)
+    seen: list[tuple[str, str]] = field(default_factory=list)        #: the sentences the last check was shown, each with its part
+    held: frozenset[int] = frozenset()                               #: those of them that have passed, by their place in it
+    failed: list[int] = field(default_factory=list)                  #: how many sentences did not, check by check
+    marked: frozenset[int] = frozenset()                             #: the numbers marked as held in the prompt that is out
+    repairs: int = 0
+
+    @property
+    def mending_helps(self) -> bool:
+        return self.repairs < REPAIRS and (not self.repairs or len(self.failed) < 2 or self.failed[-1] < self.failed[-2])
+
+    def match(self, now: list[tuple[str, str]]) -> tuple[frozenset[int], list[tuple[str, str]]]:
+        """The one comparison of the sentences there were with those there are
+        *now*, both whole: the numbers of those that hold, and what is no longer
+        where it was. So none is in both, and none that moved is in neither."""
+        same = dict(_in_order(self.seen, now))
+        return frozenset(n + 1 for then, n in same.items() if then in self.held), [one for n, one in enumerate(self.seen) if n not in same]
+
+
+def _in_order(before: list[tuple[str, str]], now: list[tuple[str, str]]) -> list[tuple[int, int]]:
+    """Which sentence of *before* is which of *now*: the very same words, one to
+    one and in order. One that is added, said again or moved is none of them."""
+    return [(b.a + k, b.b + k) for b in SequenceMatcher(None, before, now, autojunk=False).get_matching_blocks() for k in range(b.size)]
+
+
+def _short(text: Any) -> str:
+    said = user_model.one_line(str(text or ""))
+    return said if len(said) <= SAID else said[:SAID - 1] + "…"
+
+
 @dataclass(eq=False)
 class _Offer:
     """A finding on its way: a new one, or one that stands and is due for a check."""
@@ -431,14 +497,21 @@ class _Offer:
     faults: list[tuple[str, str]] = field(default_factory=list)      #: the same, found by the check
     unasked: set[str] = field(default_factory=set)                   #: readings that may not be put to the judge
     denied: list[str] = field(default_factory=list)                  #: events their moment does not show, for good
-    closures: frozenset = frozenset()                                #: the closed findings it was held against
     history: list[dict] = field(default_factory=list)                #: for the report of a dry run
     over: str | None = None           #: "refused", "withdrawn", "could_not" or "pending"; None while it is in the running
     why: str | None = None
     useless: bool = False             #: the model was asked about it, and the answer could not be used
-    nights: list[float] = field(default_factory=list)                #: when that happened to a new one, once a night
+    nights: list[float] = field(default_factory=list)                #: when a new one was written, and each later night it was tried on
     passed: list[tuple[str, str]] | None = None   #: the sentences that the check found nothing wrong with
-    answer: tuple[dict, list[tuple[str, str]], list[str]] | None = None   #: the check's last, with the sentences and closed headlines it was given
+    course: _Course = field(default_factory=_Course)
+    #: the check's last, with the sentences and closed headlines it was given, and the numbers it was told had held
+    answer: tuple[dict, list[tuple[str, str]], list[str], frozenset[int]] | None = None
+    lost: bool = False                #: it was ended because its evidence is gone, whatever its text says
+    unfinished: bool = False          #: the ceiling on calls was reached first
+    first: dict = field(init=False)   #: as it was offered, which is all that another run gets of it
+
+    def __post_init__(self) -> None:
+        self.first = self.given
 
     def end(self, why: str, *, lost: bool = False, dropped: dict | None = None) -> None:
         """B. The only way a finding that stands is ended for what it says. It
@@ -450,16 +523,16 @@ class _Offer:
         if self.old is not None and not (lost or _drops(dropped) or _says_no(self.answer)):
             self.wait(f"nothing whole says that it does not hold: {why}")
             return
-        self.over, self.why = "refused" if self.old is None else "withdrawn", why
+        self.over, self.why, self.lost = "refused" if self.old is None else "withdrawn", why, lost
 
     def refuse(self, why: str) -> None:
         """This text is no good. That says nothing against the version that stands."""
         self.over, self.why = "refused" if self.old is None else "could_not", why
 
     def wait(self, why: str, *, useless: bool = False) -> None:
-        """Nothing was found out about it, and it has its turn again. *useless*: the
-        model was reached and asked. Only that counts, and only against an offer
-        nobody has seen (`_let_go`); a finding that stands waits as long as it takes."""
+        """Nothing was found out about it, and it has its turn again: an offer nobody
+        has seen on `TRIES` more nights, one that stands as often as it takes.
+        *useless*: the model was reached and asked."""
         self.over, self.why, self.useless = "pending" if self.old is None else "could_not", why, useless
 
     @property
@@ -511,7 +584,8 @@ def _formed(given: Any) -> bool:
     """Whether *given* is a finding at all, whatever may be wrong with it."""
     if not isinstance(given, dict) or not _clear(given) or not isinstance(text := given.get("text"), dict):
         return False
-    return (all(isinstance(text.get(k), str) and text[k].strip() for k in NEEDED) and isinstance(given.get("exhibits"), list)
+    return (all(isinstance(text.get(k), str) and text[k].strip() for k in NEEDED)
+            and isinstance(given.get("exhibits"), list) and all(map(findings.names_sets, given["exhibits"]))
             and isinstance(given.get("sets"), dict) and all(isinstance(given.get(k) or {}, dict) for k in ("readings", "ranks")))
 
 
@@ -613,7 +687,12 @@ def _quotes(text: str) -> bool:
 
 def _headline(text: str) -> str:
     """For comparing: case and spacing are no difference, and every sign is."""
-    return " ".join(text.replace("⟦", "[").replace("⟧", "]").casefold().split())
+    return " ".join(text.casefold().split())
+
+
+def _no_marks(text: str) -> str:
+    """The code's own marks inside a stored text, as JSON may write them."""
+    return text.replace("⟦", "\\u27e6").replace("⟧", "\\u27e7")
 
 
 def _words(text: Any) -> list[str]:
@@ -746,9 +825,10 @@ def _cut(offer: _Offer, parts: set[str], final: dict) -> None:
 
 def _sentences(final: dict) -> list[tuple[str, str]]:
     """Every sentence that is printed, with its part, and marks round what code
-    filled in or what stands as it was stored."""
+    filled in or what stands as it was stored. Two that differ in any sign of
+    what is printed differ here."""
     def mark(words: str) -> str:
-        return "⟦" + words.replace("⟦", "[").replace("⟧", "]") + "⟧"
+        return "⟦" + _no_marks(words.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")) + "⟧"
 
     def marked(text: str) -> str:
         return findings._SLOT.sub(lambda m: mark(final["filled"][m[0]]), text)  # noqa: SLF001
@@ -769,24 +849,46 @@ def _sentences(final: dict) -> list[tuple[str, str]]:
     return found
 
 
-def _its_rows(stock: Stock, row: dict, denied: list[str]) -> str:
-    """What a finding rests on, for the check and the repair. What came of its
-    predictions is counted here, since their rows say only how they came out.
-    The code's marks mean something in the sentences only, and stand nowhere here."""
+def _beside(stock: Stock, row: dict, denied: list[str]) -> str:
+    """What came of its predictions, counted here since their rows say only how they came out, and the events that are barred."""
     ids = {i for s in row["sets"].values() if s["kind"] == "predictions" for i in s["marks"] if stock.predictions[i]["verdict"] != "same"}
     came = [(stock.predictions[i].get("outcome") or {}).get("kind") for i in ids]
-    told = "\n".join([
-        "ITS ROWS", findings.rows_for_check(stock, row),
+    return "\n".join([
         *([f"WHAT CAME OF THE PREDICTIONS THAT WERE NOT RIGHT: of {len(ids)}, {came.count('changed')} changed something in the model, "
            f"{came.count('kept')} changed nothing, {came.count('asked')} led to a question or an argument"] if ids else []),
         *([f"{_NOT_SHOWN}: {'; '.join(denied)}"] if denied else [])])
-    return told.replace("⟦", "[").replace("⟧", "]")
 
 
-def _closures(stock: Stock, ids: Iterable[str]) -> frozenset:
-    """The findings that rest on some of *ids* and are over, as the check is told of them."""
-    book: findings.Book = getattr(stock, "book", findings.Book())
-    return frozenset((k, how) for k, r in book.findings.items() if (how := book.closed(r)) and set(ids).intersection(r["rests_on"]))
+def _its_rows(stock: Stock, row: dict, denied: list[str]) -> str:
+    """What a finding rests on, for the check and the repair. The code's marks
+    mean something in the sentences only, and stand nowhere here."""
+    return _no_marks("\n".join(["ITS ROWS", findings.rows_for_check(stock, row), *([beside] if (beside := _beside(stock, row, denied)) else [])]))
+
+
+def _ground(stock: Stock, given: dict, row: dict, denied: list[str]) -> str:
+    """What a verdict stands on, to the letter, and on nothing else: all that was
+    authored for the finding but its sentences, as it is *given*, and all that the
+    check is shown about it but these, with every row of each set. Which slots a
+    sentence uses is the sentence's own: its filled words are compared with it."""
+    rows = json.loads(findings.rows_for_check(stock, row))
+    del rows["templates"], rows["filled"]
+    rows["shown"] = (rows["shown"] or {}).get("exhibits")
+    return json.dumps([{k: given.get(k) for k in ("sets", "ranks", "readings", "exhibits", "question")}, rows,
+                       {k: s["marks"] for k, s in row["sets"].items()}, _beside(stock, row, denied)], ensure_ascii=False, sort_keys=True)
+
+
+def _looked_up(stock: Stock, offer: _Offer, given: dict) -> tuple[str | None, dict | None, dict]:
+    """The ground of *given* on *stock*, None when there is none; the finding, None
+    when its text cannot be put together; and its rows, whether it can or not."""
+    probe = _Offer(given, old=offer.old)
+    _resolve(stock, probe)
+    if not probe.row:
+        return None, None, {}
+    try:
+        final = None if probe.slips else findings.compose(probe.row)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+        final = None
+    return _ground(stock, given, final or probe.row, offer.denied), final, final or probe.row
 
 
 # -------------------------------------------------------------------------- the writer's input
@@ -847,7 +949,7 @@ def _reading(stock: Stock) -> str:
     return f"reading {' and '.join(counts) or 'the model'} for findings"
 
 
-def _write_prompt(stock: Stock, book: findings.Book, most: int) -> str:
+def _write_prompt(stock: Stock, book: findings.Book, free: int) -> str:
     """The whole model but for the reasons of predictions, the events of
     decisions, and project and mood. Past the limit, the oldest moments are left
     out, and said to be; counts and first days never come from here."""
@@ -867,7 +969,7 @@ def _write_prompt(stock: Stock, book: findings.Book, most: int) -> str:
              ("FINDINGS THERE WERE BEFORE (do not make the same point again)", _earlier(book)),
              ("TODAY", [moments.day_words(chrono.now_iso())])]
     before = [f"{title}\n" + "\n".join(ls) for title, ls in lines if ls]
-    tail = [_RECORD, _ask(most)]
+    tail = [_RECORD, _ask(free)]
     title = "THE MOMENTS (id, day: their words | what was going on)"
     room = LIMITS["write"] - len(SESSION_OPENING) - len(WRITE) - sum(len(p) + 2 for p in (*before, *tail, title)) - 100
     first = len(rows)
@@ -905,7 +1007,7 @@ class _Judging:
         if len(votes) != len(said) or votes.keys() != {*self.ids, *(n["id"] for n in self.named)} or not all(
                 isinstance(v, str) and v in ("yes", "no", "cannot tell") for v in votes.values()):
             return False
-        shown = _whole(events, "e", len(self.named))
+        shown = _whole(events, "e", range(1, len(self.named) + 1))
         if shown is None or not all(isinstance(e.get("holds"), bool) for e in shown):
             return False
         for name, vote in (("yes", "yes"), ("no", "no"), ("unclear", "cannot tell")):
@@ -922,11 +1024,11 @@ def _alone(found: Any, key: str, n: int) -> dict | None:
     return mine[0] if len(mine) == 1 else None
 
 
-def _whole(found: Any, key: str, most: int) -> list[dict] | None:
-    """The answers 1 to *most* in their order; None unless *found* holds each once and nothing else."""
-    given = [_alone(found, key, n) for n in range(1, most + 1)]
+def _whole(found: Any, key: str, numbers: Iterable[int]) -> list[dict] | None:
+    """The answers with these *numbers* in their order; None unless *found* holds each once and nothing else."""
+    given = [_alone(found, key, n) for n in numbers]
     whole = [g for g in given if g is not None]
-    return whole if isinstance(found, list) and len(found) == most == len(whole) else None
+    return whole if isinstance(found, list) and len(found) == len(given) == len(whole) else None
 
 
 def _to_judge(offer: _Offer) -> list[_Judging]:
@@ -962,7 +1064,7 @@ class _Run:
         if size > LIMITS[which]:
             raise TooLong(f"{size:,} characters to send, and {LIMITS[which]:,} are allowed")
         if self.spent.calls_left(self.kind) < 1:
-            raise Stop("call_limit")
+            raise self.no_calls()
         back = self.spent.book({self.kind: SPAN, **({"writes": WEEK} if stores else {})})
         before = self.calls, dict(self.chars)
         self.calls += 1
@@ -978,13 +1080,20 @@ class _Run:
                 raise Stop("no_model", str(exc)) from exc
             raise
 
+    def no_calls(self) -> Stop:
+        return Stop("call_limit", None if self.kind == "night" else
+                    f"The {CALLS[self.kind]} calls to the model that runs by hand may make in {SPAN // 3600} hours were used up.")
+
     def fit(self, which: str, doctrine: str, form: str, blocks: list[tuple[_Offer, str]]) -> tuple[list[tuple[_Offer, str]], list[_Offer]]:
-        """The blocks that go into one call, in their order, and the offers that are left over."""
-        room = LIMITS[which] - len(doctrine) - len(SESSION_OPENING) - len(form) - len(_RECORD) - 100
+        """The blocks that go into one call, in their order, and the offers that
+        are left over for another. One that no call could hold is refused at once."""
+        room = most = LIMITS[which] - len(doctrine) - len(SESSION_OPENING) - len(form) - len(_RECORD) - 100
         inside, left = [], []
         for offer, block in blocks:
             size = len(block) + 20  # its heading and number
-            if size <= room:
+            if size > most:
+                offer.refuse(f"it takes {size:,} characters to {_DOES[which]} it, and no call holds more than {max(most, 0):,}")
+            elif size <= room:
                 room -= size
                 inside.append((offer, block))
             else:
@@ -993,11 +1102,11 @@ class _Run:
 
     # ---------------------------------------------------------------- the four sessions
 
-    def write(self, stock: Stock, book: findings.Book, most: int, *, stores: bool) -> list[_Offer]:
-        found = self.send("write", WRITE, _write_prompt(stock, book, most), stores=stores).get("findings")
+    def write(self, stock: Stock, book: findings.Book, free: int, *, stores: bool) -> list[_Offer]:
+        found = self.send("write", WRITE, _write_prompt(stock, book, free), stores=stores).get("findings")
         if not isinstance(found, list) or not all(map(_formed, found)):  # an empty list is an answer, and this is none
             raise CallFailed("The answer held no list of findings.")
-        return [_Offer(_taken(f, stock, self.id), history=[{"offered": f}]) for f in found[:most]]
+        return [_Offer(_taken(f, stock, self.id), history=[{"offered": f}], nights=[time.time()]) for f in found[:free + SPARE]]
 
     def judge(self, stock: Stock, offers: list[_Offer], *, all_of_them: bool = False) -> None:
         """Whether each reading is true of each of its moments, and whether each
@@ -1040,26 +1149,28 @@ class _Run:
             offer.history.append({"judged": readings})
 
     def check(self, stock: Stock, offers: list[_Offer], *, all_of_them: bool = False) -> None:
-        """Hold the finished text against the rows. *all_of_them* takes as many
-        calls as that needs; a night has one, and what does not fit waits."""
+        """Hold the finished text against the rows, all but the sentences that
+        held already. *all_of_them* takes as many calls as that needs. Otherwise
+        it is one, and what does not fit is left for the next."""
         blocks = []
         for offer in _in_running(offers):
-            if offer.final and offer.passed is None:
-                sentences = "\n".join(f"{s}. ({part}) {text}" for s, (part, text) in enumerate(_sentences(offer.final), 1))
-                block = f"{sentences}\n\n{_its_rows(stock, offer.final, offer.denied)}"
+            if offer.final and offer.passed is None and not offer.faults:
+                course, sentences = offer.course, _sentences(offer.final)
+                same = course.ground == _ground(stock, offer.given, offer.final, offer.denied)
+                course.marked, left_out = course.match(sentences) if same else (frozenset(), [])
+                gone = [f"- ({part}) {text}" for part, text in left_out if course.marked]
+                block = "\n\n".join(["\n".join(_numbered(sentences, course.marked)), *(["\n".join(["NO LONGER THERE", *gone])] if gone else []),
+                                     _its_rows(stock, offer.final, offer.denied)])
                 if len(block) > ONE_CHECK:  # a new one can only be offered again, with fewer rows
                     offer.refuse(f"there are {len(block):,} characters to check, and {ONE_CHECK:,} are allowed for one finding")
                     continue
-                offer.closures = _closures(stock, offer.final["rests_on"])
                 blocks.append((offer, block))
         while blocks:
             inside, left = self.fit("text", CHECK, _CHECKED, blocks)
-            if not all_of_them or not inside:
-                for offer in left:
-                    offer.wait("it did not fit into the call that checks the text")
-                left = []
             if inside:
                 self._check(stock, inside)
+            if not all_of_them or not inside:
+                break
             blocks = [(o, b) for o, b in blocks if o in left]
 
     def _check(self, stock: Stock, inside: list[tuple[_Offer, str]]) -> None:
@@ -1071,38 +1182,47 @@ class _Run:
             for offer, _block in inside:
                 offer.wait(str(exc), useless=_answered(exc))
             return
-        book: findings.Book = getattr(stock, "book", findings.Book())
         for n, (offer, _block) in enumerate(inside, 1):
             assert offer.final is not None
-            said, sentences = _alone(found, "n", n), _sentences(offer.final)
-            closed = [book.findings[k]["shown"]["headline"] for k, _how in offer.closures]
-            faults = None if said is None else _judgement(said, sentences, closed)
-            if said is None or faults is None:
+            said, sentences, course = _alone(found, "n", n), _sentences(offer.final), offer.course
+            closed = [headline for headline, _issue, _how in json.loads(findings.rows_for_check(stock, offer.final))["closed"]]
+            found_out = None if said is None else _judgement(said, sentences, closed, course.marked)
+            if said is None or found_out is None:
                 offer.wait("the answer about its text was not whole", useless=True)
                 continue
-            offer.history.append({"checked": said, "text": {k: offer.final["shown"][k] for k in NEEDED}})
-            offer.faults, offer.answer = faults, (said, sentences, closed)
+            faults, bad = found_out
+            offer.history.append({"checked": said, "text": {k: offer.final["shown"][k] for k in NEEDED}, "held_before": sorted(course.marked)})
+            offer.faults, offer.answer = faults, (said, sentences, closed, course.marked)
+            course.ground, course.seen = _ground(stock, offer.given, offer.final, offer.denied), sentences
+            course.verdict_on = [(course.ground, offer.given)]
+            course.held = frozenset(n for n, one in enumerate(sentences) if one not in [sentences[s - 1] for s in bad])
+            course.failed.append(len(bad))
             if said["repeats"]:
                 offer.end(f"makes the same point as an earlier finding: {said['repeats']}")
             elif not said["worth_reading"]:
                 offer.end(f"is not worth reading: {said['why_not']}")
-            elif not faults:
+            elif not faults and len(course.held) == len(sentences):
                 offer.passed = sentences
 
     def repair(self, stock: Stock, failed: list[_Offer]) -> None:
-        """One try at what failed, with its rows and what is wrong. The readings
-        stay as they were judged. Whatever goes wrong here says nothing against a
-        finding that stands."""
+        """One try at what failed, with its rows and what is wrong. All that is
+        shown of an offer is of the offer as it is now, after any cut. The readings
+        stay as they were judged. What does not fit is left for the next. Whatever
+        goes wrong here says nothing against a finding that stands."""
         blocks = []
         for offer in failed:
             told = {k: offer.given[k] for k in ("issue", "text", "question", "sets", "ranks", "readings", "exhibits")}
-            printed = "" if offer.final is None else "AS PRINTED\n" + "\n".join(f"({p}) {t}" for p, t in _sentences(offer.final)) + "\n\n"
+            course, printed = offer.course, ""
+            ground, final, row = _looked_up(stock, offer, offer.given)
+            if final is not None and offer.final is not None:
+                sentences = _sentences(final)
+                held = course.match(sentences)[0] if ground == course.ground else ()
+                printed = "AS PRINTED\n" + "\n".join(line.partition(". ")[2] for line in _numbered(sentences, held)) + "\n\n"
+            course.verdict_on = [*(course.verdict_on[:1] if offer.faults else []), (ground, offer.given)]  # it may drop it on these
             blocks.append((offer, f"{json.dumps(told, ensure_ascii=False)}\n\n{printed}WHAT IS WRONG WITH IT\n"
                            + "\n".join(f"- {part}: {why}" for part, why in [*offer.slips, *offer.faults])
-                           + f"\n\n{_its_rows(stock, {**offer.row, 'shown': None}, offer.denied)}"))
-        inside, left = self.fit("repair", REPAIR, _REPAIRED, blocks)
-        for offer in left:
-            offer.wait("it did not fit into the call that repairs")
+                           + f"\n\n{_its_rows(stock, {**(row or offer.row), 'shown': None}, offer.denied)}"))
+        inside, _left = self.fit("repair", REPAIR, _REPAIRED, blocks)
         if not inside:
             return
         try:
@@ -1132,12 +1252,13 @@ class _Run:
         if isinstance(new["sets"], dict):
             new["sets"] = {**new["sets"], **{r["set"]: before["sets"][r["set"]] for r in new["readings"].values()}}
         offer.given, offer.slips, offer.faults, offer.unasked = new, [], [], set()
+        offer.course.repairs += 1
         _resolve(stock, offer)
         if offer.over is None:
             _author(offer)
             _compose(stock, offer)
-        if offer.over == "withdrawn" or offer.over is None and offer.slips:
-            offer.refuse(offer.why or "; ".join(f"{part}: {why}" for part, why in offer.slips))
+        if offer.over == "withdrawn":
+            offer.refuse(str(offer.why))
 
 
 def _reason(why: Any, *, needed: bool) -> bool:
@@ -1150,16 +1271,29 @@ def _drops(given: dict | None) -> bool:
     return given is not None and given.get("drop") is True and given.keys() <= {"n", "drop"}
 
 
-def _says_no(answer: tuple[dict, list[tuple[str, str]], list[str]] | None) -> bool:
-    faults = _judgement(*answer) if answer else None
-    return answer is not None and faults is not None and bool(faults or answer[0]["repeats"] or not answer[0]["worth_reading"])
+def _numbered(sentences: list[tuple[str, str]], held: Iterable[int]) -> list[str]:
+    return [f"{s}. {'HELD ' * (s in held)}({part}) {text}" for s, (part, text) in enumerate(sentences, 1)]
 
 
-def _judgement(given: dict, sentences: list[tuple[str, str]], closed: list[str]) -> list[tuple[str, str]] | None:
-    """What the check found wrong, by part. None when the answer is not whole:
-    each sentence once, every field of the kind that was asked for, a "no" with
-    its reason, and as a repeat only one of the *closed* headlines it was shown."""
-    rows = _whole(given.get("sentences"), "s", len(sentences))
+def _says_no(answer: tuple[dict, list[tuple[str, str]], list[str], frozenset[int]] | None) -> bool:
+    found = _judgement(*answer) if answer else None
+    return answer is not None and found is not None and bool(found[0] or answer[0]["repeats"] or not answer[0]["worth_reading"])
+
+
+def _judgement(given: dict, sentences: list[tuple[str, str]], closed: list[str],
+               held: frozenset[int]) -> tuple[list[tuple[str, str]], set[int]] | None:
+    """What the check found wrong, by part, and the numbers of the sentences it
+    is wrong with. None when the answer is not whole: each sentence once but for
+    the numbers marked as *held*, every field of the kind that was asked for, a
+    "no" with its reason, and as a repeat only one of the *closed* headlines it
+    was shown. A verdict on one that held was not asked for, and is none: all
+    that can be said of it, once, is that a change has undone it. That can be
+    said of no other."""
+    asked = [s for s in range(1, len(sentences) + 1) if s not in held]
+    said, undone = given.get("sentences"), given.get("undone")
+    if isinstance(said, list):
+        said = [r for r in said if not (isinstance(r, dict) and type(r.get("s")) is int and r["s"] in held)]
+    rows = _whole(said, "s", asked)
     repeats, worth = given.get("repeats", 0), given.get("worth_reading")
     if rows is None or not isinstance(given.get("to_them"), bool) or not isinstance(worth, bool):
         return None
@@ -1167,8 +1301,14 @@ def _judgement(given: dict, sentences: list[tuple[str, str]], closed: list[str])
         return None
     if not _reason(given.get("why_not", 0), needed=not worth):
         return None
-    faults = []
-    for (part, text), row in zip(sentences, rows, strict=True):
+    if not isinstance(undone, list) or not all(isinstance(u, dict) and type(u.get("s")) is int and u["s"] in held
+                                               and _reason(u.get("why"), needed=True) for u in undone):
+        return None
+    if len({u["s"] for u in undone}) < len(undone):
+        return None
+    faults, bad = [], set()
+    for s, row in zip(asked, rows, strict=True):
+        part, text = sentences[s - 1]
         outside, verdict = row.get("outside"), row.get("verdict")
         if verdict not in ("holds", "more", "wrong") or not _reason(row.get("why", 0), needed=verdict != "holds"):
             return None
@@ -1176,17 +1316,29 @@ def _judgement(given: dict, sentences: list[tuple[str, str]], closed: list[str])
             return None
         if verdict != "holds":
             what = "says more than the rows do" if verdict == "more" else "is wrong"
-            faults.append((part, f"{what}: {text} {str(row.get('why') or '').strip()}".strip()))
+            faults.append((part, f"{what}: {text} {_short(row.get('why'))}".strip()))
+            bad.add(s)
         if outside:
-            faults.append((part, f"gives a fact outside a slot: {'; '.join(outside)}"))
+            faults.append((part, f"gives a fact outside a slot: {_short('; '.join(outside))}"))
+            bad.add(s)
+    for u in undone:
+        part, text = sentences[u["s"] - 1]
+        faults.append((part, f"held, and does not after what was changed: {text} {_short(u['why'])}"))
+        bad.add(u["s"])
     if not given["to_them"]:
         faults.append(("lead", "the text does not speak to the person as \"you\" throughout, or does not name who else it means"))
-    return faults
+    return faults, bad
+
+
+def _wrong(offer: _Offer) -> str:
+    return "; ".join(f"{part}: {why}" for part, why in [*offer.slips, *offer.faults])
 
 
 def _through(run_: _Run, stock: Stock, offers: list[_Offer], *, repairing: bool, check_only: bool) -> None:
     """Judge the moments, fill in the text, and check it. What fails is cut or,
-    where *repairing*, mended once, and then checked again as it will be stored."""
+    where *repairing*, mended, and then checked again as it will be stored. When
+    this is through, each is kept or refused, but for those that nothing usable
+    was heard about, and those the first check had no room for."""
     for offer in offers:
         _resolve(stock, offer)
         if offer.over is None:
@@ -1195,45 +1347,82 @@ def _through(run_: _Run, stock: Stock, offers: list[_Offer], *, repairing: bool,
     for offer in _in_running(offers):
         _compose(stock, offer)
     run_.check(stock, offers, all_of_them=check_only)
-    if check_only:
-        for offer in _in_running(offers):
-            if wrong := [*offer.slips, *offer.faults]:
-                offer.end("; ".join(f"{part}: {why}" for part, why in wrong))
-        return
+    for _again in range(0 if check_only else REPAIRS if repairing else 1):
+        _mend(run_, stock, offers, repairing)
+    for offer in _in_running(offers):
+        if not (offer.slips or offer.faults):
+            if offer.passed is None:
+                why = "it did not fit into the call that checks the text"
+                offer.refuse(why) if offer.course.seen else offer.wait(why)
+        elif check_only:
+            offer.end(_wrong(offer))
+        elif repairing and offer.course.mending_helps or not offer.slips and not any(part in NEEDED for part, _why in offer.faults):
+            offer.refuse(_wrong(offer))  # it could have been mended or cut once more: no "no" to one that stands
+        else:
+            _give_up(stock, offer)
+
+
+def _give_up(stock: Stock, offer: _Offer) -> None:
+    """A text that only the repair spoiled says nothing against the version that stands."""
+    spoiled = bool(offer.slips) and offer.course.repairs > 0
+    if not spoiled and (offer.faults or offer.old is not None and _outdated(stock, offer.given)):
+        offer.end(_wrong(offer), lost=not offer.faults)
+    else:
+        offer.refuse(_wrong(offer))
+
+
+def _mend(run_: _Run, stock: Stock, offers: list[_Offer], repairing: bool) -> None:
+    """One round: cut, give up or repair what failed, and check what has no verdict yet."""
+    failed = []
     for offer in _in_running(offers):
         if offer.final and (optional := {part for part, _why in offer.faults if part not in NEEDED}):
             _cut(offer, optional, offer.final)
             offer.faults = [f for f in offer.faults if f[0] in NEEDED]
             if not offer.faults and not offer.slips:
                 _compose(stock, offer)
-    if failed := [o for o in _in_running(offers) if o.slips or o.faults]:
-        if repairing:
-            if run_.spent.calls_left(run_.kind) < 2:
-                raise Stop("call_limit")
-            run_.repair(stock, failed)
+        if not (offer.slips or offer.faults):
+            continue
+        if repairing and offer.course.mending_helps:
+            failed.append(offer)
         else:
-            for offer in failed:
-                why = "; ".join(f"{part}: {why}" for part, why in [*offer.slips, *offer.faults])
-                if offer.faults or _outdated(stock, offer.given):
-                    offer.end(why, lost=not offer.faults)
-                else:
-                    offer.refuse(why)
+            _give_up(stock, offer)
+    room = not failed or run_.spent.calls_left(run_.kind) >= 2
+    if failed and room:
+        run_.repair(stock, failed)
     run_.check(stock, offers)
-    for offer in _in_running(offers):
-        if any(part in NEEDED for part, _why in offer.faults):
-            offer.end("; ".join(f"{part}: {why}" for part, why in offer.faults))
-        elif offer.faults and offer.final:  # it has its next turn without what failed
-            why = "; ".join(f"{part}: {why}" for part, why in offer.faults)
-            _cut(offer, {part for part, _why in offer.faults}, offer.final)
-            offer.wait(why)
+    if not room:
+        raise run_.no_calls()
+
+
+def _as_checked(stock: Stock, offer: _Offer) -> bool:
+    """Whether the ledger as it is gives what the last verdict on *offer* was
+    given on. No verdict, good or bad, comes into the ledger without this. For one
+    that is to be stored the sentences and slots are asked for as well."""
+    fresh = None
+    for then, given in offer.course.verdict_on:
+        ground, fresh, _row = _looked_up(stock, offer, given)
+        if ground is None or ground != then:
+            return False
+    if not offer.course.verdict_on:
+        return False
+    return offer.over is not None or (fresh is not None and offer.final is not None and _sentences(fresh) == offer.passed
+                                      and fresh["filled"] == offer.final["filled"])
+
+
+def _overtaken(stock: Stock, offer: _Offer) -> bool:
+    """Whether the reason to take a finding off is not there any more: for lost
+    evidence, that it is back; for a verdict, that it was given on something else."""
+    return not (_outdated(stock, offer.first) if offer.lost else _as_checked(stock, offer))
 
 
 def _door(offer: _Offer, stock: Stock, there: Iterable[dict]) -> dict | None:
     """A. The only way into the ledger, and the only place that says what may
     pass. Whatever happened on the way here, a repair that stopped, a ceiling, a
     login, all of it is asked again now: code finds nothing wrong, the check
-    found nothing wrong with these very sentences, and what they rest on and
-    were held against is still the same. *there* are the findings that
+    found nothing wrong with these very sentences, what they rest on and were
+    held against is still the same, and whoever reads the ledger takes the row
+    for a finding, by that reader's own rule and not by one of the writer's.
+    Nothing makes way for a row the page would pass over. *there* are the findings that
     stand, each as it will after this commit.
 
     C. An offer keeps its id while it waits, and one that is in the ledger
@@ -1248,12 +1437,14 @@ def _door(offer: _Offer, stock: Stock, there: Iterable[dict]) -> dict | None:
     now, wrong = findings.resolve(stock, offer.given)
     if now is None:
         offer.refuse("; ".join(wrong))
-    elif now["inputs"] != final["inputs"] or _closures(stock, now["rests_on"]) != offer.closures:
+    elif now["inputs"] != final["inputs"] or not _as_checked(stock, offer):
         offer.wait("something it was held against changed while it was being checked")
     elif offer.old is None and final["id"] in book.findings:
         offer.refuse("it was stored before")
     elif any(r["id"] != final["id"] and _headline(r["shown"]["headline"]) == _headline(final["shown"]["headline"]) for r in there):
         offer.refuse("a finding with this headline stands already")
+    elif not findings.readable(final):
+        offer.refuse("the page could not read it as it would be stored")
     return final if offer.over is None else None
 
 
@@ -1325,19 +1516,29 @@ _FAILED = "Self-learn has more to go by since then, and this no longer holds as 
 
 
 def _let_go(offers: Iterable[_Offer]) -> list[dict]:
-    """Count this night against the new offers it brought no usable answer for,
-    once however many runs it has, and end those that had their three. What is
-    said of one in the ledger is no word of its own, since none of it passed."""
+    """End the new offers that wait and have been tried on all their nights,
+    whatever kept them from being finished. What is said of one in the ledger is
+    no word of its own, since none of it passed."""
     gone = []
     for offer in offers:
-        if offer.over != "pending" or not offer.useless:
-            continue
-        if not offer.nights or time.time() - offer.nights[-1] >= SPAN:
-            offer.nights.append(time.time())
-        if len(offer.nights) >= TRIES:
-            offer.refuse(f"The model gave no usable answer about it on {TRIES} nights.")
+        if offer.over == "pending" and len(offer.nights) > TRIES:
+            offer.refuse(f"It could not be finished, not on the night it was written and not on {TRIES} later ones.")
             gone.append({"id": offer.given["id"], "why": offer.why})
     return gone
+
+
+def _tried(offers: Iterable[_Offer]) -> None:
+    """Count this night for offers that waited. It is counted before anything is
+    sent, so that a run that dies has used it. One that had all its nights is not
+    tried again, and one that had its turn this night waits for the next, however
+    many runs there are."""
+    for offer in offers:
+        if len(offer.nights) > TRIES:
+            offer.wait("it was tried on all the nights it has")
+        elif time.time() - offer.nights[-1] < SPAN:
+            offer.wait(offer.why or "it was tried this night, and has its next turn on another")
+        else:
+            offer.nights.append(time.time())
 
 
 def _rows(offers: list[_Offer], talks: dict[str, str], receipt: dict, stock: Stock, book: findings.Book) -> list[dict]:
@@ -1360,11 +1561,14 @@ def _rows(offers: list[_Offer], talks: dict[str, str], receipt: dict, stock: Sto
             continue  # whatever holds of it now was seen to above, or by the person
         if final := _door(offer, stock, [*standing.values(), *look.waiting]):
             renewed[old["id"]] = standing[old["id"]] = final
+        elif offer.over == "withdrawn" and _overtaken(stock, offer):
+            offer.wait("something changed while it was being checked, and the verdict was on what there was before")
         elif offer.over == "withdrawn":
             out.append(findings.ended(old, "evidence", _FAILED))
             standing.pop(old["id"])
         checked[old["id"]] = {"version": old["version"] + (offer.over is None), "result": offer.over or "kept"}
-    old_ones = [r for r in look.old if r["id"] in standing]
+    cut_short = {o.given["id"] for o in offers if o.unfinished}  # these stay, and make no way in this run
+    old_ones = [r for r in look.old if r["id"] in standing and r["id"] not in cut_short]
     kept = 0
     new = [o for o in offers if o.old is None]
     for offer in new:
@@ -1386,9 +1590,9 @@ def _rows(offers: list[_Offer], talks: dict[str, str], receipt: dict, stock: Sto
         kept += 1
     out += renewed.values()
     let_go = _let_go(new)
-    # What was looked at is only what was checked: while something waits, or was let go, the model has not been read through.
+    # What was looked at is only what was checked: while something waits, was let go or was cut short, the model has not been read through.
     receipt.update(checked=checked, kept=kept, refused=sum(o.over == "refused" for o in new), offered=len(new),
-                   wrote=receipt["wrote"] and not let_go and not any(o.over == "pending" for o in new), let_go=let_go)
+                   wrote=receipt["wrote"] and not let_go and not any(o.over == "pending" for o in new) and not any(o.unfinished for o in offers), let_go=let_go)
     if not (out or checked or let_go or receipt["wrote"]):
         return []  # a run that came to nothing is told of in the cache only: a stored one is a look that was taken
     return [*out, {"op": "run", "at": chrono.now_iso(), **receipt}]
@@ -1506,8 +1710,9 @@ def _went_wrong(done: dict[str, Any], reason: str, why: str | None = None) -> No
 def _keep(home: Path, marker: str | None, offers: Iterable[_Offer]) -> None:
     """Note the new offers that are not settled yet, each with its id: as soon as
     they are written, and again when the run is through. One that dies in between
-    loses none of them, and `_door` knows by the id what was stored already."""
-    left = [{"id": o.given["id"], "given": o.given, "denied": o.denied, "why": o.why, "nights": o.nights} for o in offers if o.over in (None, "pending")]
+    loses none of them, and `_door` knows by the id what was stored already. Each
+    is kept as it was offered, whatever a repair has made of it since."""
+    left = [{"id": o.given["id"], "given": o.first, "denied": o.denied, "why": o.why, "nights": o.nights} for o in offers if o.over in (None, "pending")]
     _store(home, "findings-pending.json", {"stock": marker, "offers": left} if left else {})
 
 
@@ -1516,8 +1721,8 @@ def _waiting(home: Path, stock: Stock, run: str) -> tuple[str | None, list[_Offe
     found = _stored(home, "findings-pending.json")
     rows = found.get("offers")
     offers = [_Offer(_taken(r["given"], stock, run, id=str(r.get("id"))), history=[{"offered": r["given"]}],
-                     denied=[str(d) for d in r.get("denied") or []],
-                     nights=[t for t in r.get("nights") or [] if isinstance(t, (int, float))])
+                     denied=[str(d) for d in r.get("denied") or []], why=r.get("why") and str(r["why"]),
+                     nights=[t for t in r.get("nights") or [] if isinstance(t, (int, float))] or [0.0])
               for r in rows if isinstance(r, dict) and isinstance(r.get("given"), dict)] if isinstance(rows, list) else []
     return (str(found.get("stock")), offers) if offers else (None, [])
 
@@ -1535,17 +1740,21 @@ def _work(home: Path, run_: _Run, dry: bool, check_only: list[dict] | None, done
         else:
             offers = [_Offer(_renewed(r, stock, run_.id), old=r) for r in look.changed]
             waited, again = (None, []) if dry else _waiting(home, stock, run_.id)
-            if again:
+            if again and left < 2:  # nothing could come of them now, and they wait as they are
+                _went_wrong(done, "call_limit", run_.no_calls().why)
+            elif again:
                 marker = waited
+                _tried(again)
+                _keep(home, marker, again)
                 offers += again
             elif dry or _writing_due(run_, stock, book, look, done):
                 if left < 3:  # writing without a judging and a check after it would come to nothing
-                    _went_wrong(done, "call_limit")
+                    _went_wrong(done, "call_limit", run_.no_calls().why)
                 else:
-                    first = not any(r.get("wrote") is True for r in book.runs)
+                    free = PLACES - min(PLACES, len(look.standing) - len(look.old))  # with those that may make way
                     run_.say(_reading(stock))
                     try:
-                        offers += run_.write(stock, book, FIRST_OFFERS if first else OFFERS, stores=not dry)
+                        offers += run_.write(stock, book, free, stores=not dry)
                         marker = stock.digest
                         if not dry:
                             _keep(home, marker, [o for o in offers if o.old is None])
@@ -1554,6 +1763,10 @@ def _work(home: Path, run_: _Run, dry: bool, check_only: list[dict] | None, done
         _through(run_, stock, offers, repairing=marker is not None, check_only=check_only is not None)
     except Stop as exc:
         _went_wrong(done, exc.reason, exc.why)
+        for offer in _in_running(offers) if exc.reason == "call_limit" and check_only is None else []:
+            if offer.passed is None or offer.slips:
+                offer.unfinished = True
+                offer.refuse(f"it was not finished. {exc}")
     done.update(run=run_.id, calls=run_.calls, chars=run_.chars)
     if dry:
         there = {} if check_only is not None else {r["id"]: r for r in (*look.standing, *look.waiting)}

@@ -42,6 +42,7 @@ import pytest
 
 from self_learn import hook_compiler, hook_rules, hook_rules_ctype
 from self_learn.hook_rules import RuleError
+from self_learn.primitives import procs
 
 RID = "lrn-5a5e0001"
 TRIGGER = "About to run a guarded thing"
@@ -906,8 +907,9 @@ REFUSED = {
     "": ("empty", "compiler"),
     r"(a{100}){100}": ("matching steps", "policy"),
     r"x{4097}": ("matching steps", "policy"),
-    r"((){1000}){1000}": ("more than 100000 steps", "rejects"),
-    r"((){320}){320}": ("more than 100000 steps", "rejects"),
+    r"^((){100}){100}a$": ("more than 24000 steps", "rejects"),
+    r"((){1000}){1000}": ("more than 24000 steps", "rejects"),
+    r"((){320}){320}": ("more than 24000 steps", "rejects"),
     _NESTED_350: ("nest deeper than 32", "policy"),
     "a+++++": ("more than 4 repeat operators", "policy"),
     "a" * 4097: ("longer than 4096", "policy"),
@@ -961,7 +963,6 @@ ACCEPTED = {
     r"(\<a|b\>)c": ["ac", "x ac", "xac", "bc"],
     r"^(a|)$": ["", "a", "b"],
     r"(^a|b$)": ["ab", "ba", "a", "b"],
-    r"^((){100}){100}a$": ["a", "b", ""],
     r"^a{000002}$": ["a", "aa", "aaa"],
     # bracket ranges mean code-point order (C.UTF-8), letters included
     r"^[a-z]+$": ["abc", "é", "aé", "A", "z"],
@@ -1663,9 +1664,8 @@ def _grep_lines(env: dict, pattern: str, texts: list[str]) -> set[int] | None:
     grep rejects the pattern, warns, or takes too long."""
     data = "".join(t + "\n" for t in texts).encode()
     try:
-        proc = subprocess.run(["grep", "-nE", "--", pattern], input=data, capture_output=True,
-                              env=env, timeout=10)
-    except subprocess.TimeoutExpired:
+        proc = hook_compiler.run_guard_grep(["-nE", "--", pattern], input=data, env=env, timeout=10)
+    except procs.BoundedTimeout:
         return None
     if proc.returncode not in (0, 1) or proc.stderr:
         return None
@@ -1675,8 +1675,11 @@ def _grep_lines(env: dict, pattern: str, texts: list[str]) -> set[int] | None:
 def _grep_one(env: dict, pattern: str, text: str) -> bool | None:
     """The script's own invocation on one value: ``grep -qE -- <pattern>
     <<<"$VALUE"`` (one trailing newline). None when grep errors."""
-    proc = subprocess.run(["grep", "-qE", "--", pattern], input=text.encode() + b"\n",
-                          capture_output=True, env=env, timeout=10)
+    try:
+        proc = hook_compiler.run_guard_grep(["-qE", "--", pattern], input=text.encode() + b"\n",
+                                            env=env, timeout=10)
+    except procs.BoundedTimeout:
+        return None
     return {0: True, 1: False}.get(proc.returncode)
 
 
@@ -1941,8 +1944,8 @@ _SAMPLE_BLOCKS = [(0x01, 0x52F), (0x900, 0x97F), (0x1E00, 0x1FFF), (0x2000, 0x20
 def test_classes_match_grep(pattern, tool_env):
     cps = [c for a, b in _SAMPLE_BLOCKS for c in range(a, b + 1) if c != 10]
     data = "".join(chr(c) + "\n" for c in cps).encode("utf-8")
-    proc = subprocess.run(["grep", "-nE", "--", f"^{pattern}$"], input=data,
-                          capture_output=True, env=tool_env, timeout=120)
+    proc = hook_compiler.run_guard_grep(["-nE", "--", f"^{pattern}$"], input=data,
+                                        env=tool_env, timeout=120)
     assert proc.returncode in (0, 1) and proc.stderr == b""
     want = {cps[int(line.split(b":", 1)[0]) - 1] for line in proc.stdout.split(b"\n") if line}
     matcher = hook_rules.compile_pattern(f"^{pattern}$")
@@ -1968,8 +1971,10 @@ def test_refusals_are_grounded_in_what_grep_does(pattern, tool_env):
         return
 
     def grep(text: str, locale: str = "C.UTF-8"):
-        return subprocess.run(["grep", "-E", "--", pattern], input=text.encode("utf-8") + b"\n",
-                              capture_output=True, env={**tool_env, "LC_ALL": locale}, timeout=60)
+        return hook_compiler.run_guard_grep(
+            ["-E", "--", pattern], input=text.encode("utf-8") + b"\n",
+            env={**tool_env, "LC_ALL": locale}, timeout=60,
+        )
 
     probe = grep("a{1 a) ) {1}a *a x")
     locale_probes = ["é", "B", "$", "a", "à", "`", "_", "aa", "b"]

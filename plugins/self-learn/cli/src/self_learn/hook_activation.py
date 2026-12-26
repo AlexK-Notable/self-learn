@@ -1294,6 +1294,7 @@ def rule_for_record(
         HookCompileError,
         earlier_emitter_scripts,
         hook_mode,
+        pre_ceiling_script,
         rule_artifact_for_hook,
         script_for_hook,
     )
@@ -1314,11 +1315,16 @@ def rule_for_record(
     stored = meta.get("script")
     if stored == current:
         return artifact, None
+    if stored == pre_ceiling_script(current):
+        return artifact, (
+            "its approved script predates the grep memory ceiling; "
+            "the native rule uses its own matching limits"
+        )
     if stored in earlier_emitter_scripts(current, record.id, hook_mode(meta)):
         return artifact, (
-            "its approved script is an earlier emitter's (without the locale pin, "
-            "decision 180, or with the older blank-input test); the rule decides "
-            "as the current script does"
+            "its approved script predates the grep memory ceiling and either the "
+            "locale pin or the current blank-input test; the native rule uses its "
+            "own matching limits"
         )
     raise RuleUnavailable(
         "its approved script is not what the current compiler makes from its "
