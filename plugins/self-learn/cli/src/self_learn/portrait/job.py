@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, ContextManager, Literal
 
-from .. import attribution, intents, miner, settings, user_model
+from .. import attribution, intents, miner, settings, usage, user_model
 from ..primitives import fsops, locks
 from . import discuss, findings_write, fit, foresight, framing, links, misses, moments, reader, view
 from .call import CallFailed, cache_dir
@@ -55,9 +55,13 @@ def worth_distilling(home: Path, now: float) -> bool:
     new = sum(str(m["at"]) > doc["learned"] for m in moments.load(home).moments.values())
     fm = user_model.show(home)["frontmatter"]
     answered = _epoch(fm.get("answered_at")) > _epoch(doc.get("at"))
-    waited = now - _epoch(doc.get("at")) >= 86400 * _number(home, "rethink_after_days")
-    return (new >= _number(home, "rethink_after_moments") or answered
-            or discuss.talked_since(home, str(doc.get("heard") or doc.get("at"))) or (new > 0 and waited))
+    days = (now - _epoch(doc.get("at"))) / 86400
+    due = (new >= _number(home, "rethink_after_moments") or answered
+           or discuss.talked_since(home, str(doc.get("heard") or doc.get("at"))) or (new > 0 and days >= _number(home, "rethink_after_days")))
+    # Two thresholds: they put the rethink off until one of them is met.
+    usage.limit("user_model.rethink_after_moments", new, reached=new > 0 and not due, home=home)
+    usage.limit("user_model.rethink_after_days", max(days, 0), reached=new > 0 and not due, home=home)
+    return due
 
 
 def _alone(home: Path) -> ContextManager[Any]:
@@ -91,6 +95,9 @@ def _catch_up(home: Path, done: dict[str, Any], say: Callable[[str], Any]) -> No
     calls the others left of the night's share."""
     words = done["words"] = fit.refresh(home, calls=_calls_left(home, done), after=(done["distilled"] or {}).get("fit"), say=say)
     done["problem"] = words["problem"] or done["looked"]["problem"]
+    calls = fit.a_night(home) - _calls_left(home, done) + ((done["distilled"] or {}).get("fit") or {}).get("calls", 0) + words.get("calls", 0)
+    left = sum((words.get("left") or {}).values())
+    usage.limit("user_model.upkeep_calls_per_night", 0, calls, left=left if calls >= fit.a_night(home) else 0, of="items", home=home)
 
 
 def _cut_off(done: dict[str, Any]) -> bool:
@@ -106,6 +113,7 @@ def _calls_left(home: Path, done: dict[str, Any]) -> int:
 
 
 @attribution.as_job("distiller")
+@usage.as_run("user-model")
 def refresh_words(home: Path, *, say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
     """Bring everything stored up to date at once, by hand, also what the
     nights gave up on. Each batch is saved as it comes, so a run cut short is
@@ -127,6 +135,7 @@ def refresh_words(home: Path, *, say: Callable[[str], Any] = lambda _line: None)
 
 
 @attribution.as_job("distiller")
+@usage.as_run("user-model")
 def run(home: Path, *, now: float | None = None, chunks: int | None | Literal["night"] = "night",
         distilling: bool | None = None, nightly: bool = False,
         say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:

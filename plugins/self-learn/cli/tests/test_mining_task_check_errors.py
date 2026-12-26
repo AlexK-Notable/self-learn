@@ -16,6 +16,7 @@ import pytest
 
 from self_learn.mining import tasks as mt
 from self_learn.mining.tracker import TrackerError
+from test_usage_limits import noted  # noqa: F401
 from test_mining_tasks import (  # noqa: F401 -- helpers
     NOW, FakeOutcome, FakeTracker, _line, _spec_maker, decisions, file_it, item, no_live_znote,
 )
@@ -94,7 +95,7 @@ def test_an_incomplete_sender_sweep_is_never_counted_against_the_item(tmp_path, 
     assert tools.held == {"T1"} and tools.errors == set()
 
 
-def test_how_many_items_a_night_checks_and_how_often(tmp_path):
+def test_how_many_items_a_night_checks_and_how_often(tmp_path, noted):  # noqa: F811
     """Both are the person's numbers (S-290): one item a night, dropped after two checks without a decision."""
     s = mt.Store(tmp_path / "t.json", {k: item(k) for k in ("s1#L4", "s2#L4")})
     notes = []
@@ -105,6 +106,7 @@ def test_how_many_items_a_night_checks_and_how_often(tmp_path):
         notes.append(rep.skipped)
     assert notes == [0, 1] and s.items["s2#L4"]["checks"] == 0
     assert s.items["s1#L4"]["decision"]["note"] == "no usable decision in two checks"
+    assert (2, 0, 2, True, 1, "tasks", "dropped") in noted["miner.tasks_tries"]
 
 
 def test_the_nightly_step_goes_by_the_settings(tmp_path, monkeypatch):
@@ -122,7 +124,7 @@ def test_the_nightly_step_goes_by_the_settings(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("checked", [True, False])
-def test_a_second_run_of_a_night_checks_only_what_is_left_of_it(tmp_path, monkeypatch, checked):
+def test_a_second_run_of_a_night_checks_only_what_is_left_of_it(tmp_path, monkeypatch, checked, noted):  # noqa: F811
     """The reading failed and is tried again two hours later, through the same step, whatever came of the first check."""
     from self_learn import miner
 
@@ -150,3 +152,4 @@ def test_a_second_run_of_a_night_checks_only_what_is_left_of_it(tmp_path, monkey
     assert (run(1), run(1)) == ([2, 1], [2, 1]) and not taken[0] & taken[1]  # one more is allowed, and that is another one
     assert run(22) == [2, 1, 3]  # the next night has all of its own
     assert on_disk == [taken[0], taken[0] | taken[1], taken[2]]  # counted before the call, which may not come back
+    assert (True, 5, "tasks", "waits") in [n[3:] for n in noted["miner.tasks_checked_per_night"]]

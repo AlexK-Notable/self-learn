@@ -16,7 +16,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from .. import settings
+from .. import settings, usage
 from ..mining import tools
 from ..portrait.call import CallFailed
 from ..primitives import chrono
@@ -203,8 +203,18 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
             done["refuted" if result is None else "confirmed" if result == batch[k].result else "changed"] += 1
         return True
 
-    tally = ask_all(enumerate(islice(_batches(store, claims, lessons, settings.resolve_int(home, "occasions.checks_per_call")), limit)), ask, take,
-                    parallel=settings.resolve_int(home, "occasions.parallel"))
+    most, sizes = settings.resolve_int(home, "occasions.checks_per_call"), []
+
+    def batches() -> Iterator[tuple[list[Occasion], str]]:
+        for batch in islice(_batches(store, claims, lessons, most), limit):
+            sizes.append(len(batch[0]))
+            yield batch
+
+    tally = ask_all(enumerate(batches()), ask, take, parallel=settings.resolve_int(home, "occasions.parallel"))
+    usage.limit("occasions.calls_per_night", 0, len(sizes), left=len(claims) - sum(sizes) if len(sizes) >= limit else 0, of="findings",
+                value=limit, step="occasions.check", home=home)
+    if sizes:
+        usage.limit("occasions.checks_per_call", 0, max(sizes), reached=max(sizes) >= most and len(claims) > most, value=most, home=home)
     still = {(row.lesson, row.piece_id) for row in store.occasions(status="needs-check")}
     failed = {(row.lesson, row.piece_id): row for row in tried if (row.lesson, row.piece_id) in still}
     done["given_up"] += _give_up(store, list(failed.values()), now)

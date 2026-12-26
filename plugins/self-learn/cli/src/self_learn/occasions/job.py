@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .. import intents, miner, settings, skill_loads
+from .. import intents, miner, settings, skill_loads, usage
 from ..primitives import chrono, fsops, locks
 from . import billing, checker, land, pieces, reader, search, spend, store as storing
 from .store import Store, cache_dir
@@ -123,6 +123,7 @@ def is_due(home: Path, now: float) -> bool:
         return False
 
 
+@usage.as_run("occasions")
 def run(home: Path, now: float | None = None, *, only: str | None = None, calls: int | None = None,
         slot: float | None = None) -> dict[str, Any]:
     """One run. *only* (``read`` or ``search``) is a person asking for that

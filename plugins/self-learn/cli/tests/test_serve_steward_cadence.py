@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+from test_usage_limits import noted  # noqa: F401
 from self_learn import serve, steward
 from self_learn.invocation import failure_class
 from self_learn.records import Record
@@ -249,7 +250,7 @@ def test_a_run_tonight_takes_the_slot_until_tomorrows_mine(tmp_path, monkeypatch
     assert serve._steward_is_due(home, cache, NOW) is False
 
 
-def test_a_second_start_waits_for_the_minimum_gap(tmp_path, monkeypatch):
+def test_a_second_start_waits_for_the_minimum_gap(tmp_path, monkeypatch, noted):
     """A hand run at 5 h ago (before tonight's slot opened at 1 h ago): the
     night's run waits until `cooldown_secs` after that start. Would catch:
     the minimum gap deleted, so two runs start hours apart."""
@@ -259,6 +260,9 @@ def test_a_second_start_waits_for_the_minimum_gap(tmp_path, monkeypatch):
     _completed(monkeypatch, NOW - 5 * HOUR)
     gap = 43200
     assert serve._steward_is_due(home, cache, NOW) is False
+    assert serve._steward_is_due(home, cache, NOW + 60) is False
+    # S-291: the slot that was open says once what kept it from being taken
+    assert noted["steward.cooldown_secs"] == [(gap, 5 * HOUR, 5 * HOUR, True, 1, "runs", "waits")]
     assert serve._steward_is_due(home, cache, NOW - 5 * HOUR + gap) is True
     # the gap is the setting, not a constant
     (home / "config.yaml").write_text(

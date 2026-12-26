@@ -16,6 +16,7 @@ from self_learn.normalize import sha_anchor
 from self_learn.primitives import locks
 from self_learn.records import Record
 
+from test_usage_limits import noted  # noqa: F401
 from support import commit_all, git, make_home
 
 ANSWER = "Keep the original recording"
@@ -144,13 +145,14 @@ def test_service_bounds_attempts_and_retries_failed_lesson_later(home, monkeypat
     assert {Record.from_path(path).display_title, Record.from_path(another).display_title} == {ANSWER, None}
 
 
-def test_service_caps_failed_passes_but_a_manual_pass_can_retry(home, monkeypatch):
+def test_service_caps_failed_passes_but_a_manual_pass_can_retry(home, monkeypatch, noted):  # noqa: F811
     path = capture(home)
     backend = use_fake(monkeypatch, *[Exits(1, "test failed")] * 3, Text(ANSWER))
     for i in range(3 + 1):
         job.run_serve_step(home, now=i * job.RETRY_SECONDS * 3)
     assert len(backend.specs) == 3 and Record.from_path(path).display_title is None
     assert job.backfill(home, limit=1)["remaining"] == 0
+    assert (True, 1, "titles", "dropped") in [n[3:] for n in noted["titles.tries"]]
 
 
 def test_subscription_refusal_precedes_spawn_and_retries_after_login(home, monkeypatch):

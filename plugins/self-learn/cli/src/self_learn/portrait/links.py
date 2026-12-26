@@ -26,7 +26,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .. import intents, settings, user_model
+from .. import intents, settings, usage, user_model
 from ..primitives import chrono, fsops
 from . import challenge, moments, voice
 from .call import CallFailed, answer, as_json, cache_dir
@@ -530,7 +530,9 @@ def _reserve(home: Path, at: float) -> bool:
     run is cut short, is spent all the same. False when there is none left."""
     found = _stored(home, "sortings.json")
     sent = [t for t in found if isinstance(t, (int, float)) and t > at - NIGHT] if isinstance(found, list) else []
-    if len(sent) >= _calls(home):
+    may = len(sent) < _calls(home)
+    usage.limit("user_model.sorting_calls_per_night", len(sent), len(sent) + may, since=at - NIGHT, until=at, home=home)
+    if not may:
         return False
     _store(home, "sortings.json", [*sent, at])
     return True
@@ -558,7 +560,11 @@ def _count_failures(home: Path, state: State, failed: list[str]) -> int:
     found = _failures(home)
     now_ = {w: found.get(w, 0) + 1 for w in (_words(state.conclusions[c]) for c in failed)}
     _store(home, "link-tries.json", {**found, **now_})
-    return sum(n >= tries(home) for n in now_.values())
+    most = tries(home)
+    for w, n in now_.items():
+        usage.limit("user_model.tries", n - 1, n, left=int(n >= most), left_as="dropped", of="conclusions", item=w,
+                    step="user-model.links", value=most, home=home)
+    return sum(n >= most for n in now_.values())
 
 
 def _unusable(n: int, over: int, most: int) -> str:
@@ -590,7 +596,9 @@ def refresh(home: Path, *, clock: Callable[[], float] | None = None, say: Callab
     stamp = f"{int(time.time()):x}"
     done: dict[str, Any] = {"calls": 0, "sorted": 0, "left": 0, "problem": None, "stopped": False}
     state = now(home, user_model.show(home)["containers"])
-    ask = _waiting(home, state)[:settings.resolve_int(home, "user_model.sorted_per_night")] if state.principles else []
+    waits = _waiting(home, state) if state.principles else []
+    ask = waits[:settings.resolve_int(home, "user_model.sorted_per_night")]
+    usage.limit("user_model.sorted_per_night", 0, len(ask), left=len(waits) - len(ask), home=home)
     wrong: dict[str, list[str]] = {}
     try:
         while ask and done["calls"] < _calls(home) and _reserve(home, clock()):
@@ -616,6 +624,8 @@ def refresh(home: Path, *, clock: Callable[[], float] | None = None, say: Callab
     except CallFailed as exc:
         done.update(problem=str(exc), stopped=True)
     else:
+        if ask:  # nothing else ends it with some left
+            usage.limit("user_model.sorting_calls_per_night", left=len(ask), home=home)
         if done["calls"] and ask:
             unusable = _unusable(len(ask), _count_failures(home, state, ask), tries(home))
             done["problem"] = f"{done['problem'].rstrip('.')}. {unusable}" if done["problem"] else unusable

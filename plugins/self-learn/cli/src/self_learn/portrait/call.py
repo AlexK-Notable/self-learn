@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
-from .. import ask, attention_packet, gitops, invocation, job_days, settings
+from .. import ask, attention_packet, gitops, invocation, job_days, settings, usage
 from ..primitives import chrono, locks, names
+from ..usage import record as usage_record
 
 #: How the prompt of every session started here begins, so that neither the
 #: miner nor the occasions reader takes it for work (`miner.SELF_PROMPT_HEADERS`).
@@ -48,6 +51,26 @@ def _journal(home: Path, row: dict) -> None:
         stream.write(json.dumps(row) + "\n")
 
 
+_TALKS = {"talk": "talk.question", "discuss": "talk.reply", "outcomes": "talk.outcomes"}
+
+
+def tag_for(name: str) -> usage.Tag:
+    """The step that a call's *name* begins with. The names are the callers'
+    own; the journal's rows are told apart by them too."""
+    first, _, rest = name.partition("-")
+    if first == "findings":
+        step = f"user-model.findings-{rest.partition('-')[0]}"
+    elif first in _TALKS:
+        step = "talk.fix" if name.endswith("-fix") else _TALKS[first]
+    else:
+        step = f"user-model.{first}"
+    tag = usage.Tag(step if step in usage.STEPS else first)
+    same, _, last = name.rpartition("-")
+    if first == "distil" and last.isdigit():  # `distil` asks again under the same name with the next number
+        return replace(tag, attempt=int(last), request=hashlib.md5(same.encode(), usedforsecurity=False).hexdigest())
+    return tag
+
+
 def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, timeout: float,
            on_event: Callable[[dict], None] | None = None) -> str:
     """The model's answer to *prompt*. *task* is the ``models.*`` setting
@@ -71,9 +94,11 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
             log=lambda _line: None, ledger_home=home, doctrine=doctrine, max_turns=1,
             extra_env=invocation.NO_AUTO_MEMORY_ENV, model=chosen, transcript_group="portrait",
             sidecar_key="portrait-" + name, skip_orphan_sweep=True, on_event=on_event,
+            usage=tag_for(name),
         )
         refused = ask.spec_billing(spec)
         if refused is not None:
+            usage_record.refused(spec)
             raise CallFailed(f"It runs only on a Claude subscription: {refused}", environment=True)
         lifecycle.sweep_orphan("ask", "portrait-" + name, spec.log)
     except OSError as exc:

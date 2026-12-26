@@ -17,7 +17,7 @@ from functools import cache, cached_property
 from pathlib import Path
 from typing import Any
 
-from .. import domain, hosts, settings, worker
+from .. import domain, hosts, settings, usage, worker
 from ..index import fts5
 from ..index.store import _sections
 from ..ledger import Bucket
@@ -167,7 +167,10 @@ def rank(home: Path, store: Store, now: datetime) -> dict[str, int]:
                              [(state, chrono.now_iso(now), key)
                               for state, ids in (("waiting", due), ("skipped", skipped)) for key in ids])
     kept = timedelta(days=settings.resolve_int(home, "occasions.wait_days"))
-    old = [p.id for p in store.pieces(states=["waiting", "failed"]) if _when(p) < now - kept]
+    held = store.pieces(states=["waiting", "failed"])
+    old = [p.id for p in held if _when(p) < now - kept]
+    usage.limit("occasions.wait_days", max(((now - _when(p)) / timedelta(days=1) for p in held), default=0), left=len(old),
+                left_as="dropped", home=home)
     store.set_state(old, "expired", now=now)
     return {"due": len(due), "skipped": len(skipped), "expired": len(old)}
 
@@ -236,6 +239,11 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
     # One whose answer could not be used comes after the ones never tried.
     waiting = [p for state in ("waiting", "failed") for p in _newest_first(store.pieces(states=[state]))]
     lessons = Lessons(home)
+    if lessons.records:
+        batches = -(-len(waiting) // size)
+        usage.limit("occasions.calls_per_night", 0, min(batches, limit), left=max(0, len(waiting) - max(0, limit) * size), value=limit,
+                    step="occasions.read", home=home)
+        usage.limit("occasions.pieces_per_call", 0, min(len(waiting), size), reached=batches > 1, value=size, home=home)
     if waiting and limit > 0 and lessons.records:
         shared, done["method"] = doctrine(lessons)
         run_id, dropped = uuid.uuid4().hex[:8], Counter()

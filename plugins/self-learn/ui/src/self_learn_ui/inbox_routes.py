@@ -2245,7 +2245,7 @@ async def inbox_ask(request: Request, item_id: str, message: str = Form("")) -> 
         return _render(request, "partials/workspace_ask_refused.html",
                        {"message": "Write a question first."}, status_code=400)
     runner = ask_runner(request)
-    refused = runner.refusal(item_id)
+    refused = runner.turned_down(item_id)
     if refused is not None:
         return _render(request, "partials/workspace_ask_refused.html", {"message": refused},
                        status_code=409)

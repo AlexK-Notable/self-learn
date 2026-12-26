@@ -15,7 +15,10 @@ import re
 from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Literal, Protocol
+
+if TYPE_CHECKING:
+    from ..usage import Tag
 
 __all__ = [
     "SURFACES",
@@ -491,6 +494,10 @@ class SessionSpec:
     #: a spec never holds it. `None` -- every other producer -- is the plan
     #: login.
     billing_token: Any = None
+    #: S-291: which step of a job this session is, which attempt at
+    #: it, and how many items it was given. Every producer names one
+    #: (`tests/test_usage_context.py`); it changes nothing about the session.
+    usage: Tag | None = None
     #: 2026-10-31 (attention round, design r2 §3.3): continue THIS earlier
     #: Claude Code session (the options carry `resume=<id>`), so one turn
     #: of a conversation is one seam session. `None` -- every producer but

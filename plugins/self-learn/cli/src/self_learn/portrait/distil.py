@@ -15,7 +15,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .. import settings, statements, user_model
+from .. import settings, statements, usage, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
 from . import challenge, fit, foresight, misses, moments, outcomes, places, view, voice
@@ -744,6 +744,7 @@ def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> 
     left_out: list[str] = []
     tries = settings.resolve_int(home, "user_model.rethink_tries")
     for attempt in range(1, tries + 1):
+        usage.limit("user_model.rethink_tries", attempt - 1, attempt, value=tries, home=home)
         text = answer(home, task="user_distiller", name=f"distil-{stamp}-{attempt}", doctrine=DOCTRINE,
                       prompt=prompt, timeout=TIMEOUT)
         try:
@@ -773,4 +774,5 @@ def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> 
         prompt = (f"{_prompt(home, containers, known, upto)}\n\nYOUR LAST ANSWER\n{text}\n\nIt cannot be used "
                   "yet:\n" + "\n".join(f"- {w}" for w in wrong[:40])
                   + "\n\nGive the whole corrected answer, keeping everything that was right.")
+    usage.limit("user_model.rethink_tries", left=1, value=tries, home=home)
     raise CallFailed("The new model could not be used: " + "; ".join(wrong[:3]))

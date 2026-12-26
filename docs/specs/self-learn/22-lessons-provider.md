@@ -274,8 +274,11 @@ is confidence in the stated retrieval test, never proof of applicability.
 
 Selection bypasses the CLI miner watchdog, sentinel heartbeat, telemetry flush,
 worker kick and mutating epilogue. It does not acquire the ledger commit lock
-(which can recover an intent), create cache directories, initialize schema,
-write counters, commit or push. The index is opened using SQLite `mode=ro` and
+(which can recover an intent), create cache directories, initialize the index's
+schema, write counters, commit or push. Its one write is to the usage database in
+the ledger's `.usage/` folder (02 §3a.21), when a semantic search asks for an embedding: a
+row for the request and its run, which can be the first there and then makes that file. A
+search without embeddings writes nothing. The index is opened using SQLite `mode=ro` and
 `query_only`; the FTS table is RAM-only. The ordinary command watchdog can spawn
 a miner catch-up run and write cache state; it is expressly excluded here.
 

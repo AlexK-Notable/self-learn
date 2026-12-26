@@ -368,6 +368,7 @@ class Spine:
     flags: tuple[SpineFlag, ...]
     tokens_est: int
     over_budget: bool
+    tokens_whole: int  #: what it was before anything was shortened
     redactions: int
     #: Uuids of the typed turns and assistant text entries in the judged
     #: lines: with the uuids the kept items cite (``check.cited_uuids``),
@@ -713,6 +714,7 @@ def build_spine(
 
     budget_chars = math.floor(spine_tokens * CHARS_PER_TOKEN)
     text = render()
+    whole = estimate_tokens(text)
     if len(text) > budget_chars:
         total = len(text)
         steps: list[tuple[list[Any], Any]] = [
@@ -745,6 +747,7 @@ def build_spine(
         flags=tuple(flags),
         tokens_est=tokens,
         over_budget=tokens > spine_tokens,
+        tokens_whole=whole,
         redactions=red.hits,
         moment_uuids=frozenset(uid for _line, uid in moments if uid),
         end_ts=end_ts,

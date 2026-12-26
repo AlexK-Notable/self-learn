@@ -17,6 +17,7 @@ import time
 
 from self_learn import miner, serve
 from self_learn.mining import contract, engine
+from test_usage_limits import noted  # noqa: F401
 from test_mining_engine import (  # noqa: F401 -- fixtures
     FakeOutcome, backend, home, host, lesson, output, root, run, session_rows, write_session,
 )
@@ -32,7 +33,7 @@ def _due_after(cache_dir, now, home) -> bool:
     return serve._mine_is_due(cache_dir, now, home=home)
 
 
-def test_an_all_failed_night_retries_once_then_waits_for_the_next_night(home, root, backend, tmp_path, monkeypatch):
+def test_an_all_failed_night_retries_once_then_waits_for_the_next_night(home, root, backend, tmp_path, monkeypatch, noted):  # noqa: F811
     sids = ["s1nightf-0000", "s2nightf-0000"]
     paths = [write_session(root, sid, session_rows(sid, host(tmp_path))) for sid in sids]
     _failing(backend, sids)
@@ -57,6 +58,7 @@ def test_an_all_failed_night_retries_once_then_waits_for_the_next_night(home, ro
     failing = json.loads((miner.miner_dir() / engine.FAILURES_NAME).read_text())
     assert all(failing[str(p)]["failures"] == 2 for p in paths)
     assert not _due_after(cache_dir, time.time(), home)  # no third attempt tonight
+    assert (2, 1, 2, True) in [n[:4] for n in noted["miner.failed_runs_per_night"]]
 
 
 def test_unsaved_checked_answers_have_their_own_reason_and_bounded_retry(home, root, backend, tmp_path, monkeypatch):

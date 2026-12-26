@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
 import os
 import time
-from dataclasses import dataclass, replace
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,8 @@ from .. import ask, attention_packet, brief_file, gitops, invocation, settings
 from ..invocation import failure_class
 from ..portrait.call import CallFailed, model
 from ..primitives import chrono, fsops, locks
+from ..usage import record as usage_record
+from ..usage import tag
 from . import billing
 from .store import cache_dir
 
@@ -32,6 +36,8 @@ class Answer:
     duration_secs: float
     usage: dict | None = None
     estimated_usd: float | None = None
+    #: Told whether the job could use it, for the usage record.
+    used: Callable[[bool], None] | None = field(default=None, compare=False, repr=False)
 
 
 def _journal(home, row):
@@ -70,14 +76,15 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
         doctrine=None if shared else doctrine, append_system_prompt_file=shared,
         extra_env=invocation.NO_AUTO_MEMORY_ENV, model=chosen, transcript_group="occasions",
         sidecar_key=sidecar, skip_orphan_sweep=True, exclude_dynamic_sections=True,
+        usage=tag({"reader": "occasions.read", "checker": "occasions.check", "search": "occasions.search"}[job]),
     )
     started, now = time.monotonic(), datetime.now(timezone.utc)
-    ok, sent, cost, usage, estimate = False, False, None, None, None
+    ok, asked, sent, cost, usage, estimate = False, False, False, None, None, None
     try:
         token = billing.reserve(home, job, chosen, len(doctrine) + len(prompt), now, by_hand=by_hand)
         route, spec = token.route, replace(spec, model=token.model, billing_token=token)
         lifecycle.sweep_orphan("ask", sidecar, spec.log)
-        sent = True
+        asked = sent = True
         outcome: Any = ask.summary_session(spec)
         cost, usage = getattr(outcome, "cost_usd", None), getattr(outcome, "usage", None)
         sent = outcome.failure not in ("not-found", "unavailable")  # else no session was started
@@ -101,6 +108,8 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
             raise CallFailed("The model answered with nothing.")
         ok = True
     except Exception as exc:
+        if not asked:  # a session that was asked for says itself how it went
+            usage_record.refused(spec, who="api-key" if route == "api" else None)
         # Transport exceptions may contain credentials or request text.
         failed = exc if isinstance(exc, CallFailed) else CallFailed("Could not run the model session.", environment=True)
         failed.sent, failed.usage, failed.cost_usd = sent, usage, estimate if cost is None else cost
@@ -112,4 +121,4 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
                                 usage=usage, estimated_usd=estimate, cost_usd=cost, duration_secs=seconds))
         except OSError:
             logging.getLogger(__name__).warning("Could not write the occasions call journal.")
-    return Answer(text, chosen, cost, seconds, usage, estimate)
+    return Answer(text, chosen, cost, seconds, usage, estimate, functools.partial(usage_record.usable, home, spec.usage))

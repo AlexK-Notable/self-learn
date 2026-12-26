@@ -9,10 +9,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import ask, attention_packet, gitops, intents, invocation, job_days, ledger_ops, report_titles, settings
+from . import ask, attention_packet, gitops, intents, invocation, job_days, ledger_ops, report_titles, settings, usage
 from .lesson_titles import Rejection, model_title, source_digest, source_fields
 from .primitives import chrono, fsops, locks, names
 from .records import Record, RecordError
+from .usage import record as usage_record
 
 SERVE_LIMIT = 1
 # Bump when the lesson or report generation contract changes. A cap belongs
@@ -201,9 +202,11 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
         log=lambda _line: None, ledger_home=home, doctrine=report_titles.DOCTRINE if report else DOCTRINE, max_turns=1,
         extra_env=invocation.NO_AUTO_MEMORY_ENV, model=model, transcript_group="lesson-titles",
         sidecar_key=sidecar, skip_orphan_sweep=True,
+        usage=usage.Tag("titles.report" if report else "titles.lesson", items=1),
     )
     reason = ask.spec_billing(spec)
     if reason is not None:
+        usage_record.refused(spec)
         return None, f"Subscription required. {reason}"
     if locks.held_here(gitops.commit_lock_path(home)):
         raise ledger_ops.LedgerOpsError("A title model call requires the ledger lock to be released.")
@@ -231,6 +234,7 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
                 return None, reason
             raw = str(getattr(outcome, "stdout", "") or "").strip(" \r\n")
             checked = report_titles.check_answer(raw) if report else model_title(raw)
+            usage_record.usable(home, spec.usage, not isinstance(checked, Rejection))
             if not isinstance(checked, Rejection):
                 label = "valid"
                 if isinstance(checked, tuple):
@@ -239,7 +243,7 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
             label = "invalid-title"
             last_rule = checked.rule
             if attempt == 1:
-                spec = replace(spec, prompt=f"{prompt}\nCorrection: {checked.feedback}\n{task}")
+                spec = usage.again(replace(spec, prompt=f"{prompt}\nCorrection: {checked.feedback}\n{task}"))
         except Exception as exc:
             label = "failed"
             return None, f"Title call failed ({type(exc).__name__})."
@@ -271,10 +275,15 @@ def backfill(home: Path, *, limit: int = 0, automatic: bool = False, reports: bo
 
     if locks.held_here(gitops.commit_lock_path(home)):
         raise ledger_ops.LedgerOpsError("Backfill needs the ledger lock to be released before calling the model.")
+    return _only_pass(home, limit=limit, automatic=automatic, reports=reports, now=time.time() if now is None else now)
+
+
+@usage.as_run("titles")
+def _only_pass(home: Path, **how: Any) -> dict[str, Any]:
     folder = cache_dir(home)
     folder.mkdir(parents=True, exist_ok=True)
     with locks.repo_section(folder / "pass.lock", 0, "another title pass", timeout_error=TitlePassBusy):
-        return _pass(home, folder, limit=limit, automatic=automatic, reports=reports, now=time.time() if now is None else now)
+        return _pass(home, folder, **how)
 
 
 def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: bool, now: float) -> dict[str, Any]:
@@ -336,6 +345,8 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: boo
             state["billing_hold"] = {"reason": reason, "retry_at": now + RETRY_SECONDS}
             _save_retry_state(state_path, state)
             break
+        tries = settings.resolve_int(home, "titles.tries")
+        usage.limit("titles.tries", passes, passes + 1, left=int(passes + 1 >= tries), left_as="dropped", item=rid, value=tries, home=home)
         pending["reason"] = reason
         state[rid] = pending
         _save_retry_state(state_path, state)

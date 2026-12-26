@@ -30,6 +30,7 @@ from self_learn.invocation_sdk import backend as backend_mod
 from self_learn.invocation_sdk import lifecycle
 from support import days_ago, git, make_home
 from test_recover_or_refuse import _plant_stop
+from test_usage_record import every as usage_rows
 
 TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 BILLING_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
@@ -222,6 +223,10 @@ def test_a_route_that_would_bill_money_is_refused_before_any_session(monkeypatch
     assert backend.specs == []
     assert events[-1]["code"] == "money" and "Nothing was sent" in events[-1]["message"]
     assert not workspace.transcript_path(home, item).exists()
+    # The refusal has its row, with who would have paid (S-291).
+    who = {"ANTHROPIC_AUTH_TOKEN": "auth-token", "CLAUDE_CODE_USE_BEDROCK": "bedrock", "CLAUDE_CODE_USE_VERTEX": "vertex",
+           "bedrock-provider": "bedrock"}.get(setup, "api-key")
+    assert usage_rows(home, "calls", "step, payer, ending") == [("ask.answer", who, "not-started")]
 
 
 def test_billing_route_names_each_route_and_passes_a_subscription():

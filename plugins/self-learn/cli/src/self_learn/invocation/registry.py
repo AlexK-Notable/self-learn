@@ -64,6 +64,9 @@ def _dispatch(spec: SessionSpec, backend: Backend | None, method: str) -> Outcom
         except BackendUnavailable as exc:
             templates = LOG_TEMPLATES[spec.surface]
             spec.log(templates.unavailable.format(label=spec.label, exc=exc))
+            from ..usage import record as usage_record  # late: it is above this module
+
+            usage_record.refused(spec)
             return Outcome(
                 ok=False, rc=None, stdout="", detail=str(exc), failure="unavailable", exc=exc
             )

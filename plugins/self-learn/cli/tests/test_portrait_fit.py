@@ -13,6 +13,7 @@ import pytest
 
 from self_learn import cases, cli, gitops, user_model
 from self_learn.portrait import call, decided, discuss, distil, fit, foresight, job, moments, page
+from test_usage_limits import noted  # noqa: F401
 from support import make_behavior
 from test_cases import _record
 from test_portrait import ACTS, S1, S2, home, linked, model, predicting, proposal, said, seed, typed, write  # noqa: F401  (home is a fixture)
@@ -381,7 +382,7 @@ def test_an_unusable_answer_is_neither_kept_nor_called_done(home, monkeypatch): 
     assert not list((call.cache_dir(home) / "answers").glob("*"))  # the next run asks afresh
 
 
-def test_the_distil_and_the_backlog_share_one_nights_calls(home, monkeypatch):  # noqa: F811
+def test_the_distil_and_the_backlog_share_one_nights_calls(home, monkeypatch, noted):  # noqa: F811
     ids = seed(home)
     for n in range(4):
         add(home, *ids, title=f"You sew {n}", **ACTS)
@@ -391,6 +392,7 @@ def test_the_distil_and_the_backlog_share_one_nights_calls(home, monkeypatch):  
     done = job.run(home, now=1e9)
     assert (len(sent), len(sent.judged)) == (1, 3) and done["words"]["left"]["moments"] == 8
     assert done["status"] == "ok"  # there is more to do, but nothing failed
+    assert (3, 0, 3, True, 8, "items", "waits") in noted["user_model.upkeep_calls_per_night"]
 
 
 def test_a_run_cut_short_keeps_what_it_finished_and_goes_on(home, monkeypatch):  # noqa: F811

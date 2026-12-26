@@ -80,7 +80,7 @@ from typing import Any, Callable, cast
 
 from . import (
     attribution, cache_gc, cases, gitops, intents, lesson_title_job, maintenance, miner, notices, overseer,
-    premise_sweep, settings, steward, steward_inputs, worker,
+    premise_sweep, settings, steward, steward_inputs, usage, worker,
 )
 from . import hosts as hosts_mod
 from .overseer import notify as overseer_notify
@@ -1668,8 +1668,12 @@ def _steward_new_work_due(
         origin = "steward-start" if starts else "steward.last-run"
         selected_epoch = _attempt_epoch(last_iso, now, origin=cache_dir / origin)
         cooldown_value, _source = settings.resolve_setting(home, settings.by_name("steward.cooldown_secs"))
-        cooldown = cast(int | float | str, cooldown_value)
-        if now - selected_epoch < float(cooldown) or selected_epoch >= _steward_slot(cache_dir, now, home):
+        cooldown = float(cast(int | float | str, cooldown_value))
+        slot = _steward_slot(cache_dir, now, home)
+        if selected_epoch >= slot:
+            return False
+        if now - selected_epoch < cooldown:
+            _note_steward_held(home, cache_dir, now, slot, cooldown, manifests, selected_epoch)
             return False
     # F-17 / D-6: the slot is open. The readers below walk the committed
     # manifests themselves; with a verified complete snapshot in hand they
@@ -1678,6 +1682,25 @@ def _steward_new_work_due(
         with steward.reusing_manifests(home, manifests):
             return _steward_has_work(home, cache_dir, now, manifests, selected_epoch)
     return _steward_has_work(home, cache_dir, now, manifests, selected_epoch)
+
+
+#: The nightly slots whose review was held, already in the usage database.
+_held_slots: set[tuple[str, float]] = set()
+
+
+def _note_steward_held(
+    home: Path, cache_dir: Path, now: float, slot: float, cooldown: float, manifests: list[dict], selected_epoch: float,
+) -> None:
+    """Only `steward.cooldown_secs` keeps the open *slot* from being taken: leave
+    a run that says so, once for the slot and only when there was work for it."""
+    try:
+        if (str(home), slot) in _held_slots or not _steward_has_work(home, cache_dir, now, manifests, selected_epoch):
+            return
+        _held_slots.add((str(home), slot))
+        usage.held("steward", home, slot, "steward.cooldown_secs", now - selected_epoch, started_by="host",
+                   work_date=time.strftime("%Y-%m-%d", time.localtime(slot)), value=cooldown, left=1)
+    except Exception as exc:  # noqa: BLE001 -- the usage record decides nothing
+        print(f"self-learn serve: a held review could not be noted ({type(exc).__name__})", file=sys.stderr)
 
 
 def _steward_has_work(
@@ -1951,6 +1974,19 @@ def _stopping(cache_dir: Path) -> bool:
     return stop.is_set()
 
 
+def _work_date(home: Path | None, now: float, *, job: str = "", cache_dir: Path | None = None) -> str:
+    """The night or day a job started at *now* is meant for: that of the
+    newest time the nightly work was due, so that one made up for after
+    midnight still counts for the evening before. The steward's is the slot
+    its due check goes by, which opens only after the night's mine."""
+    try:
+        due = (_target_for(now, home) if home is None or cache_dir is None else
+               _steward_slot(cache_dir, now, home) if job == "steward" else _mine_target_today(cache_dir, now, home))
+        return time.strftime("%Y-%m-%d", time.localtime(due if due <= now else _day_target(now, -1, home)))
+    except Exception:  # noqa: BLE001 -- only the usage record asks
+        return time.strftime("%Y-%m-%d", time.localtime(now))
+
+
 def run_one_job(
     cache_dir: Path, job: Job, *, pid: int | None = None, tick_secs: float | None = None,
     home: Path | None = None,
@@ -1969,14 +2005,16 @@ def run_one_job(
     actor = _JOB_ACTORS.get(job.name)
     with _RunningHeartbeat(cache_dir, pid=beat_pid, job=job.name, tick_secs=tick_secs) as heartbeat, (
         attribution.job(actor) if actor is not None else contextlib.nullcontext()
-    ):
+    ), usage.run(job.name, home=home, started_by="host", work_date=_work_date(home, started, job=job.name, cache_dir=cache_dir)) as here:
         # L6: counted while it runs, so the re-exec on new code can never
         # replace this process in the middle of a job.
         _jobs_in_flight += 1
         try:
             result = job.run()
+            here.result(result)
             record = JobRecord(job.name, job.surface, True, started, time.time(), result=result)
         except Exception as exc:  # noqa: BLE001 — a crashed job must not crash the daemon
+            here.raised = type(exc).__name__
             record = JobRecord(job.name, job.surface, False, started, time.time(), error=f"{exc}")
             _log_job_crash(home, cache_dir, job.name, exc)
         finally:
@@ -2859,6 +2897,9 @@ def _reexec(argv: list[str], env: dict[str, str]) -> None:
 
         _serve_windows.relaunch(env)
         return
+    from .usage import db as usage_db
+
+    usage_db.flush()  # what this process kept back would go with it: exec skips the end of a process
     os.execve(sys.executable, argv, env)
 
 

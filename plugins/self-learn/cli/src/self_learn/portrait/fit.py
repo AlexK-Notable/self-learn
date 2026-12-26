@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .. import settings, user_model
+from .. import settings, usage, user_model
 from ..primitives import fsops
 from ..scan import scan as secret_scan
 from . import foresight, moments, voice
@@ -610,6 +610,10 @@ def _count(home: Path, step: _Step, stock: _Stock, stuck: dict[str, dict], wrong
     done["refused"] += _each_once(wrong, stuck)
     n = len(stuck)
     tries = _tries(home)  # written when the run ends, so this failure is not in it yet
+    for mark in marks:
+        times = tries.get(mark, 0) + 1
+        usage.limit("user_model.tries", times - 1, times, left=int(times >= done["tries"]), left_as="dropped", item=mark,
+                    step=f"user-model.{step.name}", value=done["tries"], home=home)
     why = failed.rstrip(".") + "." if failed else f"The model's answers could not be used for {n} {step.holds if n != 1 else step.holds[:-1]}."
     done["problem"] = f"{why} {_what_next(n, sum(tries.get(m, 0) + 1 >= done['tries'] for m in marks), done['tries'])}"
 

@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from .. import settings, user_model
+from .. import settings, usage, user_model
 from ..primitives import chrono, fsops
 from ..scan import scan as secret_scan
 from . import challenge, fit, foresight, moments, outcomes, places, view, voice
@@ -824,13 +824,19 @@ def look(home: Path, *, calls: int | None = None, again: bool = False,
                 done["problem"] = failed or unusable(len(vain))
         tries = {i: t for i, t in tries.items() if i in still} | {
             i: {"n": had.get(i, 0) + asked[i], "at": now} for i in mine}
+        for i in mine:
+            usage.limit("user_model.miss_tries", had.get(i, 0), tries[i]["n"], left=int(tries[i]["n"] >= most), item=i, value=most, home=home)
         cache_dir(home).mkdir(parents=True, exist_ok=True)
         fsops.private_write(cache_dir(home) / "miss-tries.json", json.dumps(tries))
         if line := describe(done["looked_at"], len(still)):
             say(line)
         if not asked:
             break
-    done["left"] = len(waiting(home))
+    in_line = {r["moment"] for r in waiting(home)}
+    done["left"] = len(in_line)
+    if calls is not None:
+        usage.limit("user_model.miss_calls_per_night", 0, done["calls"], left=len(in_line - skip - put) if done["calls"] >= calls else 0,
+                    value=calls, home=home)
     return done
 
 

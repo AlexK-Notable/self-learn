@@ -21,6 +21,7 @@ from self_learn.mining import engine
 from self_learn.occasions import answers, billing, call, checker, job, land, pieces, presence, reader, store
 from self_learn.primitives import locks
 from self_learn.records import Record
+from test_usage_limits import noted  # noqa: F401
 from support import make_home
 from test_skill_loads import _write
 
@@ -202,7 +203,7 @@ def test_the_method_shows_an_item_that_would_pass(desk):
 # ------------------------------------------------------------- what is due
 
 
-def test_typed_work_is_due_and_the_better_half_of_the_rest(desk):
+def test_typed_work_is_due_and_the_better_half_of_the_rest(desk, noted):  # noqa: F811
     desk.log("typed", "nothing like it", "nor this")
     for n, text in enumerate(("paint the shed door", "boil rice", "sanding the shed door", "feed cats")):
         desk.log(f"worker{n}", text, typed=False)
@@ -215,12 +216,13 @@ def test_typed_work_is_due_and_the_better_half_of_the_rest(desk):
         assert not db.pieces(states=["new"])
         reader.rank(desk.home, db, NOW)
         assert len(db.pieces(states=["waiting"])) == 4  # what is settled is not halved again
+    assert (True, 1, "pieces", "dropped") in [n[3:] for n in noted["occasions.wait_days"]]
 
 
 # ------------------------------------------------------------------ the reading
 
 
-def test_a_night_reads_newest_first_from_one_shared_list(desk):
+def test_a_night_reads_newest_first_from_one_shared_list(desk, noted):  # noqa: F811
     (desk.home / "config.yaml").write_text("occasions:\n  pieces_per_call: 2\n  calls_per_night: 3\n")
     lesson(desk.home, OTHER, "Placed after the work was done.", placed="2026-12-25T11:00:00Z")
     desk.log("older", *[f"early {n}" for n in range(4)], at=NOW - timedelta(days=2))
@@ -249,6 +251,8 @@ def test_a_night_reads_newest_first_from_one_shared_list(desk):
     for spec in model.specs:
         assert spec.prompt.startswith(occasions.READER_OPENING) and spec.doctrine.startswith(occasions.READER_OPENING)
         assert miner._is_self_prompt(spec.prompt)
+    assert (3, 0, 3, True, 2, "pieces", "waits") in noted["occasions.calls_per_night", "occasions.read"]
+    assert (2, 0, 2, True) in [n[:4] for n in noted["occasions.pieces_per_call"]]
 
 
 def test_a_reworded_method_gets_a_new_version():
@@ -308,7 +312,7 @@ def test_only_a_reply_that_is_wholly_the_answer_counts_as_read(desk, text, read)
         assert len(db.pieces(states=["read" if read else "failed"])) == 1
 
 
-def test_a_reply_is_kept_whatever_became_of_another(desk, monkeypatch):
+def test_a_reply_is_kept_whatever_became_of_another(desk, monkeypatch, noted):  # noqa: F811
     settle(desk, pieces_per_call=1, parallel=2)
     desk.log("one", "first", "second", "third", "fourth")
     second_out, broken = threading.Event(), []
@@ -336,6 +340,7 @@ def test_a_reply_is_kept_whatever_became_of_another(desk, monkeypatch):
         assert len(db.answers()) == 3 and len(model.specs) == 3  # nothing new was started
         reader.run(desk.home, db, NOW)
         assert len(db.pieces(states=["read"])) == 4 and len(model.specs) == 4
+    assert (2, 0, 2, True) in [n[:4] for n in noted["occasions.parallel"]]
 
 
 def test_the_pause_before_a_second_try_ends_when_the_run_is_stopped():
@@ -579,7 +584,7 @@ def test_the_second_look_sees_the_whole_lesson(desk):
     assert "EXCEPT METAL" in model.specs[0].prompt
 
 
-def test_the_second_look_is_bounded_and_takes_the_oldest_first(desk, monkeypatch):
+def test_the_second_look_is_bounded_and_takes_the_oldest_first(desk, monkeypatch, noted):  # noqa: F811
     settle(desk, calls_per_night=2, parallel=1, checks_per_call=2)
     built = []
     prompt = checker._prompt
@@ -590,6 +595,8 @@ def test_the_second_look_is_bounded_and_takes_the_oldest_first(desk, monkeypatch
         assert checker.run(desk.home, db, NOW)["calls"] == 2
         assert {row.piece_id for row in db.occasions(status="refuted")} == set(ids[:4])
         assert checker.run(desk.home, db, NOW, 1)["calls"] == 1 and len(db.occasions(status="needs-check")) == 1
+    assert (2, True, 3, "findings", "waits") in [n[2:] for n in noted["occasions.calls_per_night", "occasions.check"]]
+    assert (2, 0, 2, True) in [n[:4] for n in noted["occasions.checks_per_call"]]
 
 
 def test_a_check_that_keeps_failing_is_given_up_after_a_week(desk):

@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
 
-from .. import settings
+from .. import settings, usage
 from ..primitives import fsops, locks, names
 
 __all__ = ["KEY_ENV", "child_env", "estimate", "forget_provider_limit", "give_key", "hold_key", "key_present",
@@ -40,7 +40,8 @@ _API_JOBS = ("reader", "checker")
 
 #: USD per million tokens: input, 5-minute cache write, 1-hour cache write,
 #: cache read, output. The one price table; from
-#: https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-24.
+#: https://platform.claude.com/docs/en/about-claude/pricing, read on the day below.
+PRICES_OF = "2026-12-24"
 _PRICES = {
     "sonnet": (2.0, 2.5, 4.0, 0.10, 10.0),
     "opus": (4.0, 5.0, 8.0, 0.20, 20.0),
@@ -172,6 +173,11 @@ def _rates(model: str, prompt_tokens: int) -> tuple[float, ...]:
         raise ValueError(f"no price is known for the model {model}")
     over, times = _LONG_PROMPT.get(family, (math.inf, 1))
     return tuple(rate * (times if prompt_tokens > over else 1) for rate in _PRICES[family])
+
+
+def long_prompt(model: str) -> float:
+    """The length of a prompt past which *model* costs more."""
+    return _LONG_PROMPT.get(_family(model) or "", (math.inf, 1))[0]
 
 
 def _tokens(usage: Mapping[str, Any]) -> tuple[int, ...]:
@@ -448,6 +454,10 @@ def _cap(home: Path | str) -> float:
 
 def _spent(home: Path | str, row: Mapping[str, Any], *, by_hand: bool = False, more: float = 0.0) -> str | None:
     cap, counted = _cap(home), _counted(row)
+    over = cap == 0 or counted >= cap or counted + more > cap
+    if over or by_hand or not row.get("provider_limit"):  # else it is Anthropic's own limit that holds
+        usage.limit(CAP_SETTING, counted, counted + (0 if over else more), reached=over, home=home,
+                    **usage.this_month(datetime.now(timezone.utc)))
     if cap == 0:
         return f"{CAP_SETTING} is 0 or cannot be read, so nothing may be spent on the API key."
     if row.get("provider_limit") and not by_hand:

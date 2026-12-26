@@ -55,7 +55,7 @@ from typing import Any, cast
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from . import invocation, ledger_ops, prompt_platform, provider, settings
+from . import invocation, ledger_ops, prompt_platform, provider, settings, usage
 from .primitives import chrono
 from .ledger_ops import (
     LedgerOpsError,
@@ -274,8 +274,11 @@ def analyze(
         ),
         log=lambda _msg: None,
         doctrine=doctrine_text,
+        usage=usage.Tag("analyst.suggest", items=1),
     )
-    outcome = invocation.text_session(spec)
+    with usage.run("analyst", home=home) as run:
+        outcome = invocation.text_session(spec)
+        run.result(0 if outcome.ok else 1)
     if charter_denials is not None:
         charter_denials.extend(
             d for d in getattr(outcome, "denials", ()) if d.get("source") == "charter"

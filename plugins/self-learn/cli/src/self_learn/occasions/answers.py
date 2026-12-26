@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .. import refs
+from .. import refs, usage
 from ..mining import tools
 from ..mining.check import _shown_match
 from ..portrait.call import CallFailed
@@ -201,9 +201,11 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
 
     def tries(task: Any) -> list[Any]:
         out: list[Any] = []
+        request = usage.new_request()
         while True:
             try:
-                return [*out, ask(task)]
+                with usage.trying(len(out) + 1, request=request):
+                    return [*out, ask(task)]
             except CallFailed as exc:
                 out.append(exc)
                 if exc.environment:
@@ -213,12 +215,14 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
 
     tally, error, width, last = Tally(), None, 1, object()
     left, wide = iter(tasks), max(1, min(8, parallel))
+    drawn = 0
     with ThreadPoolExecutor(max_workers=wide) as pool:
         running: dict[Future, Any] = {}
         while True:
             try:
                 while not halt.is_set() and len(running) < width and (task := next(left, last)) is not last:
-                    running[pool.submit(tries, task)] = task
+                    running[pool.submit(usage.carry(tries), task)] = task
+                    drawn += 1
             except Exception as exc:  # noqa: BLE001 -- raised below
                 error = error or exc
                 halt.set()
@@ -240,10 +244,14 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
                             usable = take(task, outcome) is not False
                         finally:
                             tally.add(outcome, usable)
+                            if (say := getattr(outcome, "used", None)) is not None:
+                                say(usable)
                 except Exception as exc:  # noqa: BLE001 -- raised below
                     error = error or exc
                     halt.set()
             width = wide
+    if drawn:
+        usage.limit("occasions.parallel", 0, min(drawn, wide), reached=drawn > wide, value=wide)
     if error:
         raise error
     return tally

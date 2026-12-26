@@ -6,6 +6,7 @@ import math
 import queue
 import threading
 
+from .. import usage
 from ..scan import redact
 from . import fts5
 from .gemini import GeminiEmbedder
@@ -45,7 +46,7 @@ def embed_documents(provider: EmbedProvider, texts: list[str], *, interactive: b
         except Exception as exc:
             answers.put((None, exc))
 
-    threading.Thread(target=run, daemon=True).start()
+    threading.Thread(target=usage.carry(run), daemon=True).start()
     try:
         vectors, error = answers.get(timeout=EMBED_TIMEOUT)
     except queue.Empty:
@@ -91,7 +92,8 @@ def nearest_text(
             mode, note = LEXICAL_ONLY, "embedding model differs from the index"
         else:
             try:
-                query = embed_documents(provider, [text], interactive=True)[0]
+                with usage.step("index.embed-text", home=index.home):
+                    query = embed_documents(provider, [text], interactive=True)[0]
                 cosines = {i: cosine(query, v) for i, v in index.current_vectors().items()
                            if i not in exclude_ids}
                 semantic_ids = sorted(cosines, key=lambda i: (-cosines[i], i))[:depth]

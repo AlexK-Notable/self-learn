@@ -4,11 +4,13 @@ import json
 import re
 from datetime import timezone
 
-from .. import settings
+from .. import settings, usage
 from ..primitives import fsops, locks
 from .store import cache_dir
 
 _USD_PER_MILLION = 0.20
+#: The day that price was read.
+PRICE_OF = "2026-12-24"
 #: What the lock file holds once a charge is finished. An empty one was only
 #: just made: no charge has been recorded yet, so no record is missing.
 _DONE = b"1"
@@ -101,6 +103,7 @@ def status(home, now) -> dict:
             data = _read(path)
         tokens = data.get(month, 0)
         usd = tokens * _USD_PER_MILLION / 1_000_000
+        usage.limit("occasions.embed_monthly_usd", usd, reached=usd >= cap, home=home, **usage.this_month(now))
         if cap == 0:
             why = "Search embeddings are switched off."
         elif usd >= cap:

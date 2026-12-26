@@ -32,7 +32,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Literal
 
-from .. import attribution, settings, user_model
+from .. import attribution, settings, usage, user_model
 from ..primitives import chrono, fsops, locks
 from ..scan import scan as secret_scan
 from . import findings, moments, voice
@@ -412,14 +412,18 @@ class _Bookings:
         return [t for t in self._all().get(key, []) if at - span < t <= at]
 
     def calls_left(self, kind: str) -> int:
-        return settings.resolve_int(self.home, CALLS[kind]) - len(self._within(kind, SPAN))
+        most, made = settings.resolve_int(self.home, CALLS[kind]), len(self._within(kind, SPAN))
+        usage.limit(CALLS[kind], made, since=time.time() - SPAN, home=self.home)
+        return most - made
 
     def writes(self) -> int:
         """The writing runs of the last seven days."""
         return len(self._within("writes", WEEK))
 
     def writes_left(self) -> int:
-        return settings.resolve_int(self.home, "user_model.findings_runs_per_week") - self.writes()
+        most, made = settings.resolve_int(self.home, "user_model.findings_runs_per_week"), self.writes()
+        usage.limit("user_model.findings_runs_per_week", made, since=time.time() - WEEK, home=self.home)
+        return most - made
 
     def book(self, spans: dict[str, float]) -> Callable[[], None]:
         """Book one now of each, in one write, so that a run that dies here has
@@ -1114,6 +1118,9 @@ class _Run:
         back = self.spent.book({self.kind: SPAN, **({"writes": WEEK} if stores else {})})
         before = self.calls, dict(self.chars)
         self.calls += 1
+        self.spent.calls_left(self.kind)  # it notes how many that makes, as this does for the week
+        if stores:
+            self.spent.writes_left()
         self.chars[which] = self.chars.get(which, 0) + size
         try:
             return as_json(answer(self.home, task=TASKS[which], name=f"findings-{which}-{int(time.time()):x}-{self.calls}",
@@ -1128,6 +1135,7 @@ class _Run:
 
     def no_calls(self, needed: int) -> Stop:
         """Why it stops when at least *needed* more would have to be made."""
+        usage.limit(CALLS[self.kind], left=needed, home=self.home)
         most, whose = settings.resolve_int(self.home, CALLS[self.kind]), "one night" if self.kind == "night" else "runs by hand"
         return Stop("call_limit", f"This needed at least {needed} more call{'s' * (needed != 1)} to the model, and {self.left()} of the {most} "
                                   f"that {whose} may make{'' if self.kind == 'night' else f' in {SPAN // 3600} hours'} were left.")
@@ -1649,7 +1657,11 @@ def _rows(home: Path, offers: list[_Offer], talks: dict[str, str], receipt: dict
         out.append(final)
         kept += 1
     out += renewed.values()
-    let_go = _let_go(new, _tries(home))
+    let_go = _let_go(new, tries := _tries(home))
+    for offer in new:
+        if offer.nights and (offer.over == "pending" or any(g["id"] == offer.given["id"] for g in let_go)):
+            usage.limit("user_model.findings_tries", len(offer.nights) - 1, left=int(offer.over != "pending"), left_as="dropped",
+                        item=offer.given["id"], value=tries, home=home)
     # What was looked at is only what was checked: while something waits, was let go or was cut short, the model has not been read through.
     receipt.update(checked=checked, kept=kept, refused=sum(o.over == "refused" for o in new), offered=len(new),
                    wrote=receipt["wrote"] and not let_go and not any(o.over == "pending" for o in new) and not any(o.unfinished for o in offers), let_go=let_go)
@@ -1707,6 +1719,7 @@ def _describe(home: Path, done: dict[str, Any]) -> str:
 
 
 @attribution.as_job("distiller")
+@usage.as_run("user-model")
 def run(home: Path, *, kind: Literal["night", "hand"], dry: bool = False, check_only: Path | None = None,
         say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
     """Check what changed, and write when that is due. *kind* is ``night``, for
@@ -1762,6 +1775,7 @@ def _writing_due(run_: _Run, stock: Stock, book: findings.Book, look: _Look, don
         return False
     if left < 1:
         done["reason"] = "write_limit"
+        usage.limit("user_model.findings_runs_per_week", left=1, home=run_.home)
     return left > 0
 
 

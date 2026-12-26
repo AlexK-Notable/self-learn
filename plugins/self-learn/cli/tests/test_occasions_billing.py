@@ -28,6 +28,7 @@ from self_learn.invocation_sdk.events import EventLog
 from self_learn.occasions import billing, call
 from self_learn.portrait.call import CallFailed
 
+from test_usage_limits import noted  # noqa: F401
 from test_invocation_sdk import _FOUR_SURFACES, FAKE_CLI, _spec
 
 NOW = datetime(2026, 12, 24, 3, 0, tzinfo=timezone.utc)
@@ -384,7 +385,7 @@ def test_the_limit_stops_the_calls_until_the_month_turns(paid):
     assert "nothing may be spent" in billing.refusal(paid, "reader", NEXT_MONTH)
 
 
-def test_parallel_calls_cannot_cross_the_limit_together(paid):
+def test_parallel_calls_cannot_cross_the_limit_together(paid, noted):  # noqa: F811
     """Twelve calls at once, each able to cost $1.48, against $10: six fit.
     They are also the first ever, so the record does not exist yet."""
     gate, started, refused = threading.Barrier(12), [], []
@@ -404,6 +405,7 @@ def test_parallel_calls_cannot_cross_the_limit_together(paid):
     assert len(started) == 6 and len(refused) == 6
     assert all("nearly reached" in why for why in refused), refused
     assert spent(paid) == pytest.approx(6 * 1.48)
+    assert any(n[3] for n in noted["occasions.api_monthly_usd"])
 
 
 def test_a_look_that_falls_between_the_first_record_and_its_byte_reads_the_record(paid, monkeypatch):

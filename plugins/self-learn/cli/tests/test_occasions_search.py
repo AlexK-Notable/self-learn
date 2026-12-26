@@ -11,6 +11,7 @@ from self_learn.index.fake import FakeEmbeddingProvider
 from self_learn.invocation.fake import Exits, FakeBackend, Text, TimesOut
 from self_learn.occasions import answers, call, job, presence, search, spend, states, store
 from self_learn.primitives import chrono
+from test_usage_limits import noted  # noqa: F401
 from support import make_home
 from test_mining_tools import put
 from test_skill_loads import _tracked
@@ -87,7 +88,7 @@ def test_empty_then_scoped_month_with_no_key(home, db, monkeypatch):
     assert not search.is_due(home, db, NOW + WEEK)
 
 
-def test_rotation_after_failure_and_rewording(home, db, monkeypatch):
+def test_rotation_after_failure_and_rewording(home, db, monkeypatch, noted):  # noqa: F811
     ids = [f"lrn-{i:08x}" for i in range(1, 123)]
     hashes = {rid: states.text_sha(put(home, rid, status="routed")) for rid in ids}
     _tracked(home, [dict(kind="fire", record=ids[0], result="followed", occurred_at=chrono.now_iso(NOW))])
@@ -117,6 +118,7 @@ def test_rotation_after_failure_and_rewording(home, db, monkeypatch):
         db.save_search(store.Search(rid, chrono.now_iso(at), 5, 0, hashes[rid]))
     assert search.run(home, db, NOW + 2 * WEEK)["searched"] == 20
     assert db.searches()[ids[-1]].at == chrono.now_iso(NOW + 2 * WEEK)
+    assert (True, 101, "lessons", "waits") in [n[3:] for n in noted["occasions.search_calls"]]
 
 
 def test_bad_evidence_and_missing_pairs_never_finish_a_lesson(home, db, monkeypatch):

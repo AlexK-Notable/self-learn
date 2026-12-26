@@ -66,9 +66,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any, TextIO
 
-from . import ask, attention, attention_packet, gitops, intents, invocation, settings, workspace
+from . import ask, attention, attention_packet, gitops, intents, invocation, settings, usage, workspace
 from .ledger import resolve_home
 from .primitives import chrono, fsops, locks
+from .usage import record as usage_record
 
 __all__ = [
     "KINDS",
@@ -590,6 +591,7 @@ def _done(emitter: Any, out: TextIO, record: dict, *, stream: bool, written: boo
     return EXIT_OK
 
 
+@usage.as_run("summaries")
 def _run(home: Path, target: str, *, again: bool, stream: bool, out: TextIO, err: TextIO,
          emitter: Any) -> int:
     try:
@@ -627,9 +629,11 @@ def _run(home: Path, target: str, *, again: bool, stream: bool, out: TextIO, err
         ledger_home=home, max_turns=1, extra_env=invocation.NO_AUTO_MEMORY_ENV,
         transcript_group="summaries", sidecar_key=sidecar,
         skip_orphan_sweep=True, model=model, on_event=emitter.on_event,
+        usage=usage.Tag("summaries.write", items=1),
     )
     reason = ask.spec_billing(spec)
     if reason is not None:
+        usage_record.refused(spec)
         return _fail(emitter, err, "money",
                      f"not summarised: {reason}. Nothing was sent; summaries run only on your "
                      "Claude subscription", EXIT_MONEY)

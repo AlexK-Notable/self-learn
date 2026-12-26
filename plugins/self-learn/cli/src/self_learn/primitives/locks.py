@@ -11,6 +11,9 @@ from typing import IO, Any, Literal
 
 _Purpose = Literal["truncate", "append", "append-read", "private", "probe"]
 _held_locks: set[str] = set()
+#: Told, with its path, each time a section's lock was let go; a nested section
+#: that did not take it says nothing. What they raise is dropped.
+after_release: list[Callable[[Path], None]] = []
 
 
 class Lease:
@@ -72,8 +75,16 @@ def release_open(fd: int, lease: Lease | None) -> None:
 @contextmanager
 def repo_section(path: Path, timeout: float, wedged_by: str, *,
                  timeout_error: type[Exception]) -> Iterator[None]:
-    with _backend().repo_section(path, timeout, wedged_by, timeout_error=timeout_error):
-        yield
+    mine = not held_here(path)
+    try:
+        with _backend().repo_section(path, timeout, wedged_by, timeout_error=timeout_error):
+            yield
+    finally:
+        for tell in after_release if mine else ():
+            try:
+                tell(path)
+            except Exception:  # noqa: BLE001 -- the section's own end counts
+                pass
 
 
 def held_here(path: Path) -> bool:

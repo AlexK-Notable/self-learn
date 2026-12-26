@@ -7531,7 +7531,7 @@ never sorted under a type, and a missed prediction is told as a single case with
   is no failure and stands in `held`. A run notes that it has begun and replaces the note when it ends.
 - **By hand.** `user-model findings [--dry-run] [--check-only FILE] [--json]` makes real model calls. It takes the lock the
   reading of conversations takes, and refuses (64) while that is held.
-  - `--dry-run` stores nothing in the ledger, writes whether or not that is due, uses up no writing run, and leaves every offer
+  - `--dry-run` stores nothing in the ledger but what its calls used, in the usage database (§3a.21), writes whether or not that is due, uses up no writing run, and leaves every offer
     with its verdicts, faults and rows in `findings-dry-<time>-<run id>.json` in the cache. `--check-only FILE` does the same with
     findings from a file (a list, or `{"findings": [...]}`), which it judges and checks and does not repair. The file is read
     once, and one without such a list is refused before any call. When a verdict that was due is missing, `problem` says that
@@ -7546,6 +7546,86 @@ never sorted under a type, and a missed prediction is told as a single case with
   --back` brings it back. Both refuse an agent's shell before they look for the ledger, call no model and take effect at once.
   The answer is `{id, on_page, message}`; `on_page` is false after `--back` when the page is full, and while learning is
   switched off, when the page shows no finding: `message` then says that it is shown again once learning is on. **Read:** `user-findings` (§3a.10b).
+
+### 3a.21 The usage database *(S-291)*
+
+`<ledger>/.usage/usage.sqlite3` holds what self-learn's work with models uses: one row for every run of a job, every
+session with a model and every embedding request. It only records. No job asks it whether a call may be made; the two
+spending records that guard real money (§§3a.17–18) stay as they are. The tables, their columns and what each means are in
+`usage/schema.py`, and SQLite keeps those comments in the file itself.
+
+- **What is there.** `runs` and `calls` (a call belongs to one run and is of one step that its job may have); `call_models`,
+  what a call used of each model, side work of Claude Code's included; `plan_windows`, what Claude Code said of the plan's
+  own limits, which are the whole account's and never self-learn's share; `limits` and `limit_checks`, where runs stood
+  against the limits on model use; `period_totals`, amounts known only as a sum, never added to the calls; `imports`,
+  `imported_sessions`, `gaps`, `refused_values`, `taken_up`, `schema_history`; the lists of names the code fills; and the view `call_totals`.
+- **What the figures mean.** `payer` is read from the environment the session is started with. On the plan, dollars are
+  what the same work costs on an API key. `reported_usd` is a call's own cost by Claude Code's account. In a session that goes
+  on with an earlier one it is the running total less the total of the turn before. That is worked out by a later save, from the
+  rows, and only when the turn before is surely the last one: with rows waiting or lost since, or an end without a total, the
+  part stays NULL and the running total is kept.
+  `estimated_usd` comes from self-learn's own price list, with the list's date. `cost_known` and `tokens_known` say `complete`,
+  `partial` or `none`. The view gives no sum that has a part missing; the `known_` column beside it says what is known. A call that timed out has the input its replies
+  reported and no cost.
+- **Limits.** Every setting that bounds model work (`usage/shape.LIMITS`; a test holds the list against the settings page) leaves
+  a row where a run compares it with a count: the setting, its value then and where that came from, the count before and after,
+  and the time the count belongs to, where it is one longer than the run. `filled` says the count stood at the limit, `reached` that
+  the limit stopped, shortened or put off something, `left_undone` how much, and `left_as` whether that `waits`, was `dropped` or
+  was `shortened`. So a night that ends at 20 of 20 with nothing left is told from one that was cut off. Asking again about the
+  same thing in a run changes its row: the highest count stays, and that it was reached. `step` tells apart the kinds of work that share a
+  setting, `item_id` the lessons, findings or stretches that each have tries of their own (an id, or a hash of one), and
+  `call_id` the session that a limit on steps or price was for. `runs.attempt_cap` and the like are noted at each try, not on the
+  nights that pass over what was given up. A check costs the job nothing: its row goes with the run's next save.
+- **Runs that did not start.** A job that finds itself held or another one going on has its row, `held` or `busy`. When new
+  work for the steward waits and only `steward.cooldown_secs` keeps the open nightly slot from being taken, the service leaves
+  one `held` run for the slot. A question, summary or reply that the web pages turn down over `ask.at_once` leaves one too.
+  `runs.work_date` is the night a run was meant for: for the steward, the date of the slot its due check goes by.
+- **When.** A call's row is saved before anything is sent and once more when it is over, however it ends; so a call that
+  was killed is a row without an end. A session refused for its bill, or for a backend that is not there, is a row
+  that was `not-started`, with who would have paid. A run and its calls are of one ledger. A run is saved at its start and its end, also one that found nothing to do. A dry
+  run or preview that calls a model is recorded like any other, so it does write here.
+- **Never in the way.** On a call's path a save is one short attempt that waits for nobody, makes no file and starts no
+  process. Where that does not work, whatever the database says, the row goes to a file in `.usage/waiting/`; so does a call whose
+  run still waits itself. The end of any run adds what waits, in two seconds at most, and so do `usage status`, the daily copy and the
+  import. No save raises, and a recorder that breaks leaves the call, its retries and its closing alone. While
+  the process holds the ledger's lock, rows are kept until it is released. A waiting file is held to the same rules as any row. One
+  that can never be added is kept as `.unusable`, one whose call or run is missing waits up to seven days, and neither stops the
+  others. What cannot even wait is counted, and the count becomes a row of `gaps`. Nothing is written or read through a
+  link. No save asks whether the file is damaged: its rows wait. `doctor usage` says so, and the daily maintenance keeps a file that
+  fails SQLite's own check as `usage.damaged-<time>.sqlite3` and begins a new one; a file that vanished is noted, by the marker `began` beside
+  it. A file of a newer version is left alone, and the rows wait.
+- **Never any words.** Each column takes only a number, a time, an id in the shape its maker gives it, a model's name or a
+  word from a list; a model's name is an alias or has the exact form of a provider's id. Anything else is left out and counted under the column's name in `refused_values`. No prompt, answer,
+  lesson, path, address or key gets in.
+- **Backups and restoring.** The folder ignores itself in git and lies in the ledger, where backups reach and a cache wipe
+  does not. The live file may be copied in the middle of a save. The daily maintenance job (13 §5) therefore writes
+  `usage.snapshot.sqlite3`, whole and checked, in twenty seconds at most; else the copy from before stays. When the live file
+  holds less than that copy, or a loss was noted since, the copy from before is kept as `usage.snapshot.before-<time>.sqlite3`. **A restore puts that copy in place of `usage.sqlite3`**, with the service
+  stopped and any `usage.sqlite3-journal` removed.
+- **A new version** of the tables is a new entry at the end of `schema.VERSIONS`. The file is copied to
+  `usage.before-v<N>.sqlite3` first, and each version is applied whole or not at all.
+
+**Known limits, not built for.** A hard link, or a linked journal, that points into another ledger; a `waiting` folder that can be
+read but not written, or not listed; a deadline that runs out between setting a bad waiting file aside and noting the gap; two
+copies `usage.snapshot.before-<time>` of one second; the lock file Windows keeps beside each lock. Such trouble shows as waiting files
+that do not grow fewer, or as a row of `gaps`; `doctor usage` reports both.
+
+**Commands.** `usage status [--json]` and `doctor usage` say what is there: rows by job, since when, the daily copy, and what is
+missing. The first adds what waits before it counts, the second only reads. What is missing is: lost rows, waiting rows with their
+number and the age of the oldest, values left out, calls of no known step or payer, and jobs the background service ran in the last week
+that left no row. `usage import [--dry-run] [--json]` brings in, once, what the older journals say of the time before the
+database began. Do it after the services run the new code, with the background service idle. Such rows carry `import_id`.
+A dry run is done to a copy elsewhere, waiting rows included, so that it counts what the import would, and changes nothing on disk.
+The run a call belongs to is found by the run's id, among several nights with one id by time, or by time alone; a cost no
+known run holds, or that could be of two, also by time alone, goes to `period_totals`. A row of an unexpected shape, with a status this code does not
+know, that cannot be converted for whatever reason or that the tables refuse is left out and counted by its source. A token count that no column can
+hold is not known: the call is neither priced nor called complete. What ended in the second in which recording began is left out where the journal
+keeps whole seconds. A month of embeddings in which a request brought no count, or is still booked, or that the occasions job is adding to while the import
+runs, is left out and named, with the reason; requests of earlier time that never brought a count are in the month's tally at their upper bound, which the
+tally does not tell apart.
+A mined session's own time is not known, so its row has its run's times. `usage import --session-copies` is a step of its own, after the journals: the
+token counts of steward, worker and overseer sessions that no journal gives a cost for, from the kept copies of their transcripts.
+None of the four calls a model.
 
 ## 4. Managed sections (the compile targets' contract)
 

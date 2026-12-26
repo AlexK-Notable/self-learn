@@ -36,7 +36,7 @@ from typing import Any, cast
 from ruamel.yaml import YAML, YAMLError
 
 from ..portrait import view as portrait_view
-from .. import always_loaded, attribution, batch, cases, conditions, config, execution_evidence, gitops, intents, invocation, model_failures, provider, scan, settings, skill_writer, statements, user_model, verbs, worker
+from .. import always_loaded, attribution, batch, cases, conditions, config, execution_evidence, gitops, intents, invocation, model_failures, provider, scan, settings, skill_writer, statements, usage, user_model, verbs, worker
 from .. import effects as effects_mod
 from .. import prompt_platform
 from .. import hosts as hosts_mod
@@ -1378,6 +1378,8 @@ def _invoke(
             # The caller's one reading of the setting: what is asked for is
             # what the journal and the report name.
             model=model,
+            usage=usage.Tag({"phase-a": "overseer.first-look", "phase-s": "overseer.find-skills",
+                             "phase-b": "overseer.second-look"}.get(label, label)),
         )
     )
     outcome = invocation.write_session(spec)
@@ -1395,7 +1397,7 @@ def _invoke(
             **job_days.models(model, outcome),
             **({"session": record} if record is not None else {})})
         model_failures.backoff()
-        outcome = invocation.write_session(spec)
+        outcome = invocation.write_session(usage.again(spec))
         record = _session_record(outcome, label)
         if record is not None and sessions is not None:
             sessions.append(record)
@@ -7674,6 +7676,7 @@ def _execute_manifest(
 
 
 @attribution.as_job("overseer")
+@usage.as_run("overseer")
 def run(
     home: Path | str | None = None, *, dry_run: bool = False,
     no_push: bool | None = None, manual: bool = False,
@@ -7811,6 +7814,9 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
             # work is still resumed first, exactly as for a scheduled run.
             held = not manual and unfinished is None and week_done(home, boundary)
             pending_close_out = not manual and unfinished is None and not held and attempts_before >= cap
+            if not manual and not held:
+                usage.limit("runs.attempt_cap", attempts_before, attempts_before + (not pending_close_out), left=int(pending_close_out),
+                            left_as="dropped", of="runs", item=week, step="overseer.first-look", value=cap, home=home)
         except Exception as exc:  # noqa: BLE001 — recorded, then re-raised unchanged
             _journal(home, {
                 "at": chrono.now_iso(), "run": run_id, "status": "attempt-start",
@@ -7873,7 +7879,9 @@ def _run(home: Path, *, dry_run: bool, no_push: bool, manual: bool = False) -> R
     # SK4 (S-107): whether this run makes phase S, read once.
     discovery_on = discovery_mod.enabled(home)
     calls_per_run = _model_calls_per_run(discovery_on)
-    if guard < calls_per_run:
+    short = guard < calls_per_run
+    usage.limit("overseer.max_model_calls", 0, 0 if short else calls_per_run, left=calls_per_run if short else 0, value=guard, home=home)
+    if short:
         # A guard below the calls every run makes admits no complete run:
         # hold before the first call rather than spend one whose output
         # could never be applied. The attempt-start line above has already

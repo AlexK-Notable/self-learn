@@ -42,7 +42,7 @@ REQUIRES = {
         "bucket canary case config confirm-held confirm-recurrence defer "
         "dismiss-suspect followup grant index link note notice occasions proposal provenance push "
         "read reclassify reconcile reconsider rehome reject reopen report rescope "
-        "revise select sentinel statement status supersede telemetry title undefer user-model"
+        "revise select sentinel statement status supersede telemetry title undefer usage user-model"
     ).split(), _L),
     **dict.fromkeys("batch import prune-memory recompile replace reroute retire route skill".split(), _LC),
     "hook": frozenset({"canon", "hooks"}),
@@ -65,6 +65,7 @@ REQUIRES = {
     **dict.fromkeys(("hook activate", "hook deactivate"), frozenset({"canon", "hooks"})),
     **dict.fromkeys(("followup done", "followup add"), _L),
     "provenance warm": _L,
+    **dict.fromkeys(("usage status", "usage import", "doctor usage"), _L),
     "premises check": frozenset({"sdk"}),
     **dict.fromkeys(("notice list", "notice done"), _L),
     **dict.fromkeys(("telemetry note", "telemetry flush", "telemetry read-observed"), _L),

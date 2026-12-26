@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from .. import hosts, refs, rule_evidence
+from .. import hosts, refs, rule_evidence, usage
 from ..index import fts5
 from ..index.protocol import EmbedProvider
 from ..index.registry import load_provider
@@ -129,7 +129,8 @@ def flag_rules(index: LessonIndex, stretches: Sequence[Stretch], *, cwd: Path,
             mode, note = LEXICAL_ONLY, "routed rule vectors missing"
         else:
             try:
-                embedded = embed_documents(provider, documents, interactive=True)
+                with usage.step("mine.embed-stretches", home=index.home):
+                    embedded = embed_documents(provider, documents, interactive=True)
                 # Validate against stored dimensions before ranking ANY rule.
                 if any(len(v) != len(embedded[0]) for v in vectors.values()):
                     raise ValueError("dimension mismatch")
