@@ -5871,7 +5871,25 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
     no longer stands and that a prediction went by or changed, or that a decision leaned on, with the fields of one of `conclusions` but `did`, and its `changed_by`, `predictions` and `used`.
     Each of `unsure` has its `id`. `portrait.parts` gives each paragraph with
     its first sentence (`lead`) and the moment that shows it best, where the
-    distiller named one (`portrait_from` in `user-portrait.json`).
+    distiller named one (`portrait_from` in `user-portrait.json`). A question or paragraph that cannot be read is left out, and
+    the number by which a conversation is opened about one (§3a.15) is its place in the list the read gives. Whoever writes the list of questions back leaves such a row as it is.
+  - `user-findings` *(S-285)*: the findings about the person (§3a.20). `{view: "page", open: "find-..."}` gives the
+    page, and both may be left out: without `open` the first finding is open, and an unknown id gives `open: null` and no error.
+    `{view: "earlier", before, limit}` (default 10) lists the findings no longer on the page, the latest first, with `next`, the
+    cursor for `before`, or null. The shapes are those of `fixtures/user-findings.json`, which the tests hold the read against;
+    its content is invented.
+    - `state` of the page is `ok`, `off`, `failed`, `waiting` (none was ever written) or `nothing`. In every state but `ok`,
+      `findings` is empty, `open` null and `message` the sentence for the page. When findings stand and the last run failed,
+      they stay and `notice` says so. In the state `nothing` there is one more key, `has_earlier: true`, when earlier findings
+      exist, and it is there in no other case.
+    - `open` is the finding as stored, word for word. Worked out at each read are only its `state` (`standing`, `settled`,
+      `put_away`, `withdrawn`, `made_way`), `on_page`, `changed` (what changed since it was written, one sentence), `came_of`,
+      `conversation`, `can` and `settle.question`: `open`, `answered`, `changed`, or null when `settle` is not a stored
+      question. A finding that is off the page is given in full too.
+    - `exhibits[].reading.side` is there on a pie: `for` or `against`, the `key` of the slice whose moments the reading was
+      judged on. When the stored side is not that of the reading's own set, the row is damaged and the read leaves the key out. `exhibits[].result` is there on `cases` when every case shown came out the same way: `same`, `partly` or
+      `different`. Otherwise the key is left out. `of` counts the set the cases are from, which may hold other results too.
+    - An earlier row's `ended_at` is null when it is not known when the finding left the page.
   - `user-discussion` (`id`): one conversation about the model of the
     user (§3a.15).
 
@@ -6552,6 +6570,8 @@ from and the times it did not hold.
     rows. Hidden sources move together just behind the perspective they
     became, in their prior relative order. An older reader that follows
     replacements before reading the chosen order sees the same sequence.
+    Undo compares only the rows and marks saved with the draft and says
+    when self-learn kept the current order.
   - Self-learn checks the answer against the fixed sequence. If the person
     moves a perspective between that check and the write, the latest choice
     wins in the fixed positions and self-learn keeps the rest of the answer.
@@ -6953,7 +6973,7 @@ from and the times it did not hold.
   principles in order, then the beliefs, each with its limits, its evidence and
   whether they have seen it. Of the open questions, the latest twenty, 300 characters of each, and how many more there
   are. Nothing waits for them to look.
-- **Read:** `user-model` (§3a.10b), the page `/you`. **Job:** `user-model`, once
+- **Read:** `user-model` (§3a.10b), the pages under `/you/model` (09 §2.8). **Job:** `user-model`, once
   a night before the steward, at most four stretches. A night that fails, for
   any reason, says why on the page, and its result is `failed` or a crash (`ok`
   otherwise), which the inbox reads (§3a.11). `self-learn user-model
@@ -6963,13 +6983,15 @@ from and the times it did not hold.
 ### 3a.15 Talking the model through *(S-254)*
 
 The person can open a conversation about an entry, a paragraph of the portrait,
-a question it is unsure about, a guess, or the whole page
+a question it is unsure about, a guess, the whole page, or a finding (§3a.20)
 (`portrait/discuss.py`). It may end in any change, or none.
 
 **File:** `user-discussions/disc-<8 hex>.jsonl`, append only, one per
-conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
+conversation. Ops: `start` (`about: {kind, ref, text}`), `pinned` (only about a finding), `said`
 (`who: you | agent`), `draft` (`n`, the whole draft or null), `outcomes`
-(for one draft), `applied` (what it made, and what stood before), `undone`.
+(for one draft), `applied` (what it made, and what stood before), `undone`
+(with `kept_later_order: true` only when the draft set an order and
+self-learn kept the current order on undo).
 
 - **A turn** (`say`) keeps the person's words first, then replies from the
   model, what lies behind the subject, related moments and the draft. The reply
@@ -6994,7 +7016,7 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   `settled` (questions answered) and the ids of the fixed rows in `order_kept` (§3a.14). The distiller is told, its
   proposal is checked against them, and checked again under the lock. It also
   reads the person's side of these conversations, and runs the night after any
-  new one. For as long as a draft is open, no job changes, ends or adds to an entry it would
+  new one, except those about a finding, which teach only through Apply (below). For as long as a draft is open, no job changes, ends or adds to an entry it would
   change, or argues against it: the draft could not be applied any more *(S-272;
   this ended after 14 days before)*. A stored draft of which a part cannot be read holds every entry it or its
   conversation names, and no other *(S-276)*. When the third answer of a rethink fails only over changes
@@ -7007,19 +7029,94 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   always lists discussions with an open draft, alongside up to 12 others.
 - **Undo** takes back the last applied draft of a conversation and nothing
   settled or rewritten since. The before and after snapshots store `order`
-  and `order_kept` as in §3a.14. Undo compares the order and marks only for
-  the perspectives the draft knew, following later replacements. When both
-  still match, self-learn restores the earlier order and marks in those
-  places, including the hidden ones. Newer perspectives keep their slots
-  and independent marks.
+  and `order_kept` as in §3a.14. If a clear and a reply share a draft
+  number, the last matching draft before the application is the one applied.
+  Undo compares the current order and marks of the rows the draft saved
+  with the order and marks as recorded at application. When both match,
+  self-learn follows later replacements to put back the earlier order and
+  marks, including hidden places. Newer perspectives keep their slots and
+  independent marks. Otherwise self-learn takes the draft back and keeps the
+  current order. The conversation reports both actions if the draft set an order.
   Another wording inherits the original mark even when the person has
   already put the original back. A later move stands, with
   restored perspectives inheriting the place and mark of the draft wording.
   Every wording the undo ends keeps a hidden row. Once a line the draft
   made has been changed again, there is nothing to undo.
-- **A line that replaces another** keeps what it gave way to and, unless the
-  draft names its own moments, the moments behind it. No job may bring back a
-  title the person replaced.
+- **A finding** *(S-285)* (§3a.20) is the sixth subject: `about.ref` is its id and `about.text` its headline. It has
+  one conversation for good, found by that id, also after a change was applied. The `start` row holds beside `about` the
+  `version` and the `finding` as it was shown. When a newer version stands at the next opening or message, a row `{op: pinned,
+  version, finding}` is added first. `user-discussion` and the list of recent conversations give the `version` it holds with
+  that version's headline, and leave the stored finding out. While learning is switched off, self-learn refuses to open a
+  finding. A message in an existing conversation uses the version already saved there.
+  - *What the session is given:* the finding as shown, the conclusions behind it as they stand now, moments of both sides, the
+    decisions with their results, the cases with their outcomes and what changed since it was written, at most 60,000
+    characters. Rows go in whole, the newest first from each side in turn, and it is told how many of each were left out. It is
+    told that the finding is self-learn's own reading and may be wrong, and that a line of the draft comes from what the person
+    says and not from the finding's words.
+  - *It does not teach.* What the person says there changes the model only when they apply a draft. `discuss.teaches(about)` is
+    the one place that decides this, and it is false for a finding: the nightly rethink neither reads these conversations nor
+    starts because of them, whatever is quoted in them. An open draft still protects its entries, like any other. A hearing
+    (§3a.16) about a conclusion that came of such a conversation is given what the person wrote there before that draft was
+    applied, and nothing they wrote later.
+  - *What settles it.* Of the drafts applied in it and not undone, the last one that replaced or dropped a conclusion the
+    finding rests on, or one that came of it in this conversation, or that answered the finding's question. Applying something
+    else settles nothing.
+- **Questions keep their key** *(S-285)*, in conversations about any subject. The key is the question's id, or its
+  text where it has none. The text and key of every waiting question are noted before the session is asked. An answer is kept
+  only while the same pair still waits when the reply is there; the draft stores the `key`, and it is compared again when the
+  draft is applied. If the question changed, only its answer is left out, the rest of the draft stands, and the person reads
+  that the question has changed. A draft from before this has no key and is checked as it was.
+  A finding's own closing question has no stored key. If the session treats an answer to that question as settling a waiting
+  question, self-learn asks once for a correction that expresses the answer as a change to a conclusion. This is recognised in
+  the session's own words before any answer is bound to a key, so a waiting question that reads the same is not touched, and
+  the other answers are bound as always. The person reads which question's answer could not be turned into a change.
+- **One reply per turn, and a correction of a draft that cannot be used.** A turn makes one call. Only a draft that fails the
+  checks, or answers a finding's closing question as if it were a waiting one, gets a second: one correction request, which
+  is the first request again with the draft and what is wrong with it, and asks for the corrected draft whole. No evidence is
+  added to it. The corrected draft replaces the first entirely. If it is still unusable, nothing is saved from the turn but the
+  words, the draft that stood before stands, and the person is told that. The same goes for a correction that would not fit in
+  one request: it is not sent. So it does when the correction was asked for
+  because of a closing question and Apply would store no conclusion for it, and drop none, that is not in the earlier draft or
+  the model already.
+- **Only an explicit `null` empties a draft.** A draft that comes to nothing, in a first reply or a correction, leaves the
+  earlier one standing with its cards and answers, and the person is told that nothing was changed in it. That includes one that
+  gives only the order as it is, or only an answer to a question that has changed since.
+- **Names.** The session is told that in every sentence the person reads self-learn is named, an entry is "a conclusion" and a
+  principle "a perspective". Nothing checks the words of an answer.
+- **A line that replaces another** keeps what it gave way to. No job may bring back a title the person replaced.
+- **Evidence is chosen with all of it in view, or not at all.** This holds in a conversation about any subject.
+  - *What was shown.* A draft records, for each conclusion whose whole evidence was put into the request, its two lists as sent:
+    `shown: {conclusion id: {for: [...], against: [...]}}`. A moment shown for another reason, or under another conclusion,
+    counts for nothing. No record is not the same as a record of two empty lists: no record means not shown, always.
+  - *The rule.* The draft's choice of evidence for a change stands only if every conclusion the change comes from has a record
+    and the record equals the ledger's two lists now. One function (`discuss._stored`) asks this when the reply is saved and
+    again at Apply, so a moment that was added, taken away, moved from another conclusion or turned to the other side is caught
+    by the same comparison. Where it stands, a side the draft does not name stays as it was, without the moments it names on
+    the other, so a moment is on one side only.
+  - *Otherwise:* the wording, reason and limits stand, the evidence is inherited whole with each moment on the side it has now, a
+    merge of conclusions that have a moment on different sides is not made, a split is not made, and the person is told. The
+    draft's card says in its `why` that the evidence was carried over and not weighed. The saved draft no longer carries the
+    choices it could not make, so nothing that happens later can bring them back. At Apply, a split or merge that cannot be made
+    is refused with the draft, as anything that no longer fits.
+  - *The rest of the reply* is saved without the split or merge, and without an order that names it. If the draft before it
+    changes one of the same conclusions or holds an order, or nothing else is left, that draft stands whole instead, and the
+    person is told it is unchanged.
+  - A draft saved before `shown` was kept by conclusion stands as it was written.
+- **The next turn brings the evidence.** When the rule stands in the way of a split, a divided merge or a choice, the saved
+  reply carries the ids of the conclusions the change comes from (`bring`), and the person is told, once, what was kept and that
+  self-learn's next reply in this conversation will have everything behind them in view. The next request includes the whole
+  evidence of each, in the order remembered, each whole or not at all, and records it as shown, so that turn's draft may
+  choose, split or merge. The list is cleared once used. Where this conversation has since put one conclusion in the place of a
+  remembered one, that one is brought. Any other that no longer stands cannot be, and the person is told so.
+  - *Room:* a whole request, instructions included, is held to 360,000 characters (`CALL_CHARS`), of which 20,000 are kept for a
+    correction. Evidence that would take it over is left out whole and not recorded as shown, also that of the conclusion the
+    conversation was opened about, which comes after the remembered ones. Only evidence and a correction are held back for
+    this: the model, the finding, the draft, nearby moments and the talk are always sent. When there is
+    more behind a change, or behind one conclusion, than fits one reply, the person is told so and it is not remembered. One that
+    only does not fit beside the others stays on the list for the reply after.
+  - *What the draft on the table was allowed to choose from is brought as well,* after the remembered ones, because each reply writes
+    the whole draft again: a choice would otherwise last for one reply only.
+  - The session is told the rule beforehand, and that its next reply will have the evidence.
 
 ### 3a.16 Arguing against what the person settled *(S-255)*
 
@@ -7063,7 +7160,8 @@ the paragraphs it would change for the 14 days of its hold (§3a.15).
   other's. The `user-model` read lists the unanswered won
   ones as `argued`.
 - `user-model discuss start | say | outcomes | clear | apply | undo`; all but
-  `outcomes` refuse an agent's shell. **Read:** `user-discussion`; the
+  `outcomes` refuse an agent's shell, before they look for the ledger. Without `--json`, `start` prints the command to go on
+  with, and `say` prints a `problem` on the error stream, before the reply it came with. **Read:** `user-discussion`; the
   `user-model` read lists recent ones.
 
 ### 3a.17 Finding occasions when a lesson applied *(S-263)*
@@ -7223,6 +7321,142 @@ prediction's or the rethink's.
     for another perspective.
   - `--words` go through the check for secrets and length that every text of theirs does.
   - "Not my view" of a principle is `user-model answer ... --verdict not-me`, as for any entry. No case (§3a.16) can be made against a placement.
+
+### 3a.20 Findings about the person *(S-285)*
+
+A finding is a short, dated text about what the model of the person (§3a.14) shows and no single line of it says: a headline,
+its consequence, the facts, and the evidence beside them. It names what agents do, or did, because of it, and has to be worth
+reading if the person never answers. At most four stand on the page, and none is a good answer. `portrait/findings.py` is the
+store and the read, `portrait/findings_write.py` the sessions, `portrait/findings_types.py` what the two and the conversation
+(§3a.15) share. For now `self-learn user-model findings` is the only thing that runs them.
+
+**No session can put a fact into a finding alone.** One session writes with slots where the facts go. A second judges single
+moments without being told what for. Code counts and fills in. A third holds the finished text against the rows. A finding is
+never sorted under a type, and a missed prediction is told as a single case with what came of it.
+
+- **The file** is `user-findings.jsonl`, ledger content, append only. A row that cannot be read, or has a shape this version
+  does not know, is left out, and the highest sound `version` of an id counts. Ids are `find-`, `fend-` and `frun-`, each with 8
+  hex digits. Only `findings.commit` writes it: under the ledger lock, on a fresh look at the model, everything of one run in
+  one commit.
+  - `{op: finding, id, version, at, first_at, run, issue, text, sets, ranks, readings, exhibits, question, rests_on, inputs,
+    filled, shown}`. `issue` is the point in one sentence, for the record. `text` has `headline`, `consequence`, `lead` and
+    `settle` with their slots, `filled` what each slot became, and `shown` the finished finding. The page prints `shown`;
+    nothing is filled in again when it is read. `at` is the day of this version, `first_at` the day the finding took its place.
+  - `sets`: `{kind, rule, ids, marks}` by name. A `rule` for `moments` is `{of, side: for | against}`, for `decisions` `{of,
+    actor?, result?, window?}` and for `predictions` `{verdict?}`. `{chosen: true, from: <one of these>}` marks rows the writer
+    picked: `ids` holds those, `marks` every row the rule fits, and they are shown as examples with how many there are in all.
+  - `marks` holds a digest for each row of what could be shown or counted: the words and local day of a moment, the agent, day,
+    result and judges of a decision, the result and outcome of a prediction. `rests_on` has, for every conclusion and principle
+    the finding speaks of, its `title`, its two phrases, the `mark` of §3a.19 for its text, and the marks of all its moments on
+    both sides and all its decisions, also those the finding does not use. A revision is never compared, because undoing a
+    change raises it. `inputs` is a digest of the sets, ranks, `rests_on` and question.
+  - `ranks`: `{subject, measure: decisions, actor?, result?, window, among, values}`, how many decisions went by each current
+    conclusion and principle within the days given. `readings`: `{set, text, named, yes, no, unclear}`, one phrase judged
+    against every moment of a complete set, and the events it names with whether each happened. `question`: `{key, text,
+    beliefs}` of a waiting question (§3a.15), or null.
+  - `{op: ended, id, version, end, at, why, by, detail}`, where `why` is `put_away` (by `you`), `evidence`, `settled` or
+    `made_way` (by `self-learn`). `{op: back, id, end, at, by: you}` takes back the one `put_away` it names and no other.
+  - `{op: run, run, at, kind: night | hand, wrote, stock, calls, chars, checked, offered, kept, refused}`, one for each run that
+    wrote, checked or ended something. `stock` is a digest of the model it read, `chars` what was sent by kind of call, and
+    `checked` says of each standing finding that was looked at `{version, result: kept | withdrawn | could_not}`. A run that
+    could do nothing leaves no row.
+- **Slots** are the only way a fact gets into the text:
+
+  | Slot | What code puts there |
+  |---|---|
+  | `{count:a}` | how many rows set `a` has, in digits |
+  | `{first:a}`, `{last:a}` | the local day of its first or last row |
+  | `{share:r}` | of how many moments reading `r` is true: "three of the four", "all nine", "none of the nine" |
+  | `{rank:p}` | where a conclusion stands, always with what it is compared with and the days: "more than by any of the other 41 conclusions and perspectives between 5 October and 9 November" |
+  | `{title:um-...}`, `{quote:mo-...}` | the stored words, in quotation marks |
+
+  Counts and days come from complete sets, whatever part a session saw. A slot that cannot be filled, an id, and a quotation
+  mark or a mark of the code's own outside a slot are refused.
+- **The evidence** is one to four exhibits. A pie shows both sides of one conclusion, with a row on each and four in all, or all
+  three results of the predictions, and then says how many of them were put into words by a session that had seen the answer. A
+  conclusion with moments on one side only is told in words. Cases show one to three predictions, each with its outcome; a
+  prediction whose outcome waits is counted and never shown.
+- **What code refuses before anything is judged:** a conclusion that is missing or that an open draft would change, no row from
+  the last 30 days, more than 40,000 characters of rows, and a finding on exactly the conclusions of one that was settled or put
+  away, unless at least one row is new since. A set that nothing uses is refused when the text is put together.
+- **A run**, in order:
+  1. *Look.* Findings whose evidence is gone or different are to be ended, and settled ones leave the page. One with rows added
+     is due for a check, unless the person is talking about it or an open draft holds a conclusion it rests on.
+  2. *Write* (`models.user_distiller`, 360,000 characters). Only when the model changed since the last writing run and a place
+     is free, or held by an unprotected finding at least 14 days old, and at most twice in seven days, nights and runs by hand
+     together. The session gets every conclusion and principle that no open draft would change, with its moments by id, the moments, the decisions with their
+     results, the predictions with what came of them, the waiting questions and one line for each earlier finding, and no
+     totals. Past the limit the oldest moments are left out and it is told how many. It offers at most three findings, six the
+     first time.
+  3. *Judge* (`models.user_reader`, 80,000). Each reading, against every moment of its set: yes, no or cannot tell; and each
+     event it names, whether that moment shows that it happened. The session gets no headline, count, purpose or conclusion.
+     Code first refuses a reading that would give any of these away. The exceptions are printed under the reading. One true of
+     fewer than two moments is not printed, and nothing may count it. An event that did not happen stays barred from the text,
+     also after the repair.
+  4. *Check* (`models.user_reader`, 160,000, and 40,000 for one finding). Every printed sentence has a number, and what code
+     filled in is marked. The session gets both sides of every conclusion, all results of its decisions with whose word each is,
+     the ranking, which rows were picked, and the closed findings that share a conclusion. It says of each sentence whether it
+     holds, says more than the rows do, or is wrong, and lists every fact that stands outside a slot; and of the whole, whether
+     it speaks to the person, repeats a closed finding and is worth reading. Code checks the lengths (180 characters for the
+     headline, 320 for the consequence, 900 for the lead, 320 for `settle`, 200 for a reading), the wording (`voice.faults`) and
+     secrets.
+  5. *Repair* (`models.user_distiller`, 160,000), once and only in a run that writes, then check again. It may drop a reading
+     and may not add or change one. An optional sentence that still fails is cut. A finding whose headline, consequence or lead
+     fails is refused or, when it stood, withdrawn. One that repeats a closed finding or is not worth reading ends at once. The
+     words that passed the last check are the words stored.
+  6. *Store*, through one function that asks everything again under the ledger lock: code and the check found nothing wrong with
+     exactly these sentences, whatever was stopped or refused before; the id is not in the ledger yet; and the person has not put
+     the finding away or opened a conversation about it meanwhile.
+- **Answers.** Each session has to answer for everything it was asked, once and in full; code fills in no verdict. An unusable
+  answer leaves a new offer waiting in `findings-pending.json`, as one that did not fit does; it keeps its id from the moment it
+  is written. The next run that stores goes on with these before anything new is written. An offer the person has never seen is
+  let go after three nights on which the model was asked about it and gave no usable answer; the run row says so under `let_go`,
+  and that run does not count as having read the model. A finding that stands is ended by the check only on a whole answer with
+  its reason: an answer that cannot be used never counts against it, however often, and an unusable answer about one finding
+  touches no other. A login, a quota, an earlier step, a lack of room, a failed repair and the ceilings count against none. A
+  finding that stands off a full page holds no place and is checked once it has one.
+- **What it costs.** At most five calls in 20 hours for the nights, and twelve for runs by hand, dry runs included. Each call is
+  booked before it is sent, and a writing run before its first call, so a run cut short has spent them. Only a call known not to
+  have started is given back. A run with nothing changed makes none, one that only checks at most three. No call is made while
+  the ledger lock is held. All run on the plan login.
+- **How long one stays.** The first of these that holds says what a finding is:
+  - *put away* by the person, until they take that back;
+  - *settled*, when a draft applied in its conversation replaced or dropped a conclusion it rests on, or answered its question.
+    It stays on the page, marked, until the next run that leaves a row, and then stands among the earlier ones. Undo makes it
+    stand again. This comes before missing evidence, because applying the draft is what ended the conclusion;
+  - *protected*, while its conversation has an open draft or for 14 days after the person's last message there. It stays as it
+    was, and a sentence says what changed;
+  - *withdrawn*, at once when something it rests on is gone or different: a conclusion ended or reworded, a moment changed side
+    or came off, a decision or prediction it uses has another result;
+  - *made way*, when the page was full, a new finding had passed and this one was at least 14 days old and unprotected, the
+    oldest first;
+  - *standing* otherwise. Added rows, a new result of a decision it does not use and a rival that overtook it in a ranking leave
+    it as it is until the next check. Its facts and text then change together, as a new version, or it goes.
+
+  A finding that comes back while four others hold the places does not push one out: it keeps its address, stands among the
+  earlier ones and says that the page is full.
+- **Cache files**, beside the job's others: `findings-calls.json` (what was booked, the calls by kind of run and the week's
+  writing runs under `writes`, all in one record so that a run that dies while booking has booked all or nothing; one that
+  cannot be read stops the run and never counts as empty), `findings-pending.json`, and `findings-state.json`,
+  `{at, kind, reason, problem, held}`: why the last run did not do all that was due, for the page. The week's limit on writing
+  is no failure and stands in `held`. A run notes that it has begun and replaces the note when it ends.
+- **By hand.** `user-model findings [--dry-run] [--check-only FILE] [--json]` makes real model calls. It takes the lock the
+  reading of conversations takes, and refuses (64) while that is held.
+  - `--dry-run` stores nothing in the ledger, writes whether or not that is due, uses up no writing run, and leaves every offer
+    with its verdicts, faults and rows in `findings-dry-<time>-<run id>.json` in the cache. `--check-only FILE` does the same with
+    findings from a file (a list, or `{"findings": [...]}`), which it judges and checks and does not repair. The file is read
+    once, and one without such a list is refused before any call. When a verdict that was due is missing, `problem` says that
+    the check is not complete. In the report each finding has its `result` and `no_verdict`, which tells one that nobody
+    judged in full from one that was judged and refused.
+  - `--json` prints `status` (`ok`, `failed`, `disabled`), `message`, `reason`, `problem`, `run`, `dry`, `wrote`, `offered`,
+    `kept`, `refused`, `no_verdict` (how many findings lack a verdict that was due: a new one that waits, or one that stands and could not be rechecked), `checked`, `calls`, `chars`
+    and `report`, the path of a dry run's report or null. The exit code is 1 when something that was due could not be done, a
+    missing verdict included. With `user_model.enabled` off a run that would store something does nothing and
+    says so; `--dry-run` and `--check-only` still work.
+- **The person's acts.** `user-model put-away find-... [--json]` takes a finding off the page and `user-model put-away find-...
+  --back` brings it back. Both refuse an agent's shell before they look for the ledger, call no model and take effect at once.
+  The answer is `{id, on_page, message}`; `on_page` is false after `--back` when the page is full, and while learning is
+  switched off, when the page shows no finding: `message` then says that it is shown again once learning is on. **Read:** `user-findings` (§3a.10b).
 
 ## 4. Managed sections (the compile targets' contract)
 

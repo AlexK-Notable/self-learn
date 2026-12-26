@@ -24,7 +24,7 @@
     <li class="said" data-carry="Self-learn">{{ paras("Self-learn", s.paras, "said-it") }}
       {%- if s.problem %}<p class="said-problem">{{ s.problem }}</p>{% endif %}</li>
     {%- else %}
-    <li class="said said-mark">{{ "You applied the change" if s.who == "applied" else "You undid it" }}{% if s.when %} · {{ s.when }}{% endif %}</li>
+    <li class="said said-mark">{{ "You applied the change" if s.who == "applied" else s.text }}{% if s.when %} · {{ s.when }}{% endif %}</li>
     {%- endif %}
     {%- endfor %}
     {%- if turn.running %}

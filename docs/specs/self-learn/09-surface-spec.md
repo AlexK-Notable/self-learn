@@ -1277,12 +1277,12 @@ returns, row for row; it computes no value and keeps no copy of the registry.
   values show in words (`session` as "Each session on its own", `digest`,
   `auto` as "Automatic"); any other value shows as the CLI sent it.
 
-### 2.8 You: the findings, and the pages behind them *(added 2026-12-26, S-NEXT-findings-pages)*
+### 2.8 You: the findings, and the pages behind them *(S-253; findings S-285; the pages added 2026-12-26, S-NEXT-findings-pages)*
 
 `/you` shows the few findings self-learn has written about the person, each with
 its conversation in the same panel. Everything self-learn has concluded about them
-stays one step behind, under `/you/model`. Before this subsection `/you` was one
-long page of every conclusion, and 09 said nothing about it (02 §§3a.14–16 did).
+stays one step behind, under `/you/model`, where `/you` used to show it as one long
+page. The model is 02 §3a.14, a conversation 02 §3a.15 and a finding 02 §3a.20.
 
 **What holds for all of these pages.** Nothing folds, nothing offers "show more",
 and nothing scrolls inside, except a box the person types in: it grows to about six
@@ -1294,6 +1294,14 @@ longest text a writer may produce, also after a confirmation, a refusal or a rea
 problem. The server draws each page, and what is open on it is in its address. The
 pages call self-learn by its name.
 
+**Acts.** Each act is one `user-model` verb through the verb runner (02 §3a.14,
+§3a.16, §3a.20). A refused one shows the verb's sentence by its control and leaves the
+typed words where they are. A conversation has its own address too, `/you/talk/<id>`.
+Its draft changes nothing until the person applies it. When an undo took a draft back
+and kept the current order of perspectives (S-284), the verb's sentence says so after
+the press, and it stays in the conversation in place of "You undid it", on that page
+and in the panel of a finding alike.
+
 #### The findings page
 
 The headlines stand on the left in the order of the read, and one finding is open on
@@ -1301,8 +1309,9 @@ the right. `/you` opens the first; `/you/findings/{id}` opens the one named, inc
 one no longer on the page, which says so above its headline and says why it left. The
 pages of everything self-learn has concluded are linked from every state.
 
-**One read.** The page is drawn from `user-findings --json` and, when the finding has
-a conversation, that conversation. The read is treated as untrusted: missing or
+**One read.** The page is drawn from the read `user-findings` (02 §3a.10b; its shape is
+`fixtures/user-findings.json`) and, when the finding has a conversation, that
+conversation. The read is treated as untrusted: missing or
 misshapen parts are left out, a date that is not known is not written, and every
 string is escaped as text. If it cannot be read the page answers 503 and says so. A
 well-formed address with no finding answers 404 and says so, with the page's own
@@ -1393,7 +1402,8 @@ always named in words as well.
 #### The pages behind the findings
 
 Everything self-learn has concluded about the person has an address under
-`/you/model`, drawn from the `user-model` read (and the case read, for one decision).
+`/you/model`, drawn from the read `user-model` (02 §3a.10b) and, for one decision, the
+case read.
 
 - **The index.** `/you/model` lists the perspectives, or how the person decides and
   the subjects while the read has `perspectives: null`. `?open=` chooses one and shows
@@ -1427,12 +1437,14 @@ Everything self-learn has concluded about the person has an address under
   now; when it is gone or reads differently nothing is sent, the person's words stay,
   and the page says so. Two that read the same without an id, and all that follow a
   damaged row, are shown but not offered for an answer or a conversation, and the
-  server refuses them. Words typed under an earlier wording are never put in the box:
+  server refuses them. (The read leaves damaged rows out and counts places without them,
+  so the second case only guards against another read.) Words typed under an earlier wording are never put in the box:
   they stand apart with that wording, until the person takes them over or discards
   them.
 - **Conversations that count without Apply.** After one about the whole model, a
   conclusion, a paragraph, a question or a prediction, the next rethink reads the
-  person's side of it, unless a draft is waiting. The pages say this beside every
+  person's side of it, unless a draft is waiting. One about a finding changes the model
+  only through Apply. The pages say this beside every
   control that starts such a conversation, and beside Send.
 - **Counts.** A pie shows only counts the read gives, with the conclusion's own two
   phrases beside it. Without a phrase there is dated evidence in words and no pie.

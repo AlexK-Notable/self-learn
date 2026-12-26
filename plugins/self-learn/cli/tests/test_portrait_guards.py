@@ -249,7 +249,7 @@ def test_an_ended_record_that_lacks_its_cause_does_not_stop_the_next_write(home,
 
 # ------------------------------------------------------------ their answer to a case
 
-LINEN, WOOL, OLD = "You like linen.", "You like wool.", "You would rather fix the cause"
+LINEN, WOOL, OLD = "You like linen.", "You like wool.", "You would rather water deeply"
 KINDS = ["not them", "entry", "dropped entry", "paragraph", "dropped paragraph"]
 
 

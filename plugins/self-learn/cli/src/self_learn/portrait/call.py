@@ -58,23 +58,31 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
     from ..invocation import failure_class
     from ..invocation_sdk import lifecycle
 
-    work = cache_dir(home) / "work"
-    work.mkdir(parents=True, exist_ok=True)
-    chosen = model(home, task)
-    spec = invocation.SessionSpec(
-        surface="ask", prompt=f"{SESSION_OPENING}\n\n{prompt}", cwd=work, timeout=timeout,
-        containment=invocation.containment_for(
-            "ask", allowed_tools="", read_roots=(str(work),), read_denied=ask.read_denied(home),
-            read_denied_names=attention_packet.SECRET_DENY.names,
-        ),
-        log=lambda _line: None, ledger_home=home, doctrine=doctrine, max_turns=1,
-        extra_env=invocation.NO_AUTO_MEMORY_ENV, model=chosen, transcript_group="portrait",
-        sidecar_key="portrait-" + name, skip_orphan_sweep=True, on_event=on_event,
-    )
-    refused = ask.spec_billing(spec)
-    if refused is not None:
-        raise CallFailed(f"It runs only on a Claude subscription: {refused}", environment=True)
-    lifecycle.sweep_orphan("ask", "portrait-" + name, spec.log)
+    try:
+        work = cache_dir(home) / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        chosen = model(home, task)
+        spec = invocation.SessionSpec(
+            surface="ask", prompt=f"{SESSION_OPENING}\n\n{prompt}", cwd=work, timeout=timeout,
+            containment=invocation.containment_for(
+                "ask", allowed_tools="", read_roots=(str(work),), read_denied=ask.read_denied(home),
+                read_denied_names=attention_packet.SECRET_DENY.names,
+            ),
+            log=lambda _line: None, ledger_home=home, doctrine=doctrine, max_turns=1,
+            extra_env=invocation.NO_AUTO_MEMORY_ENV, model=chosen, transcript_group="portrait",
+            sidecar_key="portrait-" + name, skip_orphan_sweep=True, on_event=on_event,
+        )
+        refused = ask.spec_billing(spec)
+        if refused is not None:
+            raise CallFailed(f"It runs only on a Claude subscription: {refused}", environment=True)
+        lifecycle.sweep_orphan("ask", "portrait-" + name, spec.log)
+    except OSError as exc:
+        failed = CallFailed(f"The session could not be prepared: {exc}", environment=True)
+        failed.sent = False
+        raise failed from exc
+    except Exception as exc:  # there was no session yet, so whatever this is, nothing was sent
+        setattr(exc, "sent", False)
+        raise
     started = time.monotonic()
     outcome: Any = ask.summary_session(spec)
     ok = bool(getattr(outcome, "ok", False))
@@ -97,14 +105,15 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
 _FENCED = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.S)
 
 
-def as_json(text: str) -> dict:
-    """The JSON object in *text*, with or without a fence or words around."""
+def as_json(text: str, *, pairs: Callable[[list[tuple[str, Any]]], Any] | None = None) -> dict:
+    """The JSON object in *text*, with or without a fence or words around.
+    *pairs* makes each object of its keys and values, for who minds a key given twice."""
     tries = [m.group(1) for m in _FENCED.finditer(text)]
     if "{" in text:
         tries.append(text[text.index("{"):text.rindex("}") + 1] if "}" in text else text)
     for attempt in tries:
         try:
-            value = json.loads(attempt)
+            value = json.loads(attempt, object_pairs_hook=pairs)
         except ValueError:
             continue
         if isinstance(value, dict):

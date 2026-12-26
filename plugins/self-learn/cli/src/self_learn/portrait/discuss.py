@@ -9,12 +9,13 @@ touches the model: exactly the draft they were looking at, in one commit,
 with :func:`undo`. What they apply is theirs; no job may change it back.
 
 One file per conversation, ``<ledger>/user-discussions/disc-<8 hex>.jsonl``,
-append only: ``start``, ``said``, ``draft``, ``outcomes``, ``applied``,
+append only: ``start``, ``pinned``, ``said``, ``draft``, ``outcomes``, ``applied``,
 ``undone``."""
 
 from __future__ import annotations
 
 import difflib
+import importlib
 import json
 import re
 import time
@@ -25,19 +26,23 @@ from pathlib import Path
 from typing import Any
 
 from .. import ask as ask_mod
-from .. import user_model
+from .. import intents, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
 from . import fit, foresight, misses, moments, page, places, view, voice
 from .call import CallFailed, answer, as_json
 from .distil import NOT_THEM, TITLE_MAX, _ids, _text
+from .findings_types import Thread
 
 ID_RE = re.compile(r"^disc-[0-9a-f]{8}$")
-KINDS = ("entry", "portrait", "unsure", "guess", "all")
+KINDS = ("entry", "portrait", "unsure", "guess", "all", "finding")
+FINDING_CHARS = 60_000
+CALL_CHARS = 360_000  # a whole request with the evidence behind conclusions, as much as the findings' writer is sent
 TIMEOUT = 300.0
 DISTILLER_CHARS = 40_000
 DRAFT_HOLD = timedelta(days=14)
 MARK = "===DRAFT==="
+KEPT_ORDER = "Self-learn took the draft back and kept the current order of perspectives."
 
 DOCTRINE = """\
 You keep self-learn's model of a person, and you are talking with that person about it, on the page
@@ -70,7 +75,15 @@ it as it is.
 When you write a line for the draft, write it to them ("You would rather ..."), as one short sentence,
 in the words they used if they found good ones. Keep the size of what they said: one case is not a
 principle. A limit is one sentence beginning "Except". When you split a line, give each part its own
-moments, those that show that part, and leave out the ones that show neither.
+moments, those that show that part, and leave out the ones that show neither. You can split a line, merge
+lines or choose the moments of one only with everything behind it in view. When you have not seen it all, put the
+change in the draft all the same: that is how self-learn knows what to bring. It is not made yet, and your next reply
+will have everything behind those lines in view. So say in your reply that you will look at all of it first.
+
+In every sentence they read, the reply and all the texts of the draft, self-learn is named and never called
+"it", and an entry of the model is "a conclusion", and a principle is "a perspective", never "a line", "an entry"
+or "a principle": they know them by those names only. So not "It would hold this as two things" but "Self-learn
+would hold this as two conclusions".
 """
 
 FORM = f"""\
@@ -131,6 +144,14 @@ def _in_force(rows: list[dict]) -> dict | None:
     return marks[-1] if marks and marks[-1]["op"] == "applied" else None
 
 
+def _applied_draft(rows: list[dict], applied: dict) -> dict | None:
+    """A clear and a reply under way can share a number. Apply saw the
+    last matching draft before the application, even if a clear landed later."""
+    before = rows[:rows.index(applied)]
+    draft = next((r.get("draft") for r in reversed(_of(before, "draft")) if r.get("n") == applied.get("draft")), None)
+    return draft if isinstance(draft, dict) else None
+
+
 def _live(rows: list[dict]) -> dict | None:
     """The draft on the table: the latest one, unless it is in force."""
     latest, applied = _latest(rows), _in_force(rows)
@@ -151,7 +172,7 @@ def _subject(home: Path, kind: str, ref: str | None) -> dict:
         return {"kind": kind, "ref": entry["id"], "text": entry["title"]}
     doc = view.portrait(home)
     if kind in ("portrait", "unsure"):
-        parts = [{"text": p} for p in doc.get("portrait") or []] if kind == "portrait" else doc.get("unsure") or []
+        parts = [{"text": p} for p in view.paragraphs(doc)] if kind == "portrait" else view.questions(doc)
         if not str(ref).isdigit() or int(str(ref)) >= len(parts):
             raise page.PageError("That part of the page has changed. Reload it and open the conversation again.")
         part = parts[int(str(ref))]
@@ -164,9 +185,54 @@ def _subject(home: Path, kind: str, ref: str | None) -> dict:
     return {"kind": "all", "ref": None, "text": "Everything on this page"}
 
 
+def _pin(rows: list[dict]) -> dict:
+    """The version they last opened, including the very first one."""
+    return next((r for r in reversed(rows) if r.get("op") == "pinned"), rows[0])
+
+
+def _finding_rows(home: Path) -> dict[tuple[str, int], dict]:
+    """The display deliberately omits conclusion ids, sets and question keys.
+    Join it to the exact version in the append-only ledger, never by title."""
+    return {(r["id"], r["version"]): r for r in moments.jsonl(home / "user-findings.jsonl")
+            if r.get("op") == "finding" and isinstance(r.get("id"), str) and isinstance(r.get("version"), int)
+            and isinstance(r.get("rests_on"), dict) and isinstance(r.get("question") or {}, dict)}
+
+
+def _current_finding(home: Path, ref: str | None, disc: str, rows: list[dict], *, sending: bool = False) -> None:
+    """Under the ledger lock, pin what the page shows on opening or sending."""
+    findings = importlib.import_module(".findings", __package__)
+    result = findings.page(home, open_id=ref) if ref else {}
+    opened = result.get("open")
+    if not opened and result.get("state") == "off" and any(i == ref for i, _ in _finding_rows(home)):
+        if sending:
+            return  # Keep the conversation's last pin while the page is hidden.
+        raise page.PageError("Learning about you is switched off, so self-learn cannot open this finding.")
+    if not opened or opened["id"] != ref:
+        raise page.PageError("That finding is no longer there.")
+    pin = {"version": opened["version"], "finding": opened}
+    if not rows:
+        about = {"kind": "finding", "ref": ref, "text": opened["headline"]}
+        _append(home, disc, {"op": "start", "about": about, **pin}, subject="opened")
+    elif opened["version"] > _pin(rows)["version"]:
+        _append(home, disc, {"op": "pinned", **pin}, subject="pinned")
+
+
 def start(home: Path, kind: str, ref: str | None = None) -> dict:
     """Open a conversation, or pick up the unfinished one about the same thing."""
     page._person_only()  # noqa: SLF001
+    if kind == "finding":
+        # Two tabs opening the same finding must pick up the same file.
+        with intents.ledger_write(home) as recovered:
+            intents.announce_recovered(recovered)
+            for path in folder(home).glob("disc-*.jsonl"):
+                rows = moments.jsonl(path)
+                about = rows[0].get("about") if rows else None
+                if isinstance(about, dict) and about.get("kind") == kind and about.get("ref") == ref:
+                    _current_finding(home, ref, path.stem, rows)
+                    return {"discussion": path.stem, "resumed": True}
+            disc = "disc-" + uuid.uuid4().hex[:8]
+            _current_finding(home, ref, disc, [])
+            return {"discussion": disc, "resumed": False}
     about = _subject(home, kind, ref)
     for path in sorted(folder(home).glob("disc-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
         rows = moments.jsonl(path)
@@ -180,7 +246,49 @@ def start(home: Path, kind: str, ref: str | None = None) -> dict:
 # ------------------------------------------------------------------- the draft
 
 
-def check(draft: Any, home: Path) -> list[str]:
+def _questions(doc: dict) -> dict[str, str]:
+    """Only unambiguous spellings can identify a question in a reply."""
+    keys: dict[str, set[str]] = {}
+    for u in view.questions(doc):
+        keys.setdefault(u["text"], set()).add(misses.name_of(u))
+    return {text: next(iter(ks)) for text, ks in keys.items() if len(ks) == 1}
+
+
+def _named_questions(doc: dict, about: dict, source: dict, latest: dict | None) -> set[tuple[str, str]]:
+    """A pinned question or a draft may predate this turn. If either half
+    of its (text, key) pair changed, do not accept the other half alone."""
+    original = {(u["text"], misses.name_of(u)) for u in view.questions(doc)}
+    if about["kind"] == "unsure":
+        original.add((about["text"], misses.name_of(about)))
+    if question := source.get("question"):
+        original.add((question["text"], question["key"]))
+    for old in _parts(latest["draft"] if latest else None, "settled"):
+        if isinstance(old.get("text"), str):
+            original.add((old["text"], str(old.get("key") or misses.name_of(old))))
+    return original
+
+
+def _bind_answers(draft: dict, named: set[tuple[str, str]], before: dict[str, str], now: dict[str, str]) -> bool:
+    """Bind the model's text to the question from before the call. Drop only
+    stale answers, leaving malformed parts for the usual check and repair."""
+    answers = draft.get("settled")
+    if not isinstance(answers, list):
+        return False
+    kept = []
+    for part in answers:
+        if isinstance(part, dict) and isinstance(text := part.get("text"), str):
+            key = before.get(text)
+            if any(before.get(t) != k or now.get(t) != k for t, k in named
+                   if t == text or k in (key, now.get(text), part.get("key"), part.get("id"))):
+                continue
+            if key and part.get("key", key) == key and part.get("id") in (None, key):
+                part = {**part, "key": key, "id": key if key != text else None}
+        kept.append(part)
+    draft["settled"] = kept
+    return len(kept) != len(answers)
+
+
+def check(draft: Any, home: Path, *, before: dict[str, str] | None = None) -> list[str]:
     """What is wrong with a draft, in words the model can act on."""
     if not isinstance(draft, dict):
         return ["the draft must be one JSON object"]
@@ -237,10 +345,12 @@ def check(draft: Any, home: Path) -> list[str]:
             wrong.append("portrait: 'was' must be a paragraph exactly as it stands")
         if p.get("was") is None and not isinstance(p.get("now"), str):
             wrong.append("portrait: give the paragraph it changes, or the text to add")
-    questions = {u.get("text"): misses.name_of(u) for u in doc.get("unsure") or []}
+    questions = _questions(doc)
     for s in draft.get("settled") or []:
         if (not isinstance(s.get("text"), str) or s["text"] not in questions or not _text(s, "answer", 1000)
-                or s.get("id") not in (None, questions[s["text"]])):
+                or (before is not None and before.get(s["text"]) != questions[s["text"]])
+                or s.get("id") not in (None, questions[s["text"]])
+                or ("key" in s and (s["key"] != questions[s["text"]] or s["key"] != misses.name_of(s)))):
             wrong.append("settled: give a question exactly as it stands and what they answered")
     if secret_scan(json.dumps(draft, ensure_ascii=False)):
         wrong.append("the draft holds something that looks like a secret")
@@ -263,22 +373,23 @@ def _order(rows: list[places.Row], draft: dict, names: dict[str, str], *,
                         follows=follows)
 
 
+def _put_in_place(rows: list[dict], applied: dict) -> dict[str, list[str]]:
+    """What the row *applied* made of each entry it took the place of."""
+    entries, new = _parts(_applied_draft(rows, applied), "entries"), _ids(applied, "made")
+    into: dict[str, list[str]] = {}
+    for e, made in zip(entries, new) if len(entries) == len(new) else ():  # a damaged one does not say which is which
+        for source in _ids(e, "from"):
+            into.setdefault(source, []).append(made)
+    return into
+
+
 def splits(home: Path) -> dict[str, list[list[str]]]:
     """For each entry that a draft they applied put something in place of, what
     that was. The entry itself names only the first of several."""
     found: dict[str, list[list[str]]] = {}
     for rows in _files(home):
-        for at, applied in enumerate(rows):
-            if applied.get("op") != "applied":
-                continue
-            # The last with that number before it, as `apply` takes it: a clear and a reply under way can share one.
-            draft = next((r.get("draft") for r in reversed(_of(rows[:at], "draft")) if r.get("n") == applied.get("draft")), None)
-            entries, new = _parts(draft, "entries"), _ids(applied, "made")
-            into: dict[str, list[str]] = {}
-            for e, made in zip(entries, new) if len(entries) == len(new) else ():  # a damaged one does not say which is which
-                for source in _ids(e, "from"):
-                    into.setdefault(source, []).append(made)
-            for source, made in into.items():
+        for applied in _of(rows, "applied"):
+            for source, made in _put_in_place(rows, applied).items():
                 found.setdefault(source, []).append(made)
     return found
 
@@ -289,8 +400,7 @@ def _replaced(draft: dict) -> set[str]:
 
 
 def _settled(home: Path, draft: dict) -> dict:
-    """*draft* without an order that would move nothing, and with the ids of
-    the questions it answers, which the model names by their text."""
+    """*draft* without an order that would move nothing."""
     entries = draft.get("entries") or []
     containers = user_model.show(home)["containers"]
     rows = places.current(view.portrait(home), containers)
@@ -299,10 +409,169 @@ def _settled(home: Path, draft: dict) -> dict:
     standing.update(e["key"] for e in entries if e.get("kind") == "principle")
     if _ids(draft, "order") == [i for i in places.ids(default) if i in standing]:
         draft = {**draft, "order": None}
-    if draft.get("settled"):
-        ids = {u.get("text"): u.get("id") for u in view.portrait(home).get("unsure") or []}
-        draft = {**draft, "settled": [{**s, "id": ids.get(s["text"])} for s in draft["settled"]]}
     return draft
+
+
+SIDES = ("moments", "against")
+_CARRIED = ("Self-learn carried the evidence over as it stands and did not weigh it, because not all of it was in view when "
+            "self-learn answered.")
+
+
+def _lists(entry: dict, known: dict[str, dict]) -> dict[str, list[str]]:
+    """Everything behind a conclusion, by side, as a request shows it and a draft remembers it."""
+    return {name: [m for m in _ids(entry, side) if m in known] for name, side in zip(("for", "against"), SIDES, strict=True)}
+
+
+def _block(entry: dict, known: dict[str, dict]) -> str:
+    """Those lists for a request."""
+    lists = _lists(entry, known)
+    return "\n".join([f"{entry['id']} {entry['title']}", "FOR IT", *(_moment_line(known[m]) for m in lists["for"]),
+                      "AGAINST IT", *(_moment_line(known[m]) for m in lists["against"])])
+
+
+def _stored(draft: Any, containers: dict[str, list[dict]], known: dict[str, dict]) -> tuple[list[dict], list[str]]:
+    """What Apply makes of each entry of *draft*, and why a merge or a split
+    cannot be made. The evidence a draft chooses stands only if both lists of
+    every conclusion the entry comes from are now exactly what was shown as the
+    draft was written (``shown``; one without a record was not shown, and a draft
+    from before there were any stands as written). Otherwise the new line takes it
+    all over, each moment on the side it has now."""
+    held = {e["id"]: e for c in containers.values() for e in c}
+    shown = draft.get("shown") if isinstance(draft, dict) else None
+    entries, made = _parts(draft, "entries"), []
+    for e in entries:
+        sources, title = _ids(e, "from"), _text(e, "title", TITLE_MAX)
+        now = {i: _lists(held.get(i, {}), known) for i in sources}
+        theirs = [[m for i in sources for m in now[i][name]] for name in ("for", "against")]
+        carried = isinstance(shown, dict) and any(shown.get(i) != now[i] for i in sources)
+        named = [[] if carried else [m for m in _ids(e, side) if m in known] for side in SIDES]
+        # A side that is not named is theirs, without what is named on the other.
+        mine, against = (own or [m for m in old if m not in other] for own, old, other in zip(named, theirs, reversed(named), strict=True))
+        off = user_model.barred(containers, title)
+        mine = [m for m in dict.fromkeys(mine) if m not in off]
+        made.append({"from": sources, "kind": e.get("kind"), "title": title, "because": _text(e, "because", 2000),
+                     "limits": _text(e, "limits", 1000) or None, "about": e.get("about"), "moments": mine,
+                     "against": [m for m in dict.fromkeys(against) if m not in mine and m not in off], "carried": carried})
+        shared = [i for i in sources if any(i in _ids(x, "from") for x in entries if x is not e)]
+        why = None
+        if carried and shared:
+            why = (f"Self-learn did not split {_titles(held, shared)}: not all of its evidence was in view when self-learn "
+                   "answered, so self-learn cannot say which part belongs to which piece.")
+        elif carried and len(sources) > 1 and set(theirs[0]) & set(theirs[1]):
+            why = (f"Self-learn did not merge {_titles(held, sources)}: a moment speaks for one and against another, and "
+                   "not all of their evidence was in view when self-learn answered.")
+        made[-1]["refused"] = why
+    return made, list(dict.fromkeys(m["refused"] for m in made if m["refused"]))
+
+
+def _titles(held: dict[str, dict], ids: list[str]) -> str:
+    *most, last = [f"“{held.get(i, {}).get('title')}”" for i in ids]
+    return f"{', '.join(most)} and {last}" if most else last
+
+
+def _as_stored(home: Path, draft: Any) -> tuple[list[dict], list[str]]:
+    return _stored(draft, user_model.show(home)["containers"], moments.load(home).moments)
+
+
+def _bring(home: Path, ids: list[str], room: int) -> tuple[str, dict[str, dict], list[str], list[str]]:
+    """Everything behind the conclusions *ids*, in that order and each whole or not
+    at all: the text, their lists, those that have to wait for another request,
+    and those that would not fit in *room* even alone."""
+    known = moments.load(home).moments
+    held = {e["id"]: e for c in user_model.show(home)["containers"].values() for e in c}
+    parts, lists, later, never, left = [], {}, [], [], room
+    for i in ids:
+        if i not in held:
+            continue
+        block = _block(held[i], known)
+        if len(block) + 2 > room:
+            never.append(i)
+        elif len(block) + 2 > left:
+            later.append(i)
+        else:
+            parts.append(block)
+            lists[i] = _lists(held[i], known)
+            left -= len(block) + 2
+    return "\n\n".join(parts), lists, later, never
+
+
+def _promised(home: Path, rows: list[dict]) -> tuple[list[str], list[str]]:
+    """The conclusions the last reply said this request would bring, each by the
+    one that this conversation has put in its place since, and what to tell the
+    person of any that is gone otherwise."""
+    held, told, found = _held(home), [], []
+    applied = _in_force(rows)
+    into = _put_in_place(rows, applied) if applied else {}
+    for i in next((_ids(r, "bring") for r in reversed(rows) if r["op"] == "said" and r["who"] == "agent"), []):
+        now = [i] if i in held else into.get(i, [])
+        if len(now) == 1 and now[0] in held:
+            found.append(now[0])
+        else:
+            _letter, entry = user_model._find(user_model.show(home)["containers"], i)  # noqa: SLF001
+            told.append(f"Self-learn cannot have everything behind {_titles({i: entry or {}}, [i])} in view as it said it would, "
+                        "because that conclusion has been replaced or taken out since.")
+    return list(dict.fromkeys(found)), told
+
+
+def _held(home: Path) -> dict[str, dict]:
+    return {e["id"]: e for c in user_model.show(home)["containers"].values() for e in c if e["status"] == "CURRENT"}
+
+
+def _too_much(held: dict[str, dict], ids: list[str]) -> str:
+    return f"There is more behind {_titles(held, ids)} than fits one reply, so self-learn cannot weigh it."
+
+
+def _as_saved(home: Path, draft: dict, latest: dict | None) -> tuple[dict | None, list[str], list[list[str]]]:
+    """*draft* without what it may not do for want of evidence in view, what to
+    tell the person, and the conclusions of each such change. What it chose of a
+    conclusion that was not shown is taken out for good, with the record, so that
+    nothing later can bring it back. A split or a merge that is not made goes
+    with all that shares a conclusion with it. None when nothing is left, or when
+    the draft before it would lose by that: then that one stands, whole."""
+    held, entries = _held(home), _parts(draft, "entries")
+    made = _as_stored(home, draft)[0]
+    chose = [m["carried"] and bool(_ids(e, "moments") or _ids(e, "against")) for e, m in zip(entries, made, strict=True)]
+    wants = [m["from"] for m, c in zip(made, chose, strict=True) if c or m["refused"]]
+    gone = {i for m in made if m["refused"] for i in m["from"]}
+    for _e in entries:  # as often as it can take to reach the last of them
+        gone |= {i for m in made if gone.intersection(m["from"]) for i in m["from"]}
+    told = [m["refused"] for m in made if m["refused"]]
+    kept, words, shown = [], [], dict(draft["shown"])
+    for e, m, c in zip(entries, made, chose, strict=True):
+        if gone.intersection(m["from"]):
+            continue
+        if m["carried"]:
+            e = {**e, "moments": [], "against": []}
+            for i in m["from"]:
+                shown.pop(i, None)
+        if c:
+            words.append(f"Self-learn kept the new wording for {_titles(held, m['from'])} with all the evidence behind it, because "
+                         "not all of that was in view when self-learn answered.")
+        kept.append(e)
+    draft = {**draft, "entries": kept, "shown": shown}
+    if gone:
+        old = latest["draft"] if latest else {}
+        # The order names what was not made, and the summary tells of it.
+        ordered, draft = draft.get("order"), {**draft, "order": None, "summary": None}
+        if _empty(draft) or gone & _replaced(old) or old.get("order"):
+            return None, [*told, "Your draft is unchanged." if latest else "Nothing was put into the draft."], wants
+        if ordered:
+            words.append("The order was left out of the draft, because it named what was not made.")
+    return draft, [*told, *words], wants
+
+
+def _changes(home: Path, draft: Any) -> set[tuple]:
+    """The conclusions Apply would store for *draft*, and those it would drop."""
+    return {tuple(frozenset(v) if isinstance(v, list) else v for k, v in e.items() if k not in ("carried", "refused"))
+            for e in _as_stored(home, draft)[0]} | {("drop", str(x.get("id"))) for x in _parts(draft, "drop")}
+
+
+def _useless(home: Path, draft: dict, latest: dict | None) -> bool:
+    """Whether *draft* changes no conclusion in a way that neither the draft
+    before it nor the model has already."""
+    held = [{**e, "from": [e["id"]], "kind": "principle" if c == "F" else "belief"}
+            for c, entries in user_model.show(home)["containers"].items() for e in entries if e["status"] == "CURRENT"]
+    return not _changes(home, draft) - _changes(home, latest["draft"] if latest else None) - _changes(home, {"entries": held})
 
 
 def _empty(draft: Any) -> bool:
@@ -322,13 +591,12 @@ def cards(home: Path, draft: dict) -> list[dict]:
         return {"id": i, "title": e.get("title"), "because": e.get("because"), "limits": e.get("limits")}
 
     def new(e: dict) -> dict:
-        return {"title": _text(e, "title", TITLE_MAX), "because": _text(e, "because", 2000),
-                "limits": _text(e, "limits", 1000) or None, "principle": e.get("kind") == "principle",
-                "moments": len(_ids(e, "moments"))}
+        return {**{k: e[k] for k in ("title", "because", "limits")}, "principle": e["kind"] == "principle", "moments": len(e["moments"])}
 
     out: list[dict] = []
-    entries = draft.get("entries") or []
-    done: set[str] = set()
+    entries = _parts(draft, "entries")
+    made = {e.get("key"): m for e, m in zip(entries, _as_stored(home, draft)[0], strict=True)}
+    done: set[Any] = set()
     for e in entries:
         if e.get("key") in done:
             continue
@@ -337,7 +605,9 @@ def cards(home: Path, draft: dict) -> list[dict]:
         done |= {x.get("key") for x in family or [e]}
         before = list(dict.fromkeys(i for x in family for i in _ids(x, "from")))
         kind = ("new" if not sources else "split" if len(family) > 1 else "merge" if len(before) > 1 else "reword")
-        out.append({"kind": kind, "before": [old(i) for i in before], "after": [new(x) for x in family or [e]]})
+        after = [made[x.get("key")] for x in family or [e]]
+        out.append({"kind": kind, "before": [old(i) for i in before], "after": [new(m) for m in after],
+                    **({"why": _CARRIED} if any(m["carried"] for m in after) else {})})
     for d in draft.get("drop") or []:
         out.append({"kind": "drop", "before": [old(str(d.get("id")))], "after": [], "why": _text(d, "why", 500)})
     for p in draft.get("portrait") or []:
@@ -368,8 +638,111 @@ def _moment_line(m: dict) -> str:
     return f"{m['id']} {str(m['at'])[:10]} {m.get('project')}, {m.get('mood')}: {said} | {m['situation']} | {m['shows']}"
 
 
-def _behind(home: Path, about: dict, known: dict[str, dict]) -> tuple[str, set[str]]:
-    """Everything behind what they are pointing at, and the moments shown."""
+def _finding_context(home: Path, opened: dict, source: dict) -> tuple[str, set[str], dict[str, dict]]:
+    """Spend the budget on complete rows. A large supporting side must not
+    crowd out opposing moments, or the other conclusions in the finding.
+    With the moments shown, and the lists of each conclusion shown in full."""
+    findings = importlib.import_module(".findings", __package__)
+    stock = findings.stock(home)
+    rests = source.get("rests_on", {})
+    gone, added = findings.changes(stock, source) if source else (["The original record is unavailable."], [])
+
+    def encode(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+    # The lists of moment ids belong with the evidence below, not the prose.
+    conclusions = {}
+    sides = {}
+    for i in rests:
+        entry = stock.entries.get(i)
+        conclusions[i] = ({k: v for k, v in entry.items() if k not in ("moments", "against")} if entry else None)
+        if entry:
+            for side, label in (("moments", "for"), ("against", "against")):
+                ids = [m for m in _ids(entry, side) if m in stock.moments]
+                sides[f"{i} {label}"] = sorted(ids, key=lambda m: str(stock.moments[m].get("at")), reverse=True)
+
+    sets = source.get("sets", {})
+    selected = {i for group in sets.values() for i in _ids(group, "ids")}
+    cases = set()
+    for exhibit in source.get("exhibits", []):
+        if exhibit.get("kind") == "cases":
+            for name in _ids(exhibit, "sets"):
+                cases.update(_ids(exhibit, "ids") if "ids" in exhibit else _ids(sets.get(name, {}), "ids"))
+    decisions = [d for i, d in stock.decisions.items() if i in selected or rests.keys() & _ids(d, "from")]
+    predictions = [stock.predictions[i] for i in stock.predictions if i in cases]
+    for i, p in stock.predictions.items():
+        if i not in cases and (i in selected or rests.keys() & (foresight.went_by(p) or [])):
+            day = moments.local_day(p.get("at") or p.get("date"))
+            predictions.append({"day": str(day) if day else None, "result": p.get("verdict")})
+
+    # Reserve the headings and the longest possible omission counts before
+    # admitting any rows. Each subsequent line costs one newline plus its text.
+    counts = {name: len(ids) for name, ids in sides.items()}
+    counts["DECISIONS AND RESULTS"] = len(decisions)
+    counts["CASES AND OUTCOMES"] = len(predictions)
+    lines: dict[str, list[str]] = {name: [] for name in counts}
+
+    def render() -> str:
+        parts = ["THE FINDING AS SHOWN", finding, "CONCLUSIONS NOW (null if gone)", own,
+                 "MOMENTS FOR AND AGAINST, BY CONCLUSION"]
+        for name, group in lines.items():
+            parts.append(f"{name} ({counts[name] - len(group)} left out)")
+            parts.extend(group)
+        parts.extend(["CHANGED SINCE THEN", changes])
+        return "\n".join(parts)
+
+    finding, own = encode(opened), encode(conclusions)
+    changes = encode({"gone or different": gone, "added": added})
+    # A single oversized field can exceed the entire budget. Keep complete
+    # fields in that case too, and disclose the omission.
+    if len(render()) > FINDING_CHARS and len(changes) > 500:
+        changes = f"{len(gone)} changed and {len(added)} added rows left out"
+    if len(render()) > FINDING_CHARS:
+        # Drop an oversized field as a whole, keeping the other fields.
+        details = dict(opened)
+        omitted = []
+        for key in sorted(("exhibits", "lead", "consequence", "settle"), key=lambda k: -len(encode(opened.get(k)))):
+            if len(render()) <= FINDING_CHARS:
+                break
+            omitted.append(key)
+            details.pop(key, None)
+            finding = encode({**details, "fields left out": omitted})
+    if len(render()) > FINDING_CHARS:
+        own = encode({i: e.get("title") if e else None for i, e in conclusions.items()}) + "\nOther details left out"
+    left = FINDING_CHARS - len(render())
+    if left < 0:
+        return "THE FINDING AS SHOWN\nThe finding and its evidence are too large to include.", set(), {}
+
+    def include(name: str, row: dict) -> bool:
+        nonlocal left
+        text = encode(row)
+        if len(text) + 1 > left:
+            return False
+        lines[name].append(text)
+        left -= len(text) + 1
+        return True
+
+    shown = set()
+    for index in range(max(map(len, sides.values()), default=0)):
+        for name, ids in sides.items():
+            if index < len(ids) and include(name, stock.moments[ids[index]]):
+                shown.add(ids[index])
+    for row in decisions:
+        include("DECISIONS AND RESULTS", row)
+    for row in predictions:
+        include("CASES AND OUTCOMES", row)
+    full = {i: _lists(stock.entries[i], stock.moments) for i in rests if i in stock.entries
+            and all(len(lines[f"{i} {side}"]) == counts[f"{i} {side}"] for side in ("for", "against"))}
+    return render(), shown, full
+
+
+def _behind(home: Path, about: dict, known: dict[str, dict], *, pin: dict | None = None,
+            source: dict | None = None) -> tuple[str, set[str], dict[str, dict]]:
+    """What there is about what they are pointing at, its moments, and the lists
+    of each conclusion shown in full. What is behind a conclusion they opened is
+    left to :func:`_bring`, which knows the room."""
+    if pin:
+        return _finding_context(home, pin["finding"], source or {})
     ids: list[str] = []
     lead = ""
     containers = user_model.show(home)["containers"]
@@ -377,12 +750,13 @@ def _behind(home: Path, about: dict, known: dict[str, dict]) -> tuple[str, set[s
         _letter, entry = user_model._find(containers, about["ref"])  # noqa: SLF001
         if entry is not None:
             lead = view.entry_text(entry, known, view.standing(containers), show=0)
-            ids = (entry.get("moments") or []) + (entry.get("against") or [])
+            seen = {m for side in _lists(entry, known).values() for m in side}
             for row in page._used(home).get(entry["id"], [])[:3]:  # noqa: SLF001
                 for path in (home / "cases").glob(f"[0-9]*/{row['case']}.md"):
                     lead += f"\n\nA DECISION THAT LEANED ON IT, {row['date']}\n" + path.read_text(encoding="utf-8")[:2500]
+            return lead.strip(), seen, {}
     elif about["kind"] == "unsure":
-        unsure = next((u for u in view.portrait(home).get("unsure") or [] if misses.name_of(u) == misses.name_of(about)), {})
+        unsure = next((u for u in view.questions(view.portrait(home)) if misses.name_of(u) == misses.name_of(about)), {})
         ids = unsure.get("moments") or []
     elif about["kind"] == "guess":
         row = next((r for r in foresight.rows(home) if r.get("moment") == about["ref"]), None)
@@ -394,7 +768,7 @@ def _behind(home: Path, about: dict, known: dict[str, dict]) -> tuple[str, set[s
             ids = [about["ref"]]
     shown = [known[i] for i in ids if i in known]
     text = lead + ("\n\nTHE MOMENTS BEHIND IT\n" + "\n".join(map(_moment_line, shown)) if shown else "")
-    return text.strip(), {m["id"] for m in shown}
+    return text.strip(), {m["id"] for m in shown}, {}
 
 
 def _conversation(rows: list[dict]) -> str:
@@ -405,7 +779,8 @@ def _conversation(rows: list[dict]) -> str:
         elif r["op"] == "applied":
             lines.append("(They applied the draft. It is now part of the model, and the draft is empty.)")
         elif r["op"] == "undone":
-            lines.append("(They undid that. The model is as it was before.)")
+            lines.append("(They undid the draft. The current order of perspectives was kept.)" if r.get("kept_later_order")
+                         else "(They undid that. The model is as it was before.)")
     return "\n\n".join(lines[-60:])
 
 
@@ -426,65 +801,157 @@ class _Reply:
             self._sent = upto
 
 
+_CHANGED = "The question has changed. You can no longer answer it here."
+
+
 def say(home: Path, disc: str, text: str, *, send: Callable[[dict], None] | None = None) -> dict:
     """One turn: their words, the reply, and the draft if it moved. Their
     words are kept even when no reply comes, so nothing has to be retyped."""
     page._person_only()  # noqa: SLF001
     text = page._words(text)  # noqa: SLF001
-    rows = moments.jsonl(_path(home, disc))
-    if not (rows[-1]["op"] == "said" and rows[-1]["who"] == "you" and rows[-1]["text"] == text):
-        _append(home, disc, {"op": "said", "who": "you", "text": text}, subject="said")
+    with intents.ledger_write(home) as recovered:
+        intents.announce_recovered(recovered)
+        rows = moments.jsonl(_path(home, disc))
+        if rows[0]["about"]["kind"] == "finding":
+            _current_finding(home, rows[0]["about"]["ref"], disc, rows, sending=True)
+        if not (rows[-1]["op"] == "said" and rows[-1]["who"] == "you" and rows[-1]["text"] == text):
+            _append(home, disc, {"op": "said", "who": "you", "text": text}, subject="said")
         rows = moments.jsonl(_path(home, disc))
     about = rows[0]["about"]
+    pin = _pin(rows) if about["kind"] == "finding" else None
+    if pin:
+        about = _about(home, rows)
+    source = _finding_rows(home).get((about["ref"], pin["version"]), {}) if pin else {}
+    invitation = (pin["finding"].get("settle") or {}).get("text") if pin and not source.get("question") else None
     known = moments.load(home).moments
-    behind, shown = _behind(home, about, known)
+    behind, seen, full = _behind(home, about, known, pin=pin, source=source)
     said = " ".join(r["text"] for r in rows if r["op"] == "said" and r["who"] == "you")
-    near = _near(f"{about['text']} {said}", known, shown, 30)
+    near = _near(f"{about['text']} {said}", known, seen, 30)
     latest = _live(rows)
-    parts = [FORM, "THE MODEL, AS THE AGENTS READ IT\n" + view.for_agents(home),
+    with intents.ledger_write(home) as recovered:
+        intents.announce_recovered(recovered)
+        doc = view.portrait(home)
+        before = _questions(doc)
+        named = _named_questions(doc, about, source, latest)
+        model = view.for_agents(home)
+    parts = [FORM, "THE MODEL, AS THE AGENTS READ IT\n" + model,
              f"WHAT THEY OPENED THIS CONVERSATION ABOUT\n{about['text']}" + (f"\n\n{behind}" if behind else "")]
+    if pin:
+        parts.append("The finding is self-learn's own reading and may be wrong. Base each draft line on what "
+                     "the person says, never on the finding's words. Only a waiting question can be answered.")
     if near:
         parts.append("OTHER MOMENTS THAT MAY BEAR ON IT\n" + "\n".join(map(_moment_line, near)))
-    parts += ["THE DRAFT AS IT STANDS\n" + (json.dumps(latest["draft"], ensure_ascii=False, indent=1) if latest
-                                            else "(empty)")]
+    parts += ["THE DRAFT AS IT STANDS\n" + (json.dumps(
+        {k: v for k, v in latest["draft"].items() if k != "shown"}, ensure_ascii=False, indent=1) if latest else "(empty)")]
     told = next((r for r in reversed(_of(rows, "outcomes")) if latest and r["draft"] == latest["n"]), None)
     if told:
         parts.append("WHAT THAT DRAFT IS PREDICTED TO CHANGE (they see this beside the talk)\n" + "\n".join(
             f"- ({x['effect']}) {x['situation']} Today: {x['now']} With the draft: {x['then']}" for x in told["examples"])
             + f"\n{told['note']}")
-    parts += [              "THE CONVERSATION SO FAR\n" + _conversation(rows), "Reply to their last message.\n\n" + FORM]
+    parts += ["THE CONVERSATION SO FAR\n" + _conversation(rows), "Reply to their last message.\n\n" + FORM]
+    # What the last reply was promised, then what they opened, then what the draft as it stands was allowed to choose
+    # from, which this reply writes again. The whole request keeps to the limit, with room for a correction of the draft.
+    room = CALL_CHARS - len(DOCTRINE) - sum(len(p) + 2 for p in parts) - 20_000
+    asked, notes = _promised(home, rows)
+    subject = [about["ref"]] if about["kind"] == "entry" else []
+    stands = latest["draft"] if latest else {}
+    chosen = [i for e in _parts(stands, "entries") for i in _ids(e, "from") if i in (stands.get("shown") or ())]
+    evidence, brought, later, never = _bring(home, [i for i in dict.fromkeys([*asked, *subject, *chosen]) if i not in full], room)
+    later = [i for i in later if i in asked]
+    notes += [_too_much(_held(home), [i]) for i in never if i in asked]
+    if evidence:
+        parts.insert(3, "EVERYTHING BEHIND THESE LINES, so that you can split, merge or choose moments for them now\n\n" + evidence)
+    shown_anyway, full = full, {**full, **brought}
     prompt = "\n\n".join(parts)
     name = f"discuss-{disc[5:]}-{int(time.time()):x}"
     raw = answer(home, task="user_distiller", name=name, doctrine=DOCTRINE, prompt=prompt, timeout=TIMEOUT,
                  on_event=_Reply(send))
     reply, marked, tail = raw.partition(MARK)
     reply = ask_mod.redact(reply.strip()) or "I've moved the draft."
-    moved, draft, problem = bool(marked), None, None
-    if marked and tail.strip().strip("`").strip() != "null":
-        wrong: list[str] = []
-        for attempt in (1, 2):
-            try:
-                draft = as_json(tail)
-                wrong = [] if _empty(draft) else check(draft, home)
-            except CallFailed as exc:
-                wrong = [str(exc)]
-            if not wrong:
-                break
-            if attempt == 1:
-                if send:
-                    send({"ev": "drafting"})
-                try:
-                    tail = answer(home, task="user_distiller", name=f"{name}-fix", doctrine=DOCTRINE, timeout=TIMEOUT,
-                                  prompt=f"{prompt}\n\nYOUR REPLY\n{reply}\n\nYOUR DRAFT\n{tail}\n\nThe draft "
-                                  "cannot be used yet:\n" + "\n".join(f"- {w}" for w in wrong[:20])
-                                  + "\n\nGive only the corrected draft, as one JSON object.")
-                except CallFailed:
-                    break  # the reply they have read is kept all the same
-        if wrong:
-            moved, draft, problem = False, None, "That change could not be put into the draft. Say it once more, or differently."
-    if moved and draft and not _empty(draft):
-        draft = _settled(home, draft)
-    out: list[dict] = [{"op": "said", "who": "agent", "text": reply, **({"problem": problem} if problem else {})}]
+    if not marked or tail.strip().strip("`").strip() == "null":
+        return _save_reply(home, disc, reply, bool(marked), None, notes, later)
+    unchanged = "Your draft is unchanged." if latest else "Nothing was put into the draft."
+    undone: list[str] = []  # what could not be done, for the person
+    answered = False        # whether the draft answered the finding's closing question, which is no waiting one
+    for attempt in (1, 2):
+        try:
+            draft = {**as_json(tail), "shown": full}
+            # The questions cannot move again between checking and saving.
+            # Both calls, including a possible repair, stay outside this lock.
+            with intents.ledger_write(home) as recovered:
+                intents.announce_recovered(recovered)
+                # Before anything is bound: a waiting question may read the same.
+                invited = [s for s in _parts(draft, "settled") if invitation and s.get("text") == invitation]
+                if invited:
+                    draft["settled"] = [s for s in draft["settled"] if s not in invited]
+                if _bind_answers(draft, named, before, _questions(view.portrait(home))):
+                    undone.append(_CHANGED)
+                wrong = [] if _empty(draft) else check(draft, home, before=before)
+                if invited:
+                    answered = True
+                    wrong.append("The finding's closing question is not a waiting question. Leave that answer "
+                                 "out of settled and express what they told you as a change to a conclusion.")
+                if not wrong:
+                    if not _empty(draft):
+                        draft = _settled(home, draft)
+                    # Only null empties a draft. One that comes to nothing leaves the draft before it.
+                    if _empty(draft) and attempt == 1:
+                        return _save_reply(home, disc, reply, False, None, [*notes, *undone, unchanged], later)
+                    if _empty(draft) or answered and _useless(home, draft, latest):
+                        break
+                    saved, told, wants = _as_saved(home, draft, latest)
+                    promise, later = _next(home, wants, later, shown_anyway, room)
+                    return _save_reply(home, disc, reply, saved is not None, saved, [*notes, *undone, *told, *promise], later)
+        except CallFailed as exc:
+            wrong = [str(exc)]
+        if attempt == 2:
+            break
+        fix = (f"{prompt}\n\nYOUR REPLY\n{reply}\n\nYOUR DRAFT\n{tail}\n\nThe draft "
+               "cannot be used yet:\n" + "\n".join(f"- {w}" for w in wrong[:20])
+               + "\n\nGive only the corrected draft, whole, as one JSON object. It takes the place of the one above.")
+        if len(DOCTRINE) + len(fix) > CALL_CHARS:
+            undone.append("Self-learn's draft of that change had a fault, and to correct it takes more than fits one request.")
+            break
+        if send:
+            send({"ev": "drafting"})
+        try:
+            tail = answer(home, task="user_distiller", name=f"{name}-fix", doctrine=DOCTRINE, timeout=TIMEOUT, prompt=fix)
+        except CallFailed:
+            break  # the reply they have read is kept all the same
+    if answered:
+        undone.append(f"Self-learn could not turn your answer to “{invitation}” into a change.")
+    return _save_reply(home, disc, reply, False, None, [*notes, *(undone or [
+        "That change could not be put into the draft. Say it once more, or differently."]), unchanged], later)
+
+
+def _next(home: Path, wants: list[list[str]], later: list[str], anyway: dict[str, dict], room: int) -> tuple[list[str], list[str]]:
+    """What the next request brings for the changes in *wants*, after what was
+    left for *later*, and what to tell the person of it. All that a change needs
+    has to fit in one request with what is shown *anyway*."""
+    held, known = _held(home), moments.load(home).moments
+    size = {i: len(_block(held[i], known)) + 2 for i in {*later, *(i for want in wants for i in want)} & held.keys()}
+    told, promised, bring = [], [], list(later)
+    left = room - sum(size.get(i, 0) for i in later)
+    for want in wants:
+        new = [i for i in want if i not in anyway and i not in promised]
+        if sum(size[i] for i in want if i not in anyway) > room:
+            told.append(_too_much(held, want))
+            continue
+        bring += [i for i in want if i not in bring]
+        if (needs := sum(size[i] for i in new if i not in later)) <= left:
+            left -= needs
+            promised += [i for i in want if i not in promised]
+    if promised:
+        told.insert(0, f"Self-learn's next reply in this conversation will have everything behind {_titles(held, promised)} in view.")
+    return told, bring
+
+
+def _save_reply(home: Path, disc: str, reply: str, moved: bool, draft: dict | None, told: list[str], bring: list[str]) -> dict:
+    """Keep the reply, the draft if it *moved*, what the person is *told* beside
+    it, and the conclusions whose evidence the next request is to *bring*."""
+    problem = " ".join(dict.fromkeys(told)) or None
+    out: list[dict] = [{"op": "said", "who": "agent", "text": reply, **({"problem": problem} if problem else {}),
+                        **({"bring": bring} if bring else {})}]
     number = len(_of(moments.jsonl(_path(home, disc)), "draft")) + 1
     if moved:
         out.append({"op": "draft", "n": number, "draft": None if _empty(draft) else draft})
@@ -602,7 +1069,9 @@ def apply(home: Path, disc: str, n: int) -> dict:
         if latest is None or latest["n"] != n:
             raise Stale("The draft has moved on since then. Look at it again before you apply it.")
         draft = latest["draft"]
-        if check(draft, home):
+        known = moments.load(home).moments
+        entries, refused = _stored(draft, containers, known)
+        if check(draft, home) or refused:
             raise Stale("Something this draft builds on has changed since it was written. "
                         "Say a word in the conversation and it will be brought up to date.")
         today = chrono.now_iso()[:10]
@@ -610,7 +1079,6 @@ def apply(home: Path, disc: str, n: int) -> dict:
         doc = view.portrait(home)
         doc["order"] = places.current(doc, containers)
         before: dict[str, dict] = {"entries": {}, "yields": {}, "portrait": json.loads(json.dumps(view.stored(doc)))}
-        known = moments.load(home).moments
         made: dict[str, str] = {}
 
         def retire(entry_id: str, why: str) -> None:
@@ -619,18 +1087,12 @@ def apply(home: Path, disc: str, n: int) -> dict:
                 before["entries"][entry_id] = {"container": letter, **json.loads(json.dumps(entry))}
                 user_model.lapsed(entry, why)
 
-        for e in draft.get("entries") or []:
-            sources = _ids(e, "from")
-            # What stood behind the old line stands behind the new one, unless the draft says otherwise.
-            mine, against = ([m for m in _ids(e, key) or [m for i in sources for m in held[i][1].get(key) or []]
-                              if m in known] for key in ("moments", "against"))
-            off = user_model.barred(containers, _text(e, "title", TITLE_MAX))
-            mine = [m for m in dict.fromkeys(mine) if m not in off]
-            since = [str(known[m]["at"])[:10] for m in mine] + [held[i][1]["held_since"] for i in sources]
+        for e, new in zip(draft.get("entries") or [], entries, strict=True):
+            sources = new["from"]
+            since = [str(known[m]["at"])[:10] for m in new["moments"]] + [held[i][1]["held_since"] for i in sources]
             entry = user_model.fresh_entry(
-                containers, "F" if e["kind"] == "principle" else "D", title=_text(e, "title", TITLE_MAX),
-                because=_text(e, "because", 2000), limits=_text(e, "limits", 1000) or None, about=e["about"],
-                ref=f"discussion:{disc}", moments=mine, against=list(dict.fromkeys(m for m in against if m not in mine)),
+                containers, "F" if new["kind"] == "principle" else "D", ref=f"discussion:{disc}",
+                **{k: new[k] for k in ("title", "because", "limits", "about", *SIDES)},
                 yields_to=list(dict.fromkeys(y for i in sources for y in held[i][1].get("yields_to") or [])),
                 held_since=min(since) if since else today, confirmed_at=today, provisional=False)
             made[e["key"]] = entry["id"]
@@ -667,9 +1129,9 @@ def apply(home: Path, disc: str, n: int) -> dict:
                 doc["kept_at"] = {**(doc.get("kept_at") or {}), now: today}
                 doc["gone"] = [g for g in doc.get("gone") or [] if g != now]
         doc.update(portrait=prose, kept=kept)
-        because = {misses.name_of(u): u["misses"] for u in doc.get("unsure") or [] if u.get("misses")}
+        because = {misses.name_of(u): u["misses"] for u in view.questions(doc) if u.get("misses")}
         for s in draft.get("settled") or []:
-            doc["unsure"] = [u for u in doc.get("unsure") or [] if misses.name_of(u) != misses.name_of(s)]
+            doc["unsure"] = [u for u in doc.get("unsure") or [] if not view.readable(u) or misses.name_of(u) != misses.name_of(s)]
             doc.setdefault("settled", []).append({"at": today, "text": s["text"], "answer": _text(s, "answer", 1000),
                                                   **({"id": s["id"]} if s.get("id") else {}),
                                                   **({"misses": because[misses.name_of(s)]} if misses.name_of(s) in because else {})})
@@ -698,22 +1160,23 @@ def _undoable(rows: list[dict], containers: dict[str, list[dict]]) -> bool:
 
 
 def _unapplied(now: dict, old: dict, new: dict, containers: dict[str, list[dict]],
-               restored: dict[str, list[str]]) -> dict:
+               restored: dict[str, list[str]]) -> tuple[dict, bool]:
     """The portrait *now* with the step from *old* to *new* taken back, and
     everything settled or rewritten since left as it is."""
     successors = places.successors(containers)
-    before, after = places.read(old, successors), places.read(new, successors)
-    order = places.unapply(places.read(now, successors), before, after, restored, containers["F"])
+    # Restore in today's names, but compare against the draft as recorded.
+    before, after = places.read(old, successors), places.read(new, {})
+    order, kept = places.unapply(places.read(now, successors), before, after, restored, containers["F"])
     if view.stored(now) == new:
-        return {**{k: v for k, v in old.items() if k != "order_kept"}, "order": order}
+        return {**{k: v for k, v in old.items() if k != "order_kept"}, "order": order}, kept
     doc = dict(now)
     for key in ("kept", "gone", "settled"):
         was, became = old.get(key) or [], new.get(key) or []
         doc[key] = [x for x in now.get(key) or [] if x in was or x not in became]
         doc[key] += [x for x in was if x not in became and x not in doc[key]]
     doc["order"] = order
-    asked = {misses.name_of(u) for u in [*(new.get("unsure") or []), *(now.get("unsure") or [])]}
-    doc["unsure"] = list(now.get("unsure") or []) + [u for u in old.get("unsure") or [] if misses.name_of(u) not in asked]
+    asked = {misses.name_of(u) for u in [*view.questions(new), *view.questions(now)]}
+    doc["unsure"] = list(now.get("unsure") or []) + [u for u in view.questions(old) if misses.name_of(u) not in asked]
     prose, was, became = list(now.get("portrait") or []), old.get("portrait") or [], new.get("portrait") or []
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, became, was, autojunk=False).get_opcodes():
         if tag == "equal":
@@ -726,7 +1189,7 @@ def _unapplied(now: dict, old: dict, new: dict, containers: dict[str, list[dict]
             prose[at:at] = [p for p in was[j1:j2] if p not in prose]
     doc["portrait"] = prose
     doc["kept"] = [k for k in doc["kept"] if k in prose]
-    return doc
+    return doc, kept
 
 
 def undo(home: Path, disc: str) -> dict:
@@ -736,7 +1199,7 @@ def undo(home: Path, disc: str) -> dict:
     path = _path(home, disc)
     file_after: dict[str, str] = {}
 
-    def edit(containers: dict[str, list[dict]]) -> None:
+    def edit(containers: dict[str, list[dict]]) -> str:
         rows = moments.jsonl(path)
         last = next((r for r in reversed(rows) if r["op"] in ("applied", "undone")), None)
         if last is None or last["op"] != "applied":
@@ -761,14 +1224,18 @@ def undo(home: Path, disc: str) -> dict:
             _c, entry = user_model._find(containers, entry_id)  # noqa: SLF001
             if entry is not None and entry["status"] == "CURRENT" and set(entry.get("yields_to") or []) <= {*was, *last["made"]}:
                 entry["yields_to"] = was
-        doc = _unapplied(view.portrait(home), last["before"]["portrait"], last["after"], containers, restored)
+        doc, kept = _unapplied(view.portrait(home), last["before"]["portrait"], last["after"], containers, restored)
+        draft = _applied_draft(rows, last)
+        kept_order = kept and bool(draft and draft.get("order"))
         file_after["doc"] = view.render(doc)
         file_after["log"] = path.read_text(encoding="utf-8") + json.dumps(
-            {"op": "undone", "at": chrono.now_iso(), "draft": last["draft"]}) + "\n"
+            {"op": "undone", "at": chrono.now_iso(), "draft": last["draft"],
+             **({"kept_later_order": True} if kept_order else {})}) + "\n"
+        return KEPT_ORDER if kept_order else "Undone. It is as it was before."
 
-    user_model.revise(home, edit, by="human", message=f"self-learn: user-model discuss {disc} undone",
-                      also=lambda _none: {view.portrait_path(home): file_after["doc"], path: file_after["log"]})
-    return {"message": "Undone. It is as it was before."}
+    message = user_model.revise(home, edit, by="human", message=f"self-learn: user-model discuss {disc} undone",
+                                also=lambda _: {view.portrait_path(home): file_after["doc"], path: file_after["log"]})
+    return {"message": message}
 
 
 # -------------------------------------------------------------------- reading
@@ -778,10 +1245,16 @@ def _about(home: Path, rows: list[dict]) -> dict:
     """What a conversation is about, for the page: a prediction is told to
     them there."""
     about = rows[0]["about"]
+    if about["kind"] == "finding":
+        return {**about, "text": _pin(rows)["finding"]["headline"]}
     if about["kind"] != "guess":
         return about
     guess = next((r for r in foresight.rows(home) if r.get("moment") == about["ref"]), None)
     return {**about, "text": voice.guess_part(guess, "situation")} if guess else about
+
+
+def _version(rows: list[dict]) -> dict:
+    return {"version": _pin(rows)["version"]} if rows[0]["about"].get("kind") == "finding" else {}
 
 
 def data(home: Path, disc: str) -> dict[str, Any]:
@@ -791,16 +1264,18 @@ def data(home: Path, disc: str) -> dict[str, Any]:
     told = next((r for r in reversed(_of(rows, "outcomes")) if live and r["draft"] == live["n"]), None)
     undoable = _undoable(rows, user_model.show(home)["containers"])
     applied = _in_force(rows) if undoable else None
+    in_use = _applied_draft(rows, applied) if applied else None
     return {
-        "id": disc, "about": _about(home, rows), "started": rows[0]["at"],
+        "id": disc, "about": _about(home, rows), "started": rows[0]["at"], **_version(rows),
         "said": [{"at": r["at"], "who": r["who"], "text": r["text"], "problem": r.get("problem")} if r["op"] == "said"
-                 else {"at": r["at"], "who": r["op"], "text": "Applied" if r["op"] == "applied" else "Undone"}
+                 else {"at": r["at"], "who": r["op"],
+                       "text": "Applied" if r["op"] == "applied" else KEPT_ORDER if r.get("kept_later_order") else "Undone"}
                  for r in rows if r["op"] in ("said", "applied", "undone")],
         "draft": {"n": live["n"], "summary": _text(live["draft"], "summary", 500) or None, "cards": cards(home, live["draft"]),
-                  "fits": not check(live["draft"], home)} if live else None,
+                  "fits": not (check(live["draft"], home) or _as_stored(home, live["draft"])[1])} if live else None,
         "outcomes": {"examples": told["examples"], "note": told["note"]} if told else None,
         "can_undo": undoable,
-        "applied": [c for r in _of(rows, "draft") if applied and r["n"] == applied["draft"] for c in cards(home, r["draft"])],
+        "applied": cards(home, in_use) if in_use else [],
     }
 
 
@@ -811,12 +1286,67 @@ def recent(home: Path, n: int = 12) -> list[dict]:
         rows = moments.jsonl(path)
         if len(rows) < 2 or rows[0].get("op") != "start":
             continue
-        out.append({"id": path.stem, "about": _about(home, rows), "at": rows[-1]["at"],
+        out.append({"id": path.stem, "about": _about(home, rows), "at": rows[-1]["at"], **_version(rows),
                     "state": "draft" if _live(rows) else "applied" if _in_force(rows) else "talk"})
     ordered = sorted(out, key=lambda r: r["at"], reverse=True)
     other = [r["id"] for r in ordered if r["state"] != "draft"]
     recent_other = set(other[:n])
     return [r for r in ordered if r["state"] == "draft" or r["id"] in recent_other]
+
+
+def settlement(rows: list[dict], source: dict | None = None) -> dict | None:
+    """Latest standing Apply relevant to this finding, or the latest standing
+    Apply of any kind when no finding was supplied."""
+    standing: list[int] = []
+    for at, row in enumerate(rows):
+        if row.get("op") == "applied":
+            standing.append(at)
+        elif row.get("op") == "undone" and standing:
+            standing.pop()
+
+    ancestors: dict[str, set[str]] = {}
+    latest = None
+    for at in standing:
+        applied = rows[at]
+        draft = _applied_draft(rows, applied)
+        if not draft or _damaged(draft):
+            continue
+        touched = _replaced(draft)
+        touched |= {old for i in touched for old in ancestors.get(i, ())}
+        # Keep each replacement's own sources. A new line in the same draft
+        # does not descend from any of the lines that draft replaced.
+        entries, made = _parts(draft, "entries"), _ids(applied, "made")
+        if len(entries) == len(made):
+            for entry, new in zip(entries, made):
+                parents = set(_ids(entry, "from"))
+                ancestors[new] = parents | {old for i in parents for old in ancestors.get(i, ())}
+        answered = [s.get("key") or misses.name_of(s) for s in _parts(draft, "settled")]
+        if source is not None and not (touched.intersection(source.get("rests_on", {}))
+                                       or (source.get("question") or {}).get("key") in answered):
+            continue
+        latest = {"at": applied.get("at"), "draft": applied.get("draft"), "touched": sorted(touched),
+                  "answered": answered, "summary": _text(draft, "summary", 500) or None}
+    return latest
+
+
+def finding_threads(home: Path) -> dict[str, Thread]:
+    """Every finding's conversation, including ones no longer in recent()."""
+    found = {}
+    sources = None
+    for path in folder(home).glob("disc-*.jsonl"):
+        rows = moments.jsonl(path)
+        about = rows[0].get("about") if rows else None
+        if not isinstance(about, dict) or about.get("kind") != "finding":
+            continue
+        ref, version = about.get("ref"), _pin(rows).get("version")
+        if not isinstance(ref, str) or not isinstance(version, int):
+            continue
+        last = next((r.get("at") for r in reversed(rows) if r.get("op") == "said" and r.get("who") == "you"), None)
+        if sources is None:
+            sources = _finding_rows(home)
+        settled = settlement(rows, sources.get((ref, version), {}))
+        found[ref] = Thread(path.stem, ref, version, last, _live(rows) is not None, settled)
+    return found
 
 
 def _files(home: Path) -> list[list[dict]]:
@@ -897,11 +1427,18 @@ def _held_by(live: dict) -> set[str]:
     return _replaced(live["draft"])
 
 
+def teaches(about: dict) -> bool:
+    """Only Apply can teach from a conversation about self-learn's own reading."""
+    return about.get("kind") != "finding"
+
+
 def _talks(home: Path) -> list[tuple[list[dict], datetime | None]]:
     """Readable conversations with the end of any expired hold, latest first."""
     now = datetime.fromisoformat(chrono.now_iso())
     readable: list[tuple[list[dict], datetime | None]] = []
     for rows in _files(home):
+        if not teaches(rows[0].get("about") or {}):
+            continue
         live = _live(rows)
         until = _hold_until(live) if live else None
         if (until is None or now > until) and any(r.get("who") == "you" for r in rows):
@@ -923,8 +1460,18 @@ def for_distiller(home: Path) -> str:
     parts: list[str] = []
     for rows, _until in _talks(home):
         state = "they applied a change" if _in_force(rows) else "nothing is applied; thinking aloud"
-        part = f"About {json.dumps(rows[0]['about']['text'], ensure_ascii=False)} ({state}):\n" + "\n".join(
-            f"  {json.dumps(r['text'][:2000], ensure_ascii=False)}" for r in _of(rows, "said") if r["who"] == "you")
+        about = rows[0]["about"]
+        title = about["text"]
+        words = [r["text"] for r in _of(rows, "said") if r["who"] == "you"]
+        if about["kind"] == "finding":
+            pin = _pin(rows)
+            source = _finding_rows(home).get((about["ref"], pin["version"]), {})
+            title = " / ".join(e["title"] for e in source.get("rests_on", {}).values())
+            for r in rows:
+                if r.get("finding"):
+                    words = [w.replace(r["finding"]["headline"], "[quoted finding]") for w in words]
+        part = f"About {json.dumps(title, ensure_ascii=False)} ({state}):\n" + "\n".join(
+            f"  {json.dumps(w[:2000], ensure_ascii=False)}" for w in words)
         if parts and sum(map(len, parts)) + len(part) > DISTILLER_CHARS:
             break
         parts.insert(0, part[:DISTILLER_CHARS])

@@ -117,26 +117,27 @@ def current(doc: dict, containers: dict[str, list[dict]]) -> list[Row]:
 
 
 def unapply(current: list[Row], before: list[Row], after: list[Row],
-            restored: dict[str, list[str]], principles: list[dict]) -> list[Row]:
-    """Take back a draft in today's names. Compare its rows only, so adding
-    a new perspective need not keep an order the person is undoing."""
+            restored: dict[str, list[str]], principles: list[dict]) -> tuple[list[Row], bool]:
+    """Return the rows after undo and whether a later order had to stand.
+    Compare only the rows and marks the draft actually saved. A join can
+    still sit beside a source that no longer points to it after a put-back."""
     prior = ids(before)
     # A merge can restore several names. Use their original order, not JSON key order.
     for group in restored.values():
         group.sort(key=lambda i: prior.index(i) if i in prior else len(prior))
     known = set(ids(after))
-    if ([i for i in ids(current) if i in known] != ids(after)
-            or [i for i in ids(current, fixed=True) if i in known] != ids(after, fixed=True)):
+    if [row for row in current if row["id"] in known] != after:
         # Keep a later order. Older drafts did not leave hidden source rows.
-        return place(current, replace={i: [i, *group] for i, group in restored.items()})
+        return place(current, replace={i: [i, *group] for i, group in restored.items()}), True
     # Restore only the slots the draft knew. Even a reword whose source
     # came back keeps the source's pre-draft mark. Its forward link is
     # gone by then, but the new wording still records what it rewrote.
     result = place(before, proposed=_in_slots(ids(current), prior))
     fixed = set(ids(before, fixed=True))
     fixed.update(made for made, group in restored.items() if fixed.intersection(group))
-    later_marks = set(ids(current, fixed=True)) - known
+    # A replacement included in the restored order already inherited its mark.
+    later_marks = set(ids(current, fixed=True)) - known - set(prior)
     for e in principles:  # entries are appended in creation order
         if e["id"] in later_marks and (not e.get("rewrote") or e["rewrote"] in fixed):
             fixed.add(e["id"])
-    return [Row(id=i, fixed=i in fixed) for i in ids(result)]
+    return [Row(id=i, fixed=i in fixed) for i in ids(result)], False

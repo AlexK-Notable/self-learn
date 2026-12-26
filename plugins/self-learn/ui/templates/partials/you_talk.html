@@ -63,7 +63,7 @@
     <li class="said said-it"><span class="visually-hidden">Self-learn said: </span>{% for p in s.paras %}<p>{{ p }}</p>{% endfor %}
       {%- if s.problem %}<p class="said-problem">{{ s.problem }}</p>{% endif %}</li>
     {%- else %}
-    <li class="said said-mark">{{ "You applied the draft" if s.who == "applied" else "You undid it" }}{% if s.when %} · {{ s.when }}{% endif %}</li>
+    <li class="said said-mark">{{ s.text }}{% if s.when %} · {{ s.when }}{% endif %}</li>
     {%- endif %}
     {%- endfor %}
     {%- if turn.running %}
@@ -114,7 +114,7 @@
     </p>
   </div>
   {%- elif flash.said %}
-  <p class="you-told talk-flash" role="status" tabindex="-1" data-talk-focus>{{ flash.said }}{% if flash.undone and v.draft %} The draft is still here, if you want it.{% endif %}</p>
+  <p class="you-told talk-flash" role="status" tabindex="-1" data-talk-focus>{{ flash.said }}{% if flash.undone and v.draft %} You can apply the draft again if you want it.{% endif %}</p>
   {%- endif %}
   {%- if v.can_undo and not flash.applied %}
   <div class="talk-in-force"><p>What you applied from this conversation is in use.</p>

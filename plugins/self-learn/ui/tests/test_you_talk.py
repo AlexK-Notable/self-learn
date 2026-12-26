@@ -509,3 +509,18 @@ def test_the_page_of_a_conversation_calls_self_learn_by_its_name(world):
     assert sum("elf-learn" in text for text in texts) > 10  # the sentences are there to be read
     assert [m.group(0) for text in texts for m in FOR_SELF_LEARN.finditer(text)] == []
     assert FOR_SELF_LEARN.search("It set this aside to answer you.") and FOR_SELF_LEARN.search("push back, or ask it something")
+
+
+def test_conversation_remembers_that_undo_left_the_order_alone(world):
+    client, runner, _ask, state = world
+    message = "Self-learn took the draft back and kept the current order of perspectives."
+    state["talk"]["said"].extend([
+        {"who": "applied", "text": "Applied"},
+        {"who": "undone", "text": message},
+    ])
+    runner.queue_result(RunResult(0, stdout=json.dumps({"message": message})))
+    reply = client.post(f"/you/talk/{DISC}/undo", headers=HX).text
+    assert message in reply
+    reopened = client.get(f"/you/talk/{DISC}").text
+    assert "You applied the draft" in reopened
+    assert message in reopened and "You undid it" not in reopened

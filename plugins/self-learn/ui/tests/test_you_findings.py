@@ -680,6 +680,18 @@ def test_what_stands_in_the_panel_says_what_it_is(page, talkable):  # noqa: F811
     assert talkable.app.state.runner.calls[-1] == ["user-model", "discuss", "undo", ONE[1], "--json"]
 
 
+@pytest.mark.parametrize(("text", "says"), [
+    ("Undone", "You undid it"),
+    ("Self-learn took the draft back and kept the current order of perspectives.",) * 2])
+def test_the_panel_says_what_an_undo_did(front, text, says):
+    client, runner, state = front
+    state["talk"]["said"] += [{"at": None, "who": "applied", "text": "Applied"}, {"at": None, "who": "undone", "text": text}]
+    runner.queue_result(RunResult(0, stdout=json.dumps({"message": "What the verb says."})))
+    answer = client.post(f"/you/talk/{state['talk']['id']}/undo?view=panel", headers=HX).text
+    marks = re.findall(r'<li class="said said-mark">([^<]*)</li>', answer)
+    assert marks == ["You applied the change", says] and "What the verb says." in answer
+
+
 REWRITTEN = "Self-learn has rewritten this finding since you opened it."
 
 

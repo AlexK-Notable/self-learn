@@ -178,7 +178,10 @@ def build(data: object, say: dict | None, predicting: dict | None) -> dict[str, 
             said.append({"who": who, "text": text, "paras": _paras(text), "problem": _text(row.get("problem")),
                          "when": _day(row.get("at"))})
         elif who in ("applied", "undone"):
-            said.append({"who": who, "when": _day(row.get("at"))})
+            label = "You applied the draft" if who == "applied" else "You undid it"
+            if who == "undone" and text and text != "Undone":
+                label = text
+            said.append({"who": who, "text": label, "when": _day(row.get("at"))})
     last_you = said[-1]["text"] if said and said[-1]["who"] == "you" else None
 
     # The reply: being written, or owed (their words are in, no answer came).

@@ -378,7 +378,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
     order = [e["id"] for e in view.in_order(containers["F"], places.ids(doc.get("order") or []))]
     others = [e for c in "AEFBCD" for e in containers.get(c, []) if e["status"] == "CURRENT"]
     others.sort(key=lambda e: order.index(e["id"]) if e["id"] in order else len(order))
-    questions = [u for u in doc.get("unsure") or [] if u.get("id")]
+    questions = [u for u in view.questions(doc) if u.get("id")]
     # The most needed parts are filled first; they are printed in the order they are read.
     cases_ = sheet.part("THE CASES", told_cases, counts=True)
     titles = sheet.part("ALL THE LINES OF THE MODEL, the principles first, most important first (their reasons are not shown)", [
@@ -412,7 +412,7 @@ def for_distiller(home: Path, containers: dict[str, list[dict]]) -> list[str]:
         parts.append("RIGHT GUESSES THAT WENT BY NO LINE (something is known about them that is written nowhere; write it, if an "
                      "agent would act differently for knowing it)\n" + "\n".join(
                          f"- {_brief(r)} Guessed because: {_clip(r.get('because'), 500)}" for r in unwritten))
-    if asked := [u["text"] for u in view.portrait(home).get("unsure") or [] if u.get("misses")]:
+    if asked := [u["text"] for u in view.questions(view.portrait(home)) if u.get("misses")]:
         parts.append("QUESTIONS ASKED BECAUSE OF A WRONG GUESS, STILL WAITING FOR THEM (they stay by themselves; leave them out of "
                      "\"unsure\")\n" + "\n".join(f"- {_clip(t, 100)}" for t in asked[-QUESTIONS:])
                      + (f"\n({len(asked) - QUESTIONS:,} more are not shown.)" if len(asked) > QUESTIONS else ""))
@@ -543,12 +543,12 @@ def _question(given: dict, doc: dict, entries: dict[str, dict], theirs: set[str]
 
     doc["unsure"] = [*(doc.get("unsure") or [])]
     if "id" in given:
-        n = next((n for n, u in enumerate(doc["unsure"]) if u.get("id") == given["id"]), None)
+        n = next((n for n, u in enumerate(doc["unsure"]) if view.readable(u) and u.get("id") == given["id"]), None)
         if n is None:
             raise Refused(f"no question {given['id']} is waiting")
         asked = doc["unsure"][n] = {**doc["unsure"][n]}
     else:
-        if any(_asks_the_same(given["text"], u["text"]) for u in [*doc["unsure"], *(doc.get("settled") or [])]):
+        if any(_asks_the_same(given["text"], u["text"]) for u in [*view.questions(doc), *(doc.get("settled") or [])]):
             raise Refused("the question reads like one that is waiting or was answered. Join that one by its id, or say which "
                           "conclusion this one is about")
         if odd := [m for m in given["moments"] if m not in known]:
@@ -566,9 +566,9 @@ def _question(given: dict, doc: dict, entries: dict[str, dict], theirs: set[str]
 def still_asked(unsure: list[dict], containers: dict[str, list[dict]], confirmed: str | None = None) -> list[dict]:
     """*unsure* without the questions asked because of a miss that the person
     has settled: a line one is about is gone, or is the one they *confirmed*
-    just now."""
+    just now. What cannot be read stays as it is."""
     entries = by_id(containers)
-    return [u for u in unsure if not u.get("misses") or all(
+    return [u for u in unsure if not view.readable(u) or not u.get("misses") or all(
         i != confirmed and entries.get(i, {}).get("status") == "CURRENT" for i in u.get("beliefs") or [""])]
 
 
@@ -582,7 +582,7 @@ def reopen(home: Path, doc: dict, wording: str, containers: dict[str, list[dict]
                  and q.get("misses") and isinstance(q.get("beliefs"), list)
                  and all(isinstance(i, str) for i in q["beliefs"])] if isinstance(closed, list) else []
     for question in still_asked(questions, containers):
-        if not any(_asks_the_same(question["text"], u["text"]) for u in [*waiting, *(doc.get("settled") or [])]):
+        if not any(_asks_the_same(question["text"], u["text"]) for u in [*view.questions({"unsure": waiting}), *(doc.get("settled") or [])]):
             waiting.append(question)
     if waiting or "unsure" in doc:
         doc["unsure"] = waiting
@@ -603,9 +603,10 @@ def keep_questions(doc: dict, new: list[dict], containers: dict[str, list[dict]]
     """A rethink's *new* questions, after those of *doc* that stay as they are:
     the ones asked because of a miss, until the person settles them, and the
     ones named in *held*, which a draft of theirs answers. A new one that reads
-    like one of these, or like one they answered, is left out."""
-    stay = still_asked([u for u in doc.get("unsure") or [] if u.get("misses") or name_of(u) in held], containers)
-    read = [s["text"] for s in [*stay, *(doc.get("settled") or [])]]
+    like one of these, or like one they answered, is left out. What cannot be
+    read stays in the file as it is."""
+    stay = still_asked([u for u in doc.get("unsure") or [] if not view.readable(u) or u.get("misses") or name_of(u) in held], containers)
+    read = [s["text"] for s in [*view.questions({"unsure": stay}), *(doc.get("settled") or [])]]
     for u in new:
         if not any(_asks_the_same(u["text"], text) for text in read):
             stay.append({"id": f"ask-{uuid.uuid4().hex[:8]}", **u})

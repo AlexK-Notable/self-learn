@@ -65,7 +65,7 @@ _MINE_REASONS = ("every model call failed", "could not save the checked answers"
 
 #: The You page's job, by the names its calls carry in the journal. The other
 #: names there (`talk-`, `discuss-`, `outcomes-`) are conversations.
-_LEARNING_CALLS = ("read-", "guess-", "compare-", "distil-", "case-", "links-")
+_LEARNING_CALLS = ("read-", "guess-", "compare-", "distil-", "case-", "links-", "findings-")
 
 #: What Claude Code writes in place of a model on a message it made itself.
 _NOT_A_MODEL = "<synthetic>"
