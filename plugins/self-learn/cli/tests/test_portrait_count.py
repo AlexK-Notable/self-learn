@@ -85,6 +85,14 @@ def test_a_line_that_is_theirs_is_not_offered(home):  # noqa: F811
     assert f"- {mine}" not in text and text.split("came up: ")[1] == other
 
 
+def test_two_lines_with_one_id_are_told_by_the_id(home):  # noqa: F811
+    """No writer makes these, and every reader takes them: what stands under the id last counts for both."""
+    ids = seed(home)
+    a, b = add(home, ids[0], title="You sew"), add(home, *ids[:3], title="You stitch", confirmed_at="2026-01-01")
+    user_model.revise(home, lambda c: user_model._find(c, b)[1].update(id=a), by="distiller", message="seed")
+    assert "rest on little" not in told(home) and told(home).split("came up: ")[1] == f"{a}, {a}"
+
+
 def test_the_number_never_changes_what_is_asked(home, monkeypatch):  # noqa: F811
     for i in seed(home):
         add(home, i, title=f"You bind {i}")
@@ -109,8 +117,10 @@ def test_more_lines_than_the_aim_are_never_taken_away_by_count(home, monkeypatch
     monkeypatch.setattr(distil, "BELIEFS", 1)
     entries = [add(home, i, title=f"You bind {i}") for i in seed(home)]
     model(monkeypatch, rethink())
-    distil.distil(home)
+    done = distil.distil(home)
     assert [held(home, i)["status"] for i in entries] == ["CURRENT"] * 4
+    assert {k: done[k] for k in ("principles", "beliefs", "dropped", "joined", "evidence", "argued")} == dict.fromkeys(
+        ("principles", "beliefs", "dropped", "joined", "evidence", "argued"), 0)  # the job stores it and the CLI prints it
 
 
 def test_putting_one_back_costs_no_other_line(home, monkeypatch):  # noqa: F811

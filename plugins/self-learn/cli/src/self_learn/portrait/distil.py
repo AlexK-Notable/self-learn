@@ -210,13 +210,14 @@ def _how_many(home: Path, containers: dict[str, list[dict]], known: dict[str, di
     beliefs, principles = held["B"] + held["C"] + held["D"], held["F"]
     if not beliefs and not principles:
         return ""
+    behind = {e["id"]: {m for m in e.get("moments") or [] if m in known} for e in beliefs + principles}
+    open_ = {e["id"] for e in beliefs + principles if not user_model.vouched(e)} - hold
     gone_by = _gone_by(home, containers) if predictions else None
     out = [count(containers)]
-    offered = [e for e in beliefs if not user_model.vouched(e) and e["id"] not in hold]
-    behind = {e["id"]: len({m for m in e.get("moments") or [] if m in known}) for e in offered}
-    if thin := [e for e in offered if behind[e["id"]] < 3]:
+    offered = [e for e in beliefs if e["id"] in open_]
+    if thin := [e for e in offered if len(behind[e["id"]]) < 3]:
         out += ["Beliefs that rest on little:", *(
-            f"- {e['id']} {e['title']} ({('no moment', 'one moment', 'two moments')[behind[e['id']]]})" for e in thin)]
+            f"- {e['id']} {e['title']} ({('no moment', 'one moment', 'two moments')[len(behind[e['id']])]})" for e in thin)]
     if gone_by is not None and (idle := [e["id"] for e in offered if not gone_by[e["id"]]]):
         out.append("No prediction or decision has gone by these yet, perhaps because they are new or nothing about them came up: "
                    + ", ".join(idle))
@@ -558,7 +559,8 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
     *touched* collects the entries that were given evidence."""
     from . import discuss  # it builds on this module
 
-    counts: dict[str, Any] = {"principles": 0, "beliefs": 0, "dropped": 0, "evidence": 0, "argued": 0}
+    # ``joined`` is always 0: nothing counts it since S-279, and whoever reads the stored result still finds it.
+    counts: dict[str, Any] = {"principles": 0, "beliefs": 0, "dropped": 0, "joined": 0, "evidence": 0, "argued": 0}
     kept_rows: list[dict] = []
     touched = set() if touched is None else touched
 
