@@ -7074,7 +7074,7 @@ today, null for every setting but `occasions.route`, where it says the route in 
 whether there is a key, the month's estimate against the limit and, when the
 reader may not run, why. `doctor settings` and the settings page show the same line.
 
-### 3a.19 Which principles a conclusion goes with *(S-NEXT-perspectives)*
+### 3a.19 Which principles a conclusion goes with *(S-277)*
 
 A conclusion is a current entry of containers A to D, a principle one of F (§3a.14). A conclusion **supports** a
 principle when it is a case of it, and **limits** it where following the principle would be the wrong thing to do there.

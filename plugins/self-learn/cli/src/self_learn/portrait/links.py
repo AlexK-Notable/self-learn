@@ -1,4 +1,4 @@
-"""Which principles each conclusion goes with (S-NEXT-perspectives, 02 §3a.19).
+"""Which principles each conclusion goes with (S-277, 02 §3a.19).
 
 A conclusion is a current entry of containers A to D, a principle one of F; the
 person reads "perspective". A conclusion **supports** a principle when it is a

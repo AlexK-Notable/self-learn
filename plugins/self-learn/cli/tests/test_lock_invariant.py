@@ -1069,7 +1069,7 @@ _ARGV_FOR = {
         ["user-model", "add", "--container", "A", "--title", "held lock title",
          "--because", "held lock because", "--source", "own-words",
          "--by", "human", "--ref", "stmt-11112222"],
-        # S-NEXT-perspectives: the fixture model holds both, and an agent's shell is not what is asked about here.
+        # S-277: the fixture model holds both, and an agent's shell is not what is asked about here.
         # The test itself checks that these get as far as the lock.
         ["user-model", "place", "{conclusion}", "--under", "{principle}"],
         ["user-model", "take-off", "{conclusion}", "--under", "{principle}"],
@@ -1275,7 +1275,7 @@ class TestEveryCommandSurvivesAHeldLock:
         ties = argv[:2] in (["user-model", "place"], ["user-model", "take-off"])
         entries = {"conclusion": "D", "principle": "F"} if ties else {}
         if ties:
-            # An unknown entry or an agent's shell is refused without a lock, and this case would pass vacuously.
+            # An agent's shell is refused before the lock, and an unknown entry once under it, so the calls after it need both.
             from self_learn import settings, user_model
 
             monkeypatch.setattr(settings, "agent_caller", lambda: False)
