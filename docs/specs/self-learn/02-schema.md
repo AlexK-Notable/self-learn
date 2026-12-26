@@ -6532,19 +6532,21 @@ from and the times it did not hold.
 `user-talk.jsonl` (append only; a damaged row is skipped) and
 `user-portrait.json` (replaced whole). Beliefs stay in `user-model.md`.
 
-- **Perspective order** *(S-NEXT-one-order)*. Each row of `order` has an `id`
-  and a boolean `fixed`. The fixed rows, read in sequence, give the relative
-  order the person chose. Only current perspectives show. A dropped one keeps
-  a hidden place. Perspectives with no recorded place follow in file order.
-  In an older portrait or discussion snapshot, `order` listed ids and
-  `order_kept` listed the person's choices. Self-learn follows replacements
-  and fits the displayed order around those choices, retaining missing fixed
-  rows. Reading leaves the files alone. The next portrait write saves only
-  the rows.
-  - `portrait/places.py` places replacements, draft changes and nightly
-    answers. A replacement inherits the place and mark. Both parts of a
-    split inherit the mark. A draft that explicitly moves perspectives fixes
-    their new sequence.
+- **Perspective order** *(S-NEXT-one-order)*. In memory each row has an
+  `id` and a boolean `fixed`. The fixed rows give the relative order the
+  person chose. On every write of the portrait or a discussion snapshot,
+  self-learn saves `order` as the list of ids and `order_kept` as the ids
+  of the fixed rows in that same sequence. Older jobs can read both lists.
+  Reading leaves the files alone. If older lists disagree, the person's
+  choices take precedence. A missing successor inherits its source's place.
+  Perspectives with no recorded place follow in file order.
+  - Only current perspectives show. Every ending leaves the perspective's
+    row in place, hidden, whether dropped, replaced, joined, split or undone.
+    `portrait/places.py` puts a replacement just before its source. Both parts
+    of a split inherit the mark. A join takes the first fixed place among
+    its sources, or the first place if none was fixed. The original rows
+    keep their relative order whichever one the person puts back first.
+    An explicit move in a draft fixes the sequence the person chose.
   - Self-learn checks the answer against the fixed sequence. If the person
     moves a perspective between that check and the write, the latest choice
     wins in the fixed positions and self-learn keeps the rest of the answer.
@@ -6693,8 +6695,8 @@ from and the times it did not hold.
       a last moment kept though it does not fit (`unfit_kept`) goes where it was found to belong as soon as anything else speaks for the new entry. New evidence for a standing entry never moves a moment
       that is there on the other side either; a moment that one answer names for an entry and against it, in one change or in two, counts against.
     - *What it gives way to.* An answer that leaves `yields_to` out keeps what the old entries gave way to; `[]` means nothing.
-    - *A place the person chose* in the order of the principles passes to the principle that takes the entry over, the first place when it takes over several. The prompt, the check and the write
-      all read the order that way. A dropped principle's place is kept for when it is put back.
+    - *A place the person chose* in the order of the principles passes to the principle that takes the entry over, the first chosen place when it takes over several. The prompt, the check and the write
+      all read the order that way. Each ended principle keeps a hidden place for when the person puts that principle back.
     - *The `why`,* needed for several: one the person can read, of at most 500 characters, or the answer goes back. Each ended entry keeps it whole as `joined_because`.
   - *All or none.* When any entry to be replaced is no longer to be had at the time of writing, or holds evidence the session was not shown (a decision still to be guessed, a moment that cannot be
     read, or anything after the day a look at the past stops at), when nothing would speak for the new one, or when that check found different things about one moment for two of them
@@ -6915,10 +6917,11 @@ from and the times it did not hold.
     questions still open are saved in one version of the portrait with the entry change.
     A won case that replaces the new words writes another principle.
     Earlier answers stay as recorded.
-  - **Putting back the old wording** follows successive replacements to the one
-    in the order. The old wording comes immediately after the replacement,
-    with the same fixed mark. If the replacement was dropped, incoming links
-    return to the old wording and the replacement keeps a hidden place.
+  - **Putting back the old wording** reveals its own row. If an older file
+    kept only the replacement, self-learn puts the original immediately
+    after the replacement with the same fixed mark. Incoming links follow
+    the replacements to the end and return to the original when the last
+    replacement has been dropped.
   - **Undoing a reword** *(S-NEXT-one-order)*. For a conclusion or a perspective,
     self-learn checks the revision and title under the lock when the person
     rewords the entry. The new entry names the original in `rewrote`.
@@ -6929,7 +6932,15 @@ from and the times it did not hold.
     the new wording and restores the original entry, advancing its revision
     and returning its place and incoming links. Its evidence, exceptions,
     outgoing links and review state remain, even for identical wordings.
-    The statement and the history of both wordings remain in the ledger.
+    A placement on the new words follows `rewrote` to the original while
+    the new words are undone. When rewording closes questions from missed
+    predictions, self-learn saves those questions in `user-challenges.jsonl`
+    as `{op: reword, new, closed}` in the same commit. Undo reopens them if
+    their subjects stand and no equivalent question is open or answered.
+    The statement and both wordings remain in the ledger. Self-learn leaves
+    the withdrawn statement out of the rethink's evidence and refuses the
+    undone title unless a standing entry reads the same. Agents never see a
+    standing title repeated under “NO LONGER HELD”.
 - **Agents' view** (`portrait/view.py`): the steward's `user_model` block and
   the overseer's `how-they-decide.md`. Their own words first, then the
   principles in order, then the beliefs, each with its limits, its evidence and
@@ -6973,7 +6984,7 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   takes a won case (§3a.16) to move them.
 - **What stays settled** is kept in `user-portrait.json`: `kept` (paragraphs a
   new portrait must repeat word for word), `gone` (paragraphs not to say again),
-  `settled` (questions answered) and the fixed rows of `order` (§3a.14). The distiller is told, its
+  `settled` (questions answered) and the ids of the fixed rows in `order_kept` (§3a.14). The distiller is told, its
   proposal is checked against them, and checked again under the lock. It also
   reads the person's side of these conversations, and runs the night after any
   new one. For as long as a draft is open, no job changes, ends or adds to an entry it would
@@ -6988,10 +6999,16 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   remains open and can still be applied if it fits. The You page's read
   always lists discussions with an open draft, alongside up to 12 others.
 - **Undo** takes back the last applied draft of a conversation and nothing
-  settled or rewritten since. The old order follows later replacements. In a
-  later order a restored principle takes the place and fixed mark of the draft's
-  wording. Once a line the draft made has been changed
-  again, there is nothing to undo.
+  settled or rewritten since. The before and after snapshots store `order`
+  and `order_kept` as in §3a.14. Undo compares the order and marks only for
+  the perspectives the draft knew, following later replacements. When both
+  still match, self-learn restores the earlier order and marks in those
+  places. Newer perspectives keep their slots and independent marks.
+  Another wording inherits the original mark even when the person has
+  already put the original back. A later move stands, with
+  restored perspectives inheriting the place and mark of the draft wording.
+  Every wording the undo ends keeps a hidden row. Once a line the draft
+  made has been changed again, there is nothing to undo.
 - **A line that replaces another** keeps what it gave way to and, unless the
   draft names its own moments, the moments behind it. No job may bring back a
   title the person replaced.
