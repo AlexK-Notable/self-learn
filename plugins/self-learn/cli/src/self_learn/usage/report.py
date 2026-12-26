@@ -17,7 +17,7 @@ from ..primitives import chrono, names
 from . import db, schema
 from .context import JOBS
 
-__all__ = ["doctor_rows", "render", "status"]
+__all__ = ["bring_in", "doctor_rows", "render", "status"]
 
 _TABLES = ("runs", "calls", "call_models", "limit_checks", "plan_windows", "period_totals", "imports", "gaps")
 
@@ -120,3 +120,24 @@ def render(home: Path, *, as_json: bool) -> int:
     for verdict, _name, detail in doctor_rows(home):
         print(f"{verdict}: {detail}", file=sys.stdout if verdict == "OK" else sys.stderr)
     return 0 if found["state"] != "unreadable" else 1
+
+
+def bring_in(home: Path, *, copies: bool, really: bool, as_json: bool) -> int:
+    from . import imports
+
+    if not db.takes_part(home):
+        print("usage import: this ledger is not a git repository, so nothing is recorded for it", file=sys.stderr)
+        return 1
+    try:
+        done = (imports.from_session_copies if copies else imports.from_journals)(home, really=really)
+    except imports.AlreadyDone:
+        print("usage import: this was brought in before, so nothing was changed", file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps({"dry_run": not really, "sources": done}, indent=2))
+        return 0
+    print(f"{'source':<22}{'read':>7}{'added':>7}  left out")
+    for source, row in done.items():
+        print(f"{source:<22}{row['read']:>7}{row['added']:>7}  {', '.join(f'{n} {why}' for why, n in row['left'].items())}")
+    print("Nothing was saved: this was a dry run." if not really else "Saved.")
+    return 0

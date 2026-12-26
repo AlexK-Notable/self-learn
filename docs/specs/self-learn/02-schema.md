@@ -7511,6 +7511,51 @@ never sorted under a type, and a missed prediction is told as a single case with
   The answer is `{id, on_page, message}`; `on_page` is false after `--back` when the page is full, and while learning is
   switched off, when the page shows no finding: `message` then says that it is shown again once learning is on. **Read:** `user-findings` (§3a.10b).
 
+### 3a.21 The usage database *(S-NEXT-usage)*
+
+`<ledger>/.usage/usage.sqlite3` holds what self-learn's work with models uses: one row for every run of a job, every
+session with a model and every embedding request. It only records. No job asks it whether a call may be made; the two
+spending records that guard real money (§§3a.17–18) stay as they are. The tables, their columns and what each means are in
+`usage/schema.py`, and SQLite keeps those comments in the file itself.
+
+- **What is there.** `runs` and `calls` (a call belongs to one run and is of one step that its job may have); `call_models`,
+  what a call used of each model, side work of Claude Code's included; `plan_windows`, what Claude Code said of the plan's
+  own limits, which are the whole account's and never self-learn's share; `limits` and `limit_checks`, for the limits on
+  model use, which nothing fills yet; `period_totals`, amounts known only as a sum, never added to the calls; `imports`,
+  `gaps`, `refused_values`, `schema_history`; the lists of names the code fills; and the view `call_totals`.
+- **What the figures mean.** `payer` is read from the environment the session is started with. On the plan, dollars are
+  what the same work costs on an API key. `reported_usd` is a call's own cost by Claude Code's account. In a session that goes
+  on with an earlier one it is the running total less the earlier total, and NULL when that is not known.
+  `estimated_usd` comes from self-learn's own price list, with the list's date. `cost_known` and `tokens_known` say `complete`,
+  `partial` or `none`, and the view gives no sum that has a part missing. A call that timed out has the input its replies
+  reported and no cost.
+- **When.** A call's row is saved before anything is sent and once more when it is over, however it ends; so a call that
+  was killed is a row without an end. A run is saved at its start and its end, also one that found nothing to do. A dry
+  run or preview that calls a model is recorded like any other, so it does write here.
+- **Never in the way.** A save waits at most two seconds and never raises. While the process holds the ledger's lock, rows
+  are kept until the next save. A row that cannot be saved goes to a file in `.usage/waiting/`, and any later save adds it.
+  What cannot even wait is counted, and the count becomes a row of `gaps`. A file that is damaged by SQLite's own check is
+  kept as `usage.damaged-<time>.sqlite3` and a new one is begun; a file that vanished is noted, by the marker `began` beside
+  it. A file of a newer version is left alone, and the rows wait.
+- **Never any words.** Each column takes only a number, a time, an id in the shape its maker gives it, a model's name or a
+  word from a list. Anything else is left out and counted under the column's name in `refused_values`. No prompt, answer,
+  lesson, path, address or key gets in.
+- **Backups and restoring.** The folder ignores itself in git and lies in the ledger, where backups reach and a cache wipe
+  does not. The live file may be copied in the middle of a save. The daily maintenance job (13 §5) therefore writes
+  `usage.snapshot.sqlite3`, whole and checked. **A restore puts that copy in place of `usage.sqlite3`**, with the service
+  stopped and any `usage.sqlite3-journal` removed.
+- **A new version** of the tables is a new entry at the end of `schema.VERSIONS`. The file is copied to
+  `usage.before-v<N>.sqlite3` first, and each version is applied whole or not at all.
+
+**Commands.** `usage status [--json]` and `doctor usage` read only: rows by job, since when, the daily copy, and what is
+missing: lost or waiting rows, values left out, calls of no known step or payer, and jobs the background service ran in the last week
+that left no row. `usage import [--dry-run] [--json]` brings in, once, what the older journals say of the time before the
+database began. Do it after the services run the new code, with the background service idle. Such rows carry `import_id`.
+The run a call belongs to is found by the run's id or by time; a cost no known run holds goes to `period_totals`.
+A mined session's own time is not known, so its row has its run's times. `usage import --session-copies` is a step of its own: the
+token counts of steward, worker and overseer sessions that no journal gives a cost for, from the kept copies of their transcripts.
+None of the four calls a model.
+
 ## 4. Managed sections (the compile targets' contract)
 
 Compilers own exactly the region between their markers, and nothing else:

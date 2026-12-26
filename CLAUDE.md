@@ -81,7 +81,8 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   them (measured 2026-09-03). The override channel outranks `config.yaml` and exists
   for read verbs against a live ledger.
 - `self-learn overseer run --dry-run` is a read verb against the live
-  ledger: it writes only inside the cache stage, commits nothing, and is
+  ledger: it writes only inside the cache stage and what its model calls used
+  into the usage database (02 §3a.21), commits nothing, and is
   safe under the standing override prefix a host's `CLAUDE.local.md`
   names for read-only work. `self-learn steward run --dry-run` has the
   same property, for the same reason (`commands/review.md`'s
@@ -140,6 +141,9 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   only under the user's standing grant, with a reason, and report it; off is the
   rollback. `occasions read` and `occasions search` make real model calls, and the
   search pays for embeddings.
+- `usage status` and `doctor usage` only read. `usage import` (S-NEXT-usage) is run once on a
+  ledger, after the services run the code that records, and calls no model. Never edit or
+  delete anything in a ledger's `.usage/` by hand outside a test: it cannot be made again.
 - The miner has one engine, the session engine (S-91); the digest engine was
   retired on 2026-11-12. `miner.engine` survives only as a key old configs may
   still carry: its one value is `session`, and an old `digest` reads as `session`

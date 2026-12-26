@@ -169,6 +169,15 @@ def test_only_its_own_part_of_a_resumed_sessions_total_is_charged_to_a_call(home
         (1, None, None, "none", "partial"), (1, 2.0, None, "none", "partial")]
 
 
+def test_a_total_after_a_turn_that_was_killed_is_not_charged_to_the_next(home, monkeypatch):
+    drive(monkeypatch, spec_of(home), reply(), result())
+    killed = record.Call.of(usage.Tag("ask.answer"), home, sent=True)
+    killed.launch("opus", {}, resumes=SID)  # and never heard of again
+    drive(monkeypatch, spec_of(home, resume_session_id=SID), reply(), result(total_cost_usd=2.0))
+    assert every(home, "calls", "ending, session_total_usd, reported_usd") == [
+        ("answered", 0.5, 0.5), (None, None, None), ("answered", 2.0, None)]
+
+
 def test_a_crash_that_reports_zeros_is_not_a_free_call(home, monkeypatch):
     zeros = {"input_tokens": 0, "output_tokens": 0}
     drive(monkeypatch, spec_of(home), reply(), result(is_error=True, subtype="error_during_execution", total_cost_usd=0,

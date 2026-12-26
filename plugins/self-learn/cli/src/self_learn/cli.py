@@ -1401,10 +1401,16 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_grant_parser(sub)
     _add_user_model_parser(sub)
     _add_occasions_parser(sub)
-    usage_p = sub.add_parser("usage", help="the record of what self-learn's model work uses (02 §3a.12)")
-    usage_status = usage_p.add_subparsers(dest="usage_command", metavar="<verb>").add_parser(
+    usage_p = sub.add_parser("usage", help="the record of what self-learn's model work uses (02 §3a.21)")
+    usage_sub = usage_p.add_subparsers(dest="usage_command", metavar="<verb>")
+    usage_status = usage_sub.add_parser(
         "status", help="how much is recorded for each job, since when, and what is missing")
-    usage_status.add_argument("--json", action="store_true", dest="as_json")
+    usage_import = usage_sub.add_parser("import", help="bring in, once, what the older journals say of the time before")
+    usage_import.add_argument("--session-copies", action="store_true", help="instead of the journals, the token counts in "
+                              "the kept copies of the steward's, worker's and overseer's sessions; after the journals")
+    usage_import.add_argument("--dry-run", action="store_true", help="count what would be added, and add nothing")
+    for verb in (usage_status, usage_import):
+        verb.add_argument("--json", action="store_true", dest="as_json")
 
     sub.add_parser("push", help="publish pending local commits (pinned retry)")
 
@@ -6183,12 +6189,15 @@ def _main(argv: list[str] | None = None) -> int:
         return _cmd_occasions(args)
 
     if args.command == "usage":
-        if args.usage_command != "status":
-            print("usage: self-learn usage status [--json]", file=sys.stderr)
+        if args.usage_command not in ("status", "import"):
+            print("usage: self-learn usage status|import [--json]", file=sys.stderr)
             return EXIT_USAGE
         home = resolve_home()
-        code = _home_gate(home)
-        return usage_report.render(home, as_json=args.as_json) if code is None else code
+        if (code := _home_gate(home)) is not None:
+            return code
+        if args.usage_command == "import":
+            return usage_report.bring_in(home, copies=args.session_copies, really=not args.dry_run, as_json=args.as_json)
+        return usage_report.render(home, as_json=args.as_json)
 
     if args.command == "doctor":
         return _cmd_doctor(args)

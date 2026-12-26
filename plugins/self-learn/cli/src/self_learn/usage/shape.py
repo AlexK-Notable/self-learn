@@ -49,6 +49,12 @@ STATUSES: dict[str, str] = {
     "idle": "idle", "busy": "busy", "too-soon": "held",
     **dict.fromkeys(("failed", "refused", "runaway", "timed-out", "closed", "crashed"), "failed"),
 }
+#: What the one-time import reads, by its place in the cache.
+SOURCES = ("serve.journal", "miner.journal", "miner.runs", "miner.tasks", "steward.journal", "overseer.journal",
+           "occasions.runs", "occasions.journal", "occasions.embedding", "titles.journal", "portrait.journal",
+           "summaries.journal", "event-logs", "session-copies")
+#: Why it left a row out.
+LEFT = ("after", "said-elsewhere", "unreadable", "no-call", "nothing-known")
 _EXIT = re.compile(r"exit-\d{1,3}")
 #: Exceptions that say a run was stopped, not that it went wrong.
 _STOPS = frozenset({"KeyboardInterrupt", "SystemExit", "CancelledError", "GeneratorExit", "_Interrupted", "_Stopped",
@@ -144,6 +150,10 @@ RULES: dict[str, dict[str, Rule]] = {
         "id": _ID, "job": _one_of(*JOBS), "step": _one_of(*STEPS), "payer": _one_of(*PAYERS), "period_start": _TIME,
         "period_end": _TIME, "reported_usd": _number, "estimated_usd": _number, "input_tokens": _whole,
         "covers": _whole, "import_id": _whole,
+    },
+    "imports": {
+        "id": _whole, "source": _one_of(*SOURCES), "imported_at": _TIME, "before": _TIME, "rows_read": _whole,
+        "rows_added": _whole, "rows_left": _whole, "left_because": _one_of(*LEFT),
     },
     #: Not a table: what a job says afterwards of an answer it was given.
     "usable": {"request_id": _ID, "attempt": _whole, "usable": _FLAG},

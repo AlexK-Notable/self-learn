@@ -24,7 +24,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,7 +34,7 @@ from ..primitives import fsops, locks
 from . import schema, shape
 from .context import JOBS, SHARED, STARTERS, STEPS
 
-__all__ = ["DEADLINE_SECS", "folder", "path", "read_only", "save", "snapshot", "stamp", "takes_part"]
+__all__ = ["DEADLINE_SECS", "filling", "folder", "path", "read_only", "save", "snapshot", "stamp", "takes_part"]
 
 #: The longest one save may hold up what called it.
 DEADLINE_SECS = 2.0
@@ -47,6 +47,10 @@ Row = tuple[str, dict[str, Any]]
 
 class _Later(Exception):
     """Not now: another process is at it, or it knows a newer version."""
+
+
+class _Undone(Exception):
+    """A dry run's transaction is given up on purpose."""
 
 
 def folder(home: Path | str) -> Path:
@@ -302,7 +306,7 @@ def _set_aside(home: Path) -> None:
 # ---------------------------------------------------------------- saving
 
 _KEYS = {"runs": ("id",), "calls": ("id",), "call_models": ("call_id", "slot"), "limit_checks": ("id",),
-         "plan_windows": ("id",), "period_totals": ("id",)}
+         "plan_windows": ("id",), "period_totals": ("id",), "imports": ("id",)}
 
 
 @functools.lru_cache(maxsize=256)
@@ -457,6 +461,27 @@ def _last_chance() -> None:
 
 
 # --------------------------------------------------------- copy and read
+
+
+@contextmanager
+def filling(home: Path | str, *, really: bool = True) -> Iterator[tuple[sqlite3.Connection, Callable[[Iterable[Row]], None]]]:
+    """One long transaction for an import: the connection, and what adds rows
+    to it. Raises, unlike :func:`save`. *really* False: nothing of it stays."""
+    home, clock = Path(home).absolute(), _Clock(120)
+    _make_folder(home)
+    with _alone(home, clock), closing(_open(home, clock, lost="missing-file")) as db:
+        def add(rows: Iterable[Row]) -> None:
+            for table, row in rows:
+                kept, refused = shape.fitting(table, row)
+                _apply(db, [(table, kept), *(("refused_values", {"column_name": n, "last_at": stamp()}) for n in refused)])
+
+        try:
+            with _whole(db, clock):
+                yield db, add
+                if not really:
+                    raise _Undone
+        except _Undone:
+            pass
 
 
 def snapshot(home: Path | str) -> bool:

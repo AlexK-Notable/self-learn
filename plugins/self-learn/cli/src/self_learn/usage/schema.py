@@ -117,7 +117,7 @@ CREATE TABLE calls (
   model_asked       TEXT,                -- as sent: an alias or a full id. NULL: not said, or not the shape of one
   payer             TEXT NOT NULL REFERENCES payers,
   key_source        TEXT,                -- where Claude Code itself says the key came from, from a list
-  {_time('started_at', needed=True)},
+  {_time('started_at', needed=True)},    -- of a mined session that was imported: its run's times
   {_time('ended_at')},                   -- NULL: still going, or killed
   {_count('duration_ms')},               -- by a clock that cannot jump
   {_count('api_ms')},                    -- the part spent waiting for the provider

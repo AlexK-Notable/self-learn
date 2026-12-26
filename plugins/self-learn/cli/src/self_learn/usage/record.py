@@ -106,13 +106,13 @@ def _counts(usage: Mapping[str, Any]) -> dict[str, int | None]:
             "cache_read": _int(usage, "cache_read_input_tokens"), "output_tokens": _int(usage, "output_tokens")}
 
 
-def _estimate(model: str, counts: Mapping[str, int | None], turns: int | None) -> tuple[float | None, str | None]:
+def estimated(model: str | None, counts: Mapping[str, int | None], turns: int | None) -> tuple[float | None, str | None]:
     """What *counts* cost on an API key by self-learn's own list, and its date.
     None when no price is known, something needed is missing, or the price
     goes by the length of each prompt and only the sum of several is known."""
     from ..occasions import billing
 
-    if counts["input_tokens"] is None or counts["output_tokens"] is None:
+    if model is None or counts["input_tokens"] is None or counts["output_tokens"] is None:
         return None, None
     five, hour, other = (counts[n] or 0 for n in ("cache_write_5m", "cache_write_1h", "cache_write_other"))
     prompt = counts["input_tokens"] + five + hour + other + (counts["cache_read"] or 0)
@@ -343,7 +343,7 @@ class Call:
                 "reported_usd": _dollars(used.get("costUSD"))}
 
     def _priced(self, model: str, role: str, counts: dict[str, int | None]) -> dict[str, Any]:
-        usd, listed = _estimate(model, counts, getattr(self.result, "num_turns", None))
+        usd, listed = estimated(model, counts, getattr(self.result, "num_turns", None))
         return {"model": model, "role": role, **counts, "estimated_usd": usd, "price_list": listed}
 
     def _save(self, end: Mapping[str, Any] | None = None, models: list[dict[str, Any]] | None = None) -> None:
