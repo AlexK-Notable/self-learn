@@ -13,6 +13,7 @@ short is picked up where it stopped."""
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -335,13 +336,22 @@ class _Stock:
         self._held = {
             "conclusions": {e["id"]: e for e in _standing(self._containers)},
             "moments": self.known, "predictions": {str(r.get("moment")): r for r in foresight.rows(home)}}
-        self._changing = discuss.on_the_table(home)  # the person's own draft of a line comes before any rewording of it
+        self.changing = discuss.on_the_table(home)  # no job changes a line the person has in an open draft, its evidence included
 
     def due(self, step: _Step, ids: Iterable[str] | None = None) -> dict[str, dict]:
-        """What *step* still has to do, of *ids* when given, oldest first."""
-        found = {i: x for i, x in self._held[step.holds].items() if (ids is None or i in ids) and step.due(x, self.known)
-                 and not (step.name == "reword" and i in self._changing)}
+        """What *step* still has to do, of *ids* when given, oldest first;
+        also what :meth:`waits`."""
+        found = {i: x for i, x in self._held[step.holds].items() if (ids is None or i in ids) and step.due(x, self.known)}
         return dict(sorted(found.items(), key=lambda kv: _since(kv[1])))
+
+    def waits(self, step: _Step, i: str) -> bool:
+        """Whether *i* is left alone for now, for a draft of the person's. What
+        was paid for it and how often it failed are kept meanwhile."""
+        return step.holds == "conclusions" and i in self.changing
+
+    def waiting(self) -> bool:
+        """Whether any work waits so, and an empty queue is no sign that all is done."""
+        return any(self.waits(step, i) for step in _STEPS for i in self.due(step))
 
     def turned_down(self, entry: dict, title: str | None) -> list[str]:
         """Why *entry* may not come to read as *title*."""
@@ -419,7 +429,7 @@ def _next(stock: _Stock, steps: tuple[_Step, ...], only: set[str] | None, skip: 
         oldest = ""
         for i, item in stock.due(step, only).items():
             text = step.text(item, stock.known)
-            if _counted(step, text) in skip:
+            if stock.waits(step, i) or _counted(step, text) in skip:
                 continue
             if batch and room < len(text):
                 break
@@ -452,9 +462,10 @@ def refresh(home: Path, *, only: set[str] | None = None, calls: int | None = Non
     finished = False
     try:
         while not (after and after["stopped"]):
-            batch = _next(_Stock(home), steps, only, skip | set(done["tried"]))
+            stock = _Stock(home)
+            batch = _next(stock, steps, only, skip | set(done["tried"]))
             if batch is None:
-                finished = only is None
+                finished = only is None and not stock.waiting()
                 break
             if not _work(home, *batch, done, calls, stamp):
                 break
@@ -462,11 +473,13 @@ def refresh(home: Path, *, only: set[str] | None = None, calls: int | None = Non
                 say(line)
     except CallFailed as exc:  # no login or no quota: every other call would fail the same way
         done.update(problem=str(exc), stopped=True)
+    stock = _Stock(home)
+    finished = finished and not stock.waiting()  # they may have opened a draft just now
     if finished:
         for unused in _answers(home).glob("*"):  # what they were about has changed since
             unused.unlink(missing_ok=True)
-    stock = _Stock(home)
-    left = {step.name: {i: _counted(step, step.text(x, stock.known)) for i, x in stock.due(step, only).items()} for step in steps}
+    left = {step.name: {i: _counted(step, step.text(x, stock.known)) for i, x in stock.due(step, only).items() if not stock.waits(step, i)}
+            for step in steps}
     now = tries
     if done["tried"] or finished:
         marks = {m for found in left.values() for m in found.values()}
@@ -480,7 +493,7 @@ def refresh(home: Path, *, only: set[str] | None = None, calls: int | None = Non
     done["left"] = {
         "conclusions": len(waiting["phrases"]),
         "moments": sum(len(_unseen(e, stock.known)) for e in _standing(user_model.show(home)["containers"], only)
-                       if all(e["id"] not in left[name] or e["id"] in waiting[name] for name in ("phrases", "fit"))),
+                       if e["id"] not in stock.changing and all(e["id"] not in left[name] or e["id"] in waiting[name] for name in ("phrases", "fit"))),
         **{key: len(waiting[name]) for key, name in (("lines", "reword"), ("situations", "told"), ("predictions", "sort"),
                                                      ("retellings", "retell")) if name in waiting}}
     if after and (after["tried"] or any(done["left"].values())):
@@ -511,7 +524,7 @@ def _work(home: Path, step: _Step, batch: list[str], done: dict[str, Any], calls
     files: dict[str, Path] = {}
     wrong: dict[str, list[str]] = {}  # with the last answer about each
     asked: dict[str, int] = {}
-    halves = _halves(home) if calls is not None else {}
+    halves = _halves(home)
     while True:
         stock = _Stock(home)
         due = stock.due(step, batch)
@@ -521,11 +534,17 @@ def _work(home: Path, step: _Step, batch: list[str], done: dict[str, Any], calls
             text = step.text(x, stock.known)
             files[i] = _answers(home) / _mark(step, text)
             if i not in asked:
-                wrong[i] = halves.get(_counted(step, text), [])
+                # A run by hand asks twice whatever came before, but for an answer that a draft kept waiting: that was the first.
+                wrong[i] = halves.get(_counted(step, text), []) if calls is not None or _paid(files[i]) else []
                 asked[i] = int(bool(wrong[i]))
             if i not in got and (replies := _paid(files[i])):
                 got[i] = replies
-        if ask := [i for i in due if i not in got and asked[i] < 2]:
+        ask = [i for i in due if i not in got and asked[i] < 2]
+        # The person may have opened a draft since this work was picked, or since it was last asked about.
+        parked = {i for i in ask if stock.waits(step, i)}
+        if half := {_counted(step, step.text(due[i], stock.known)): wrong[i] for i in parked if asked[i]}:
+            _store(home, "word-halves.json", {**_halves(home), **half})
+        if ask := [i for i in ask if i not in parked]:
             if calls is not None and done["calls"] >= calls:
                 if half := {_counted(step, step.text(due[i], stock.known)): wrong[i] for i in ask if asked[i]}:
                     _store(home, "word-halves.json", {**_halves(home), **half})
@@ -555,17 +574,22 @@ def _work(home: Path, step: _Step, batch: list[str], done: dict[str, Any], calls
                     files[i].parent.mkdir(parents=True, exist_ok=True)
                     fsops.private_write(files[i], text)
         spent = {i for i, n in asked.items() if n >= 2}
-        faulty = _save(home, step, got, done, spent=spent)
+        held: dict[str, list[str]] = {}
+        faulty = _save(home, step, got, done, spent=spent, held=held)
+        faulty |= {i: odd for i, odd in held.items() if odd and i in spent}
+        if half := {_counted(step, step.text(due[i], stock.known)): odd for i, odd in held.items() if odd and i not in spent}:
+            _store(home, "word-halves.json", {**_halves(home), **half})
         wrong.update({i: [failed] if failed and i in ask else found for i, found in faulty.items()})
         left = faulty.keys() - spent
         stored = step.holds == "conclusions" or not left
-        for i in got if stored else faulty:
+        for i in (got if stored else faulty).keys() - held.keys():
             files[i].unlink(missing_ok=True)
         if not left:
             break
         got = {} if stored else {i: replies for i, replies in got.items() if i not in faulty}
     stock = _Stock(home)
-    _count(home, step, stock, stock.due(step, batch), wrong, failed, done)
+    _count(home, step, stock, {i: x for i, x in stock.due(step, batch).items() if i not in parked and (i not in held or i in faulty)},
+           wrong, failed, done)
     return True
 
 
@@ -602,11 +626,14 @@ class _Nothing(Exception):
     """The answer held nothing to keep, so nothing is written."""
 
 
-def _save(home: Path, step: _Step, got: dict[str, list[dict]], done: dict[str, Any], *, spent: set[str]) -> dict[str, list[str]]:
+def _save(home: Path, step: _Step, got: dict[str, list[dict]], done: dict[str, Any], *, spent: set[str],
+          held: dict[str, list[str]]) -> dict[str, list[str]]:
     """Keep what the answers in *got* settled, in one commit, on what is stored
     now; what is wrong with the others. Of an entry of the person's own only
     the phrases and the links change. Moments and predictions are written once,
-    when nothing is wrong with any that can still be asked again: not those *spent*."""
+    when nothing is wrong with any that can still be asked again: not those *spent*.
+    *held* gets the entries that wait for a draft (:meth:`_Stock.waits`), with
+    what is wrong with the answer about each: nothing of it is written."""
     faulty = {i: [f"{i}: answered {len(found)} times; give it once" if found else f"{i}: left out"]
               for i, found in got.items() if len(found) != 1}
     items = {i: found[0] for i, found in got.items() if len(found) == 1}
@@ -615,7 +642,9 @@ def _save(home: Path, step: _Step, got: dict[str, list[dict]], done: dict[str, A
     def edit(containers: dict[str, list[dict]]) -> None:
         stock = _Stock(home, containers)
         for i, entry in stock.due(step, items).items():
-            if wrong := step.keep(entry, items[i], stock, tally):
+            if stock.waits(step, i):
+                held[i] = step.keep(copy.deepcopy(entry), items[i], stock, {**tally, "kept": list(tally["kept"])})
+            elif wrong := step.keep(entry, items[i], stock, tally):
                 faulty[i] = wrong
         if tally == done:
             raise _Nothing

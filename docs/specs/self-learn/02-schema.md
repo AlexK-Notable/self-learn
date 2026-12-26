@@ -3208,7 +3208,13 @@ clause above, worked example):
 - source: system-reading; ref: case-…; provisional: true
 ```
 with `um-0012` and `um-0019` marked `LAPSED`,
-`changed_condition: consolidated-into:um-00c4`.
+`changed_condition: consolidated-into:um-00c4`. A lapse whose changed condition or
+contrary evidence is spelled that way is a consolidation, whichever field it came in, and
+is held to the same rules; the id is stored without the spaces around it. A cause that is
+not text, is blank or holds anything a line ends at is refused, and the run goes on. The steward and the overseer cannot end an entry that an open draft of the person's
+would change, for any reason (§3a.15), nor consolidate an own-words entry, whoever
+recorded it: those they end only by naming what changed or what speaks against them
+*(S-276)*.
 
 A list field of an entry (`conditions`, `statements`, `basis`) given as one
 string is stored as one item, never as its characters
@@ -6727,7 +6733,9 @@ from and the times it did not hold.
   moment for an entry is never taken away: `unfit_kept` holds it with the side it
   belongs to ("mo-... neither"), the run names the entry, and it goes there without
   another call as soon as another moment speaks for the entry. The
-  three-moments rule for a principle is not applied here.
+  three-moments rule for a principle is not applied here. An entry in an open draft
+  waits, for its phrases too, until the draft is applied or let go (§3a.15). What was paid for it and how
+  often it failed are kept meanwhile, so a draft costs no call and gives no new tries.
 - **Speaking to the person** *(S-264, second part, `portrait/voice.py`)*. What
   the agents read says "they"; the page says "you".
   - *A moment's* `told` is its `situation` said to the person. The reader writes
@@ -6920,7 +6928,10 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   reads the person's side of these conversations, and runs the night after any
   new one. For as long as a draft is open, no job changes, ends or adds to an entry it would
   change, or argues against it: the draft could not be applied any more *(S-272;
-  this ended after 14 days before)*. For 14 days after it was written, the distiller also leaves
+  this ended after 14 days before)*. A stored draft of which a part cannot be read holds every entry it or its
+  conversation names, and no other *(S-276)*. When the third answer of a rethink fails only over changes
+  to such an entry, and those changes have no other fault, they are left out and the rest is used if it passes the same checks alone; the run's result
+  says what was left out (`left_out`) *(S-276)*. For 14 days after it was written, the distiller also leaves
   its proposed paragraph and question changes to the person and
   defers reading the conversation. After that, those two holds end and the
   conversation becomes eligible for the next nightly reading. The draft
@@ -6940,8 +6951,8 @@ and the paragraphs they settled, stands against ordinary changes, but not for
 ever. The distiller may make a case against one (`portrait/challenge.py`), at
 most three a night, whichever session makes them. A hearing is counted before it is sent (`hearings.json` in the cache), so one that
 fails is spent too. The kept order and the answered questions are not open to
-this. An open draft's lines are also protected while its 14-day hold lasts
-(§3a.15), and from a case made for a missed prediction as long as the draft is open.
+this. The entries an open draft would change are also protected for as long as it is open, and
+the paragraphs it would change for the 14 days of its hold (§3a.15).
 
 - **The bar, checked in code:** at least five moments holding their own typed
   words, all from after the day they settled it, from three conversations on
@@ -6959,12 +6970,18 @@ this. An open draft's lines are also protected while its 14-day hold lasts
   one. The page shows what they had, what it holds now, why, and the whole case
   until they answer: `user-model answer chal-... --verdict right` makes the new
   one theirs, `user-model restore chal-...` puts theirs back. Either restarts
-  the day the bar counts from.
+  the day the bar counts from. What the answer does and the answer itself are one commit. The page
+  lists a case, and an answer to it is taken, only while what it changed stands as it left it: the
+  line it ended is still ended by it, what it wrote still stands, the person has settled neither
+  since, and no later case was won about the same thing. The answer is held against that under the
+  lock; one that comes too late changes nothing and says so. `answer chal-...` takes
+  `--verdict right` and nothing else *(S-276)*.
 - **Lost:** the line stays, and the same case needs three quotes it did not
   have. The distiller is shown why it lost.
 - **File:** `user-challenges.jsonl`, append only: `{op: case, id: chal-<8 hex>,
   at, target, kind: entry | not them | paragraph, since, was, now, new,
-  moments, argument, for_keeping, upheld, why}` and `{op: answered, id, at,
+  moments, argument, for_keeping, upheld, why, r}` (`r`, on a won case about an entry, is the revision
+  it ended that entry at; older rows lack it) and `{op: answered, id, at,
   verdict: fair | put back}`. The `user-model` read lists the unanswered won
   ones as `argued`.
 - `user-model discuss start | say | outcomes | clear | apply | undo`; all but

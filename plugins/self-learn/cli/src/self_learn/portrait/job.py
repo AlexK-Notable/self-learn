@@ -127,6 +127,8 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
                 if worth_distilling(home, now) if distilling is None else distilling:
                     say("rethinking the model")
                     done["distilled"] = distil(home, calls=_calls_left(done))
+                    for line in done["distilled"].get("left_out", []):
+                        say(f"left out, {line}")
                     framing.settle(home)  # what it learned from cannot be tested any more
                 if distilling is not False:
                     _catch_up(home, done, say)

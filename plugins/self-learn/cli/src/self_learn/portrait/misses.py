@@ -800,7 +800,8 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
         unheard: set[str] = set()
         for a in [g for g in good if g["case"]]:
             done["calls"] += 1  # counted before it is sent: a hearing that fails was made all the same
-            if case := challenge.hear(home, {"cases": [a["case"]]}, containers, known, f"{int(time.time()):x}-{done['calls']}"):
+            if case := challenge.hear(home, {"cases": [a["case"]]}, containers, known, f"{int(time.time()):x}-{done['calls']}",
+                                         beside=heard.values()):
                 heard[a["id"]] = case[0]
             else:
                 unheard.add(a["id"])  # nothing the next try could put right

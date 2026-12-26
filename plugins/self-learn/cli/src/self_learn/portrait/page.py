@@ -10,10 +10,11 @@ import json
 import re
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .. import settings, statements, user_model
+from .. import intents, settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
 from . import challenge, decided, foresight, misses, moments, outcomes, view, voice
@@ -324,10 +325,24 @@ def tell(home: Path, text: str) -> dict:
     return {"entry": entry["id"], "standing": "yours", "message": "Kept, in your words. It counts from now on."}
 
 
-def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str | None = None) -> dict:
-    """Their answer to one entry: right, not them, or said their way."""
+#: What goes into the commit of an answer beside what it does, given the entries as they stand before it.
+_Receipt = Callable[[dict[str, list[dict]]], dict[Path, str]]
+
+
+def _none(_containers: dict[str, list[dict]]) -> dict[Path, str]:
+    return {}
+
+
+def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str | None = None,
+           receipt: _Receipt = _none) -> dict:
+    """Their answer to one entry: right, not them, or said their way.
+    *receipt* gives what else goes into the commit of a verdict; it sees the
+    entries under the lock before the verdict changes any, and may refuse."""
     _person_only()
     if entry_id.startswith("chal-"):
+        if verdict != "right" or words is not None:
+            raise PageError("A case takes one answer here: `--verdict right`, when the change is right. To have back what it "
+                            f"changed, use `self-learn user-model restore {entry_id}`.")
         return _case(home, entry_id, fair=True)
     if (verdict is None) == (words is None):
         raise PageError("Say either that it is right or not you, or put it in your own words.")
@@ -352,6 +367,7 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
         return {"entry": made["id"], "standing": "yours", "message": "Changed to your words. They count from now on."}
 
     def mark(containers: dict[str, list[dict]]) -> dict:
+        files.update(receipt(containers))
         _l, entry = _entry(containers, entry_id)
         if entry["status"] != "CURRENT":
             raise PageError("That one is already no longer held. Put it back first if it is right after all.")
@@ -364,30 +380,52 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
         files.update(_questions_settled(home, containers, entry_id if verdict == "right" else None))
         return entry
 
-    entry = user_model.revise(home, mark, by="human", message=f"self-learn: user-model {entry_id} {verdict}", also=lambda _e: files)
+    entry = user_model.revise(home, mark, by="human", message=f"self-learn: user-model {entry_id} {verdict}",
+                               also=lambda _e: files)
     if verdict == "right":
         return {"entry": entry["id"], "standing": "yours" if entry.get("source") == "own-words" else "confirmed",
                 "message": "Good to know."}
     return {"entry": entry["id"], "standing": "dropped", "message": "Dropped. It won't be used again."}
 
 
+_OVERTAKEN = "This was settled another way since this page was loaded. Reload to see how it stands."
+
+
 def _case(home: Path, case_id: str, *, fair: bool) -> dict:
     """Their word on a case that changed something they had settled: it is
     *fair*, and the new version is theirs now, or it goes back as it was."""
-    row = next((r for r in challenge.rows(home) if r["id"] == case_id and r["upheld"]), None)
+    row = next((r for r in challenge.rows(home) if r["id"] == case_id), None)
     if row is None:
-        raise PageError("That is no longer there. Reload the page to see what is.")
+        raise PageError(_OVERTAKEN)
+
+    def receipt(containers: dict[str, list[dict]]) -> dict[Path, str]:
+        """Their answer, for the commit of what it does. Called under the lock,
+        after recovery and before anything changes: it counts only for a case
+        that the page would show at this moment, and so only once."""
+        # An answer that recovery has just taken back was still there when the case was found.
+        if {**row, "answered": None} not in challenge.waiting(home, containers, view.portrait(home)):
+            raise PageError(_OVERTAKEN)
+        return {challenge.path(home): moments.with_rows(challenge.path(home), [
+            {"op": "answered", "id": case_id, "at": chrono.now_iso(), "verdict": "fair" if fair else "put back"}])}
+
+    message = f"self-learn: user-model {case_id} answered"
     said = "Good to know." if fair else "Put back, as you had it."
     if row["kind"] == "entry" and not fair:
-        said = restore(home, row["target"])["message"].replace("Put back.", said, 1)
+        said = restore(home, row["target"], receipt=receipt)["message"].replace("Put back.", said, 1)
     elif row["kind"] != "paragraph" and fair:
         if row["new"]:
-            answer(home, row["new"], verdict="right")
+            answer(home, row["new"], verdict="right", receipt=receipt)
+        else:
+            with intents.ledger_write(home) as recovered:
+                intents.announce_recovered(recovered)
+                user_model.commit_files(home, receipt(user_model.show(home)["containers"]), op="user-model", subject=message)
     else:
-        doc = view.portrait(home)
+        doc: dict[str, Any] = {}
         today = chrono.now_iso()[:10]
+        files: dict[Path, str] = {}
 
         def edit(containers: dict[str, list[dict]]) -> None:
+            files.update(receipt(containers))
             doc.update(view.portrait(home))
             if row["kind"] == "not them":  # still not them, in either wording, from today
                 for i in (row["new"], row["target"]):
@@ -402,28 +440,28 @@ def _case(home: Path, case_id: str, *, fair: bool) -> dict:
                 doc.update(portrait=prose, kept=list(dict.fromkeys([*(doc.get("kept") or []), stands])),
                            kept_at={**(doc.get("kept_at") or {}), stands: today})
 
-        user_model.revise(home, edit, by="human", message=f"self-learn: user-model {case_id} answered",
-                          also=lambda _none: {view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"})
-    moments.append(home, challenge.path(home), [
-        {"op": "answered", "id": case_id, "at": chrono.now_iso(), "verdict": "fair" if fair else "put back"}],
-        subject=f"self-learn: user-model {case_id} answered")
+        user_model.revise(home, edit, by="human", message=message, also=lambda _none: {
+            view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"} | files)
     return {"entry": case_id, "standing": "confirmed" if fair else "restored",
             "message": said}
 
 
-def restore(home: Path, entry_id: str) -> dict:
+def restore(home: Path, entry_id: str, *, receipt: _Receipt = _none) -> dict:
     """Put back an entry that was dropped, in the place it had. What it had
     become ends only if a job wrote that in place of this one and no other went
-    into it since; otherwise both stand, and the message says so."""
+    into it since; otherwise both stand, and the message says so. *receipt* as for
+    :func:`answer`."""
     _person_only()
     if entry_id.startswith("chal-"):
         return _case(home, entry_id, fair=False)
     from . import discuss  # it builds on this module
 
     doc: dict[str, Any] = {}
+    files: dict[Path, str] = {}
     beside: list[str] = []
 
     def back(containers: dict[str, list[dict]]) -> dict:
+        files.update(receipt(containers))
         letter, entry = _entry(containers, entry_id)
         doc.update(view.portrait(home))
         if entry["status"] == "LAPSED":
@@ -432,6 +470,8 @@ def restore(home: Path, entry_id: str) -> dict:
             _l, now = user_model._find(containers, user_model.became(containers).get(entry_id, ""))  # noqa: SLF001
             if (newer is not None and newer["status"] == "CURRENT" and newer.get("rewrote") == entry_id
                     and newer.get("source") != "own-words" and not newer.get("confirmed_at")
+                    # ``rewrote`` alone does not tell: older records of a line that went into it may have left it there.
+                    and not any(user_model.went_into(e) == into for held in containers.values() for e in held if e["id"] != entry_id)
                     and newer["id"] not in discuss.on_the_table(home)):
                 user_model.lapsed(newer, "you put back what it had replaced")
                 challenge.swap(containers, doc, newer["id"], entry["id"])
@@ -451,8 +491,8 @@ def restore(home: Path, entry_id: str) -> dict:
         return entry
 
     entry = user_model.revise(home, back, by="human", message=f"self-learn: user-model {entry_id} put back",
-                              also=lambda _e: {view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"}
-                              if doc else {})
+                              also=lambda _e: ({view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"}
+                                               if doc else {}) | files)
     standing = ("yours" if entry.get("source") == "own-words"
                 else "confirmed" if entry.get("confirmed_at") else "unreviewed")
     return {"entry": entry["id"], "standing": standing, "message": "Put back." + "".join(
