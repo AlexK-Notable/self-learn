@@ -6532,7 +6532,7 @@ from and the times it did not hold.
 `user-talk.jsonl` (append only; a damaged row is skipped) and
 `user-portrait.json` (replaced whole). Beliefs stay in `user-model.md`.
 
-- **Perspective order** *(S-NEXT-one-order)*. In memory each row has an
+- **Perspective order** *(S-283)*. In memory each row has an
   `id` and a boolean `fixed`. The fixed rows give the relative order the
   person chose. On every write of the portrait or a discussion snapshot,
   self-learn saves `order` as the list of ids and `order_kept` as the ids
@@ -6927,7 +6927,7 @@ from and the times it did not hold.
     after the replacement with the same fixed mark. Incoming links follow
     the replacements to the end and return to the original when the last
     replacement has been dropped.
-  - **Undoing a reword** *(S-NEXT-one-order)*. For a conclusion or a perspective,
+  - **Undoing a reword** *(S-283)*. For a conclusion or a perspective,
     self-learn checks the revision and title under the lock when the person
     rewords the entry. The new entry names the original in `rewrote`.
     `user-model restore OLD --undo-reword NEW` requires that exact pair under

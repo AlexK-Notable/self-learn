@@ -1,5 +1,5 @@
-"""The "You" page (``/you``): what self-learn believes about the person,
-why, and where they can argue with it.
+"""What self-learn believes about the person (``/you/model``), why, and where
+they can argue with it.
 
 One read, ``user-model`` (:func:`ledger.user_model`: the host service
 first, then ``self-learn read user-model``), shaped by :mod:`you_view`.
@@ -19,9 +19,9 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from . import ledger, routes, you_view
+from . import ledger, routes, you_links, you_view
 from .runner import RunResult
 
 router = APIRouter()
@@ -87,11 +87,24 @@ def _refused_at(request: Request, target: str, message: str) -> HTMLResponse:
 # ---------------------------------------------------------------- the page
 
 
-@router.get("/you", response_class=HTMLResponse)
-async def you(request: Request) -> HTMLResponse:
+async def model_page(request: Request, *, front: bool = False) -> HTMLResponse:
+    """The page; *front* when it is served at ``/you`` (`you_findings_routes`)."""
     view, error = await _view(request)
-    return _render(request, "you.html", {"view": view, "read_error": error},
+    return _render(request, "you.html", {"view": view, "read_error": error, "front": front},
                    status_code=503 if error else 200)
+
+
+@router.get("/you/model", response_class=HTMLResponse)
+async def model(request: Request) -> HTMLResponse:
+    return await model_page(request)
+
+
+@router.get("/you/model/{where}")
+async def part(where: str) -> Response:
+    """One part, or one conclusion, by its own address (`you_links`)."""
+    if where not in you_links.PARTS and not you_view.BELIEF_ID.fullmatch(where):
+        return HTMLResponse("No such page.", status_code=404)
+    return RedirectResponse(you_links.on_the_page(where), status_code=302)
 
 
 # ------------------------------------------------------------- on a belief
