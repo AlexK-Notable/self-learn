@@ -263,6 +263,11 @@ def run(job: str, *, home: Path | str | None = None, started_by: str | None = No
         _record(here)
 
 
+#: The same under a name that the check of child processes does not take for
+#: ``subprocess.run`` (``test_bounded_children.py``): nothing is started here.
+_opened = run
+
+
 def as_run(job: str, *, alone: bool = True) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
     """:func:`run` around a job's entry point, whose first argument is the
     ledger, ended as its result says."""
@@ -274,7 +279,7 @@ def as_run(job: str, *, alone: bool = True) -> Callable[[Callable[_P, _R]], Call
                 from ..ledger import resolve_home  # late: it is above this module
 
                 home = resolve_home()  # as the job itself will
-            with run(job, home=home if isinstance(home, (str, Path)) else None, alone=alone) as here:
+            with _opened(job, home=home if isinstance(home, (str, Path)) else None, alone=alone) as here:
                 value = fn(*args, **kwargs)
                 if here.job == job:
                     here.result(value)

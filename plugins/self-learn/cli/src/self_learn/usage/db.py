@@ -689,7 +689,7 @@ def _copy_all(home: Path, aside: Path) -> None:
     place.mkdir()
     for name in waiting(home):  # first: what is added meanwhile is in both, and counts once
         with suppress(OSError, _Unusable):
-            (place / name).write_bytes(_read(folder(home) / "waiting" / name))
+            fsops.private_write(place / name, _read(folder(home) / "waiting" / name))
     if path(home).exists():
         _no_link(folder(home), path(home))
         clock = _Clock(COPY_SECS)
