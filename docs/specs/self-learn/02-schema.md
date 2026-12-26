@@ -6532,6 +6532,25 @@ from and the times it did not hold.
 `user-talk.jsonl` (append only; a damaged row is skipped) and
 `user-portrait.json` (replaced whole). Beliefs stay in `user-model.md`.
 
+- **Perspective order** *(S-NEXT-one-order)*. Each row of `order` has an `id`
+  and a boolean `fixed`. The fixed rows, read in sequence, give the relative
+  order the person chose. Only current perspectives show. A dropped one keeps
+  a hidden place. Perspectives with no recorded place follow in file order.
+  In an older portrait or discussion snapshot, `order` listed ids and
+  `order_kept` listed the person's choices. Self-learn follows replacements
+  and fits the displayed order around those choices, retaining missing fixed
+  rows. Reading leaves the files alone. The next portrait write saves only
+  the rows.
+  - `portrait/places.py` places replacements, draft changes and nightly
+    answers. A replacement inherits the place and mark. Both parts of a
+    split inherit the mark. A draft that explicitly moves perspectives fixes
+    their new sequence.
+  - Self-learn checks the answer against the fixed sequence. If the person
+    moves a perspective between that check and the write, the latest choice
+    wins in the fixed positions and self-learn keeps the rest of the answer.
+    A missing perspective follows its previous neighbor, or goes first if
+    none remains, within the bounds set by the fixed perspectives on either
+    side when its own place is fixed.
 - **Words.** What counts as the person's typing is rule 10 of §3a.6. In a
   multiple-choice answer the typed part is theirs; the clicked label is kept
   apart as `picked`, never as a quote. Pasted text is cut to a marker.
@@ -6688,7 +6707,7 @@ from and the times it did not hold.
   - *What is kept.* An entry that ended in favour of another is `consolidated-into:` that one, with the reason why the two belong together, if it has one, in
     `joined_because`, which the page shows beside the title of the other. It is not listed for the agents as no longer held, because it is
     still true, nor for the distiller as replaced by the person.
-  - *Putting one back.* A put-back ends the entry that took its place only when that one exists for no other reason: a job wrote it in place of
+  - *Putting one back.* Ordinary put-back (distinct from undoing a reword below) ends the entry that took its place only when a job wrote it in place of
     this one alone, which it keeps as `rewrote`, no other entry went into it since (that takes `rewrote` away), the person did not
     write or confirm it, and no open draft of theirs would change it, checked under the lock. A principle that took the place of a belief
     has no `rewrote`. In every other case both stand, and what the person is told says so, by the title of the current entry this one had become.
@@ -6705,7 +6724,7 @@ from and the times it did not hold.
   the page nor any agent is shown it until then. A put-back turns the links of dropped entries back too.
 - **Optional entry fields:** `about`, `limits`, `yields_to`, `moments`,
   `against`, `confirmed_at`; since S-264 also `acted_on`, `acted_against`,
-  `judged`, `unfit_kept` and `addressed`, below; `joined_because` on an ended entry, and `rewrote` on one a job wrote in place of another, above. Adding evidence does not bump `r`. How strong an
+  `judged`, `unfit_kept` and `addressed`, below, `joined_because` on an ended entry, and `rewrote` on a single replacement by a job or a reword by the person. Adding evidence does not bump `r`. How strong an
   entry is gets counted from its moments when it is read and is never stored.
 - **Two phrases** *(S-264, `portrait/fit.py`)*. `acted_on` and `acted_against`
   each finish the sentence "In 7 conversations you ...": something concrete the
@@ -6891,17 +6910,26 @@ from and the times it did not hold.
     principle gives way to. The known moments for and against it follow on their respective
     sides, excluding those taken off a line that reads like the new title. The old entry
     ends in favour of the new one. The person's placements follow that single successor
-    (§3a.19). The new principle takes the old one's place in the displayed order, in any
-    order the person chose and wherever another entry gave way to it. The order and the
+    (§3a.19). The new principle takes the old one's place and fixed mark and
+    replaces the old one wherever another entry gave way to it. The order and the
     questions still open are saved in one version of the portrait with the entry change.
-    A rethink already under way puts any standing principle missing from its answer
-    just after its nearest surviving predecessor, or first if none remains,
-    before checking the chosen order. A won case that
-    replaces the new words writes another principle. Earlier answers stay as recorded.
+    A won case that replaces the new words writes another principle.
+    Earlier answers stay as recorded.
   - **Putting back the old wording** follows successive replacements to the one
-    in the order. If it still stands, the old wording comes immediately after it.
-    If it was dropped, the old wording takes its place. Both rules apply to the
-    displayed order and to the order the person chose.
+    in the order. The old wording comes immediately after the replacement,
+    with the same fixed mark. If the replacement was dropped, incoming links
+    return to the old wording and the replacement keeps a hidden place.
+  - **Undoing a reword** *(S-NEXT-one-order)*. For a conclusion or a perspective,
+    self-learn checks the revision and title under the lock when the person
+    rewords the entry. The new entry names the original in `rewrote`.
+    `user-model restore OLD --undo-reword NEW` requires that exact pair under
+    the lock. The new wording must still stand in the person's own words,
+    unconfirmed, with no other entry folded into it and no open draft changing
+    it. Otherwise self-learn refuses the undo. In one commit self-learn lapses
+    the new wording and restores the original entry, advancing its revision
+    and returning its place and incoming links. Its evidence, exceptions,
+    outgoing links and review state remain, even for identical wordings.
+    The statement and the history of both wordings remain in the ledger.
 - **Agents' view** (`portrait/view.py`): the steward's `user_model` block and
   the overseer's `how-they-decide.md`. Their own words first, then the
   principles in order, then the beliefs, each with its limits, its evidence and
@@ -6945,7 +6973,7 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   takes a won case (§3a.16) to move them.
 - **What stays settled** is kept in `user-portrait.json`: `kept` (paragraphs a
   new portrait must repeat word for word), `gone` (paragraphs not to say again),
-  `settled` (questions answered) and `order_kept`. The distiller is told, its
+  `settled` (questions answered) and the fixed rows of `order` (§3a.14). The distiller is told, its
   proposal is checked against them, and checked again under the lock. It also
   reads the person's side of these conversations, and runs the night after any
   new one. For as long as a draft is open, no job changes, ends or adds to an entry it would
@@ -6961,8 +6989,8 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   always lists discussions with an open draft, alongside up to 12 others.
 - **Undo** takes back the last applied draft of a conversation and nothing
   settled or rewritten since. The old order follows later replacements. In a
-  later order a restored principle takes the place of the draft's wording, also
-  in the order the person chose. Once a line the draft made has been changed
+  later order a restored principle takes the place and fixed mark of the draft's
+  wording. Once a line the draft made has been changed
   again, there is nothing to undo.
 - **A line that replaces another** keeps what it gave way to and, unless the
   draft names its own moments, the moments behind it. No job may bring back a

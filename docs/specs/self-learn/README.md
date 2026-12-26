@@ -86,6 +86,8 @@ passes the same compile+commit path this sentence's own paragraph names.
 
 ## Revision log
 
+- **2026-12-26 — S-NEXT-one-order. One order for perspectives and an undo for rewording.** (02 §§3a.14–15.) Self-learn marks the places you chose in the same list you see. A dropped perspective keeps a hidden place, so you can put both wordings back together. The next portrait write converts the old lists automatically. A rethink respects a move you made while self-learn was working. Undoing your reword restores the original conclusion or perspective with its evidence and review state, even when both wordings read the same. Ordinary put-back still lets you keep both.
+
 - **2026-12-26 — S-281. What came of a missed prediction is told in the words of the page.** (cli: portrait/misses; tests/test_portrait_misses.py.) The session that looks at missed predictions and reversed decisions calls the conclusions "lines" in its instructions, and said so to the owner too: "a line now says ...". It is now told that in every text the owner reads, the reasons, the questions and the wording of a conclusion, a line is "a conclusion" and a principle "a perspective", and that self-learn is named for what was guessed, believed or learned. Only the instructions changed. What is already stored stays as it is, and nothing checks the words of an answer.
 
 - **2026-12-25 — S-280. The rethink may put one conclusion about the owner in place of several, and a replacement loses nothing on the way.** (cli: portrait/distil, portrait/misses; 02 §3a.14; tests/test_portrait_replace.py (new), test_portrait_count.py, test_portrait_fit.py, test_portrait_guards.py and test_portrait_misses_guards.py.)
