@@ -120,6 +120,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import json
+import math
 import os
 import re
 import shlex
@@ -127,7 +128,7 @@ import socket
 import sys
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 
@@ -353,6 +354,7 @@ def sizing_knob(
     default: int | float,
     description: str,
     env_var: str | None = None,
+    between: tuple[int | float, int | float] | None = None,
 ) -> Setting:
     """One tuning knob that says HOW MUCH one step takes on -- a batch
     size, an input budget, a time limit. Adding one is this call in
@@ -369,6 +371,9 @@ def sizing_knob(
     - it must be greater than zero. A zero or negative value is refused
       by `config set` and, hand-edited into `config.yaml`, falls back to
       the default: a batch of zero or a zero-second limit stops the step.
+      So does one that is not finite;
+    - ``between`` is the lowest and the highest value its job can work with.
+      One outside it is refused and falls back just the same (S-290).
 
     The user's instruction, 2026-09-20: the numbers that size a step
     "can't be constants we just leave hardcoded in the code"."""
@@ -385,19 +390,21 @@ def sizing_knob(
         kind="int" if isinstance(default, int) else "float",
         default=default,
         description=description,
-        validate=lambda v: v if cast("int | float", v) > 0 else None,
-        validate_hint="must be > 0",
+        validate=(lambda v: v if 0 < cast("int | float", v) < math.inf else None) if between is None else _within(*between),
+        validate_hint="must be > 0" if between is None else _between(*between),
     )
 
 
-def count_knob(name: str, *, default: int, description: str) -> Setting:
-    """A :func:`sizing_knob` for how many of something one night or week may
-    have, where none is a choice too: 0 is accepted and means none (S-290)."""
-    return replace(
-        sizing_knob(name, default=default, description=description),
-        validate=lambda v: v if cast(int, v) >= 0 else None,
-        validate_hint="must be >= 0",
-    )
+def _between(low: int | float, high: int | float) -> str:
+    return f"must be from {low} to {high}"
+
+
+def _within(low: int | float, high: int | float) -> Callable[[SettingValue], SettingValue]:
+    return lambda v: v if low <= cast("int | float", v) <= high else None
+
+
+#: How often something may be tried before it is left alone (S-290).
+_TRIES = (1, 20)
 
 
 def _default_value(setting: Setting) -> SettingValue:
@@ -442,7 +449,10 @@ def _parse_config_value(value: object, kind: Kind) -> SettingValue:
         if isinstance(value, bool):
             return None
         if isinstance(value, (int, float)):
-            return float(value)
+            try:
+                return float(value)
+            except OverflowError:  # a whole number of more than 308 digits
+                return None
         return None
     if kind == "bool":
         return value if isinstance(value, bool) else None
@@ -866,6 +876,7 @@ REGISTRY: tuple[Setting, ...] = (
     sizing_knob(
         "worker.tries_per_lesson",
         default=3,
+        between=_TRIES,
         description="unusable suggestions in a row before the worker leaves a lesson for a day, or until it changes",
     ),
     Setting(
@@ -994,6 +1005,7 @@ REGISTRY: tuple[Setting, ...] = (
     sizing_knob(
         "miner.failed_runs_per_night",
         default=2,
+        between=(1, 8),
         description="runs of the nightly read in which every call failed before the next night is waited for",
     ),
     Setting(
@@ -1107,11 +1119,13 @@ REGISTRY: tuple[Setting, ...] = (
     sizing_knob(
         "miner.tasks_checked_per_night",
         default=8,
+        between=(1, 30),
         description="unfinished-work items checked in the one checking call of a night, before any is filed",
     ),
     sizing_knob(
         "miner.tasks_tries",
         default=3,
+        between=_TRIES,
         description="checks without a usable decision before an unfinished-work item is dropped",
     ),
     # ------------------------------------------------------- refs (U1, 2026-09-26)
@@ -1253,7 +1267,7 @@ REGISTRY: tuple[Setting, ...] = (
         description="automatically title lessons and weekly reports",
         tier="C",
     ),
-    sizing_knob("titles.tries", default=3, description="failed tries at one title before it is left until the text changes"),
+    sizing_knob("titles.tries", default=3, between=_TRIES, description="failed tries at one title before it is left until the text changes"),
     # Occasions (S-263). Billing and unattended work belong to the user.
     Setting(
         "occasions.reader_enabled", None, "occasions", "reader_enabled", "bool", False,
@@ -1285,8 +1299,8 @@ REGISTRY: tuple[Setting, ...] = (
     ),
     sizing_knob("occasions.calls_per_night", default=12, description="reader calls per night, and at most as many again for the second look"),
     sizing_knob("occasions.pieces_per_call", default=40, description="pieces of work per reader call"),
-    sizing_knob("occasions.wait_days", default=7, description="days a piece of work may wait for the nightly reader before it is left unread"),
-    sizing_knob("occasions.checks_per_call", default=20, description="reported problems per call of the second look"),
+    sizing_knob("occasions.wait_days", default=7, between=(1, 30), description="days a piece of work may wait for the nightly reader before it is left unread"),
+    sizing_knob("occasions.checks_per_call", default=20, between=(1, 50), description="reported problems per call of the second look"),
     sizing_knob("occasions.search_calls", default=6, description="calls per weekly lesson search"),
     sizing_knob("occasions.parallel", default=4, description="simultaneous calls to find occasions (up to 8)"),
     sizing_knob("occasions.timeout_secs", default=900.0, description="seconds to wait for each answer"),
@@ -1302,22 +1316,22 @@ REGISTRY: tuple[Setting, ...] = (
     ),
     # S-290: how much the model of the user may ask of a model. Each was a
     # constant in the module that spends it.
-    count_knob("user_model.stretches_per_night", default=4, description="stretches of conversation (about 80,000 characters each) read in one night (0 reads none)"),
-    count_knob("user_model.predictions_per_night", default=12, description="decisions predicted in one night, before anything is learned from them (0 predicts none)"),
-    count_knob("user_model.miss_calls_per_night", default=3, description="calls in one night about wrong predictions and reversed decisions, inside upkeep_calls_per_night (0 makes none)"),
-    sizing_knob("user_model.miss_tries", default=2, description="failed tries at one wrong prediction before it is left for six days"),
-    count_knob("user_model.upkeep_calls_per_night", default=4, description="calls in one night that check conclusions against their moments and rewrite sentences (0 makes none)"),
-    count_knob("user_model.cases_per_night", default=3, description="cases against settled conclusions judged in one night (0 judges none)"),
-    sizing_knob("user_model.rethink_after_moments", default=8, description="new moments after which the model is distilled again"),
-    sizing_knob("user_model.rethink_after_days", default=7, description="days after which fewer new moments are enough to distil again"),
-    sizing_knob("user_model.rethink_tries", default=3, description="versions with mistakes before a distillation is given up for the night"),
-    sizing_knob("user_model.sorted_per_night", default=20, description="conclusions sorted under perspectives in one night"),
-    count_knob("user_model.sorting_calls_per_night", default=2, description="calls in one night that sort conclusions under perspectives (0 makes none)"),
-    sizing_knob("user_model.tries", default=3, description="failed tries at one stretch, prediction, sentence or sorting before it is left alone"),
-    sizing_knob("user_model.findings_calls_per_night", default=20, description="calls in one night that write, check and mend the findings"),
-    sizing_knob("user_model.findings_calls_by_hand", default=20, description="calls in 20 hours for findings started by hand"),
-    count_knob("user_model.findings_runs_per_week", default=2, description="times in seven days that new findings are written (0 writes none)"),
-    sizing_knob("user_model.findings_tries", default=3, description="later nights on which a finding without a usable answer is tried again"),
+    sizing_knob("user_model.stretches_per_night", default=4, between=(0, 50), description="stretches of conversation (about 80,000 characters each) read in one night (0 reads none)"),
+    sizing_knob("user_model.predictions_per_night", default=12, between=(0, 100), description="decisions predicted in one night, before anything is learned from them (0 predicts none)"),
+    sizing_knob("user_model.miss_calls_per_night", default=3, between=(0, 50), description="calls in one night about wrong predictions and reversed decisions, inside upkeep_calls_per_night (0 makes none)"),
+    sizing_knob("user_model.miss_tries", default=2, between=_TRIES, description="failed tries at one wrong prediction before it is left for six days"),
+    sizing_knob("user_model.upkeep_calls_per_night", default=4, between=(0, 50), description="calls in one night that check conclusions against their moments and rewrite sentences (0 makes none)"),
+    sizing_knob("user_model.cases_per_night", default=3, between=(0, 20), description="cases against settled conclusions judged in one night (0 judges none)"),
+    sizing_knob("user_model.rethink_after_moments", default=8, between=(1, 500), description="new moments after which the model is distilled again"),
+    sizing_knob("user_model.rethink_after_days", default=7, between=(1, 90), description="days after which fewer new moments are enough to distil again"),
+    sizing_knob("user_model.rethink_tries", default=3, between=_TRIES, description="versions with mistakes before a distillation is given up for the night"),
+    sizing_knob("user_model.sorted_per_night", default=20, between=(1, 100), description="conclusions sorted under perspectives in one night"),
+    sizing_knob("user_model.sorting_calls_per_night", default=2, between=(0, 10), description="calls in one night that sort conclusions under perspectives (0 makes none)"),
+    sizing_knob("user_model.tries", default=3, between=_TRIES, description="failed tries at one stretch, prediction, sentence or sorting before it is left alone"),
+    sizing_knob("user_model.findings_calls_per_night", default=20, between=(3, 200), description="calls in one night that write, check and mend the findings"),
+    sizing_knob("user_model.findings_calls_by_hand", default=20, between=(3, 200), description="calls in 20 hours for findings started by hand"),
+    sizing_knob("user_model.findings_runs_per_week", default=2, between=(0, 14), description="times in seven days that new findings are written (0 writes none)"),
+    sizing_knob("user_model.findings_tries", default=3, between=_TRIES, description="later nights on which a finding without a usable answer is tried again"),
     Setting(
         name="steward.enabled",
         env_var=None,
@@ -1384,8 +1398,8 @@ REGISTRY: tuple[Setting, ...] = (
         config_key="changed_per_night",
         kind="int",
         default=10,
-        validate=lambda v: max(cast(int, v), 0),
-        validate_hint="must be >= 0",
+        validate=_within(0, 100),
+        validate_hint=_between(0, 100),
         description="how many placed lessons with a moved premise the steward is offered each night; 0 offers none",
         tier="C",
         override_channel=False,
@@ -2111,10 +2125,10 @@ REGISTRY: tuple[Setting, ...] = (
 # S-290: what the person starts in the pages. The pane's two keep the
 # environment names they had before they were settings.
 REGISTRY += (
-    sizing_knob("ask.at_once", default=2, description="answers and summaries written at the same time by the web UI"),
-    sizing_knob("pane.max_turns", default=15, env_var="SELF_LEARN_PANE_MAX_TURNS",
+    sizing_knob("ask.at_once", default=2, between=(1, 10), description="answers and summaries written at the same time by the web UI"),
+    sizing_knob("pane.max_turns", default=15, between=(1, 200), env_var="SELF_LEARN_PANE_MAX_TURNS",
                 description="most steps the agent of a lesson's chat takes to answer one message"),
-    sizing_knob("pane.max_budget_usd", default=1.0, env_var="SELF_LEARN_PANE_BUDGET_USD",
+    sizing_knob("pane.max_budget_usd", default=1.0, between=(0.01, 100.0), env_var="SELF_LEARN_PANE_BUDGET_USD",
                 description="notional dollars one chat beside a lesson may use before it ends"),
 )
 

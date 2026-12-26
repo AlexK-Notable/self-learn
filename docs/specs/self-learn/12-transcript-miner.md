@@ -1505,7 +1505,10 @@ preview adds nothing.
 **Checked (two days later).** After the night's run, still under the miner's
 lock, `mining.tasks.night` takes the items whose quoted line is at least two
 days old (`SETTLE_DAYS`), so the sessions after them exist, and makes one
-check call over at most eight of them (`miner.tasks_checked_per_night`, S-290). The call is a `miner-session` surface
+check call over at most eight of them (`miner.tasks_checked_per_night`, S-290;
+counted per night in the store before the call goes out, so that a reading that
+failed and is run again the same night takes only what is left of them, and none twice;
+`mine backfill-tasks` counts apart). The call is a `miner-session` surface
 call (own tools only, no writes; its prompt opens with the miner's own
 session openings, so the miner never reads it) with three read-only tools:
 `search_later_sessions` (the rest of the item's session after its line, and
@@ -1519,7 +1522,9 @@ and a one- or two-sentence `why`) or a skip: `done-later`,
 `already-tracked`, `written-down`, `set-aside`, `not-real-work`, `unsure`.
 Unsure is a skip. An answer that breaks a rule is ignored for that item; an
 item with no usable decision after three answers (`miner.tasks_tries`) is skipped `unchecked`; a
-failed call counts against nobody. An item still not checked 30 days after it
+failed call counts against nobody. Nor does an answer to file an item that was given
+without the searches: it is not taken, uses no try, and the item is checked again another
+night, until it expires. An item still not checked 30 days after it
 was found (the tracker down all that time) expires.
 
 **Filed.** Approved items are filed oldest first, at most
@@ -1590,8 +1595,8 @@ one is, how much was read counts as unknown (02 §3a.10b, `files-held`).
 session a person typed in is due. Of the pieces of worker sessions and
 subagents, the better half by keywords is due and the rest is `skipped`: a
 piece's score is the mean of its best five lessons' word scores, normalised as
-in §13.2, with the month's pieces as the corpus. Work older than seven days that
-nobody read is `expired`, and counts as due and unread.
+in §13.2, with the month's pieces as the corpus. Work that nobody read within
+`occasions.wait_days` (default 7) is `expired`, and counts as due and unread.
 
 **A call.** Newest work first, `occasions.pieces_per_call` pieces a call and at
 most `occasions.calls_per_night` calls. The method

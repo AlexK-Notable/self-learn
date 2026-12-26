@@ -257,6 +257,13 @@ class Store:
         now = now or _now()
         return max(0, cap - self.filed_since(now - timedelta(hours=NIGHT_HOURS)))
 
+    def tonight(self, now: datetime | None = None) -> set[str]:
+        """The items that a night's check took on in the last :data:`NIGHT_HOURS`
+        hours, whichever run it was and whatever came of it. They count against
+        ``miner.tasks_checked_per_night``, and none is taken on twice (S-290)."""
+        since = (now or _now()) - timedelta(hours=NIGHT_HOURS)
+        return {key for key, i in self.items.items() if (at := _parse(i.get("night_at"))) and at > since}
+
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
         for i in self.items.values():
@@ -933,12 +940,14 @@ def night(
     sent: provenance.SentIndex | None = None,
     per_night: int = CHECK_BATCH,
     tries: int = MAX_CHECKS,
+    counted: bool = False,
 ) -> NightReport:
     """The checked-and-filed half of one night: approved items left from an
     earlier night are filed first, then up to ``max_batches`` check calls
     of ``per_night`` ripe items each (a night makes one), then the newly approved are filed, ``cap`` in all.
-    ``dry_run``: the checks run, nothing is filed. The caller saves the
-    store."""
+    ``dry_run``: the checks run, nothing is filed. ``counted``: a night, whose
+    runs share the ``per_night`` items among them; each is counted in the
+    store on disk before the call goes out. The caller saves the store."""
     now = now or _now()
     rep = NightReport(dry_run=dry_run)
     rep.expired = store.expire(now)
@@ -978,10 +987,16 @@ def night(
         log("tasks: the check waits until every sender source can be read, or is skipped; items wait")
         batches = 0
     for k in range(batches):
-        batch = [item for item in store.ripe(now, settle_days) if item["key"] not in attempted][:per_night]
+        tonight = store.tonight(now) if counted else set()
+        most = max(0, per_night - len(tonight))
+        batch = [item for item in store.ripe(now, settle_days) if item["key"] not in attempted | tonight][:most]
         attempted.update(item["key"] for item in batch)
         if not batch:
             break
+        if counted:
+            for item in batch:
+                item["night_at"] = _iso(now)
+            store.save()
         try:
             o = check_batch(batch, projects=projects, tracker=tracker, root=root, make_spec=make_spec, call=call,
                             run_id=run_id, k=k, now=now, skip_prefix=skip_prefix, sender_index=sender_index, tries=tries)

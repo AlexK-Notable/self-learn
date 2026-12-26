@@ -242,6 +242,14 @@ class SdkPaneEngine(PaneEngine):
 
     async def start(self, ctx: PaneContext) -> AsyncIterator[PaneEvent]:
         options = self._build_options(ctx)
+        # The rule of the inbox's Ask (C8), so that the page can say the plan
+        # pays: with a key in the environment, or another provider, it refuses.
+        from self_learn import ask
+
+        if refused := ask.env_billing(ctx.self_learn_home, options.env):
+            yield Result(status="error", cost_usd=None, error=(
+                f"The chat was not started: {refused}. Nothing was sent; the chat runs only on your Claude subscription."))
+            return
         client = ClaudeSDKClient(options=options)
         await client.connect()
         self._client = client

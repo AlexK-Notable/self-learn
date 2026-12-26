@@ -3420,7 +3420,7 @@ def _tasks_night(home: Path, run_id: str, result: MineResult, *, tracker: Any = 
             log=log,
             skip_prefix=_own_folders_prefix(), sent=sent,
             per_night=settings.resolve_int(home, "miner.tasks_checked_per_night"),
-            tries=settings.resolve_int(home, "miner.tasks_tries"),
+            tries=settings.resolve_int(home, "miner.tasks_tries"), counted=True,
         )
         mining_tasks.append_night(miner_dir(), run_id, rep)
     except Exception as exc:  # noqa: BLE001 -- the tasks step never fails the mining run

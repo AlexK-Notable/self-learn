@@ -84,6 +84,7 @@ __all__ = [
     "billing_route",
     "build_toolset",
     "check_login",
+    "env_billing",
     "read_roots",
     "run_ask",
     "spec_billing",
@@ -264,11 +265,20 @@ def spec_billing(spec: invocation.SessionSpec) -> str | None:
         policy_env = sdk_backend.CliSessionPolicy(spec).env()
     except provider_mod.ProviderRefused as exc:
         return f"the model provider is bedrock ({exc})"
+    return env_billing(spec.settings_home, policy_env, surface=spec.surface)
+
+
+def env_billing(home: Path | str, env: Mapping[str, str], *, surface: str = "ask") -> str | None:
+    """:func:`billing_route` for a session that lays *env* over this process's
+    environment, with the provider set for the ledger at *home*. For the web
+    UI's chat, which starts its sessions without the seam (S-290)."""
+    from . import provider as provider_mod
+
     try:
-        resolved = provider_mod.resolve(spec.settings_home, spec.surface).provider
+        resolved = provider_mod.resolve(home, surface).provider
     except Exception:  # noqa: BLE001 -- an unreadable provider is not a subscription
         return "the model provider could not be read, so the bill could not be checked"
-    return billing_route({**os.environ, **policy_env}, provider=resolved)
+    return billing_route({**os.environ, **env}, provider=resolved)
 
 
 # ===================================================================== #

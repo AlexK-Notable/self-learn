@@ -91,6 +91,14 @@ def look(world, home, standing):  # noqa: F811
     return book, heads
 
 
+def leaves(world, calls, kind="night"):  # noqa: F811
+    """An hour ago others of these runs made all of the twenty calls but *calls*."""
+    file = findings_write.cache_dir(world.home.resolve()) / "findings-calls.json"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    booked = json.loads(file.read_text()) if file.exists() else {}
+    file.write_text(json.dumps({**booked, kind: [*booked.get(kind, []), *[world.clock - 3600] * (20 - calls)]}))
+
+
 @pytest.mark.parametrize("at, how", [
     *((n, how) for n in range(5) for how in ("no calls left", "quota", "never sent", "killed", "malformed")),
     *((n, how) for n in range(1, 5) for how in ("first missing", "last missing")),
@@ -99,7 +107,7 @@ def test_nights_that_go_wrong_anywhere(world, monkeypatch, tmp_path, at, how):  
     """Three such nights in a row, under another name of the ledger, and then two good ones."""
     home, alias, real = world.home.resolve(), tmp_path / "alias", findings.commit
     alias.symlink_to(home, target_is_directory=True)
-    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_RUNS_PER_WEEK", "99")
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_RUNS_PER_WEEK", "14")
     monkeypatch.setattr(findings_write, "PLACES", 9)  # room for a second one of each, if one were let in
     monkeypatch.setattr(findings, "PLACES", 9)
     world.night()
@@ -122,7 +130,7 @@ def test_nights_that_go_wrong_anywhere(world, monkeypatch, tmp_path, at, how):  
         replies.out, replies.at, replies.how, done = 0, now, wrong, None
         with monkeypatch.context() as bad:
             if wrong == "no calls left":
-                bad.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_CALLS_PER_NIGHT", str(at))
+                leaves(world, at)
             if now == 5:
                 bad.setattr(findings, "commit", commit)
             try:
@@ -210,9 +218,8 @@ def test_a_night_without_calls_left_is_no_try(world, monkeypatch):  # noqa: F811
     replies.at = None
     for _ in range(5):
         world.next_night()
-        with monkeypatch.context() as bad:
-            bad.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_CALLS_PER_NIGHT", "1")
-            assert world.night()["reason"] == "call_limit"
+        leaves(world, 1)
+        assert world.night()["reason"] == "call_limit"
     world.next_night()
     assert world.night()["kept"] == 1
 

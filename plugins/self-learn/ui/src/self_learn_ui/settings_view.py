@@ -83,8 +83,18 @@ _VALUE_WORDS = {
 
 
 #: The mark on a row that is about real money, by the row's ``cost`` (S-290).
-#: A row that the Claude plan pays for carries none.
+#: A row that the Claude plan always pays for carries none.
 _COST_WORDS = {"yes": "Costs real money", "may": "Can cost real money"}
+
+
+def paid_by(rows: list[dict[str, Any]]) -> str:
+    """Who pays for the calls to Claude, by the provider that is set now.
+    Empty when the rows do not say."""
+    now = next((row.get("value") for row in rows if row.get("name") == "provider.name"), None)
+    return {
+        "anthropic": "Self-learn's calls to Claude use your Claude plan, except where a setting is marked as costing real money.",
+        "bedrock": "Every call self-learn makes to Claude is paid for through Amazon Bedrock.",
+    }.get(str(now), "")
 
 
 def value_words(row: dict[str, Any]) -> str:

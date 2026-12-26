@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from .. import gitops, intents, user_model
+from .. import gitops, intents, settings, user_model
 from ..primitives import chrono, locks
 from . import challenge, foresight, links, misses, moments, outcomes, view, voice
 from . import page as model_page
@@ -1072,7 +1072,9 @@ def page(home: Path, open_id: str | None = None) -> dict:
         elif all_places or last:
             state, message = "nothing", "No finding is on the page now."
         else:
-            state, message = "waiting", "Self-learn has not written any findings yet."
+            state, message = "waiting", (
+                "Self-learn has not written any findings yet." if settings.resolve_int(home, "user_model.findings_runs_per_week") else
+                "Writing findings is switched off: the setting “Times new findings are written in a week” is 0.")
     answer: dict = dict(version=1, state=state, message=message, notice=notice if state == "ok" else None,
                         last_run=last, findings=heads, open=opened)
     if state == "nothing" and all_places:

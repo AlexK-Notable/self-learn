@@ -19,6 +19,7 @@ mutation in this app -- `FakeRunner` for argv/rendering assertions, one
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from pathlib import Path
@@ -758,4 +759,16 @@ def test_only_what_can_cost_real_money_is_marked(tmp_path: Path) -> None:
         "occasions-embed_monthly_usd", "occasions-calls_per_night", "user_model-findings_calls_per_night", "miner-max_run_usd")
         if (row := _row_html(text, f"setting-row-{name}").split("setting-more")[0].split("setting-meta-line")[1])}
     assert mark == {"occasions-embed_monthly_usd": (True, False), "occasions-calls_per_night": (False, True),
-                    "user_model-findings_calls_per_night": (False, False), "miner-max_run_usd": (False, False)}
+                    "user_model-findings_calls_per_night": (False, False), "miner-max_run_usd": (False, True)}
+
+
+@pytest.mark.parametrize("provider, says", [
+    (None, "Self-learn's calls to Claude use your Claude plan, except where a setting is marked as costing real money."),
+    ("bedrock", "Every call self-learn makes to Claude is paid for through Amazon Bedrock.")])
+def test_the_top_of_the_page_says_who_pays_now(tmp_path: Path, provider, says) -> None:
+    sb = make_env(tmp_path)
+    if provider:
+        _write_config(sb.ledger, "provider", "name", provider)
+    client, _ = make_client(sb)
+    top = html.unescape(client.get("/settings").text.split('class="astra-deck">')[1].split("</p>")[0])
+    assert top.endswith("groups. " + says)

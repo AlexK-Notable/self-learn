@@ -511,7 +511,8 @@ async def test_hung_interrupt_then_hung_disconnect_still_returns() -> None:
 async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """S-263: the reader's key is for the nightly reader alone, and
     once there is one, or the route is `api`, an exported ANTHROPIC_API_KEY is
-    left out here too: of the session and of the SDK's version check before it."""
+    left out here too: of the session and of the SDK's version check before it.
+    Where it would stay, or another provider is set, no chat is started (S-290)."""
     from self_learn.occasions import billing
     from self_learn_ui import cli
 
@@ -541,14 +542,25 @@ async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypat
         engine = SdkPaneEngine(model="claude-sonnet-5", max_turns=5, max_budget_usd=1.0, cli_path=shim,
                                canon_read_roots_fn=lambda: [])
         try:
-            await _drain(engine.start(_ctx(tmp_path, "happy_path")))
+            ended = (await _drain(engine.start(_ctx(tmp_path, "happy_path"))))[-1]
         finally:
             await engine.close()
+        if not seen.exists():
+            assert ended.error.startswith("The chat was not started: ") and "Nothing was sent" in ended.error
+            assert ours not in ended.error and theirs not in ended.error
+            return []
         return [json.loads(line) for line in seen.read_text().splitlines()]
 
     monkeypatch.delenv(billing.KEY_ENV, raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", theirs)
-    assert await launched() == [["none", "theirs"]] * 2
+    assert await launched() == []
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert await launched() == [["none", "none"]] * 2
+    for name, value in (("ANTHROPIC_AUTH_TOKEN", theirs), ("CLAUDE_CODE_USE_BEDROCK", "1"), ("SELF_LEARN_PROVIDER", "bedrock")):
+        with monkeypatch.context() as billed:
+            billed.setenv(name, value)
+            assert await launched() == [], name
+    monkeypatch.setenv("ANTHROPIC_API_KEY", theirs)
     (home / "config.yaml").write_text("occasions:\n  route: api\n")
     assert await launched() == [["none", "none"]] * 2
     (home / "config.yaml").unlink()

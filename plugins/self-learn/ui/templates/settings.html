@@ -11,7 +11,7 @@
 {% block content %}
 <div class="settings-page">
   <div class="settings-heading">
-    {{ ui.page_header("Settings", (total ~ " settings in " ~ (groups | length) ~ " groups. Self-learn's calls to Claude use your Claude plan, except where a setting is marked as costing real money.") if groups else none) }}
+    {{ ui.page_header("Settings", (total ~ " settings in " ~ (groups | length) ~ " groups. " ~ paid_by) | trim if groups else none) }}
     {% if groups %}
     <div>
       <form class="settings-find" method="get" action="/settings" role="search">

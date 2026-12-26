@@ -6989,16 +6989,19 @@ from and the times it did not hold.
   | `user_model.…` | Default | What it limits |
   |---|---|---|
   | `stretches_per_night` | 4 | Stretches of about 80,000 characters read. `user-model learn` reads all there are. |
-  | `predictions_per_night` | 12 | The newest decisions predicted before they are learned from. The others are closed as not tested. |
+  | `predictions_per_night` | 12 | The newest decisions predicted before they are learned from. The others wait, and are closed as not tested once the model has learned from them, which is mostly the same night. |
   | `miss_calls_per_night` | 3 | Calls about wrong predictions and reversed decisions, hearings included. Never more than the next. |
   | `upkeep_calls_per_night` | 4 | Calls for phrases, the fit check and the rewrites, those about wrong predictions included. |
-  | `miss_tries` | 2 | Failed tries at one wrong prediction before the nights leave it for six days. |
+  | `miss_tries` | 2 | Failed tries at one wrong prediction before the nights leave it for six days; then the count starts anew. The second try in one session is a try too. |
   | `cases_per_night` | 3 | Cases against what the person settled (§3a.16), in 20 hours, whichever job makes them. |
   | `rethink_after_moments`, `rethink_after_days` | 8, 7 | New moments that make a rethink due, and the days after which one new moment does. |
   | `rethink_tries` | 3 | Versions with faults before a rethink is given up for the night. |
   | `sorted_per_night`, `sorting_calls_per_night` | 20, 2 | Conclusions sorted under principles, and the calls for that in 20 hours (§3a.19). |
   | `tries` | 3 | Failed tries at one stretch, prediction, wording or sorting before it is left alone. |
   | `findings_…` | | The four of the findings (§3a.20, *What it costs*). |
+
+  Each has a lowest and a highest value that the job can work with. One outside them is refused when it is set, and one
+  written into `config.yaml` by hand is passed over with a warning, like any other value that is none.
 
   What stays fixed is no choice of a person's: the size of a prompt, how many cases one session reads (five), one second
   answer about what the first left out, and the pauses.
@@ -7440,8 +7443,10 @@ never sorted under a type, and a missed prediction is told as a single case with
      may drop a reading and may not add or change one. An optional sentence that fails is cut. What the check says of a fault is
      cut to 600 characters before it goes in. A finding is repaired again for as long as the last
      check faulted fewer sentences than the one before it, and until the calls are used up (S-290; before, three times at most).
-     A text that code finds a slip in gets no check, so nothing is counted: such a round has helped unless its slip is one that an
-     earlier text of the finding had in the same part. The answers about the whole are reasons to mend, and are not counted.
+     That count decides wherever a check read the mended text, also when code finds a slip in it beside: one that is too long,
+     say, is still checked. A text that cannot be put together, or that holds something no author may write, gets no check, so
+     nothing is counted: such a round has helped unless its slip is of a kind that an earlier text of the finding had in the same
+     part. The kind holds nothing of the text: the same slot broken under another name is the same slip. The answers about the whole are reasons to mend, and are not counted.
      When that is over and its headline, consequence or lead still fails, it is refused or, when it stood, withdrawn; a repair
      whose text code refuses says nothing against one that stands. One that repeats a closed finding or is not worth reading
      ends at once.
@@ -7487,12 +7492,14 @@ never sorted under a type, and a missed prediction is told as a single case with
   checked once it has one.
 - **What it costs** *(numbers as of S-290)*. The nights may make at most twenty calls in 20 hours
   (`user_model.findings_calls_per_night`), and runs by hand, dry runs included, at most twenty of their own
-  (`user_model.findings_calls_by_hand`). A run that writes needs three: write, judge, check. Each round of mending takes two
-  more, repair and check, so twenty leave room for eight rounds. A finding is finished within one run, and one that the
+  (`user_model.findings_calls_by_hand`). A run never sends more than were left when it began, however long it takes. One that
+  writes needs three as a rule: write, judge, check, and does not begin with fewer left. A round of mending takes two more,
+  repair and check, or one where code refuses the mended text, so twenty leave room for eight whole rounds. A finding is finished within one run, and one that the
   ceiling cuts short is refused. Writing happens at most twice in seven days. A night that goes on with offers that waited
   writes nothing new and has the same ceiling. So with one run a night, the offers of one writing run take at most
   4 × 20 = 80 calls before they are kept, refused or let go, and a week of nights at most 140. That week needs findings that
-  get a little better in every round, and a last check that fails every night; a night whose findings need no mending takes three.
+  get a little better in every round, and a last check that fails every night; a night whose findings need no mending takes three, or a few more
+  when the texts do not fit into one check, and fewer when no offer has a reading to judge.
   The ceilings are what holds whoever starts how many runs: in any seven days at most 180 calls for the nights and as
   many by hand. A run that neither writes nor goes on with what waited, and only rechecks findings that stand, makes at most
   three, and one with nothing changed makes none. `--check-only` takes as many as the findings in its file need, up to the

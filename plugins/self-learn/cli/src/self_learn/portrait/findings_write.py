@@ -414,8 +414,12 @@ class _Bookings:
     def calls_left(self, kind: str) -> int:
         return settings.resolve_int(self.home, CALLS[kind]) - len(self._within(kind, SPAN))
 
+    def writes(self) -> int:
+        """The writing runs of the last seven days."""
+        return len(self._within("writes", WEEK))
+
     def writes_left(self) -> int:
-        return settings.resolve_int(self.home, "user_model.findings_runs_per_week") - len(self._within("writes", WEEK))
+        return settings.resolve_int(self.home, "user_model.findings_runs_per_week") - self.writes()
 
     def book(self, spans: dict[str, float]) -> Callable[[], None]:
         """Book one now of each, in one write, so that a run that dies here has
@@ -460,20 +464,26 @@ class _Course:
     seen: list[tuple[str, str]] = field(default_factory=list)        #: the sentences the last check was shown, each with its part
     held: frozenset[int] = frozenset()                               #: those of them that have passed, by their place in it
     failed: list[int] = field(default_factory=list)                  #: how many sentences did not, check by check
+    checks: int = 0                                                  #: how many checks there had been at the last repair
     marked: frozenset[int] = frozenset()                             #: the numbers marked as held in the prompt that is out
     repairs: int = 0
-    slipped: set[tuple[str, str]] = field(default_factory=set)       #: what code has found wrong with any text of it, without the figures
+    slipped: set[tuple[str, str]] = field(default_factory=set)       #: what code has found wrong with any text of it, by `_kind`
     stuck: bool = False                                              #: a repair left, or brought back, one of those
 
     @property
     def mending_helps(self) -> bool:
-        """Whether the last round left less wrong than the one before. A repair
-        that code finds a slip in gets no check, and so no number: that one
-        helped as long as the slip is a new one."""
-        return not self.repairs or not self.stuck and (len(self.failed) < 2 or self.failed[-1] < self.failed[-2])
+        """Whether the last round left less wrong than the one before. Where a
+        check read the mended text, the count of its sentences decides, whatever
+        code finds wrong beside them. A text that cannot be put together gets no
+        check, and so no count: that round helped as long as its slip is a new one."""
+        if not self.repairs:
+            return True
+        if len(self.failed) > self.checks:
+            return len(self.failed) < 2 or self.failed[-1] < self.failed[-2]
+        return not self.stuck
 
     def slips(self, found: list[tuple[str, str]]) -> None:
-        these = {(part, re.sub(r"\d[\d,]*", "", why)) for part, why in found}
+        these = {_kind(part, why) for part, why in found}
         self.stuck = bool(these & self.slipped)
         self.slipped |= these
 
@@ -483,6 +493,22 @@ class _Course:
         where it was. So none is in both, and none that moved is in neither."""
         same = dict(_in_order(self.seen, now))
         return frozenset(n + 1 for then, n in same.items() if then in self.held), [one for n, one in enumerate(self.seen) if n not in same]
+
+
+def _kind(part: str, why: str) -> tuple[str, str]:
+    """Which slip that code found this is, by its part and its kind: none of the
+    figures, names and words that come from the text, or a repair that breaks
+    the same thing under another name would pass for one that got further. Of an
+    error only the refusals of `findings` are told apart, which are whole
+    sentences of its own; whatever Python says holds what it was given."""
+    lead, colon, rest = why.partition(": ")
+    if lead in ("Cannot resolve this finding", "cannot be put together"):
+        why = rest if re.fullmatch(r"[A-Z][a-z]+[a-z0-9, ]*\.", rest) else lead
+    elif colon and lead.startswith("names an event"):
+        why = lead
+    else:
+        why = re.sub(r"\d[\d,]*", "", re.sub(r"^counts reading \w+", "counts reading", why))
+    return part.split()[0], why
 
 
 def _in_order(before: list[tuple[str, str]], now: list[tuple[str, str]]) -> list[tuple[int, int]]:
@@ -1061,7 +1087,16 @@ class _Run:
         self.id = "frun-" + uuid.uuid4().hex[:8]
         self.spent = _Bookings(home)
         self.calls = 0
+        self.had: int | None = None       #: the calls that were left when it first asked
         self.chars: dict[str, int] = {}
+
+    def left(self) -> int:
+        """The calls it may still make: of those of the last hours, and of the
+        ones that were left when it began. What falls out of the hours while it
+        runs is the next run's."""
+        now = self.spent.calls_left(self.kind)
+        self.had = now if self.had is None else self.had
+        return max(0, min(now, self.had - self.calls))
 
     def send(self, which: str, doctrine: str, prompt: str, *, stores: bool = False) -> dict:
         """One call, measured as it goes out. *stores* books a writing run too.
@@ -1073,8 +1108,8 @@ class _Run:
         size = len(doctrine) + len(SESSION_OPENING) + 2 + len(prompt)
         if size > LIMITS[which]:
             raise TooLong(f"{size:,} characters to send, and {LIMITS[which]:,} are allowed")
-        if self.spent.calls_left(self.kind) < 1:
-            raise self.no_calls()
+        if self.left() < 1:
+            raise self.no_calls(1)
         back = self.spent.book({self.kind: SPAN, **({"writes": WEEK} if stores else {})})
         before = self.calls, dict(self.chars)
         self.calls += 1
@@ -1090,9 +1125,11 @@ class _Run:
                 raise Stop("no_model", str(exc)) from exc
             raise
 
-    def no_calls(self) -> Stop:
-        return Stop("call_limit", None if self.kind == "night" else
-                    f"The {settings.resolve_int(self.home, CALLS[self.kind])} calls to the model that runs by hand may make in {SPAN // 3600} hours were used up.")
+    def no_calls(self, needed: int) -> Stop:
+        """Why it stops when at least *needed* more would have to be made."""
+        most, whose = settings.resolve_int(self.home, CALLS[self.kind]), "one night" if self.kind == "night" else "runs by hand"
+        return Stop("call_limit", f"This needed at least {needed} more call{'s' * (needed != 1)} to the model, and {self.left()} of the {most} "
+                                  f"that {whose} may make{'' if self.kind == 'night' else f' in {SPAN // 3600} hours'} were left.")
 
     def fit(self, which: str, doctrine: str, form: str, blocks: list[tuple[_Offer, str]]) -> tuple[list[tuple[_Offer, str]], list[_Offer]]:
         """The blocks that go into one call, in their order, and the offers that
@@ -1264,6 +1301,7 @@ class _Run:
             new["sets"] = {**new["sets"], **{r["set"]: before["sets"][r["set"]] for r in new["readings"].values()}}
         offer.given, offer.slips, offer.faults, offer.unasked = new, [], [], set()
         offer.course.repairs += 1
+        offer.course.checks = len(offer.course.failed)
         _resolve(stock, offer)
         if offer.over is None:
             _author(offer)
@@ -1401,12 +1439,12 @@ def _mend(run_: _Run, stock: Stock, offers: list[_Offer], repairing: bool) -> No
             failed.append(offer)
         else:
             _give_up(stock, offer)
-    room = not failed or run_.spent.calls_left(run_.kind) >= 2
-    if failed and room:
+    short = run_.no_calls(2) if failed and run_.left() < 2 else None
+    if failed and short is None:
         run_.repair(stock, failed)
     run_.check(stock, offers)
-    if not room:
-        raise run_.no_calls()
+    if short is not None:
+        raise short
 
 
 def _as_checked(stock: Stock, offer: _Offer) -> bool:
@@ -1653,9 +1691,9 @@ def _describe(home: Path, done: dict[str, Any]) -> str:
         said = (f"Nothing was stored. {done['kept']} of {done['offered']} offered findings passed every check"
                 + (f", {others[0]}" if len(others) > 1 else "") + (f" and {others[-1]}" if others else "") + ".")
     elif done["reason"] == "write_limit":
-        most = settings.resolve_int(home, "user_model.findings_runs_per_week")
-        said = (f"Findings were written {'once' if most == 1 else f'{most} times'} in the last seven days, which is the most. Nothing was written now."
-                if most else "The settings allow no new findings. Nothing was written now.")
+        n = _Bookings(home).writes()
+        said = (f"Findings were written {'once' if n == 1 else f'{n} times'} in the last seven days, and the settings allow no more. Nothing was written now."
+                if settings.resolve_int(home, "user_model.findings_runs_per_week") else "The settings allow no new findings. Nothing was written now.")
     elif not done["calls"] and not done["problem"]:
         said = "There was nothing to write or check."
     else:
@@ -1757,14 +1795,14 @@ def _work(home: Path, run_: _Run, dry: bool, check_only: list[dict] | None, done
     offers: list[_Offer] = []
     marker: str | None = None         #: the model as it was when the new offers were written
     try:
-        left = run_.spent.calls_left(run_.kind)
+        left = run_.left()
         if check_only is not None:
             offers = [_Offer(_taken(f, stock, run_.id), history=[{"offered": f}]) for f in check_only]
         else:
             offers = [_Offer(_renewed(r, stock, run_.id), old=r) for r in look.changed]
             waited, again = (None, []) if dry else _waiting(home, stock, run_.id)
             if again and left < 2:  # nothing could come of them now, and they wait as they are
-                _went_wrong(done, "call_limit", run_.no_calls().why)
+                _went_wrong(done, "call_limit", run_.no_calls(2).why)
             elif again:
                 marker = waited
                 _tried(again, _tries(home))
@@ -1772,7 +1810,7 @@ def _work(home: Path, run_: _Run, dry: bool, check_only: list[dict] | None, done
                 offers += again
             elif dry or _writing_due(run_, stock, book, look, done):
                 if left < 3:  # writing without a judging and a check after it would come to nothing
-                    _went_wrong(done, "call_limit", run_.no_calls().why)
+                    _went_wrong(done, "call_limit", run_.no_calls(3).why)
                 else:
                     free = PLACES - min(PLACES, len(look.standing) - len(look.old))  # with those that may make way
                     run_.say(_reading(stock))

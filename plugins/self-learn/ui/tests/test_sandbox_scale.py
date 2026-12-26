@@ -61,6 +61,13 @@ def client(home):
                       cookies={"slu_token": "sandbox-test-token"})
 
 
+def test_the_launcher_builds_its_own_configuration(isolated):
+    """The one `up` serves with, and not a copy of it made here."""
+    _state, _host, home = isolated
+    env = sandbox.server_env(7432)
+    assert (env.self_learn_home, env.ui_port, env.ui_idle_exit_seconds) == (home, 7432, 0)
+
+
 def test_analysed_approves_directly_into_dirty_target_refusal(isolated):
     state, host, home = isolated
     sandbox.prepare_world_env(state, ["analysed", "dirty-target"])

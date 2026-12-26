@@ -945,8 +945,9 @@ def test_the_miner_picks_no_rules_while_the_reader_is_on(desk, monkeypatch):
     assert (flags, mode, picked) == ((), "reader", [1]) and "nightly reader" in why
 
 
-@pytest.mark.parametrize("days, state", [(None, "expired"), (10, "waiting"), (2, "expired")])
+@pytest.mark.parametrize("days, state", [(None, "expired"), (10, "waiting"), (2, "expired"), (1_000_000, "expired")])
 def test_how_long_work_waits_is_a_setting(desk, days, state):
+    """A number that no calendar holds is not used, and the night goes on."""
     if days:
         settle(desk, wait_days=days)
     desk.log("old", "paint the shed", at=NOW - timedelta(days=8))

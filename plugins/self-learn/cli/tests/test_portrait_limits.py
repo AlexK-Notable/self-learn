@@ -72,6 +72,18 @@ def test_how_often_one_miss_is_asked_about(home, monkeypatch, line, number):  # 
     assert [misses.look(home, calls=1)["calls"] for _ in range(2)] == [1, 0]
 
 
+@pytest.mark.parametrize("tries, calls", [(1, [1, 0, 0]), (2, [2, 0, 0]), (3, [2, 1, 0])])
+def test_a_second_try_in_the_same_session_is_a_try(home, monkeypatch, line, number, tries, calls):  # noqa: F811
+    missed(home)
+    number("miss_tries", tries)
+    model(monkeypatch, *["not json"] * 9)
+    assert [misses.look(home, calls=3)["calls"] for _ in range(3)] == calls
+    assert misses.look(home, calls=3, again=True)["calls"] == 2  # by hand, whatever was tried before
+    later = time.time() + misses.AGAIN + 60
+    monkeypatch.setattr(misses.time, "time", lambda: later)
+    assert [misses.look(home, calls=3)["calls"] for _ in range(3)] == calls  # and after six days all over again
+
+
 def test_how_many_cases_a_night_hears(home, number):  # noqa: F811
     assert challenge.left_tonight(home) == 3
     number("cases_per_night", 0)

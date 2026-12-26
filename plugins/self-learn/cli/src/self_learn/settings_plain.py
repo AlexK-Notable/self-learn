@@ -13,7 +13,7 @@ the registry does not have.
 - ``label``: a short plain name ("Read my sessions overnight");
 - ``plain``: a few plain sentences saying what the setting does for the person;
 - ``cost``: ``"yes"`` when it is about real money, ``"may"`` when that depends on
-  another setting (the sentences say which), ``""`` when their Claude plan pays.
+  another setting (the sentences say which), ``""`` when their Claude plan always pays.
 
 The registry's own ``description`` stays the technical note.
 """
@@ -136,8 +136,9 @@ _TABLE: dict[str, Plain] = {
         "higher number self-learn catches up sooner after a busy day."),
     "miner.max_run_usd": _p("nightly", "Most one night's reading may use",
         "Self-learn opens no more sessions once the night's reading for lessons has used this much, counted at API "
-        "prices, and reads the remaining ones the next night. You are not charged this amount, because the reading "
-        "uses your Claude plan."),
+        "prices, and reads the remaining ones the next night. On your Claude plan you are not charged this amount; on "
+        "an API key or Amazon Bedrock the money is real.",
+        cost="may"),
     "miner.parallel": _p("nightly", "Sessions read at once",
         "Self-learn reads this many of last night's sessions at the same time, eight at most. With a lower number the "
         "reading for lessons takes longer and leaves nothing out."),
@@ -166,14 +167,15 @@ _TABLE: dict[str, Plain] = {
         "rest for the following nights. Self-learn drops a piece of work that has waited 30 days, so a higher number "
         "means that less is dropped unchecked."),
     "miner.tasks_tries": _p("nightly", "Tries to settle one piece of unfinished work",
-        "Sometimes self-learn gets no clear answer on whether unfinished work was done later. After this many checks "
-        "without an answer self-learn drops that piece of work, and you find nothing about it in your tracker. With "
-        "more tries fewer pieces of work are lost this way."),
+        "Sometimes self-learn gets no clear answer on whether unfinished work was done later. After this many such "
+        "checks self-learn drops that piece of work, and you find nothing about it in your tracker, so with more "
+        "tries fewer are lost this way. When self-learn answers that the work should be filed but did not search "
+        "first, that check is not counted, and self-learn checks the work again another night."),
     "miner.spine_tokens": _p("nightly", "Session size before shortening",
         "When a session is longer than this many tokens (a token is a word or a piece of one), self-learn shortens "
         "what the agent wrote before reading the session for lessons. Self-learn never shortens your own words and "
         "can look up what was cut. With a higher number self-learn sees more of a long session at once and uses more "
-        "of your plan."),
+        "tokens for it."),
     # ----------------------------------------------------------- occasions
     "occasions.route": _p("occasions", "How the nightly reader is paid for",
         "Each night self-learn reads what your agents did, notes where one of your lessons applied, and checks what "
@@ -232,8 +234,8 @@ _TABLE: dict[str, Plain] = {
     "user_model.predictions_per_night": _p("you", "Decisions of yours predicted in one night",
         "Self-learn tests what the You page says about you by predicting decisions you have already made, before "
         "learning from them. Self-learn predicts at most this many of your newest decisions in one night, with up to "
-        "two calls for each. A higher number tests the page harder, because self-learn almost never comes back to the "
-        "decisions left out; 0 predicts none."),
+        "two calls for each and one more that compares them all. A higher number tests the page harder, because "
+        "self-learn almost never comes back to the decisions left out; 0 predicts none."),
     "user_model.miss_calls_per_night": _p("you", "Calls that learn from wrong predictions",
         "When self-learn predicted you wrongly, or a decision made for you was reversed, self-learn works out which "
         "conclusion about you has to change. Self-learn makes at most this many calls for that in one night and "
@@ -281,18 +283,19 @@ _TABLE: dict[str, Plain] = {
     # ------------------------------------------------------------ findings
     "user_model.findings_calls_per_night": _p("findings", "Calls for findings in one night",
         "Self-learn writes the findings at the top of the You page, checks every sentence against what you said and "
-        "did, and corrects the sentences that fail. Self-learn makes at most this many calls for that in one night. "
-        "With more calls self-learn can correct a finding more times before giving up on it, so fewer are dropped; "
-        "the findings already on the page stay either way."),
+        "did, and corrects the sentences that fail. Self-learn makes at most this many calls for that in one night, "
+        "and writing new findings takes at least three. With more calls self-learn can correct a finding more times "
+        "before giving up on it, so fewer are dropped; the findings already on the page stay either way."),
     "user_model.findings_calls_by_hand": _p("findings", "Calls for findings you ask for",
         "When you start the findings yourself from a terminal, trial runs included, self-learn makes at most this "
-        "many calls in 20 hours to write, check and correct them. Self-learn then stops and tells you, and the "
-        "findings already on the You page stay. With more calls you can start them more often, and fewer new findings "
-        "are dropped."),
+        "many calls in 20 hours to write, check and correct them, and writing takes at least three. Self-learn then "
+        "stops and tells you, and the findings already on the You page stay. With more calls you can start them more "
+        "often, and fewer new findings are dropped."),
     "user_model.findings_runs_per_week": _p("findings", "Times new findings are written in a week",
         "Self-learn writes new findings for the You page at most this many times in seven days, on a night or when "
         "you ask. On the other nights self-learn only checks the findings already on the page, when something behind "
-        "one has changed. A higher number brings you new findings more often; 0 brings none."),
+        "one has changed. A higher number brings you new findings more often; with 0 self-learn begins no new ones, "
+        "and still finishes one that it had begun before."),
     "user_model.findings_tries": _p("findings", "Later nights for an unfinished finding",
         "When self-learn gets no usable answer about a new finding, the finding waits, and self-learn tries again on "
         "at most this many later nights. After that self-learn drops the finding, and you never see it. Self-learn "
@@ -321,8 +324,9 @@ _TABLE: dict[str, Plain] = {
     "premises.changed_per_night": _p("deciding", "Rules looked at after a change",
         "Many of your rules depend on a fact, such as a file or a program's version. When such a fact changes, "
         "self-learn decides in the nightly review whether the rule still holds, for at most this many rules in one "
-        "night. Self-learn takes the rules that have waited longest first and leaves the rest for the next night, so "
-        "with a higher number a wrong rule stays in use for less time; 0 decides none."),
+        "night; the rules in one file that somebody edited count as one. Self-learn takes the rules that have waited "
+        "longest first and leaves the rest for the next night, so with a higher number a wrong rule stays in use for "
+        "less time; 0 decides none."),
     "premises.backfill_per_night": _p("deciding", "Older rules given checks each night",
         "Self-learn can only notice that a rule is out of date once the facts behind it are written down. Self-learn "
         "writes down those facts for at most this many older rules in one night, during the nightly review, and goes "

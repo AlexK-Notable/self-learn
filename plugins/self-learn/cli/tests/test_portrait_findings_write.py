@@ -876,6 +876,15 @@ def test_how_often_findings_are_written_is_the_persons_number(world, monkeypatch
     assert "written once in the last seven days" in world.night()["message"]
 
 
+def test_how_often_it_was_written_is_counted_and_not_read_off_the_limit(world, monkeypatch):
+    for n in range(2):
+        world.night()
+        world.entry["because"] = f"You said so {n} times over."
+        world.next_night()
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_RUNS_PER_WEEK", "1")
+    assert "written 2 times in the last seven days" in world.night()["message"]
+
+
 def test_how_many_later_nights_an_offer_gets_is_the_persons_number(world, monkeypatch):
     monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_TRIES", "1")
     world.sessions.does["text"] = CallFailed("Not the JSON.")
@@ -1335,13 +1344,78 @@ def test_a_repair_that_brings_back_the_same_slip_is_the_last(world):
     assert (done["kept"], done["refused"]) == (0, 1) and world.sessions.kinds.count("repair") == 3
 
 
+def test_a_slot_that_is_broken_under_a_new_name_each_time_is_the_same_slip(world):
+    """What the model wrote is no part of what tells one slip from another, or this went on for all of the night's calls."""
+    world.write(offer(lead=f"One a. {LAST}"))
+    checks(world, ["One a"], [])
+    mends(world, *(f"One {{count:missing{c}}}. {LAST}" for c in "ABCDEFGH"))
+    done = world.night()
+    assert (done["kept"], done["refused"]) == (0, 1) and world.sessions.kinds.count("repair") == 2
+
+
+@pytest.mark.parametrize("one, other", [
+    ("Cannot resolve this finding: 'missingA'", "Cannot resolve this finding: 'missing.B'"),
+    ("cannot be put together: 'Missing one.'", "cannot be put together: Invalid isoformat string: 'x'"),
+    ("counts reading r, which did not hold and is left out", "counts reading other_1, which did not hold and is left out"),
+    ("names an event that its moment does not show: a flood", "names an event that its moment does not show: a fire"),
+    ("is 950 characters long as printed; at most 900", "is 1000 characters long as printed; at most 900")])
+def test_a_slip_is_known_by_its_kind_and_its_part(one, other):
+    kind = findings_write._kind  # noqa: SLF001
+    assert kind("lead", one) == kind("lead", other) != kind("headline", one)
+    assert kind("reading a", one) == kind("reading b", other)
+    assert kind("form", "Cannot resolve this finding: Use slots for facts and quotations.") != kind(
+        "form", "Cannot resolve this finding: Remove unused sets from the offer.")
+
+
+def test_a_text_that_is_too_long_too_goes_on_while_fewer_sentences_fail(world):
+    """It is still too long after the first round, and the check that read it found one sentence less at fault."""
+    def lead(one, two, size):
+        said = f"{one}. {two}. {LAST}"
+        more = size - len(said) - 1
+        return f"{said} {'You glue it. ' * (more // 13)}".ljust(size - 1, "x") + "."
+    world.write(offer(lead=lead("One a", "Two a", 1000)))
+    checks(world, ["One a", "Two a"], ["Two b"], [])
+    mends(world, lead("One b", "Two b", 910), lead("One c", "Two c", 890))
+    done = world.night()
+    assert (done["kept"], done["calls"]) == (1, 7) and world.sessions.kinds.count("repair") == 2
+
+
+def test_a_run_never_sends_more_than_it_had_left_when_it_began(world):
+    """What was booked before it falls out of the twenty hours while it runs, and gives it nothing."""
+    folder = findings_write.cache_dir(world.home)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "findings-calls.json").write_text(json.dumps({"night": [world.clock - 60] * 3}))
+    words = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
+    world.write(offer(lead=" ".join([*(f"{w} a." for w in words), LAST])))
+    checks(world, *(words[n:] for n in range(11)))
+    mends(world, *(" ".join([*(f"{w} {c}." for w in words), LAST]) for c in "bcdefghijklm"))
+    judge = world.sessions.does["text"]
+
+    def later(prompt):
+        world.clock += 21 * 3600
+        return judge(prompt)
+    world.sessions.does["text"] = later
+    done = world.night()
+    assert (done["calls"], len(world.sessions.kinds), done["kept"], done["reason"]) == (17, 17, 0, "call_limit")
+
+
+@pytest.mark.parametrize("kind", ["night", "hand"])
+def test_a_run_says_how_many_calls_it_needed_and_had(world, kind):
+    folder = findings_write.cache_dir(world.home)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "findings-calls.json").write_text(json.dumps({kind: [world.clock - 60] * 18}))
+    done = findings_write.run(world.home, kind=kind)
+    assert done["calls"] == 0 and "at least 3 more" in done["problem"] and "2 of the 20" in done["problem"]
+    assert ("by hand" in done["problem"]) is (kind == "hand")
+
+
 @pytest.mark.parametrize("kind", ["night", "hand"])
 def test_the_calls_of_a_run_are_the_persons_number(world, monkeypatch, kind):
     monkeypatch.setenv(f"SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_CALLS_{'PER_NIGHT' if kind == 'night' else 'BY_HAND'}", "4")
     checks(world, ["The steward"])
     done = findings_write.run(world.home, kind=kind)
     assert (done["calls"], done["reason"]) == (3, "call_limit") and world.sessions.kinds == ["write", "rows", "text"]
-    assert ("The 4 calls" in done["problem"]) is (kind == "hand")
+    assert "1 of the 4" in done["problem"]
 
 
 def test_nothing_of_the_mending_is_carried_to_another_run(world):
@@ -1925,7 +1999,10 @@ def test_a_check_from_a_file_has_the_ceiling_of_a_run_by_hand(world, tmp_path, m
     """What it did not get to has no verdict, and the message names that ceiling and not the night's."""
     file = tmp_path / "offers.json"
     file.write_text(json.dumps([offer(f"You keep jar number {n}.") for n in "abc"]))
-    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_CALLS_BY_HAND", "2")
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_CALLS_BY_HAND", "3")
+    folder = findings_write.cache_dir(world.home)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "findings-calls.json").write_text(json.dumps({"hand": [world.clock - 60]}))
     fixed = len(findings_write.CHECK) + len(findings_write._CHECKED) + len(call.SESSION_OPENING)
     monkeypatch.setitem(findings_write.LIMITS, "text", fixed + 5_500)
     done = findings_write.run(world.home, kind="hand", check_only=file)

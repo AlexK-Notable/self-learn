@@ -1229,8 +1229,9 @@ returns, row for row; it computes no value and keeps no copy of the registry.
 - **What can cost real money is marked** (S-290). The CLI's `cost` is `yes`
   ("Costs real money"), `may` ("Can cost real money": it depends on another
   setting, which the text names) or empty, and the mark stands beside the source
-  chip. The person's Claude plan pays for the rest, which the page says once,
-  under its heading. A sum in dollars that is not charged says so in its text.
+  chip. Who pays for the rest the page says once, under its heading, by the
+  provider that is set now: the person's Claude plan, or Amazon Bedrock for every
+  call. A sum in dollars says in its text when it is charged and when not.
 - **Where a value comes from** stands under the text, in words (Default, Set in
   config.yaml, Set in the environment, Set for this terminal only; any other source is shown as the
   CLI wrote it), and the key in small faint type for checking against the command
@@ -1969,6 +1970,10 @@ pattern; no client-side markdown dependency).
   record body, proposal + diff if present, target canon excerpt (the
   same excerpt rule as the worker prompt pin, 08 §7) — rides in the
   first user message, never in the system prompt.
+- **Only on the subscription** (S-290): the rule of the inbox's Ask (C8,
+  `ask.env_billing`) is asked before a chat starts. With an API key or token in
+  the environment it would start with, or another provider than Anthropic, the
+  chat ends at once with the reason and nothing is sent.
 - **Caching is opportunistic economics, never a dependency** (carried;
   5-minute default TTL). The byte-stable prefix maximizes whatever
   caching the auth path provides; the design budget assumes zero cache
