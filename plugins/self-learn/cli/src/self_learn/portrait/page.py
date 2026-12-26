@@ -305,7 +305,7 @@ def _questions_settled(home: Path, containers: dict[str, list[dict]], confirmed:
     stay = misses.still_asked(doc.get("unsure") or [], containers, confirmed)
     if reordered is None and stay == (doc.get("unsure") or []):
         return {}
-    return {view.portrait_path(home): json.dumps({**doc, "unsure": stay}, ensure_ascii=False, indent=1) + "\n"}
+    return {view.portrait_path(home): view.render({**doc, "unsure": stay})}
 
 
 def _say(home: Path, text: str, answering: dict | None) -> str:
@@ -474,7 +474,7 @@ def _case(home: Path, case_id: str, *, fair: bool) -> dict:
                            kept_at={**(doc.get("kept_at") or {}), stands: today})
 
         user_model.revise(home, edit, by="human", message=message, also=lambda _none: {
-            view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"} | files)
+            view.portrait_path(home): view.render(doc)} | files)
     return {"entry": case_id, "standing": "confirmed" if fair else "restored",
             "message": said}
 
@@ -554,7 +554,7 @@ def restore(home: Path, entry_id: str, *, undo_reword: str | None = None, receip
 
     action = f"undid reword {undo_reword}" if undo else "put back"
     entry = user_model.revise(home, back, by="human", message=f"self-learn: user-model {entry_id} {action}",
-                              also=lambda _e: ({view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"}
+                              also=lambda _e: ({view.portrait_path(home): view.render(doc)}
                                                if doc else {}) | files)
     standing = ("yours" if entry.get("source") == "own-words"
                 else "confirmed" if entry.get("confirmed_at") else "unreviewed")

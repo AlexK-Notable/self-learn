@@ -30,8 +30,9 @@ def shown(home):  # noqa: F811
 
 def stored(home):  # noqa: F811
     doc = json.loads(view.portrait_path(home).read_text())
-    assert doc["order"] and "order_kept" not in doc
-    return [(row["id"], row["fixed"]) for row in doc["order"]]
+    assert doc["order"] and all(isinstance(i, str) for i in doc["order"])
+    assert doc["order_kept"] == [i for i in doc["order"] if i in doc["order_kept"]]
+    return [(i, i in doc["order_kept"]) for i in doc["order"]]
 
 
 def test_both_put_backs_keep_the_place_and_incoming_link(home):  # noqa: F811

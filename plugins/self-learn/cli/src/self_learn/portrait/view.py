@@ -60,6 +60,16 @@ def portrait(home: Path) -> dict[str, Any]:
     return found
 
 
+def stored(doc: dict) -> dict:
+    """Older jobs read ids. Derive both lists from the same rows on every write."""
+    rows = doc.get("order") or []
+    return {**doc, "order": places.ids(rows), "order_kept": places.ids(rows, fixed=True)}
+
+
+def render(doc: dict) -> str:
+    return json.dumps(stored(doc), ensure_ascii=False, indent=1) + "\n"
+
+
 def in_order(principles: list[dict], order: list[str]) -> list[dict]:
     """The CURRENT principles, the distiller's order first."""
     place = {entry_id: n for n, entry_id in enumerate(order)}

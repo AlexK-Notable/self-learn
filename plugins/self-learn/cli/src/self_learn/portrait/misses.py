@@ -688,7 +688,7 @@ def _store(home: Path, answers: list[dict], heard: dict[str, dict], settled: dic
         return doc
 
     def also(doc: dict) -> dict[Path, str]:
-        files = {view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n",
+        files = {view.portrait_path(home): view.render(doc),
                  foresight.path(home): moments.with_rows(foresight.path(home), rows_out)}
         if cases_out:
             files[challenge.path(home)] = moments.with_rows(challenge.path(home), cases_out)

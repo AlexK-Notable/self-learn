@@ -686,7 +686,7 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
         return after
 
     def also(doc: dict) -> dict[Path, str]:
-        files = {view.portrait_path(home): json.dumps(doc, ensure_ascii=False, indent=1) + "\n"}
+        files = {view.portrait_path(home): view.render(doc)}
         if kept_rows:
             files[challenge.path(home)] = moments.with_rows(challenge.path(home), kept_rows)
         return files

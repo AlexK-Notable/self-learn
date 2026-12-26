@@ -607,7 +607,7 @@ def apply(home: Path, disc: str, n: int) -> dict:
         held = {e["id"]: (c, e) for c in containers for e in containers[c] if e["status"] == "CURRENT"}
         doc = view.portrait(home)
         doc["order"] = places.current(doc, containers)
-        before: dict[str, dict] = {"entries": {}, "yields": {}, "portrait": json.loads(json.dumps(doc))}
+        before: dict[str, dict] = {"entries": {}, "yields": {}, "portrait": json.loads(json.dumps(view.stored(doc)))}
         known = moments.load(home).moments
         made: dict[str, str] = {}
 
@@ -673,8 +673,8 @@ def apply(home: Path, disc: str, n: int) -> dict:
                                                   **({"misses": because[misses.name_of(s)]} if misses.name_of(s) in because else {})})
         doc["unsure"] = misses.still_asked(doc.get("unsure") or [], containers)
         row = {"op": "applied", "at": chrono.now_iso(), "draft": n, "made": list(made.values()), "before": before,
-               "after": doc}
-        file_after["doc"] = json.dumps(doc, ensure_ascii=False, indent=1) + "\n"
+               "after": view.stored(doc)}
+        file_after["doc"] = view.render(doc)
         file_after["log"] = path.read_text(encoding="utf-8") + json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n"
         return row
 
@@ -699,7 +699,7 @@ def _unapplied(now: dict, old: dict, new: dict, successors: dict[str, str], rest
     """The portrait *now* with the step from *old* to *new* taken back, and
     everything settled or rewritten since left as it is."""
     before, after = places.read(old, successors), places.read(new, successors)
-    if now == new:
+    if view.stored(now) == new:
         return {**{k: v for k, v in old.items() if k != "order_kept"}, "order": before}
     doc = dict(now)
     for key in ("kept", "gone", "settled"):
@@ -758,7 +758,7 @@ def undo(home: Path, disc: str) -> dict:
                 entry["yields_to"] = was
         doc = _unapplied(view.portrait(home), last["before"]["portrait"], last["after"],
                          user_model.became(containers), restored)
-        file_after["doc"] = json.dumps(doc, ensure_ascii=False, indent=1) + "\n"
+        file_after["doc"] = view.render(doc)
         file_after["log"] = path.read_text(encoding="utf-8") + json.dumps(
             {"op": "undone", "at": chrono.now_iso(), "draft": last["draft"]}) + "\n"
 
