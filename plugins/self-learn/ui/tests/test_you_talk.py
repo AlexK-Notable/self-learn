@@ -445,3 +445,18 @@ def test_an_order_change_names_only_what_moved():
     after = [{"title": t} for t in ("A", "D", "B", "C", "N", "E")]
     assert [(m["title"], m["from"], m["to"]) for m in you_talk_view.moves(before, after)] == [
         ("D", 4, 2), ("N", None, 5)]
+
+
+def test_conversation_remembers_why_undo_left_the_order_alone(world):
+    client, runner, _ask, state = world
+    message = "Self-learn kept the later order because the perspectives moved again after this draft."
+    state["talk"]["said"].extend([
+        {"who": "applied", "text": "Applied"},
+        {"who": "undone", "text": message},
+    ])
+    runner.queue_result(RunResult(0, stdout=json.dumps({"message": message})))
+    reply = client.post(f"/you/talk/{DISC}/undo", headers=HX).text
+    assert message in reply
+    reopened = client.get(f"/you/talk/{DISC}").text
+    assert "You applied the draft" in reopened
+    assert message in reopened and "You undid it" not in reopened

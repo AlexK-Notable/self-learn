@@ -202,7 +202,8 @@ def test_restoring_whole_old_snapshot_drops_the_separate_marks(home, ordered):
     old = {"order": ordered, "order_kept": [ordered[0]]}
     new = {"order": ordered[::-1], "order_kept": ordered[::-1]}
     now = {"order": places.read(new, {})}
-    result = discuss._unapplied(now, old, new, state(home)[0], {})
+    result, kept = discuss._unapplied(now, old, new, state(home)[0], {})
+    assert not kept
     assert places.ids(result["order"], fixed=True) == [ordered[0]]
     assert "order_kept" not in result
 
