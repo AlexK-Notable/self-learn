@@ -321,8 +321,11 @@ _AT_ONCE = _STEPS[:2]
 
 
 def _standing(containers: dict[str, list[dict]], only: Iterable[str] | None = None) -> list[dict]:
-    return [e for entries in containers.values() for e in entries
-            if e["status"] == "CURRENT" and (only is None or e["id"] in only)]
+    """Entries eligible for this job, both when asking and when saving.
+    A principle in the person's own words keeps its inherited sides intact."""
+    return [e for c, entries in containers.items() for e in entries
+            if e["status"] == "CURRENT" and (only is None or e["id"] in only)
+            and not (c == "F" and user_model.own_words(c, e))]
 
 
 class _Stock:

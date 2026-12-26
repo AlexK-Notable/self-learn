@@ -258,7 +258,7 @@ def test_undo_never_brings_back_a_line_replaced_since(learned, monkeypatch):
     assert not discuss.data(home, disc)["can_undo"]
     with pytest.raises(page.PageError, match="changed again since"):
         discuss.undo(home, disc)
-    assert standing(home) == []
+    assert standing(home) == ["I patch most toys"]
 
 
 def test_misshapen_drafts_are_faults_and_the_reply_is_kept(learned, monkeypatch):

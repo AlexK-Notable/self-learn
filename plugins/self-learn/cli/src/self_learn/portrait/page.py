@@ -287,22 +287,23 @@ def _words(text: str) -> str:
     return text
 
 
-def _own_entry(containers: dict[str, list[dict]], text: str, statement: str, because: str) -> dict:
+def _own_entry(containers: dict[str, list[dict]], text: str, statement: str, because: str, *,
+               container: str = "A", **fields: Any) -> dict:
     title = user_model.one_line(text)
     full = title
     if len(title) > TITLE_MAX:
         title = title[:TITLE_MAX - 3].rsplit(" ", 1)[0] + "..."
         because = f"{because} In full: {full}"
-    return user_model.fresh_entry(containers, "A", title=title, because=because, source="own-words",
-                                  ref=statement, recorded_by="human")
+    return user_model.fresh_entry(containers, container, title=title, because=because, source="own-words",
+                                  ref=statement, recorded_by="human", **fields)
 
 
-def _questions_settled(home: Path, containers: dict[str, list[dict]], confirmed: str | None = None) -> dict[Path, str]:
-    """The portrait without the questions that their word on a line just
-    settled, to go into the same commit; nothing when there are none."""
-    doc = view.portrait(home)
+def _questions_settled(home: Path, containers: dict[str, list[dict]], confirmed: str | None = None, *,
+                       reordered: dict | None = None) -> dict[Path, str]:
+    """Save the changed order and any questions still open together."""
+    doc = view.portrait(home) if reordered is None else reordered
     stay = misses.still_asked(doc.get("unsure") or [], containers, confirmed)
-    if stay == (doc.get("unsure") or []):
+    if reordered is None and stay == (doc.get("unsure") or []):
         return {}
     return {view.portrait_path(home): json.dumps({**doc, "unsure": stay}, ensure_ascii=False, indent=1) + "\n"}
 
@@ -350,18 +351,37 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
     files: dict[Path, str] = {}
     if words is not None:
         text = _words(words)
-        _letter, old = _entry(user_model.show(home)["containers"], entry_id)
+        letter, old = _entry(user_model.show(home)["containers"], entry_id)
+        if letter == "F" and old["status"] != "CURRENT":
+            raise PageError(_OVERTAKEN)
         statement = _say(home, text, old)
 
         def replace(containers: dict[str, list[dict]]) -> dict:
-            _l, entry = _entry(containers, entry_id)
-            new = _own_entry(containers, text, statement, f"You wrote this in place of: {entry['title'].rstrip('.')}.")
-            for key in ("about", "moments"):  # what led to it still stands behind their version
-                if entry.get(key):
-                    new[key] = entry[key]
+            current, entry = _entry(containers, entry_id)
+            because = f"You wrote this in place of: {entry['title'].rstrip('.')}."
+            doc = None
+            if current == "F":
+                if entry["status"] != "CURRENT" or entry["r"] != old["r"] or entry["title"] != old["title"]:
+                    raise PageError(_OVERTAKEN)
+                doc = view.portrait(home)
+                # Include the places supplied by file order when no rethink has named them yet.
+                doc["order"] = [e["id"] for e in view.in_order(containers["F"], doc.get("order") or [])]
+                known = moments.load(home).moments
+                # Pass both sides through fresh_entry so exclusions for the new title apply.
+                mine = list(dict.fromkeys(m for m in entry.get("moments") or [] if m in known))
+                against = list(dict.fromkeys(m for m in entry.get("against") or [] if m in known and m not in mine))
+                new = _own_entry(containers, text, statement, because, container="F", about=entry.get("about"),
+                                 limits=entry.get("limits"), yields_to=entry.get("yields_to"),
+                                 moments=mine, against=against)
+                challenge.swap(containers, doc, entry_id, new["id"])
+            else:
+                new = _own_entry(containers, text, statement, because)
+                for key in ("about", "moments"):
+                    if entry.get(key):
+                        new[key] = entry[key]
             if entry["status"] == "CURRENT":
                 user_model.lapsed(entry, f"consolidated-into:{new['id']}")
-            files.update(_questions_settled(home, containers))
+            files.update(_questions_settled(home, containers, reordered=doc))
             return new
 
         made = user_model.revise(home, replace, by="human", message=f"self-learn: user-model {entry_id} reworded", also=lambda _e: files)

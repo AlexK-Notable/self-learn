@@ -136,9 +136,9 @@ READING = {
     "two of theirs meet in one line: the later one": (
         lambda h, x: [mine(h, 1, x.c, x.p), mine(h, 2, x.c, x.q, "limits")], lambda h, x: (x.replace(x.p, R), x.join(x.q, x.r)),
         {(C, "limits", R, "you")}, {}, []),
-    "a perspective they said in their own words is one no more": (
-        lambda h, x: [mine(h, 1, x.c, x.p)], lambda h, x: page.answer(h, x.p, words="You fix what broke"), set(),
-        {C: "yours_sleeps", "You fix what broke": "waiting"}, []),
+    "their placement follows a perspective they put in their own words": (
+        lambda h, x: [mine(h, 1, x.c, x.p)], lambda h, x: page.answer(h, x.p, words="You fix what broke"),
+        {(C, "supports", "You fix what broke", "you")}, {}, []),
     "the conclusion became a principle": (
         lambda h, x: [mine(h, 1, x.c, x.p)], lambda h, x: x.join(x.c, x.q), set(), {}, [(C, "yours_sleeps")]),
     "a damaged row": (

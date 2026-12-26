@@ -215,6 +215,8 @@ def _off_limits(home: Path, containers: dict[str, list[dict]], hold: Iterable[st
     not_them, replaced = _refused(containers)
     settled = [s for s in view.portrait(home).get("settled") or [] if predictions or not s.get("misses")]
     parts = [
+        ("PRINCIPLES IN THEIR OWN WORDS (do not add evidence to these)",
+         [f"- {e['id']}" for e in containers["F"] if e["status"] == "CURRENT" and user_model.own_words("F", e)]),
         ("THE PERSON SAID THIS IS NOT THEM", [f"- {t}" for t in sorted(not_them)]),
         ("THE PERSON REPLACED THESE WITH THE LINES ABOVE (do not bring them back, in any wording)", [f"- {t}" for t in sorted(replaced)]),
         ("MOMENTS FOUND TO SAY NOTHING ABOUT AN ENTRY (do not add them to it again)",
@@ -382,7 +384,8 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
     wrong: list[str] = []
     held = set(hold)
     entries = {e["id"]: e for c in containers.values() for e in c if e["status"] == "CURRENT"}
-    apart = {e["id"] for c in "AE" for e in containers[c]} | held
+    words = {e["id"] for c, lines in containers.items() for e in lines if user_model.own_words(c, e)}
+    apart = words | held
     own = apart | {i for i, e in entries.items() if user_model.vouched(e)}
     named = [c.get("key") for c in changes if c.get("do") in ("principle", "belief")]
     keys = {k for k in named if isinstance(k, str)}
@@ -461,7 +464,7 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
             wrong.append(f"{what}: the person is changing {into} now; it stays as it is")
         elif into in gone:
             wrong.append(f"{what}: {into} goes away in the same answer")
-        elif into in {e["id"] for c in "AE" for e in containers[c]}:
+        elif into in words:
             wrong.append(f"{what}: {into} {_THEIRS}")
         elif into in entries and (apart_ := _apart([e for _name, e in put], known, into=entries[into], given=given.get(into, ()))):
             wrong.append(f"{what}: {apart_}")
@@ -562,7 +565,8 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
     touched = set() if touched is None else touched
     held_back = set(hold)
     held = {e["id"]: (c, e) for c in containers for e in containers[c] if e["status"] == "CURRENT"}
-    touchable = {i: e for i, (c, e) in held.items() if c not in "AE" and not user_model.vouched(e) and i not in held_back}
+    touchable = {i: e for i, (c, e) in held.items()
+                 if not user_model.own_words(c, e) and not user_model.vouched(e) and i not in held_back}
     turned_down = set().union(*_refused(containers))
     made: dict[str, dict] = {}
     did: list[dict] = []
@@ -638,7 +642,8 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
         elif change["do"] == "drop":
             if entry["id"] in touchable and is_merge(change):
                 side, into = held.get(str(into_of(change)), ("", None))
-                if into is None or into is entry or into["status"] != "CURRENT" or side in "AE" or into["id"] in held_back:
+                if (into is None or into is entry or into["status"] != "CURRENT"
+                        or user_model.own_words(side, into) or into["id"] in held_back):
                     refuse(f"{change['into']}: not there any more, in the person's own words or being changed by them; nothing can go into it")
                     continue
                 if no := _apart([entry], known, into=into):
@@ -662,7 +667,7 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
                 did.append({"id": entry["id"], "did": "dropped"})
             else:
                 refuse(f"{entry['id']}: the person's own; it stays as it is")
-        elif letter in "AE" or entry["id"] in held_back:
+        elif user_model.own_words(letter, entry) or entry["id"] in held_back:
             refuse(f"{entry['id']}: the person wrote it, or is changing it now; it stays as it is")
         else:
             new = _adds(entry, change, known, arrived.get(entry["id"], ()))

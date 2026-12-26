@@ -67,6 +67,7 @@ __all__ = [
     "lapsed",
     "revise",
     "vouched",
+    "own_words",
     "show",
     "taken_off",
 ]
@@ -91,9 +92,8 @@ _WHO_MAY_ADD: dict[str, frozenset[str]] = {
     "C": frozenset({"steward", "overseer"}),
     "D": frozenset({"overseer", "distiller"}),
     "E": frozenset({"human", "agent", "steward", "overseer"}),
-    # S-253: the principles the user decides by. Only the distilling
-    # session writes here (`portrait/distil.py`), over all the evidence at
-    # once, so they stay one coherent set.
+    # Only the distiller can add a principle directly. The person's page
+    # can replace one in their own words through revise().
     "F": frozenset({"distiller"}),
 }
 #: Who may mark an entry LAPSED, per container.
@@ -974,6 +974,12 @@ def fresh_entry(containers: dict[str, list[dict]], container: str, **fields: Any
         entry["judged"] = sorted(off)
     containers[container].append(entry)
     return entry
+
+
+def own_words(container: str, entry: dict) -> bool:
+    """No job adds evidence to these, even when the person also confirmed
+    them. A confirmed reading, by contrast, can still gain evidence."""
+    return container in ("A", "E") or (container == "F" and entry.get("source") == "own-words")
 
 
 def vouched(entry: dict) -> bool:
