@@ -515,3 +515,18 @@ def test_one_run_by_hand_looks_names_and_retells(home, monkeypatch, line):  # no
     assert now.pop("outcome")["text"] == STAYS
     assert {k: v for k, v in now.items() if k in was and k != "topic"} == {k: v for k, v in was.items() if k != "topic"}
     assert (now["topic"], now["told"]) == ("a cracked spine", told)
+
+
+def test_the_session_is_told_what_the_person_calls_a_line_and_a_principle(home, monkeypatch, line):  # noqa: F811
+    """Its own words for them had reached the page: "a line now says ..." (S-NEXT-conclusion-word)."""
+    missed(home, went_by=[line])
+    doctrines, plain = [], misses.answer
+    monkeypatch.setattr(misses, "answer", lambda home, **k: doctrines.append(k["doctrine"]) or plain(home, **k))
+    prompts = model(monkeypatch, ruling(ruled(foresight.rows(home)[0]["moment"])))
+    misses.look(home)
+    asked = " ".join(prompts[0].split('"misses" has one outcome')[1].split())
+    texts, _, words = asked.partition('This goes for every "why", the questions, and every title, reason and limit.')
+    assert texts and 'In all of these a line of the model is "a conclusion", never "a line", and a principle is "a perspective"' in words
+    assert "Name self-learn when you say what was guessed, believed or learned" in words
+    told = " ".join(doctrines[0].split())
+    assert "has learned this since, and what the conclusion says now" in told and "what the line says now" not in told
