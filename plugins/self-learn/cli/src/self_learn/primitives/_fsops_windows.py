@@ -481,3 +481,33 @@ class _Directory:
 def safe_directory(path: Path):
     directory = _Directory(path)
     return nullcontext(directory)
+
+
+def replace_expected(target: Path, data: bytes, expected: fsops.FileVersion) -> None:
+    """ReplaceFile keeps the actual displaced file as a backup on NTFS."""
+    import ctypes
+
+    _refuse_links(target)
+    if not expected.matches(target):
+        raise OSError(f"{target} changed before the write")
+    tmp, backup = fsops._temp_path(target), fsops._temp_path(target)
+    atomic_write(tmp, data)
+    staged = fsops.FileVersion.read(tmp)
+    replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
+    try:
+        if not expected.matches(target):
+            raise OSError(f"{target} changed before the write")
+        if not replace(_win_path(target), _win_path(tmp), _win_path(backup), 0, None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not expected.matches(backup):
+            if staged.matches(target) and replace(
+                _win_path(target), _win_path(backup), _win_path(tmp), 0, None, None
+            ) and staged.matches(tmp):
+                raise OSError(f"{target} changed during the write")
+            raise OSError(f"{target} changed, check displaced files at {backup} and {tmp}")
+        backup.unlink()
+        if not staged.matches(target):
+            raise OSError(f"{target} changed after the write")
+    finally:
+        if staged.matches(tmp):
+            tmp.unlink()

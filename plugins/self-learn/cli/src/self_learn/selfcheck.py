@@ -763,15 +763,21 @@ def _unrecorded_advice(home: Path, unknown_targets: list[str]) -> str:
 def _leftover_note(home: Path) -> str:
     """The drift row's words for a file git tracks that still holds
     self-learn's empty marker pair (:func:`verbs.leftover_markers`)."""
-    from . import verbs  # late: verbs is heavy, and most rows never need it
+    from . import maintenance, notices, verbs
 
-    files = verbs.leftover_markers(home)
-    if not files:
-        return ""
-    return (
-        "; no lesson is left in " + ", ".join(str(path) for path in files)
-        + ": self-learn's two marker lines there do nothing, and you can delete them by hand"
-    )
+    notes = []
+    refused = maintenance.last_refusals(home)
+    for target, work in verbs.leftover_markers(home).items():
+        if isinstance(work, str):
+            notes.append(f"self-learn left {target} alone because {work}")
+        elif str(target) in refused:
+            notes.append(f"last maintenance left {target} alone ({refused[str(target)]})")
+        elif work.marker_removal is not None:
+            notes.append(f"the next recompile or daily maintenance will remove the empty marker lines in {target}")
+    for item in notices.uncommitted_removals(home)["items"]:
+        what = "empty marker lines" if item.get("markers") else "lines"
+        notes.append(f"self-learn removed {what} from {item['file']} and left the change uncommitted")
+    return "".join("; " + note for note in notes)
 
 
 def _check_drift(

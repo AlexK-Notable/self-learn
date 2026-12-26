@@ -299,7 +299,7 @@ class Intent:
 
 
 #: The operations whose commit body is kept for a roll-forward.
-_BODY_OPS = frozenset({"restate", "case-observe"})
+_BODY_OPS = frozenset({"restate", "case-observe", "remove-empty-markers"})
 
 
 def _from_dict(home: Path, data: dict) -> Intent:
@@ -544,7 +544,7 @@ class RecoverResult:
 #: Humane UI lane 5 (gate r1 MINOR 3): transaction ops that never have a
 #: host phase -- summary, lesson title and restatement writes touch only the ledger, so
 #: their roll-forward needs no recompile.
-NO_HOST_PHASE_OPS = frozenset({"summary", "title", "restate"})
+NO_HOST_PHASE_OPS = frozenset({"summary", "title", "restate", "remove-empty-markers"})
 
 
 def rolled_forward_words(result: RecoverResult, intent_id: str) -> str:

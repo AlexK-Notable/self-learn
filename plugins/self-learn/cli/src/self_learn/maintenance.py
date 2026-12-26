@@ -179,7 +179,9 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
         print("serve: maintenance " + notice, file=sys.stderr)
     script_box.prune(cache_dir, now=now)
     found = selfcheck.unrecorded_targets(home)
-    targets = [str(t) for t in found]
+    markers = verbs.leftover_markers(home)
+    marker_work = bool(markers) or verbs.marker_recovery_pending(home)
+    targets = [str(t) for t in dict.fromkeys([*found, *markers])]
     # S-133: placed warning hooks the current compiler would
     # write differently ride the same recompile, which regenerates them, and
     # so do deny guards with the older blank-input test, of which it replaces
@@ -194,7 +196,7 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
         plan.unattended()
         stale = [record.id for _, record, _ in plan.todo]
         hooks_left, unplaced, unplaced_left = plan.refused, plan.place, plan.pending_left
-        if not found and not stale and not unplaced:
+        if not found and not stale and not unplaced and not marker_work:
             plan.settle(home)
     except Exception as exc:  # noqa: BLE001 -- the managed-target repair still runs
         plan = verbs.HookPlan(error=str(exc))
@@ -208,7 +210,7 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
             + "; ".join(f"{rid}: {why}" for rid, why in sorted(hooks_left.items())),
             file=sys.stderr,
         )
-    if not found and not stale and not unplaced:
+    if not found and not stale and not unplaced and not marker_work:
         state: dict[str, Any] = {
             "last_attempt_at": stamp, "status": "idle", "targets": [],
             "recorded": [], "refused": {},
@@ -226,7 +228,7 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     try:
         result = verbs.recompile(
             home, no_push=True, only_records=ids, commit_note=COMMIT_NOTE,
-            recreate_missing_hooks=False, hook_plan=plan,
+            recreate_missing_hooks=False, hook_plan=plan, marker_work=markers,
         )
     except Exception as exc:  # noqa: BLE001 -- recorded; serve's crash row is for the unexpected
         error = _clip(f"{type(exc).__name__}: {exc}")
@@ -244,6 +246,7 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     # What is still unrecorded after the run decides "recorded": a target the
     # recompile skipped, or one whose record it could not write, stays.
     left = {str(t) for t in selfcheck.unrecorded_targets(home)}
+    left.update(str(t) for t in markers if str(t) in skipped)
     recorded = [t for t in targets if t not in left]
     refused: dict[str, str] = {}
     for target in targets:

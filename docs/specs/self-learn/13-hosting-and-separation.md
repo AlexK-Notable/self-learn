@@ -761,13 +761,27 @@ recompile`, and names `recompile --adopt <target>` only for a target the last
 run could not record, and says when its last run failed, with the error. The
 job's ledger commit carries `By: maintenance`, so the overseer's hand-step
 census (S-105) counts it as a job's act, not a shell's. The job never calls a
-model. A plain
-`recompile`, this job's included, passes over a file git tracks in a plain
-host that holds no lesson and at most self-learn's empty marker pair
-*(S-271)*: there is nothing to write, so the S-80 refusal does not
-speak. Nothing takes the pair out. The drift row of `--selftest` names each
-such file and says its owner can delete the two lines by hand
-(`verbs.leftover_markers`, read-only). Its two cache writes (the marker file and the re-exec rows) are
+model.
+
+**Empty markers in a file git tracks** *(S-NEXT-marker-lines, amending
+S-271)*. When a registered plain host loses the last lesson in a tracked
+managed section, S-89 takes both marker lines out in the same edit. For
+pairs left by older versions, a full `recompile` and daily maintenance
+use the compile records to find the files, even without live lessons.
+The ordinary S-89 removal checks, locks, warning and project notice apply.
+Only a single exact pair qualifies. Spaces and tabs on an otherwise blank
+line between the markers are harmless. Those lines, all surrounding bytes
+and the file itself stay. A changed marker, any other content, a link out
+of the host or a competing save stops that file alone. The drift row names
+pending and refused files and uncommitted removals. Self-learn never stages
+or commits the host edit. It drops the managed receipt in the retirement
+commit or, for an old pair, in a recoverable ledger transaction after the
+edit. A targeted recovery or adoption cannot sweep unrelated files.
+When a project and skills root share a file but use different modes,
+the automatic sweep leaves that file alone. A project-only file still
+uses the project registration.
+
+The host process’s two cache writes (the marker file and the re-exec rows) are
 `NOT_REPO_TRUTH`.
 
 **The occasions job joins the tick** *(S-263)*. An `occasions` job runs

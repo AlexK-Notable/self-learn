@@ -200,6 +200,8 @@ from __future__ import annotations
 
 import os
 import secrets
+import stat
+from dataclasses import dataclass
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -248,6 +250,30 @@ def _backend():
     return _fsops_posix
 
 
+@dataclass(frozen=True)
+class FileVersion:
+    """The regular file inspected by a conditional write. An editor can
+    replace the inode or write in place, without taking a product lock."""
+    parent: tuple[int, int]
+    identity: tuple[int, int, int, int]
+    data: bytes
+
+    @classmethod
+    def read(cls, path: Path) -> FileVersion:
+        parent = path.parent.stat()
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or is_link(path):
+            raise OSError(f"{path} is not a regular file")
+        return cls((parent.st_dev, parent.st_ino),
+                   (st.st_dev, st.st_ino, st.st_mode, st.st_mtime_ns), path.read_bytes())
+
+    def matches(self, path: Path) -> bool:
+        try:
+            return self == FileVersion.read(path)
+        except OSError:
+            return False
+
+
 def atomic_write(
     path: Path | str,
     data: bytes | str,
@@ -257,6 +283,7 @@ def atomic_write(
     fsync: bool = True,
     follow_symlinks: bool = False,
     encoding: str = "utf-8",
+    expected: FileVersion | None = None,
 ) -> None:
     """Write *data* to *path* atomically (temp file + ``os.replace``)
     and, when ``fsync`` (the default), durably. See the module
@@ -269,6 +296,12 @@ def atomic_write(
     5) -- both bodies already do ``Path(path)`` first, and sibling APIs
     in this tree (``compiled.write_entry``, ``config.dump_editable``)
     already type their path parameter ``Path | str``."""
+    if expected is not None:
+        # A last read followed by replace still loses an intervening save.
+        # The backend must retain and check the actual displaced file.
+        _backend().replace_expected(Path(path), data if isinstance(data, bytes) else data.encode(encoding),
+                                    expected)
+        return
     _backend().atomic_write(path, data, mode=mode, preserve_mode=preserve_mode, fsync=fsync,
                             follow_symlinks=follow_symlinks, encoding=encoding)
 

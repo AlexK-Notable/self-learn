@@ -606,6 +606,7 @@ def uncommitted_text(
 def add_uncommitted(
     home: Path | str, *, project: Path | str, file: Path | str,
     before: bytes | None = None, now: datetime | None = None,
+    markers_only: bool = False, written: bytes | None = None,
 ) -> Notice | None:
     """The ``code`` notice for one tracked file of a plain host that a
     removal left changed (S-89). *project* is the host's path; the notice
@@ -636,7 +637,10 @@ def add_uncommitted(
             repo_rel = real_file.relative_to(Path(real_repo)).as_posix()
         except ValueError:
             repo_rel = None
-        after = blob_hash(real_repo, str(real_file), real_file.read_bytes())
+        # Do not offer a whole-file commit for an editor's later save.
+        after = blob_hash(real_repo, str(real_file), real_file.read_bytes() if written is None else written)
+        if written is not None and not after:
+            return None
         before_hash = (
             blob_hash(real_repo, str(real_file), before) if before is not None else None
         )
@@ -661,9 +665,20 @@ def add_uncommitted(
         if after:
             condition["hash"] = after
             condition["clean"] = "1" if clean else "0"
+        text = uncommitted_text(rel, repo=real_repo, repo_rel=repo_rel, clean=clean)
+        if markers_only:
+            condition["markers"] = "1"
+            action = ("The change is uncommitted." if clean else
+                      "This file already had other changes. Review the diff first.")
+            text = f"removed empty marker lines from {rel}. {action}"
+            if clean and repo_rel:
+                command = f'git -C {shlex.quote(real_repo)} commit -m "remove empty marker lines" -- {shlex.quote(repo_rel)}'
+                if len(text) + len(command) + 1 <= MAX_TEXT:
+                    text += " " + command
+            text = text[:MAX_TEXT]
         return add(
             home, project=real_project,
-            text=uncommitted_text(rel, repo=real_repo, repo_rel=repo_rel, clean=clean),
+            text=text,
             source=SOURCE_CODE, key=str(real_file), renew=True, condition=condition, now=now,
         )
     except Exception:  # noqa: BLE001
@@ -872,6 +887,7 @@ def uncommitted_removals(
                 "file": str((notice.condition or {}).get("file", "")),
                 "since": notice.created_at,
                 "mixed": (notice.condition or {}).get("clean") == "0",
+                **({"markers": True} if (notice.condition or {}).get("markers") else {}),
             })
     except Exception as exc:  # noqa: BLE001
         return {"state": "unavailable", "reason": f"{type(exc).__name__}: {exc}"[:200],

@@ -727,11 +727,9 @@ def test_a_retirement_out_of_a_tracked_file_takes_its_lines_out_and_leaves_the_c
     assert _status(host) == " M CLAUDE.md\n"
 
 
-def test_a_tracked_rules_file_emptied_by_a_retirement_keeps_its_region(tmp_path):
+def test_a_tracked_rules_file_emptied_by_a_retirement_keeps_only_the_file(tmp_path):
     """S-89 with S-87. The last lesson leaving a rules file would delete
-    it; in a plain host a file git tracks is never deleted, so it keeps
-    self-learn's empty region -- and the ledger's prediction makes the same
-    decision, so its compile-record entry stays and matches the file."""
+    it. In a plain host the tracked file stays, empty, with no receipt."""
     home = make_env(tmp_path).ledger
     host = _plain_repo_host(home, tmp_path)
     rid = _lesson(home, host, "lrn-9a000012")
@@ -746,13 +744,9 @@ def test_a_tracked_rules_file_emptied_by_a_retirement_keeps_its_region(tmp_path)
     assert not [w for w in result.warnings if "FAILED" in w], result.warnings
     assert rules.is_file()
     text = rules.read_text(encoding="utf-8")
-    assert rid not in text and "self-learn:begin" in text
+    assert text == ""
     data = compiled.load_record(home, host_slug(home, host, scope_kind="project"))
-    entry = compiled.entry_for(
-        data, compiled.region_key(host, rules, "managed"), region="managed"
-    )
-    assert entry is not None
-    assert entry["sha256"] == compiled.sha256_hex(compiled.region_bytes(text, "managed"))
+    assert compiled.entry_for(data, compiled.region_key(host, rules), region="managed") is None
     assert _status(host) == " M .claude/rules/topic.md\n"
 
 
