@@ -239,21 +239,24 @@ def test_pin1_pin2_cli_orphan_sweep_six_messages(tmp_path, monkeypatch):
     assert logs5 == [_CLI_ORPHAN_NOT_STALE.format(pid=my_pid)], logs5
     del _shutil
 
-    # 6. killed -- a real, short-lived child process named "claude" via
-    # a copy of `/bin/sleep`, stale (started_at in the past).
-    real_sleep = subprocess.run(["which", "sleep"], capture_output=True, text=True).stdout.strip()
+    # 6. killed -- a real, short-lived child process named "claude", stale
+    # (started_at in the past). It is a copy of the shell waiting on a pipe
+    # that nothing writes to. A copy of `sleep` does not do: where coreutils
+    # is one program that looks at the name it was started under, the copy
+    # exits at once with "unknown program 'claude'" (seen on a CI runner,
+    # 2026-12-25). The shell runs the same under any name.
     claude_bin = tmp_path / "claude"
     import shutil as shutil2
 
-    shutil2.copy(real_sleep, claude_bin)
+    shutil2.copy("/bin/sh", claude_bin)
     claude_bin.chmod(0o755)
-    proc = subprocess.Popen([str(claude_bin), "60"])
+    proc = subprocess.Popen([str(claude_bin), "-c", "read x"], stdin=subprocess.PIPE)
     try:
         # Popen can return just before the kernel publishes the new program's
         # arguments; until then `/proc/<pid>/cmdline` reads empty, or still
         # shows this process's own.
         deadline = time.monotonic() + 30
-        own_cmdline = f"{claude_bin}\x0060\x00".encode()
+        own_cmdline = f"{claude_bin}\x00-c\x00read x\x00".encode()
         while Path(f"/proc/{proc.pid}/cmdline").read_bytes() != own_cmdline:
             assert proc.poll() is None and time.monotonic() < deadline, "the stand-in never started"
             time.sleep(0.001)

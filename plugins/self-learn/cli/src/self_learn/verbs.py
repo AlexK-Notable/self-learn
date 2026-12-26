@@ -13830,7 +13830,9 @@ def _hook_path_commit(host: Path, rel: str, mode: str) -> str | None:
     """Git history can veto a retry, never grant permission to write."""
     if mode != "git":
         return None
-    return gitops._git_ok(host, "log", "-1", "--format=%H", "--", f":(literal){rel}").stdout.strip()
+    # Windows validates the filename after -- and adds --literal-pathspecs itself.
+    pathspec = rel if os.name == "nt" else f":(literal){rel}"
+    return gitops._git_ok(host, "log", "-1", "--format=%H", "--", pathspec).stdout.strip()
 
 
 def _observe_hook(home: Path, path: Path, record: Record, stored: str,

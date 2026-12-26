@@ -303,3 +303,52 @@ class _Directory:
 
 def safe_directory(path: Path) -> AbstractContextManager[fsops.Directory]:
     return _Directory(path)
+
+
+def _exchange(directory: int, a: str, b: str) -> None:
+    """Swap two existing entries without ever unlinking the target."""
+    import ctypes
+
+    swap = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if swap is None:
+        raise OSError("this filesystem has no safe exchange for a tracked removal")
+    if swap(directory, os.fsencode(a), directory, os.fsencode(b), 2):  # RENAME_EXCHANGE
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def replace_expected(target: Path, data: bytes, expected: fsops.FileVersion) -> None:
+    """Anchor publication and cleanup in the checked directory. After the
+    exchange, never unlink a competing save or restore over a later one."""
+    with _Directory(target.parent) as directory:
+        parent = os.fstat(directory.fd)
+        if (parent.st_dev, parent.st_ino) != expected.parent or not expected.matches(target):
+            raise OSError(f"{target} changed before the write")
+        tmp = fsops._marker_temp_path(target)
+        fd = os.open(tmp.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory.fd)
+        discard = True
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fchmod(fd, expected.identity[2] & 0o777)
+                os.fsync(fd)
+            staged = fsops.FileVersion.read(tmp)
+            if staged.parent != expected.parent or staged.data != data or not expected.matches(target):
+                raise OSError(f"{target} changed before the write")
+            _exchange(directory.fd, tmp.name, target.name)
+            discard = False
+            if not expected.matches(tmp):
+                if staged.matches(target):
+                    _exchange(directory.fd, tmp.name, target.name)
+                    discard = staged.matches(tmp)
+                if not discard:
+                    raise OSError(f"{target} changed twice, displaced file kept at {tmp}")
+                raise OSError(f"{target} changed during the write")
+            discard = True
+            if not staged.matches(target):
+                raise OSError(f"{target} changed after the write")
+        finally:
+            if discard:
+                directory.unlink(tmp.name)
+            os.fsync(directory.fd)

@@ -1087,7 +1087,12 @@ _BOOT_MARGIN = 10_000_000  # one second, in FILETIME ticks
 
 
 def process_started(pid: int) -> int | None:
-    found = process_identity(pid)
+    try:
+        found = process_identity(pid)
+    except OSError:
+        # Even an open process can refuse an image query. Without a start
+        # time a heartbeat cannot qualify for the second tick.
+        return None
     return found.created if found is not None else None
 
 
