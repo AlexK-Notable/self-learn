@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from self_learn import user_model
-from self_learn.portrait import challenge, distil, page
+from self_learn.portrait import challenge, discuss, distil, page
 from test_portrait import home, model, seed  # noqa: F401  (home is a fixture)
 from test_portrait_challenge import case, confirmed, later, night  # noqa: F401  (confirmed is a fixture)
 from test_portrait_fit import add, held
@@ -32,6 +32,20 @@ def test_no_job_folds_a_line_they_have_in_a_draft_into_another(home, by, spelled
     assert held(home, mine)["status"] == "CURRENT"
     user_model.lapse_entry(home, other, by=by, **spelled(mine))  # what nobody has open goes as before
     assert held(home, other)["changed_condition"] == f"consolidated-into:{mine}"
+
+
+@pytest.mark.parametrize("by", ["overseer", "steward"])
+@pytest.mark.parametrize("why", ["changed_condition", "contrary"])
+def test_no_job_ends_a_line_they_have_in_a_draft_for_a_reason_either(home, by, why):  # noqa: F811
+    mine = user_model.add_entry(home, container="C", title="You sew", because="x", source="system-reading", ref="x", statements=["stmt-1"], by="steward")
+    draft(home, mine, days=30)
+    with pytest.raises(user_model.UserModelError, match="open draft"):
+        user_model.lapse_entry(home, mine, by=by, **{why: "They glue every book now."})
+    assert held(home, mine)["status"] == "CURRENT"
+    (disc,) = [d["id"] for d in page.data(home)["discussions"]]
+    discuss.clear(home, disc)  # they let the draft go
+    user_model.lapse_entry(home, mine, by=by, **{why: "They glue every book now."})
+    assert held(home, mine)["status"] == "LAPSED"
 
 
 @pytest.mark.parametrize("spelled", SPELLINGS, ids=IDS)

@@ -827,10 +827,10 @@ def lapse_entry(
             if by in ("steward", "overseer", "distiller") and vouched(found):
                 raise UserModelError(
                     f"user-model lapse: the user wrote or confirmed {entry_id} themselves; only they drop it")
-            if consolidated_into is not None and by in ("steward", "overseer", "distiller"):
+            if by in ("steward", "overseer", "distiller"):
                 from .portrait import discuss  # it builds on this module
 
-                if found.get("source") == "own-words":  # whoever wrote them down
+                if consolidated_into is not None and found.get("source") == "own-words":  # whoever wrote them down
                     raise UserModelError(f"user-model lapse: {entry_id} is in the user's own words, which go into no other entry")
                 if entry_id in discuss.on_the_table(home):
                     raise UserModelError(f"user-model lapse: the user has {entry_id} in an open draft; "

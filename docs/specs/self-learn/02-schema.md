@@ -3210,8 +3210,8 @@ clause above, worked example):
 with `um-0012` and `um-0019` marked `LAPSED`,
 `changed_condition: consolidated-into:um-00c4`. A lapse whose changed condition or
 contrary evidence is spelled that way is a consolidation, whichever field it came in, and
-is held to the same rules. The steward and the overseer cannot consolidate an entry
-that an open draft of the person's would change, nor an own-words entry, whoever
+is held to the same rules. The steward and the overseer cannot end an entry that an open draft of the person's
+would change, for any reason (§3a.15), nor consolidate an own-words entry, whoever
 recorded it: those they end only by naming what changed or what speaks against them
 *(S-NEXT-model-guards)*.
 
