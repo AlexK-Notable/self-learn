@@ -344,7 +344,7 @@ on its account.
     host that never enables it keeps the timer topology exactly as
     before.
 - `miner.lock` flock; never shares `worker.lock`.
-- **The command watchdog (S-NEXT-op-windows).** A ledger with no completed
+- **The command watchdog (S-266).** A ledger with no completed
   mine in this cache and no registered project or skills root never starts
   or requests a catch-up mine. The first ordinary command in a scratch
   ledger therefore leaves the user's transcripts alone. An explicit mine

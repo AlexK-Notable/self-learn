@@ -409,7 +409,7 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   (`linux` or `windows`, S-203), `machine` (telemetry's machine name, to
   read) and `installation` (a digest of the system's own identifier and the
   account, which tells two machines, and two accounts of one, apart,
-  S-NEXT-op-cli); an older entry lacks them. `reconsidered` is the
+  S-268); an older entry lacks them. `reconsidered` is the
   successor-case pointer a dependency-moved observation queues
   (`02-schema.md` §3a.2) — a decision, made once, here. *(S-109.)*
    A `reconsidered` entry also carries `by`, who decided the
@@ -634,7 +634,7 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   excluded from cards and pending counts until then) and `deferred_count`
   (at 2, the review card suggests reject). A `defer` note is kept in the
   ledger commit's body only, and the steward's brief for the lesson carries
-  it whole, saying who wrote it *(S-NEXT-op-hosts)*. The commit's `By:` says
+  it whole, saying who wrote it *(S-271)*. The commit's `By:` says
   who put the lesson off; `Words-by:` in the same final block says who wrote
   the note: `human` for what was typed into the page's form or at a terminal,
   `agent` for an agent's draft the user confirmed and for everything from an
@@ -2886,7 +2886,7 @@ nightly run (a `kind: reconsider, trigger: reconsider` case, run through
 `reconsider`); the queue itself is cache, rebuildable from the observations.
 A `corrected` observation says the decision was wrong or never took effect,
 and brings its case back the same way, whatever its reference, with its words
-whole in the steward's brief *(S-NEXT-op-hosts)*: until a run has decided with
+whole in the steward's brief *(S-271)*: until a run has decided with
 it, while the case is not superseded and the lesson can still be decided
 again. A run that was stopped, dropped the lesson as held, sent it back or
 gave up on it has not read it. The user's own decision is reopened only by
@@ -3764,8 +3764,8 @@ S-114: `premise-review`, §3a.10.4 and §3a.10.7)*:
 
 | `kind` | What | Identity (`version`) |
 |---|---|---|
-| `lesson` | a queued record (pending, not deferred) whose version no committed run has decided — **with or without an analyst proposal**; and, before its date, a record the user deferred with a note of their own that no run has used *(S-NEXT-op-hosts)*. A row whose deferral carries a note names that commit in `deferral`; the note is used once a run ends the row `applied`, `parked`, `refused` or `overtaken`, and stays that run's while it is open | the record file's committed blob; `legacy_version` carries the proposal file's blob when there is one |
-| `reconsider` | a record a later observation brought back; `corrections` holds the `corrected` observations it was handed, whole, used on the same rule as `deferral` *(S-NEXT-op-hosts)* | `observation:<obs-id>` |
+| `lesson` | a queued record (pending, not deferred) whose version no committed run has decided — **with or without an analyst proposal**; and, before its date, a record the user deferred with a note of their own that no run has used *(S-271)*. A row whose deferral carries a note names that commit in `deferral`; the note is used once a run ends the row `applied`, `parked`, `refused` or `overtaken`, and stays that run's while it is open | the record file's committed blob; `legacy_version` carries the proposal file's blob when there is one |
+| `reconsider` | a record a later observation brought back; `corrections` holds the `corrected` observations it was handed, whole, used on the same rule as `deferral` *(S-271)* | `observation:<obs-id>` |
 | `suspected-violation` | a ROUTED record that unhandled `fire` events with outcome `suspected-violation` name (a legacy `violated` reads as it, §4.3 of `11-telemetry-and-lifecycle.md`); the row carries the events (`nonce`, `ts`, `outcome`, `origin`, optional `presence`, optional `moment`, optional `line_format`). Also a ROUTED record whose occasions say it has to change (S-263, below) | `fires:<nonce>,<nonce>…`, sorted |
 
 For `fire` and `recurrence-suspect` event payloads, `moment` is the cited
@@ -3838,7 +3838,7 @@ record was committed, or the overseer released it, after the newest run's start
 (S-81), or when its `deferred_until` passed after that start: a due deferral's
 record is older than the last selection, so before this it waited for an
 unrelated input. One selected for the user's unread deferral note is new work
-by being there, however old the deferral *(S-NEXT-op-hosts)*. A `reconsider`, `suspected-violation`, `premise-moved` or
+by being there, however old the deferral *(S-271)*. A `reconsider`, `suspected-violation`, `premise-moved` or
 `premise-extract` input is new work by being there.
 
 **The positive invariant, and its census** *(2026-10-31, S-115)*.
@@ -6651,7 +6651,7 @@ from and the times it did not hold.
   Every entry the person wrote on their page, confirmed or put back
   (`user_model.vouched`) stands against ordinary changes: a job may add
   evidence to it, and move it only by winning a case (§3a.16).
-- **How many entries** *(S-NEXT-op-model-size)*. The distiller is told how many principles and
+- **How many entries** *(S-272)*. The distiller is told how many principles and
   beliefs are current and the aim (six to twelve, and about 50, `distil.BELIEFS`); which beliefs rest on fewer
   than three moments; which no prediction or decision has gone by, counting those that went by an
   entry it took the place of; and which entries share at least half of the smaller one's moments. Entries the
@@ -6689,7 +6689,7 @@ from and the times it did not hold.
   - *The session about a miss* (above) is told the counts too, though not which entries to look at, and to add evidence to a
     standing entry, or word it better, before it writes a new one. An answer that
     lets an entry go into one that changed since the session read it is refused.
-- **Links follow** *(S-NEXT-op-model-size)*. An id in `yields_to` whose entry ended in favour of another
+- **Links follow** *(S-272)*. An id in `yields_to` whose entry ended in favour of another
   means the current entry that one became, through as many as it takes, whoever ended it (`user_model.became`). It is
   followed each time the document is read, and the next write stores it. An entry never gives way to itself, and names
   another once. A link to a dropped entry is left as it is, for when that is put back; neither
@@ -6741,7 +6741,7 @@ from and the times it did not hold.
     numbers, or "before" for "after" is refused, as is one that uses one of the
     words above, names an id or trips the secret scan. Code cannot tell
     whether a "they" was the person or somebody else.
-  - *What is compared letter by letter* (S-NEXT-op-words). The product's own names "the user
+  - *What is compared letter by letter* (S-270). The product's own names "the user
     model", "the user-scope ..." and "the user scope" are names of things and stay; any other "the
     user" is the person. What stands in square brackets, and every id, stays as it was. A noun never
     loses or gains an "s", so no word that is also one is on the list of verbs. "Themselves" may stay
@@ -6787,7 +6787,7 @@ from and the times it did not hold.
   page says so and the night's result is `failed`, the third time too. What failed on three runs is left
   as it is (`given_up` counts it, and evidence that waits for it is not called
   work to do) until somebody runs the verb, or the instructions for that kind of work
-  change: then the nights try it again, three times at most (S-NEXT-op-words). The message of
+  change: then the nights try it again, three times at most (S-270). The message of
   the run in which it failed for the third time already says so, and counts it in `given_up`, not
   under what the next run goes on with; so does a run by hand that fails on it once more. When the
   night has no call left for the second answer, the next night's answer is the second, with
@@ -6812,7 +6812,7 @@ from and the times it did not hold.
     says nothing about whether a replacement was carried out. A `corrected`
     line that says `human` is the owner's only where its commit says they
     wrote it (§3a.2). Otherwise the event stays, by nobody known, and settles
-    nothing *(S-NEXT-op-hosts)*. A note says who wrote it apart from who
+    nothing *(S-271)*. A note says who wrote it apart from who
     acted (`note_by`: `human`, `agent`, a job, or null when not known): the
     owner's click on an agent's draft is the owner's act with the agent's words.
   - The owner's last explicit verdict or action wins. If the owner put the
@@ -6916,7 +6916,7 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   proposal is checked against them, and checked again under the lock. It also
   reads the person's side of these conversations, and runs the night after any
   new one. For as long as a draft is open, no job changes, ends or adds to an entry it would
-  change, or argues against it: the draft could not be applied any more *(S-NEXT-op-model-size;
+  change, or argues against it: the draft could not be applied any more *(S-272;
   this ended after 14 days before)*. For 14 days after it was written, the distiller also leaves
   its proposed paragraph and question changes to the person and
   defers reading the conversation. After that, those two holds end and the

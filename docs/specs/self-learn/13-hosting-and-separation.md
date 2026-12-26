@@ -764,7 +764,7 @@ census (S-105) counts it as a job's act, not a shell's. The job never calls a
 model. A plain
 `recompile`, this job's included, passes over a file git tracks in a plain
 host that holds no lesson and at most self-learn's empty marker pair
-*(S-NEXT-op-hosts)*: there is nothing to write, so the S-80 refusal does not
+*(S-271)*: there is nothing to write, so the S-80 refusal does not
 speak. Nothing takes the pair out. The drift row of `--selftest` names each
 such file and says its owner can delete the two lines by hand
 (`verbs.leftover_markers`, read-only). Its two cache writes (the marker file and the re-exec rows) are
@@ -1276,7 +1276,7 @@ it, and a stray directory after a crash is a visible diagnostic. The
   `corrected` observation, from `begin`: the finished body, signed with who
   wrote the words and the observation's id. A roll-forward commits it as it
   is and adds no signature of its own, whoever recovers it
-  *(S-NEXT-op-hosts)*. Otherwise it appears only on a `restate` intent once both lessons
+  *(S-271)*. Otherwise it appears only on a `restate` intent once both lessons
   are written and `complete` records their final state, so a roll-forward
   can use the original commit body.
 - **One step per PATH the transaction touches**, not per mutation of
