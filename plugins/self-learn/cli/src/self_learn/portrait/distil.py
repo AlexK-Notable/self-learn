@@ -767,10 +767,10 @@ def _without_held(proposed: dict, containers: dict[str, list[dict]], hold: set[s
 
 def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> dict[str, Any]:
     """Revise the model from the evidence (*upto* a time, for the test that
-    hides what came later). A proposal with faults goes back up to two times; when the last
-    one's only faults are changes to lines in the person's open drafts, the rest
-    of it is used if that passes by itself, and ``left_out`` in the result says
-    what was not. The links it
+    hides what came later). A proposal with faults goes back, twice at most. When
+    all that is wrong with the last one is changes to lines in the person's open
+    drafts, the rest of it is used, and ``left_out`` in the result says what was
+    not. The links it
     adds are then held against what each entry says (`fit.py`), in at most
     *calls* model calls (a night's share); ``fit`` in the result tells how that
     went, and what it did not get to waits for the job."""

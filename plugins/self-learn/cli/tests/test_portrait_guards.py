@@ -42,7 +42,7 @@ def test_no_job_folds_a_line_they_have_in_a_draft_into_another(home, by, spelled
     assert held(home, other)["changed_condition"] == f"consolidated-into:{mine}"
 
 
-@pytest.mark.parametrize("by", ["overseer", "steward"])
+@pytest.mark.parametrize("by", ["overseer", "steward", "distiller"])
 @pytest.mark.parametrize("why", ["changed_condition", "contrary"])
 def test_no_job_ends_a_line_they_have_in_a_draft_for_a_reason_either(home, by, why):  # noqa: F811
     mine = user_model.add_entry(home, container="C", title="You sew", because="x", source="system-reading", ref="x", statements=["stmt-1"], by="steward")
@@ -54,6 +54,19 @@ def test_no_job_ends_a_line_they_have_in_a_draft_for_a_reason_either(home, by, w
     discuss.clear(home, disc)  # they let the draft go
     user_model.lapse_entry(home, mine, by=by, **{why: "They glue every book now."})
     assert held(home, mine)["status"] == "LAPSED"
+
+
+@pytest.mark.parametrize("by", ["human", "agent"])
+@pytest.mark.parametrize("cause", [{"contrary": "They glue."}, "into"], ids=["a reason", "into another"])
+def test_a_person_or_their_agent_may_still_end_it(home, by, cause):  # noqa: F811
+    """The draft is theirs, and so is this: only the jobs have to wait."""
+    mine, other = reading(home), reading(home, "You bind")
+    draft(home, mine, days=1)
+    user_model.lapse_entry(home, mine, by=by, **({"consolidated_into": other} if cause == "into" else cause))
+    own = user_model.add_entry(home, container="A", title="I sew every book", because="they said so", source="own-words", ref="stmt-1",
+                               recorded_by="human", by="human")
+    user_model.lapse_entry(home, own, by=by, consolidated_into=other)
+    assert held(home, mine)["status"] == held(home, own)["status"] == "LAPSED"
 
 
 @pytest.mark.parametrize("spelled", SPELLINGS, ids=IDS)
@@ -331,6 +344,7 @@ def test_an_answer_cut_short_is_made_whole_or_not_at_all(confirmed, monkeypatch,
     else:
         say(home, chal, fair)
     assert "self-learn: recovered" in capsys.readouterr().err
+    assert page.data(home)["argued"] == []
     assert answers(home) == [(chal, "fair" if fair else "put back")] and about(home, kind) == after(kind, fair)
 
 
@@ -390,6 +404,7 @@ OTHER_WAYS = {
     "put back and ended again": ("dropped entry", ended_again),
     "said another way by a night": ("paragraph", lambda home, _e: rethought(home, "You like cotton.")),
     "kept in a conversation": ("paragraph", lambda home, _e: talked(home, (WOOL, WOOL))),
+    "put back in a conversation": ("dropped paragraph", lambda home, _e: talked(home, (None, LINEN))),
     "removed in a conversation": ("dropped paragraph", lambda home, _e: talked(home, (None, LINEN), (LINEN, None))),
 }
 
@@ -408,6 +423,48 @@ def test_a_case_settled_another_way_takes_no_answer(confirmed, monkeypatch, way,
     assert stored(home) == before and answers(home) == []
 
 
+def reworked(home, change):  # noqa: F811
+    """The stored cases with each row as *change* gives it."""
+    path = challenge.path(home)
+    path.write_text("".join(json.dumps(change(r)) + "\n" for r in moments.jsonl(path)))
+    commit_all(home, "seed: as it was once written")
+
+
+def of_before(row):
+    """A case did not say which version of the line it ended."""
+    return {k: v for k, v in row.items() if k != "r"}
+
+
+@pytest.mark.parametrize("fair", [True, False], ids=["fair", "back"])
+@pytest.mark.parametrize("kind", ["entry", "dropped entry"])
+def test_a_row_of_before_counts_only_while_the_line_is_ended_by_that_case(confirmed, monkeypatch, kind, fair):  # noqa: F811
+    home, entry = confirmed  # noqa: F811
+    chal = won(home, entry, monkeypatch, kind)
+    if kind == "entry":  # another line went into the new one, so that one stands when the old one is put back
+        user_model.lapse_entry(home, add(home, *seed(home, 1), title="You tape"), consolidated_into=new_line(home), by="overseer")
+    reworked(home, of_before)
+    assert [r["id"] for r in page.data(home)["argued"]] == [chal]
+    page.restore(home, entry)
+    page.answer(home, entry, verdict="not-me")
+    before = stored(home)
+    assert page.data(home)["argued"] == [] and (NEW["title"] in stands(home)) == (kind == "entry")
+    with pytest.raises(page.PageError, match=OVERTAKEN):
+        say(home, chal, fair)
+    assert stored(home) == before
+
+
+@pytest.mark.parametrize("fair", [True, False], ids=["fair", "back"])
+def test_a_case_that_lost_is_never_theirs_to_answer(confirmed, monkeypatch, fair):  # noqa: F811
+    home, entry = confirmed  # noqa: F811
+    chal = won(home, entry, monkeypatch, "entry")
+    reworked(home, lambda row: {**row, "upheld": False})
+    before = stored(home)
+    assert page.data(home)["argued"] == []
+    with pytest.raises(page.PageError, match=OVERTAKEN):
+        say(home, chal, fair)
+    assert stored(home) == before
+
+
 @pytest.mark.parametrize("fair", [True, False], ids=["fair", "back"])
 @pytest.mark.parametrize("old_rows", [True, False], ids=["rows of before", "rows of now"])
 @pytest.mark.parametrize("then", ["entry", "dropped entry"])
@@ -416,10 +473,8 @@ def test_a_later_case_about_the_same_line_is_the_one_they_answer(confirmed, monk
     first = won(home, entry, monkeypatch, "dropped entry")
     page.restore(home, entry)
     second = won(home, entry, monkeypatch, then, start=70, month="11")
-    if old_rows:  # they did not say which version of the line they ended
-        path = challenge.path(home)
-        path.write_text("".join(json.dumps({k: v for k, v in r.items() if k != "r"}) + "\n" for r in moments.jsonl(path)))
-        commit_all(home, "seed: as it was once written")
+    if old_rows:
+        reworked(home, of_before)
     before = stored(home)
     assert [r["id"] for r in page.data(home)["argued"]] == [second] != [first]
     with pytest.raises(page.PageError, match=OVERTAKEN):
@@ -634,3 +689,15 @@ def test_a_line_in_a_draft_waits_for_its_phrases_too(home, monkeypatch):  # noqa
     prompts = model(monkeypatch)
     done = fit.refresh(home, only={line})
     assert prompts == [] and done["calls"] == 0 and done["left"] == {"conclusions": 0, "moments": 0} and held(home, line) == before
+
+
+def test_two_cases_of_one_night_never_share_an_id(confirmed, monkeypatch):  # noqa: F811
+    home, entry = confirmed  # noqa: F811
+    user_model.revise(home, lambda _c: None, by="human", message="seed", also=lambda _n: {view.portrait_path(home): json.dumps(
+        {**view.portrait(home), "kept": [LINEN], "kept_at": {LINEN: "2026-02-01"}})})
+    drawn, ids = [n * 8 for n in ("a", "a", "b")], later(home, 6, 50)
+    monkeypatch.setattr(challenge, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=drawn.pop(0) + "0" * 24)))
+    model(monkeypatch, *[{"verdict": "stays", "why": "One busy month."}] * 2)
+    heard = challenge.hear(home, {"cases": [case(entry, ids), case(LINEN, ids, None)]}, user_model.show(home)["containers"],
+                           moments.load(home).moments, "x")
+    assert [r["id"] for r in heard] == ["chal-" + "a" * 8, "chal-" + "b" * 8]

@@ -331,8 +331,9 @@ def hear(home: Path, proposed: dict, containers: dict[str, list[dict]], known: d
         why = _line(got.get("why"), 1500)
         if not why or voice.faults("why", why):
             continue
+        taken = {str(r.get("id")) for r in (*moments.jsonl(path(home)), *beside, *heard)}
         heard.append({
-            "op": "case", "id": _new_id({str(r.get("id")) for r in (*moments.jsonl(path(home)), *beside, *heard)}), "at": chrono.now_iso(), "target": key, "kind": target["kind"],
+            "op": "case", "id": _new_id(taken), "at": chrono.now_iso(), "target": key, "kind": target["kind"],
             "since": target["since"], "was": target["text"], "now": new, "new": None, "moments": [m["id"] for m in cited],
             "argument": _line(case["argument"], 4000), "for_keeping": _line(case["for_keeping"], 2000),
             "upheld": got.get("verdict") == "changes", "why": why})
