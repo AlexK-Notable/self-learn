@@ -9,11 +9,11 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, ContextManager
 
 from .. import attribution, intents, miner, settings, user_model
 from ..primitives import fsops, locks
-from . import discuss, fit, foresight, framing, links, misses, moments, reader, view
+from . import discuss, findings_write, fit, foresight, framing, links, misses, moments, reader, view
 from .call import CallFailed, cache_dir
 from .distil import distil
 from .page import _state
@@ -62,6 +62,32 @@ def worth_distilling(home: Path, now: float) -> bool:
     return new >= ENOUGH or answered or discuss.talked_since(home, str(doc.get("heard") or doc.get("at"))) or (new > 0 and now - _epoch(doc.get("at")) >= WEEK)
 
 
+def _alone(home: Path) -> ContextManager[Any]:
+    """One reading at a time of a ledger, by whatever name it is called."""
+    lock = findings_write.pass_lock(home)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    return locks.repo_section(lock, 0, "another reading", timeout_error=Busy)
+
+
+def _findings(home: Path, say: Callable[[str], Any]) -> dict[str, Any]:
+    """The last step of a night. What goes wrong in it says nothing against
+    the night's learning, and is kept in the findings' own record."""
+    try:
+        return findings_write.run(home, kind="night", say=say)
+    except Exception as exc:
+        problem = f"The findings stopped on an error: {type(exc).__name__}: {exc}"[:500]
+        _not_reached(home, "error", say)
+        findings_write.softly(say)(problem)
+        return {"problem": problem}
+
+
+def _not_reached(home: Path, reason: str, say: Callable[[str], Any]) -> None:
+    try:
+        findings_write.skipped(home, reason)
+    except Exception as exc:
+        findings_write.softly(say)(f"what became of the findings could not be noted: {type(exc).__name__}: {exc}"[:500])
+
+
 def _catch_up(home: Path, done: dict[str, Any], say: Callable[[str], Any]) -> None:
     """Whatever still lacks its words or its check (S-264), oldest first, with the
     calls the others left of the night's share."""
@@ -87,9 +113,7 @@ def refresh_words(home: Path, *, say: Callable[[str], Any] = lambda _line: None)
     nights gave up on. Each batch is saved as it comes, so a run cut short is
     started again and goes on. The predictions that were not right come first:
     what is changed for them needs its words and its check too."""
-    folder = cache_dir(home)
-    folder.mkdir(parents=True, exist_ok=True)
-    with locks.repo_section(folder / "pass.lock", 0, "another reading", timeout_error=Busy):
+    with _alone(home):
         before = {r["moment"] for r in misses.waiting(home)}
         looked = misses.look(home, again=True, say=say)
         # Without a login or quota nothing more is asked; what was answered before is still put away.
@@ -109,15 +133,17 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
         guesses: int = GUESSES_A_NIGHT, distilling: bool | None = None, nightly: bool = False,
         say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
     """One run. *distilling* None lets the evidence decide. Only the *nightly*
-    one, which the host starts, sorts conclusions under principles (`links.py`)."""
+    one, which the host starts, sorts conclusions under principles (`links.py`)
+    and then looks at the findings (`findings_write.py`), or says that it did not get to them."""
     now = time.time() if now is None else now
     folder = cache_dir(home)
     folder.mkdir(parents=True, exist_ok=True)
-    with locks.repo_section(folder / "pass.lock", 0, "another reading", timeout_error=Busy):
+    with _alone(home):
         state = {"attempt": now, "problem": None}
         fsops.private_write(folder / "state.json", json.dumps(state))
         done: dict[str, Any] = {"read": None, "guessed": 0, "looked": None, "distilled": None, "words": None,
-                                "links": None, "cut_off": False, "problem": None}
+                                "links": None, "findings": None, "cut_off": False, "problem": None}
+        reached = False
         try:
             done["read"] = reader.read(home, limit=chunks, say=say)
             done["problem"] = done["read"]["problem"]
@@ -147,6 +173,10 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
                 if nightly and distilling is not False and not _cut_off(done):
                     done["links"] = links.refresh(home, say=say)
                     done["problem"] = done["problem"] or done["links"]["problem"]
+                    # Part of what was said passed over: the model does not have the whole day yet.
+                    if not done["links"]["stopped"] and not done["read"].get("skipped"):
+                        reached = True
+                        done["findings"] = _findings(home, say)
         except CallFailed as exc:
             done["problem"] = str(exc)
         except Exception as exc:
@@ -154,6 +184,8 @@ def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_N
             raise
         finally:
             fsops.private_write(folder / "state.json", json.dumps({**state, "problem": done["problem"]}))
+            if nightly and not reached:
+                _not_reached(home, "earlier_step", say)
         # The host journals these, and the inbox reads them there.
         if done["problem"]:
             done.update(status="failed", reason=done["problem"])
