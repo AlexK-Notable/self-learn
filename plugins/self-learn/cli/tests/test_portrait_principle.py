@@ -171,12 +171,65 @@ def test_put_back_keeps_their_order_among_several(home, ordered, monkeypatch, dr
         page.answer(home, new, verdict="not-me")
     page.restore(home, p)
     expected = ordered if drop else [new, p, q, r]
-    check_order(home, expected)
+    assert [e["id"] for e in page.data(home)["principles"]] == expected
+    doc = view.portrait(home)
+    assert doc["order"] == doc["order_kept"] == [new, p, q, r]
     wrong = [q, p, r] if drop else [new, q, p, r]
     prompts = model(monkeypatch, rethink(order=wrong), rethink(order=expected))
     distil.distil(home)
     assert "they chose this order" in prompts[1]
-    check_order(home, expected)
+    assert view.portrait(home)["order"] == expected
+    assert view.portrait(home)["order_kept"] == [new, p, q, r]
+
+
+def test_putting_both_wordings_back_keeps_both_places(home, ordered):  # noqa: F811
+    p, q, r = ordered
+    new = page.answer(home, p, words=MINE)["entry"]
+    page.answer(home, new, verdict="not-me")
+    page.restore(home, p)
+    assert [e["id"] for e in page.data(home)["principles"]] == ordered
+    page.restore(home, new)
+    check_order(home, [new, p, q, r])
+
+
+def test_undo_of_the_first_chosen_order_leaves_none_chosen(home, monkeypatch):  # noqa: F811
+    seed(home)
+    p, q, r = [principle(home, title) for title in (P, Q, "You sew by hand")]
+    model(monkeypatch, rethink(order=[p, q, r]), drafted("Yes.", order=[r, p, q]))
+    distil.distil(home)
+    assert view.portrait(home)["order"] == [p, q, r] and not view.portrait(home).get("order_kept")
+    disc = discuss.start(home, "all")["discussion"]
+    discuss.say(home, disc, "Sewing comes first")
+    discuss.apply(home, disc, 1)
+    new = page.answer(home, p, words=MINE)["entry"]
+    check_order(home, [r, new, q])
+    discuss.undo(home, disc)
+    shown_order = [e["id"] for e in page.data(home)["principles"]]
+    assert shown_order == [new, q, r] and view.portrait(home)["order_kept"] == []
+    prompts = model(monkeypatch, rethink(order=shown_order))
+    distil.distil(home)
+    assert len(prompts) == 1 and view.portrait(home)["order"] == shown_order
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+def test_new_principle_in_front_does_not_displace_a_late_answer(home, ordered, monkeypatch, confirm):  # noqa: F811
+    p, q, r = ordered
+    plan = proposal(list(moments.load(home).moments), order=["root", p, r])
+    plan["changes"].append({"do": "drop", "id": q, "why": "You glue toys now."})
+    prompts = model(monkeypatch, plan)
+    real, answered = distil.answer, []
+
+    def meanwhile(*args, **kwargs):
+        result = page.answer(home, q, verdict="right") if confirm else page.answer(home, q, words=MINE)
+        answered.append(result["entry"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(distil, "answer", meanwhile)
+    assert distil.distil(home)["principles"] == 1 and len(prompts) == 1
+    first, *rest = page.data(home)["principles"]
+    assert first["title"] == plan["changes"][0]["title"]
+    assert [e["id"] for e in rest] == view.portrait(home)["order_kept"] == [p, answered[0], r]
+    assert view.portrait(home)["order"] == [first["id"], p, answered[0], r]
 
 
 @pytest.mark.parametrize("change", ["drop", "replace"])

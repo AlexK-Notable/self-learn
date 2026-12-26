@@ -712,7 +712,7 @@ def _unapplied(now: dict, old: dict, new: dict, successors: dict[str, str], rest
         before = list(dict.fromkeys(successors.get(i, i) for i in _ids(old, key)))
         after = list(dict.fromkeys(successors.get(i, i) for i in _ids(new, key)))
         current = _ids(now, key)
-        if now.get(key) == new.get(key) or (before and current == after):
+        if now.get(key) == new.get(key) or (after and current == after):
             doc[key] = before
         elif key in now:
             # Keep later choices, giving restored lines their replacements' places.

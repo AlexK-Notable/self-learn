@@ -722,9 +722,12 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
         order = _resolve(_ids(proposed, "order"), made, containers)
         # An attempted drop or replacement can have been overtaken by the
         # person. The answer has no place for the principle that still stands.
-        for at, entry in enumerate(view.in_order(containers["F"], doc.get("order") or [])):
+        # Follow the previous principle, since the answer can put new ones first.
+        previous = None
+        for entry in view.in_order(containers["F"], doc.get("order") or []):
             if entry["id"] not in order:
-                order.insert(at, entry["id"])
+                order.insert(order.index(previous) + 1 if previous is not None else 0, entry["id"])
+            previous = entry["id"]
         if late := _unpinned(pinned, [p for p in proposed["portrait"] if isinstance(p, str)], order):
             raise CallFailed(f"They settled something while this was being written. {late[0]}")
         unsure = misses.keep_questions(doc, unsure, containers, discuss.in_hand(home)[2])
