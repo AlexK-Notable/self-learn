@@ -207,9 +207,10 @@ def test_cli_stop_prints_a_receipt_and_never_starts_the_loop(host, monkeypatch, 
     args = SimpleNamespace(restart=False, stop=True, max_ticks=None)
     assert cli._cmd_serve(args) == 1  # no live host: refused, nothing written
     assert json.loads(capsys.readouterr().out)["requested"] is False
-    serve.write_heartbeat(host.cache, pid=7, next_job=None, tick_secs=60)
+    serve.write_heartbeat(host.cache, pid=os.getpid(), next_job=None, tick_secs=60)
     assert cli._cmd_serve(args) == 0
-    assert json.loads(capsys.readouterr().out)["requested"] is True
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["requested"] is True and receipt["host_pid"] == os.getpid()
     assert host.stop_file.is_file()
 
 
@@ -217,7 +218,7 @@ def test_cli_restart_and_stop_together_are_refused(host, monkeypatch, capsys):
     monkeypatch.setattr(cli, "os", _NtOs())
     monkeypatch.setattr(cli.worker, "cache_dir", lambda h: host.cache)
     monkeypatch.setattr(serve, "request_restart", lambda c: pytest.fail("asked for a restart"))
-    serve.write_heartbeat(host.cache, pid=7, next_job=None, tick_secs=60)
+    serve.write_heartbeat(host.cache, pid=os.getpid(), next_job=None, tick_secs=60)
     assert cli._cmd_serve(SimpleNamespace(restart=True, stop=True, max_ticks=None)) == cli.EXIT_USAGE
     assert "--restart and --stop cannot be used together" in capsys.readouterr().err
     assert not host.stop_file.exists()
