@@ -131,7 +131,7 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   off) and `rotation_per_night` at `auto`.
 - `user_model.enabled` (S-253, tier C, ships on) is the nightly job that reads the
   user's conversations and keeps the model of them; off is the rollback. `user-model
-  learn`, `user-model refresh-words` and `user-model ask` make real model calls. `user-model answer|tell|restore|discuss|place|take-off`
+  learn`, `user-model refresh-words`, `user-model findings` (its `--dry-run` and `--check-only` too) and `user-model ask` make real model calls. `user-model answer|tell|restore|discuss|place|take-off|put-away`
   are the person's alone and refuse an agent's shell: never work around that. An agent
   relaying their words uses `statement add` with the transcript line.
 - Agents set `occasions.reader_enabled` (ships off), `occasions.search_enabled` (ships

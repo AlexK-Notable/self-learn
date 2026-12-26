@@ -111,9 +111,10 @@ REQUIRES = {
     **dict.fromkeys(("grant add", "grant revoke", "grant list"), _L),
     **dict.fromkeys(("user-model show", "user-model add", "user-model lapse",
                      "user-model tell", "user-model answer", "user-model restore",
-                     "user-model place", "user-model take-off"), _L),
+                     "user-model place", "user-model take-off", "user-model put-away"), _L),
     # All are model calls on the person's own conversations (S-253).
-    **dict.fromkeys(("user-model learn", "user-model refresh-words", "user-model ask", "user-model discuss"),
+    **dict.fromkeys(("user-model learn", "user-model refresh-words", "user-model ask", "user-model discuss",
+                     "user-model findings"),
                     frozenset({"ledger", "sdk"})),
     "occasions status": _L,
     # Both read past sessions with a model.

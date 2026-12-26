@@ -492,7 +492,7 @@ def test_the_agents_read_no_outcome_and_a_talk_about_the_case_does(home, monkeyp
     model(monkeypatch, ruling(ruled(i)))
     misses.look(home)
     assert view.for_agents(home) == was
-    behind, _ids = discuss._behind(home, {"kind": "guess", "ref": i}, {})
+    behind, _ids, _full = discuss._behind(home, {"kind": "guess", "ref": i}, {})
     assert STAYS in behind
 
 
@@ -533,6 +533,31 @@ def test_the_session_is_told_what_the_person_calls_a_line_and_a_principle(home, 
     assert "Name self-learn when you say what was guessed, believed or learned" in words
     told = " ".join(doctrines[0].split())
     assert "has learned this since, and what the conclusion says now" in told and "what the line says now" not in told
+
+
+def test_a_damaged_question_stops_no_night_and_stays_in_the_file(home, monkeypatch, line):  # noqa: F811
+    damaged = ["a string", None, 3, {"id": "ask-00000000"}]
+    doc = view.portrait(home)
+    view.portrait_path(home).write_text(json.dumps({**doc, "unsure": [*damaged[:2], {"text": "Does it hold for toys?"}, *damaged[2:]]}))
+    page.answer(home, line, verdict="right")
+    (i,) = missed(home, went_by=[line])
+    question = {"text": "Is that so for hinges?", "beliefs": [line], "moments": [i]}
+    prompts = model(monkeypatch, ruling(ruled(i, "asked", WHY, question=question)))
+    done = misses.look(home)
+    assert (done["looked_at"], done["problem"], shown(home, i)["kind"]) == (1, None, "asked") and len(prompts) == 1
+    assert [u for u in view.portrait(home)["unsure"] if u in damaged] == damaged
+
+    model(monkeypatch, rethink(unsure=[{"text": "And maps?"}]))  # the night's rethink puts its own questions in place of its old ones
+    distil.distil(home)
+    after = view.portrait(home)["unsure"]
+    assert [u for u in after if u in damaged] == damaged
+    assert [u["text"] for u in view.questions({"unsure": after})] == ["Is that so for hinges?", "And maps?"]
+    new = page.answer(home, line, words="Glue holds.")["entry"]
+    assert [u for u in view.portrait(home)["unsure"] if u in damaged] == damaged
+    page.restore(home, line, undo_reword=new)  # which asks again what the new wording had closed
+    after = view.portrait(home)["unsure"]
+    assert [u for u in after if u in damaged] == damaged
+    assert sorted(u["text"] for u in view.questions({"unsure": after})) == ["And maps?", "Is that so for hinges?"]
 
 
 def test_a_miss_records_the_implicit_order_before_and_after_changes(home, monkeypatch):

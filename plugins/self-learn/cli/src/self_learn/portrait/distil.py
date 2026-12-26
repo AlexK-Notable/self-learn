@@ -82,7 +82,7 @@ On continuity:
 On writing:
 - Plain words, the kind they use. No labels, no psychology terms, no "values X over Y" formulas, no
   praise, no diagnosis. Nothing you would not say to their face.
-- All of it speaks to them: "You would rather fix the cause once than tend the symptom." A title is one
+- All of it speaks to them: "You would rather water deeply once a week than sprinkle every day." A title is one
   such short sentence. A reason says what is behind it, with the situations that show it. Limits are one
   sentence beginning "Except".
 """
