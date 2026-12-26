@@ -120,6 +120,24 @@ def test_an_ordinary_change_still_cannot_touch_it(confirmed, monkeypatch):
     assert "stays as it is" in prompts[1] and titles(home) == ["You would rather fix the cause"] and ids
 
 
+@pytest.mark.parametrize("first, then", [("not-me", "put back"), ("right", "not-me")])
+def test_a_case_they_answer_while_it_is_heard_is_dropped(confirmed, monkeypatch, first, then):
+    """Also when the day they settled it stays the same. That takes a moment dated ahead, as here:
+    a case needs two weeks of moments since that day, so an answer of today moves it."""
+    home, entry = confirmed
+    page.answer(home, entry, verdict=first)
+    ids, real = later(home, 6, 50), challenge.answer
+
+    def hearing(*a, **kw):
+        page.restore(home, entry) if then == "put back" else page.answer(home, entry, verdict="not-me")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(challenge, "answer", hearing)
+    prompts = model(monkeypatch, night(entry if first == "right" else None, case(entry, ids)), {"verdict": "changes", "why": "You do, now."})
+    assert distil.distil(home)["argued"] == 0 and len(prompts) == 2
+    assert titles(home) == (["You would rather fix the cause"] if then == "put back" else [])
+
+
 def test_what_they_said_is_not_them_can_return_and_be_turned_down_again(confirmed, monkeypatch):
     home, entry = confirmed
     page.answer(home, entry, verdict="not-me")
