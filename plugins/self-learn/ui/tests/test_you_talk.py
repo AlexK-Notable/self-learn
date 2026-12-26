@@ -447,9 +447,9 @@ def test_an_order_change_names_only_what_moved():
         ("D", 4, 2), ("N", None, 5)]
 
 
-def test_conversation_remembers_why_undo_left_the_order_alone(world):
+def test_conversation_remembers_that_undo_left_the_order_alone(world):
     client, runner, _ask, state = world
-    message = "Self-learn kept the later order because the perspectives moved again after this draft."
+    message = "Self-learn took the draft back and kept the current order of perspectives."
     state["talk"]["said"].extend([
         {"who": "applied", "text": "Applied"},
         {"who": "undone", "text": message},

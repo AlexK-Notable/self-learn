@@ -38,7 +38,7 @@ TIMEOUT = 300.0
 DISTILLER_CHARS = 40_000
 DRAFT_HOLD = timedelta(days=14)
 MARK = "===DRAFT==="
-KEPT_ORDER = "Self-learn kept the later order because the perspectives moved again after this draft."
+KEPT_ORDER = "Self-learn took the draft back and kept the current order of perspectives."
 
 DOCTRINE = """\
 You keep self-learn's model of a person, and you are talking with that person about it, on the page
@@ -130,6 +130,14 @@ def _in_force(rows: list[dict]) -> dict | None:
     """The ``applied`` row that stands, if the last one was not undone."""
     marks = [r for r in rows if r.get("op") in ("applied", "undone")]
     return marks[-1] if marks and marks[-1]["op"] == "applied" else None
+
+
+def _applied_draft(rows: list[dict], applied: dict) -> dict | None:
+    """A clear and a reply under way can share a number. Apply saw the
+    last matching draft before the application, even if a clear landed later."""
+    before = rows[:rows.index(applied)]
+    draft = next((r.get("draft") for r in reversed(_of(before, "draft")) if r.get("n") == applied.get("draft")), None)
+    return draft if isinstance(draft, dict) else None
 
 
 def _live(rows: list[dict]) -> dict | None:
@@ -269,11 +277,8 @@ def splits(home: Path) -> dict[str, list[list[str]]]:
     that was. The entry itself names only the first of several."""
     found: dict[str, list[list[str]]] = {}
     for rows in _files(home):
-        for at, applied in enumerate(rows):
-            if applied.get("op") != "applied":
-                continue
-            # The last with that number before it, as `apply` takes it: a clear and a reply under way can share one.
-            draft = next((r.get("draft") for r in reversed(_of(rows[:at], "draft")) if r.get("n") == applied.get("draft")), None)
+        for applied in _of(rows, "applied"):
+            draft = _applied_draft(rows, applied)
             entries, new = _parts(draft, "entries"), _ids(applied, "made")
             into: dict[str, list[str]] = {}
             for e, made in zip(entries, new) if len(entries) == len(new) else ():  # a damaged one does not say which is which
@@ -406,7 +411,7 @@ def _conversation(rows: list[dict]) -> str:
         elif r["op"] == "applied":
             lines.append("(They applied the draft. It is now part of the model, and the draft is empty.)")
         elif r["op"] == "undone":
-            lines.append("(They undid the draft but kept the later order.)" if r.get("kept_later_order")
+            lines.append("(They undid the draft. The current order of perspectives was kept.)" if r.get("kept_later_order")
                          else "(They undid that. The model is as it was before.)")
     return "\n\n".join(lines[-60:])
 
@@ -765,7 +770,7 @@ def undo(home: Path, disc: str) -> dict:
             if entry is not None and entry["status"] == "CURRENT" and set(entry.get("yields_to") or []) <= {*was, *last["made"]}:
                 entry["yields_to"] = was
         doc, kept = _unapplied(view.portrait(home), last["before"]["portrait"], last["after"], containers, restored)
-        draft = next((r["draft"] for r in _of(rows, "draft") if r["n"] == last["draft"]), None)
+        draft = _applied_draft(rows, last)
         kept_order = kept and bool(draft and draft.get("order"))
         file_after["doc"] = view.render(doc)
         file_after["log"] = path.read_text(encoding="utf-8") + json.dumps(
@@ -798,6 +803,7 @@ def data(home: Path, disc: str) -> dict[str, Any]:
     told = next((r for r in reversed(_of(rows, "outcomes")) if live and r["draft"] == live["n"]), None)
     undoable = _undoable(rows, user_model.show(home)["containers"])
     applied = _in_force(rows) if undoable else None
+    in_use = _applied_draft(rows, applied) if applied else None
     return {
         "id": disc, "about": _about(home, rows), "started": rows[0]["at"],
         "said": [{"at": r["at"], "who": r["who"], "text": r["text"], "problem": r.get("problem")} if r["op"] == "said"
@@ -808,7 +814,7 @@ def data(home: Path, disc: str) -> dict[str, Any]:
                   "fits": not check(live["draft"], home)} if live else None,
         "outcomes": {"examples": told["examples"], "note": told["note"]} if told else None,
         "can_undo": undoable,
-        "applied": [c for r in _of(rows, "draft") if applied and r["n"] == applied["draft"] for c in cards(home, r["draft"])],
+        "applied": cards(home, in_use) if in_use else [],
     }
 
 
