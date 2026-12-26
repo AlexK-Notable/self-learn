@@ -129,6 +129,7 @@ def test_foundation_front_doors_render_each_section(tmp_path, monkeypatch):
         monkeypatch.setattr(ledger, name, lambda home, **kw: ledger.CliRead(data=[]))
     monkeypatch.setattr(ledger, "host_state", lambda home: ledger.HostState(ok=True))
     monkeypatch.setattr(ledger, "user_model", lambda home: {"state": "empty"})
+    monkeypatch.setattr(ledger, "user_findings", lambda home, **kw: {"state": "waiting"})
     client, app = make_client(make_env(tmp_path))
 
     async def deny_write(argv):

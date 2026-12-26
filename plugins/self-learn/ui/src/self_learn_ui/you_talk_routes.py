@@ -48,7 +48,7 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 
 from . import ledger, routes, you_links, you_talk_view, you_view
-from .you_routes import _refusal, _words
+from .you_routes import _refusal, _words, placed
 
 router = APIRouter()
 
@@ -57,34 +57,24 @@ SAID_AT = re.compile(r"#[a-z0-9-]{1,80}")
 NOT_FOUND = "no longer there"
 #: Names the conversation a ``start`` that stays on its page opened.
 TALK_HEADER = "X-Self-Learn-Talk"
-#: What is said here and not by a verb: on the conversation's page, in a panel.
+#: What is said here and not by a verb, on a conversation's own page and in a panel.
 SAYS = {
-    "answering": ("It is still answering. Send this when its answer is in.",
-                  "Self-learn is still answering. Send this when the answer is in."),
-    "unread": ("It could not read this conversation just now. Reload the page to try again.",
-               "Self-learn could not read this conversation just now. Reload the page to try again."),
-    "reading": ("It could not read this conversation just now. This page keeps trying.",
-                "Self-learn could not read this conversation just now. This page keeps trying."),
-    "busy": ("Two other answers are being written elsewhere just now.",) * 2,
-    "rewritten": ("Self-learn has rewritten this finding since you opened it. "
-                  "Look at it as it is now before you send this.",) * 2,
-    "sent": ("It has your message, but could not read the conversation just now. This page keeps trying.",
-             "Self-learn has your message, but could not read the conversation just now. This page keeps trying."),
-    "done": ("That is done, but it could not read the conversation just now. This page keeps trying.",
-             "That is done, but self-learn could not read the conversation just now. This page keeps trying."),
-    "start": ("It could not open that conversation.", "Self-learn could not open this conversation."),
-    "apply": ("It could not apply the draft.", "Self-learn could not apply the changes."),
-    "clear": ("It could not empty the draft.", "Self-learn could not empty the draft."),
-    "undo": ("It could not undo that.", "Self-learn could not undo that."),
+    "answering": "Self-learn is still answering. Send this when the answer is in.",
+    "unread": "Self-learn could not read this conversation just now. Reload the page to try again.",
+    "reading": "Self-learn could not read this conversation just now. This page keeps trying.",
+    "busy": "Two other answers are being written elsewhere just now.",
+    "rewritten": "Self-learn has rewritten this finding since you opened it. Look at it as it is now before you send this.",
+    "sent": "Self-learn has your message, but could not read the conversation just now. This page keeps trying.",
+    "done": "That is done, but self-learn could not read the conversation just now. This page keeps trying.",
+    "start": "Self-learn could not open this conversation.",
+    "apply": "Self-learn could not apply the changes.",
+    "clear": "Self-learn could not empty the draft.",
+    "undo": "Self-learn could not undo that.",
 }
 
 
 def _panel(request: Request) -> bool:
     return request.query_params.get("view") == "panel"
-
-
-def _says(request: Request, what: str) -> str:
-    return SAYS[what][_panel(request)]
 
 
 def _home(request: Request):
@@ -130,7 +120,7 @@ async def _parts(request: Request, disc: str, *, flash: dict | None = None, take
     view, _error = await _view(request, disc)
     if view is None:
         refused = (flash or {}).get("error")
-        return _plain(refused) if refused else _plain(_says(request, taken), 202)
+        return _plain(refused) if refused else _plain(SAYS[taken], 202)
     return _show(request, view, flash=flash)
 
 
@@ -147,13 +137,13 @@ def _plain(message: str, status_code: int = 409) -> Response:
 def _gone(request: Request, error: str | None) -> str:
     if error and NOT_FOUND in error:
         return "This conversation isn’t there any more."
-    return _says(request, "unread")
+    return SAYS["unread"]
 
 
 def _unread(request: Request, error: str | None) -> Response:
     """Nothing was done, and the conversation is gone or cannot be read now."""
     missing = error is not None and NOT_FOUND in error
-    return _plain(_gone(request, error) if missing else _says(request, "reading"), 404 if missing else 503)
+    return _plain(_gone(request, error) if missing else SAYS["reading"], 404 if missing else 503)
 
 
 async def _rewritten(request: Request, version: str | None, finding: object) -> bool:
@@ -178,9 +168,9 @@ async def _opened_elsewhere(request: Request, version: str | None, disc: str, te
         return None
     data, _error = await _read(request, disc)
     if data is None:
-        return _says(request, "unread") if text is not None else None
+        return SAYS["unread"] if text is not None else None
     pinned = data.get("version")
-    return _says(request, "rewritten") if isinstance(pinned, int) and str(pinned) != version.strip() else None
+    return SAYS["rewritten"] if isinstance(pinned, int) and str(pinned) != version.strip() else None
 
 
 async def _settle(request: Request, key: str) -> None:
@@ -206,14 +196,16 @@ def _no_such() -> HTMLResponse:
 @router.post("/you/talk/start")
 async def start(request: Request, about: str | None = Form(None), ref: str | None = Form(None),
                 words: str | None = Form(None), at: str | None = Form(None),
-                stay: str | None = Form(None), version: str | None = Form(None)) -> Response:
+                stay: str | None = Form(None), version: str | None = Form(None),
+                reads: str | None = Form(None)) -> Response:
     """Open a conversation (or pick up the open one about the same thing)
     and go to it, or with ``stay=1`` answer with it. With *words*, they are
-    its first message."""
+    its first message. A paragraph or a question is named by its key and how it
+    read to them (*reads*), and is looked up again: another can have its place."""
     staying = stay == "1"
     target = at if at and SAID_AT.fullmatch(at) else "#you-talk-said"
     pattern = {"entry": you_view.BELIEF_ID, "guess": you_view.MOMENT_ID, "finding": you_view.FINDING_ID,
-               "portrait": re.compile(r"\d{1,3}"), "unsure": re.compile(r"\d{1,3}")}.get(about or "")
+               "portrait": you_view.PART_KEY, "unsure": you_view.PART_KEY}.get(about or "")
     if about not in you_view.TALK_KINDS or (pattern and not (ref and pattern.fullmatch(ref))):
         return HTMLResponse("Unknown conversation.", status_code=400)
     text = None
@@ -222,13 +214,17 @@ async def start(request: Request, about: str | None = Form(None), ref: str | Non
         if problem:
             return _plain(problem) if staying else _refused(request, target, problem)
     if about == "finding" and await _rewritten(request, version, ref):
-        problem = _says(request, "rewritten")
+        problem = SAYS["rewritten"]
         return _plain(problem) if staying else _refused(request, target, problem, 409)
+    if about in ("portrait", "unsure"):
+        ref, problem = await placed(request, about, str(ref), reads)
+        if problem:
+            return _plain(problem) if staying else _refused(request, target, problem)
     result = await request.app.state.runner.run([
         "user-model", "discuss", "start", "--about", about, *([f"--ref={ref}"] if pattern else []), "--json"])
     disc = (result.evidence or {}).get("discussion")
     if not result.ok or not isinstance(disc, str) or not _known(disc):
-        problem = _refusal(result, _says(request, "start"))
+        problem = _refusal(result, SAYS["start"])
         return _plain(problem) if staying else _refused(request, target, problem)
     moved = await _opened_elsewhere(request, version, disc, text) if about == "finding" else None
     if moved and not staying:
@@ -293,7 +289,7 @@ async def _say(request: Request, disc: str, text: str) -> str | None:
     asker = _asker(request)
     say, predict = _keys(disc)
     if (asker.summary_view(say) or {}).get("running"):
-        return _says(request, "answering")
+        return SAYS["answering"]
     if asker.refusal(say) and (asker.summary_view(predict) or {}).get("running"):
         await asker.stop(predict)  # the talk comes first; the page says so
         await _settle(request, predict)
@@ -315,7 +311,7 @@ async def say(request: Request, disc: str, words: str | None = Form(None),
     if problem is None and version is not None:
         about = ((await _read(request, disc))[0] or {}).get("about")
         if isinstance(about, dict) and about.get("kind") == "finding" and await _rewritten(request, version, about.get("ref")):
-            problem = _says(request, "rewritten")
+            problem = SAYS["rewritten"]
     if problem is None and text is not None:
         problem = await _say(request, disc, text)
     if problem:
@@ -373,7 +369,7 @@ async def predict(request: Request, disc: str, draft: int | None = Form(None)) -
         return await _parts(request, disc)
     # No room for it: nothing was taken, whether or not the talk can be read.
     view, _error = await _view(request, disc)
-    return _plain(_says(request, "busy")) if view is None else _show(request, view, waiting=True)
+    return _plain(SAYS["busy"]) if view is None else _show(request, view, waiting=True)
 
 
 # ------------------------------------------------------------ the draft
@@ -391,7 +387,7 @@ async def apply(request: Request, disc: str, draft: int | None = Form(None)) -> 
         ["user-model", "discuss", "apply", disc, f"--draft={draft}", "--json"])
     if not result.ok:
         return await _parts(request, disc, flash={
-            "error": _refusal(result, _says(request, "apply"))})
+            "error": _refusal(result, SAYS["apply"])})
     shown = (before or {}).get("draft")
     now = [a for c in shown["cards"] if c["kind"] != "order" for a in c["after"]] if shown and shown["n"] == draft else []
     order = [c for c in shown["cards"] if c["kind"] == "order"] if shown and shown["n"] == draft else []
@@ -413,7 +409,7 @@ async def clear(request: Request, disc: str) -> Response:
         return _no_such()
     result = await request.app.state.runner.run(["user-model", "discuss", "clear", disc, "--json"])
     if not result.ok:
-        return await _parts(request, disc, flash={"error": _refusal(result, _says(request, "clear"))})
+        return await _parts(request, disc, flash={"error": _refusal(result, SAYS["clear"])})
     return await _parts(request, disc, flash={"said": _said(result, "The draft is empty again.")})
 
 
@@ -423,6 +419,6 @@ async def undo(request: Request, disc: str) -> Response:
         return _no_such()
     result = await request.app.state.runner.run(["user-model", "discuss", "undo", disc, "--json"])
     if not result.ok:
-        return await _parts(request, disc, flash={"error": _refusal(result, _says(request, "undo"))})
-    return await _parts(request, disc, flash={"said": _said(result, "Undone. It is as it was before."),
+        return await _parts(request, disc, flash={"error": _refusal(result, SAYS["undo"])})
+    return await _parts(request, disc, flash={"said": _said(result, "Undone. Self-learn goes by what stood before."),
                                               "undone": True})

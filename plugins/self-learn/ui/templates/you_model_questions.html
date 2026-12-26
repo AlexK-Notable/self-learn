@@ -1,0 +1,47 @@
+{% extends "you_model.html" %}
+{% import "partials/you_model.html" as m %}
+{% block page_name %}Open questions{% endblock %}
+{% block page_body %}
+{%- set n = page.entries | length %}
+<div class="model-head">
+  <h1>{% if n %}{{ "One thing" if n == 1 else n ~ " things" }} self-learn cannot work out about you{% else %}Self-learn has no open questions{% endif %}</h1>
+  <p>{% if n %}Each comes from times you went different ways. You can leave any of them as they are.{% else %}When you go two different ways and self-learn cannot tell why, the question stands here.{% endif %}</p>
+  {{- m.lost(page.lost, "The question that link led to is not in this list now. Choose from the questions as they are.", "question") }}
+</div>
+{%- set o = page.open %}
+{%- if page.entries %}
+<div class="model-frame{% if picked %} model-picked{% endif %}">
+  {{ m.choose(page.entries, o, "The questions") }}
+  {%- if not o %}{{ m.none_open("Choose a question to see what it comes from and to say something about it.") }}{% else %}
+  <section class="model-open" aria-label="The question">
+    {{ m.all(you_links.part("questions"), "All the questions") }}
+    <div class="fit model-question" data-fit="question"><p>{{ o.text }}</p>
+    {%- if o.beliefs %}<p class="one-ties">Your answer would bear on {% for r in o.beliefs %}{% if r.id and view.titles.get(r.id) %}<a href="{{ you_links.conclusion(r.id) }}">{{ r.title.rstrip(".") }}</a>{% else %}“{{ r.title.rstrip(".") }}”{% endif %}{{ "; " if not loop.last }}{% endfor %}.</p>{% endif %}</div>
+    {%- if o.moments %}
+    <h2 class="model-sub">What it comes from</h2>
+    <div class="fit" data-fit="behind" data-fit-name="The moments">{{ m.said(o.moments, "partly") }}</div>
+    {%- endif %}
+    {%- if o.sure %}
+    {#- `reads`: the server looks the question up again, and sends nothing when it reads differently. -#}
+    <form class="one-reword" id="unsure-say" hx-post="/you/unsure/{{ o.part }}/tell" hx-target="#unsure-said" hx-swap="innerHTML">
+      <input type="hidden" name="reads" value="{{ o.reads }}">
+      {#- Words written while the question read differently (static/you.js): never put in the box by themselves. -#}
+      <div class="kept" data-kept="unsure-{{ o.part }}" hidden>
+        <div class="fit" data-fit="kept"><p class="kept-why" data-kept-why></p><p class="kept-words" data-kept-words></p></div>
+        <p class="one-acts"><button type="button" class="you-act" data-kept-use>Use these words here</button><button type="button" class="you-act" data-kept-drop>Discard them</button></p>
+      </div>
+      <label for="unsure-words">Say something about this</label>
+      <textarea id="unsure-words" name="words" rows="3" data-draft-key="unsure-{{ o.part }}" data-draft-reads="{{ o.reads }}" data-draft-about="{{ o.text }}"></textarea>
+    </form>
+    <div class="one-acts"><button type="submit" class="you-send" form="unsure-say" data-you-act="tell">Tell self-learn</button>
+      {{ m.talk_button("unsure", o.part, "#unsure-said", o.talking, o.reads) }}</div>
+    {{ m.talk_rule() }}
+    {{ m.reply("unsure-said") }}
+    {%- else %}
+    <p class="one-unsure">Self-learn cannot tell these questions apart yet. Your words could go to the wrong one, so you cannot answer this one or talk about it for now.</p>
+    {%- endif %}
+  </section>
+  {%- endif %}
+</div>
+{%- endif %}
+{% endblock %}

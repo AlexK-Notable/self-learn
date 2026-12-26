@@ -1,0 +1,166 @@
+{#- One conclusion (you_model_view.conclusion): what it says, what the person
+    said and did for and against it, the decisions and predictions linked to it,
+    and where they answer it. An act swaps the whole of it (you_routes._after),
+    with `after`: {message, undo, old_id, new_id, undone, title, called, sent, unread}. -#}
+{% import "partials/you_model.html" as m %}
+<section class="one" id="conclusion">
+{%- if after %}
+{#- Only the words that were sent are done with: what was written since stays, under the new conclusion if there is one, and goes back with the old one when a new wording is undone. -#}
+<div class="one-after" role="status" tabindex="-1" data-you-focus{% if after.sent %} data-draft-done="words-{{ after.old_id }}" data-draft-was="{{ after.sent }}"{% if after.new_id %} data-draft-to="words-{{ after.new_id }}"{% endif %}{% elif after.undone %} data-draft-done="words-{{ after.undone }}" data-draft-was="" data-draft-to="words-{{ after.old_id }}"{% endif %}>
+  <div class="fit after-words" data-fit="reply"><p>{{ after.message }}</p></div>
+  {%- if after.undo %}{{ m.restore(after.undo, after.title if after.new_id or not page else page.b.written, "Undo", after.new_id) }}{% endif %}
+</div>
+{%- if not page or page.b.id != after.old_id %}{{ m.reply("said-" ~ after.old_id) }}{% endif %}
+{%- endif %}
+{%- if not page %}
+{%- if after and after.called %}<h1>{{ after.called }}</h1>{% endif %}
+{%- if after and after.unread %}<p>Self-learn could not read this conclusion again just now. Reload the page to see how it stands.</p>{% endif %}
+<p><a href="{{ you_links.MODEL }}">Everything self-learn has concluded about you</a></p>
+{%- else %}
+{%- set b = page.b %}
+<p class="one-where"><a href="{{ page.where.href }}">{{ page.where.title }}</a></p>
+<div class="fit one-says" data-fit="says">
+  {%- if page.gone and not after %}
+  <div class="one-gone"><p>
+    {%- if b.joined %}{% if b.lapsed_at %}On {{ b.lapsed_at }} self-learn{% else %}Self-learn{% endif %} brought this together with another conclusion.
+    {%- if b.went_into %} What came of that is “{{ b.went_into.title }}”.{% else %} Self-learn has dropped what came of that since.{% endif %}{% if b.dropped_because %} {{ b.dropped_because }}{% endif %}
+    {%- elif b.now %}Self-learn no longer concludes this. In its place stands {% if b.now.id %}<a href="{{ you_links.conclusion(b.now.id) }}">{{ b.now.title.rstrip(".") }}</a>{% else %}“{{ b.now.title.rstrip(".") }}”{% endif %}.
+    {%- elif b.reworded %}{% if b.lapsed_at %}On {{ b.lapsed_at }} self-learn{% else %}Self-learn{% endif %} put this in other words: “{{ b.reworded }}”
+    {%- else %}Self-learn {% if b.lapsed_at %}stopped concluding this on {{ b.lapsed_at }}{% else %}no longer concludes this{% endif %}{% if b.dropped_because %}: {{ b.dropped_because }}{% else %}.{% endif %}{% endif %}</p>
+    {%- set had = {"yours": "It was in your words.", "confirmed": "You had said it was right."}.get(b.standing) %}
+    {%- if had or b.held_since %}<p>{{ had or "" }}{% if b.held_since %} Agents went by it from {{ b.held_since }}.{% endif %}</p>{% endif %}</div>
+  {%- endif %}
+  <h1>{{ b.title }}</h1>
+  {%- if b.limits %}<p class="model-limits">{{ b.limits }}</p>{% endif %}
+  {%- if b.held or (b.draft and not page.gone) %}
+  <p class="one-held">{% if b.draft %}A draft with changes to this is waiting for you to apply it or not. <a href="{{ you_links.conversation(b.draft.id) }}">See the draft</a>{% else %}One of your drafts has changes to this and is waiting for you to apply it or not. <a href="{{ you_links.part("conversations") }}">See your conversations</a>{% endif %}</p>
+  {%- endif %}
+  {%- if b.because %}<p class="one-lead">{{ b.because }}</p>{% endif %}
+  {%- if b.out_of_date %}<p class="one-old">This looks out of date: the last {{ b.out_of_date }} conversations about it went the other way.</p>{% endif %}
+  {%- for t in b.under %}
+  <p class="one-ties">{{ {"limits": "An exception to your perspective", "supports": "Goes with your perspective", "stretches": "Goes loosely with your perspective"}[t.how] }} <a href="{{ you_links.MODEL }}?open={{ t.id }}">{{ t.title.rstrip(".") }}</a>.{% if t.sentence %} {{ t.sentence }}{% endif %}</p>
+  {%- endfor %}
+  {%- for note in b.notes %}<p class="one-ties">{{ note }}</p>{% endfor %}
+  {%- if b.yields_to %}
+  <p class="one-ties">When the two pull different ways, this gives way to
+    {%- for r in b.yields_to %} {% if r.id %}<a href="{{ you_links.conclusion(r.id) }}">{{ r.title.rstrip(".") }}</a>{% else %}“{{ r.title.rstrip(".") }}”{% endif %}{{ "; to" if not loop.last else "." }}{% endfor %}</p>
+  {%- endif %}
+</div>
+
+{%- if page.tabs %}
+<nav class="one-tabs" aria-label="What there is to this conclusion">
+  {%- for t in page.tabs %}<a href="{{ t.href }}"{% if t.key == page.show %} aria-current="true"{% endif %}>{{ t.label }}</a>{% endfor %}
+</nav>
+{%- endif %}
+{%- if page.show == "changes" %}
+<div class="one-split one-whole"><div class="one-side">
+  <h2>What self-learn changed in this conclusion, and why</h2>
+  <div class="fit" data-fit="said" data-fit-name="The changes"><ul class="said">
+    {%- for c in b.changes %}
+    <li class="said-row" data-fit-whole><p class="said-when"><time>{{ c.when or "" }}</time></p>
+      <div class="said-words"><p class="did">{{ c.text }}</p>{% if c.topic %}<p class="said-where">This came from: {{ c.topic }}</p>{% endif %}</div></li>
+    {%- endfor %}
+  </ul></div>
+</div></div>
+{%- elif page.parts or page.show == "decisions" %}
+<div class="one-split">
+  <div class="one-pie">
+    {{ m.pie(page.pie, page.side.key if page.show == "moments") }}
+    {%- if page.parts %}{{ m.key(page.parts, page.side.key if page.show == "moments") }}{% endif %}
+    {{ m.notes(page.notes) }}
+  </div>
+  {%- if page.show == "moments" %}
+  <div class="one-side">
+    <h2><span class="pie-k pie-k-{{ page.side.key }}" aria-hidden="true"></span>
+      {%- if not page.side.words %}{{ "What fits this" if page.side.key == "for" else "What goes against it" }}
+      {%- elif page.side.n > page.moments | length %}The latest {{ page.moments | length }} of the {{ page.side.n }} {{ page.side.words }}
+      {%- elif page.side.n == 1 %}The {{ page.side.words }}
+      {%- else %}The {{ page.side.n }} {{ page.side.words }}{% endif %}</h2>
+    {%- if page.moments %}<div class="fit" data-fit="said" data-fit-name="The moments">{{ m.said(page.moments, page.side.key) }}</div>
+    {%- else %}<p class="model-none">None of these moments can be shown.</p>{% endif %}
+  </div>
+  {%- elif page.show == "decisions" and page.case %}
+  {%- set told = page.told or {} %}
+  <div class="one-side">
+    {%- if page.file %}
+    <p class="one-back"><a href="{{ page.again }}">This decision in short</a></p>
+    <div class="fit" data-fit="file"><h2>The case file, as the agent wrote it</h2>
+      <p class="case-file">{{ told.file or "This file is empty." }}</p></div>
+    {%- else %}
+    <p class="one-back"><a href="{{ page.back }}">{% if page.decisions | length == b.used_count %}All {{ page.decisions | length }} decisions{% else %}The {{ page.decisions | length }} decisions that can be shown{% endif %}</a></p>
+    <div class="fit" data-fit="said"><h2>{{ page.case.text }}</h2><dl class="facts">
+      {%- if page.case.when %}<div><dt>When</dt><dd>{{ page.case.when }}</dd></div>{% endif %}
+      {%- if told %}
+      <div><dt>The question</dt><dd>{{ told.question or "The agent did not write the question down." }}</dd></div>
+      <div><dt>Why, in the agent’s words</dt><dd>{{ told.because or "The agent did not write a reason down." }}</dd></div>
+      {%- if confidence_words.get(told.confidence) %}<div><dt>How sure the agent was</dt><dd>{{ confidence_words[told.confidence] | capitalize }}</dd></div>{% endif %}
+      {%- endif %}
+      <div><dt>What came of it</dt><dd>{{ page.case.fate }}{% if page.case.came_of %} {{ page.case.came_of }}{% endif %}</dd></div>
+      {%- if told %}<div><dt>In full</dt><dd><a href="{{ page.file_href }}">The case file, as the agent wrote it</a></dd></div>
+      {%- else %}<div><dt>The rest</dt><dd>What the agent wrote about this decision could not be read just now. <a href="{{ page.again }}">Try again</a></dd></div>{% endif %}
+    </dl></div>
+    {%- endif %}
+  </div>
+  {%- elif page.show == "decisions" %}
+  <div class="one-side">
+    <h2>What the agents decided, the latest first</h2>
+    {%- if page.decisions %}
+    <div class="fit" data-fit="said" data-fit-name="The decisions" data-fit-choose><ul class="said">
+      {%- for d in page.decisions %}
+      <li class="said-row"{% if d.case == page.at %} data-here{% endif %} data-fit-whole><p class="said-when"><time>{{ d.when or "" }}</time></p>
+        <div class="said-words"><p class="did"><a href="{{ d.href }}">{{ d.text }}</a></p>
+        <p class="said-where"><span class="pie-k pie-k-{{ d.result | replace(' ', '-') }}" aria-hidden="true"></span>{{ d.fate }}</p></div></li>
+      {%- endfor %}
+    </ul></div>
+    {%- else %}<p class="model-none">What these decisions were cannot be shown just now.</p>{% endif %}
+  </div>
+  {%- else %}
+  <div class="one-side">
+    <h2>The predictions linked to this conclusion, the latest first</h2>
+    <div class="fit" data-fit="said" data-fit-name="The predictions" data-fit-choose><ul class="said">
+      {%- for g in page.predictions %}
+      <li class="said-row" data-fit-whole><p class="said-when"><time>{{ g.when or "" }}</time></p>
+        <div class="said-words"><p class="did">{% if g.href %}<a href="{{ g.href }}">{{ g.topic }}</a>{% else %}{{ g.topic }}{% endif %}</p>
+        <p class="said-where"><span class="pie-k pie-k-{{ g.verdict }}" aria-hidden="true"></span>{{ {"same": "You chose what self-learn predicted.", "partly": "A wash: the right choice, with part of what you wanted missed.", "different": "You chose something else."}[g.verdict] }}
+          {%- if not page.mixed %}{% elif g.link == "said" %} Self-learn went by this conclusion.{% elif g.link == "later" %} Self-learn worked out afterwards that the two were linked.{% endif %}</p></div></li>
+      {%- endfor %}
+    </ul></div>
+  </div>
+  {%- endif %}
+</div>
+{%- else %}
+<p class="model-none">{{ "You wrote this yourself, so it does not rest on anything self-learn saw." if b.standing == "yours" else "Self-learn has kept no moment of what you said or did with this conclusion." }}{% if page.notes %} {{ page.notes[0] }}{% endif %}</p>
+{%- endif %}
+
+<div class="one-answer">
+{%- if page.gone %}
+  <div class="one-acts">{{ m.restore(b.id, b.written, "Put it back") }}</div>
+{%- else %}
+  <div class="one-right">
+    <h2>Is this right?</h2>
+    {%- set standing = {"yours": "It is in your words.", "confirmed": "You said it is."}.get(b.standing) %}
+    {%- if standing or b.held_since %}<p class="one-since">{{ standing or "" }}{% if b.held_since %} Self-learn has gone by this since {{ b.held_since }}.{% endif %}</p>{% endif %}
+    <div class="one-acts">
+      {%- if b.standing == "unreviewed" %}
+      <form hx-post="/you/belief/{{ b.id }}/answer" hx-target="#conclusion" hx-swap="outerHTML">
+        <input type="hidden" name="verdict" value="right"><input type="hidden" name="title" value="{{ b.written }}">
+        <button type="submit" class="you-act" data-you-act="right">That’s right</button></form>
+      {%- endif %}
+      <form hx-post="/you/belief/{{ b.id }}/answer" hx-target="#conclusion" hx-swap="outerHTML">
+        <input type="hidden" name="verdict" value="not-me"><input type="hidden" name="title" value="{{ b.written }}">
+        <button type="submit" class="you-act" data-you-act="not-me">That’s not me</button></form>
+      {{ m.talk_button("entry", b.id, "#said-" ~ b.id, b.talking) }}
+    </div>
+  </div>
+  <form class="one-reword" hx-post="/you/belief/{{ b.id }}/answer" hx-target="#conclusion" hx-swap="outerHTML">
+    <input type="hidden" name="title" value="{{ b.written }}">
+    <label for="words-{{ b.id }}">Put it in your own words</label>
+    <textarea id="words-{{ b.id }}" name="words" rows="2" data-draft-key="words-{{ b.id }}">{{ b.written }}</textarea>
+    <button type="submit" class="you-send" data-you-act="reword">Keep it in my words</button>
+  </form>
+{%- endif %}
+  {%- if not page.gone %}{{ m.talk_rule() }}{% endif %}
+  {{ m.reply("said-" ~ b.id) }}
+</div>
+{%- endif %}
+</section>

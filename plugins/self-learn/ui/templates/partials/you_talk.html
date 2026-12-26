@@ -26,8 +26,8 @@
   </ol>
   <p class="draft-rest">Everything else keeps its place.</p>
   {%- else %}
-  {%- set was = {"drop": "It would let go of", "settle": "It wonders"}.get(c.kind, "Now") %}
-  {%- set would = {"settle": "Settled", "new": "It would add"}.get(c.kind, "It would hold" if c.kind != "portrait" else "It would read") %}
+  {%- set was = {"drop": "Self-learn would drop", "settle": "The open question"}.get(c.kind, "Now") %}
+  {%- set would = {"settle": "Settled as", "new": "Self-learn would add"}.get(c.kind, "Self-learn would conclude" if c.kind != "portrait" else "The paragraph would read") %}
   {%- if c.before %}
   <div class="draft-was">
     <p class="draft-side">{{ was }}</p>
@@ -53,14 +53,14 @@
 {%- set turn = v.turn or {} %}
 <div{% if ids %} id="talk-log"{% endif %} class="talk-log" data-talk-region="log"{% if turn.running %} data-running data-seconds="{{ turn.seconds }}"{% endif %}{% if turn.owed %} data-owed{% endif %}>
   {%- if not v.said and not turn.running %}
-  <p class="talk-opening">Tell it what feels off, or ask why it thinks this. Anything you arrive at together is kept in the draft, for you to apply or not.</p>
+  <p class="talk-opening">Tell self-learn what feels off, or ask why self-learn concluded this. Changes you arrive at together are kept in the draft, for you to apply or not.</p>
   {%- endif %}
   <ol class="talk-said" aria-label="The conversation">
     {%- for s in v.said %}
     {%- if s.who == "you" %}
     <li class="said said-you" data-you-said data-fit-start><span class="visually-hidden">You said: </span>{% for p in s.paras %}<p>{{ p }}</p>{% endfor %}</li>
     {%- elif s.who == "agent" %}
-    <li class="said said-it"><span class="visually-hidden">It said: </span>{% for p in s.paras %}<p>{{ p }}</p>{% endfor %}
+    <li class="said said-it"><span class="visually-hidden">Self-learn said: </span>{% for p in s.paras %}<p>{{ p }}</p>{% endfor %}
       {%- if s.problem %}<p class="said-problem">{{ s.problem }}</p>{% endif %}</li>
     {%- else %}
     <li class="said said-mark">{{ "You applied the draft" if s.who == "applied" else "You undid it" }}{% if s.when %} · {{ s.when }}{% endif %}</li>
@@ -69,7 +69,7 @@
     {%- if turn.running %}
     {%- if turn.message %}<li class="said said-you" data-you-said data-fit-start><span class="visually-hidden">You said: </span>{% for p in turn.message.split("\n\n") if p.strip() %}<p>{{ p }}</p>{% endfor %}</li>{% endif %}
     <li class="said said-it said-live" data-live>
-      <span class="visually-hidden">It is replying: </span>
+      <span class="visually-hidden">Self-learn is replying: </span>
       <div class="said-live-text" data-live-reply>{{ turn.text }}</div>
       <p class="talk-wait" data-live-wait><span class="talk-dots" aria-hidden="true"><i></i><i></i><i></i></span>
         <span data-live-words>{% if turn.drafting %}Getting the draft right…{% elif turn.text %}Writing…{% else %}Thinking it over…{% endif %}</span>
@@ -78,9 +78,9 @@
     </li>
     {%- elif turn.owed %}
     <li class="said said-owed">
-      <p class="you-error" role="alert">{% if turn.stopped %}You stopped it before it answered.{% elif turn.error %}No reply came: {{ turn.error }}{% else %}No reply came to this.{% endif %}</p>
+      <p class="you-error" role="alert">{% if turn.stopped %}You stopped self-learn before the answer came.{% elif turn.error %}Self-learn did not reply: {{ turn.error }}{% else %}Self-learn did not reply to this.{% endif %}</p>
       <p class="said-owed-acts"><button type="button" class="you-send you-send-quiet" data-talk-retry>Try again</button>
-        <span class="you-quiet">It sends the same words.</span></p>
+        <span class="you-quiet">This sends the same words.</span></p>
     </li>
     {%- endif %}
   </ol>
@@ -91,21 +91,21 @@
 {%- set flash = flash or {} %}
 <section{% if ids %} id="talk-draft"{% endif %} class="talk-draft" data-talk-region="draft" {% if ids %}aria-labelledby="talk-draft-h"{% else %}aria-label="The draft"{% endif %} data-draft="{{ v.draft.n if v.draft else '' }}">
   <h2{% if ids %} id="talk-draft-h"{% endif %}>The draft</h2>
-  <p class="talk-draft-note">Nothing here changes anything until you apply it.</p>
+  <p class="talk-draft-note">Nothing in the draft changes what self-learn concludes until you apply the draft.</p>
   {%- if flash.error %}<p class="you-error talk-flash" role="alert" tabindex="-1" data-talk-focus>{{ flash.error }}</p>{% endif %}
   {%- if flash.applied %}
   <div class="talk-applied" role="status" tabindex="-1" data-talk-focus>
     <p class="talk-applied-head">{{ flash.applied }}</p>
     {%- if flash.now %}
-    <p class="draft-side">What it holds now</p>
+    <p class="draft-side">What self-learn concludes now</p>
     <ul class="talk-applied-list">{% for a in flash.now %}<li>{{ a.title }}{% if a.limits %} <span class="draft-limits">{{ a.limits }}</span>{% endif %}</li>{% endfor %}</ul>
     {%- endif %}
     {%- if flash.gone %}
-    <p class="draft-side">What it let go</p>
+    <p class="draft-side">What self-learn dropped</p>
     <ul class="talk-applied-list talk-applied-gone">{% for b in flash.gone %}<li>{{ b.title }}</li>{% endfor %}</ul>
     {%- endif %}
     {%- if flash.order %}
-    <p class="draft-side">How you decide, in its new order</p>
+    <p class="draft-side">How you decide, in the new order</p>
     <ul class="talk-applied-list">{% for m in flash.order %}<li>{{ m.title }} <span class="you-quiet">({{ m.words | lower }})</span></li>{% endfor %}</ul>
     {%- endif %}
     <p class="talk-applied-acts">
@@ -128,14 +128,14 @@
   <p class="talk-since" data-draft-since hidden></p>
   <ol class="change-cards">{% for c in v.draft.cards %}{{ card(c) }}{% endfor %}</ol>
   {%- if not v.draft.fits %}
-  <p class="talk-warn" role="status">Something this draft builds on has changed since it was written. Say a word in the conversation and it will be brought up to date.</p>
+  <p class="talk-warn" role="status">Something this draft builds on has changed since it was written. Say a word in the conversation and self-learn will bring the draft up to date.</p>
   {%- endif %}
   <div class="draft-acts">
     <button type="button" class="you-send" data-talk-post="apply" data-draft-n="{{ v.draft.n }}"{% if not v.draft.fits %} disabled{% endif %}>Apply these changes</button>
     <button type="button" class="you-act" data-talk-post="clear">Empty the draft</button>
   </div>
   {%- elif not flash.applied %}
-  <p class="talk-draft-empty">Nothing to change yet. When the talk comes to a change, it shows here, before and after.</p>
+  <p class="talk-draft-empty">Self-learn has not proposed a change yet. A change you come to while talking shows here, before and after.</p>
   {%- endif %}
 </section>
 {%- endmacro %}
@@ -143,14 +143,14 @@
 {% macro outcomes(v, waiting=false, ids=true) -%}
 {%- set o = v.outcomes %}
 {%- set busy = o.state in ("pending", "running") or waiting %}
-<section{% if ids %} id="talk-outcomes"{% endif %} class="talk-outcomes" data-talk-region="outcomes" {% if ids %}aria-labelledby="talk-out-h"{% else %}aria-label="What it would do differently"{% endif %} data-state="{{ 'waiting' if waiting else o.state }}"
+<section{% if ids %} id="talk-outcomes"{% endif %} class="talk-outcomes" data-talk-region="outcomes" {% if ids %}aria-labelledby="talk-out-h"{% else %}aria-label="What self-learn would do differently"{% endif %} data-state="{{ 'waiting' if waiting else o.state }}"
   data-draft="{{ o.n or '' }}"{% if busy %} aria-busy="true"{% endif %}{% if o.state == 'none' %} hidden{% endif %}>
-  <h2{% if ids %} id="talk-out-h"{% endif %}>What it would do differently</h2>
+  <h2{% if ids %} id="talk-out-h"{% endif %}>What self-learn would do differently</h2>
   {%- if busy %}
   <p class="talk-wait" role="status"><span class="talk-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-    <span>{% if waiting %}Waiting for a free moment to work out what this draft would change.{% else %}Working out what this draft would change, with examples. It takes about twenty seconds; you can keep talking.{% endif %}</span></p>
+    <span>{% if waiting %}Self-learn is waiting for a free moment to work out what this draft would change.{% else %}Self-learn is working out what this draft would change, with examples. That takes about twenty seconds; you can keep talking.{% endif %}</span></p>
   {%- elif o.state == "failed" %}
-  <p class="you-error" role="alert">It couldn’t work that out{% if o.error %}: {{ o.error }}{% else %}.{% endif %}</p>
+  <p class="you-error" role="alert">Self-learn could not work out what this draft would change{% if o.error %}: {{ o.error }}{% else %}.{% endif %}</p>
   <button type="button" class="you-act" data-talk-predict>Try again</button>
   {%- elif o.state == "ready" %}
   {%- if o.note %}<p class="out-note">{{ o.note }}</p>{% endif %}
@@ -166,7 +166,7 @@
     </li>
     {%- endfor %}
   </ol>
-  <p class="out-foot">These are its predictions, not things that happened.</p>
+  <p class="out-foot">These are self-learn’s predictions, not things that happened.</p>
   {%- endif %}
 </section>
 {%- endmacro %}

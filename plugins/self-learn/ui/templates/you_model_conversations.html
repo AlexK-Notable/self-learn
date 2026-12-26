@@ -1,0 +1,34 @@
+{% extends "you_model.html" %}
+{% import "partials/you_model.html" as m %}
+{% block page_name %}Conversations{% endblock %}
+{% block page_body %}
+{%- set o = page.open %}
+<div class="model-head">
+  <h1>Your conversations with self-learn</h1>
+  <p>{% if page.talks %}Open one to go on with it. Self-learn reads your side of a conversation on a following night and may change a conclusion because of it, unless a draft of changes is waiting there: agents go by a draft once you apply it. A conversation about a finding changes nothing until then.{% else %}None so far. “Talk it through” beside a conclusion, a question or a prediction starts one.{% endif %}</p>
+  {{- m.lost("gone" if page.lost, "The question that link led to is not in this list now.") }}
+</div>
+{%- if page.talks %}
+<section class="model-open{% if page.entries %} talks-above{% endif %}"><div class="fit" data-fit="page" data-fit-name="Your conversations" data-fit-choose><ul class="said">
+  {%- for c in page.talks %}
+  <li class="said-row" data-fit-whole><p class="said-when"><time>{{ c.when or "" }}</time></p>
+    <div class="said-words"><p class="did"><a href="{{ you_links.conversation(c.id) }}">{{ c.text or "Everything on your page" }}</a></p>
+      <p class="said-where{% if c.state == 'draft' %} talk-draft-open{% endif %}">{{ c.state_words }}</p></div></li>
+  {%- endfor %}
+</ul></div></section>
+{%- endif %}
+{%- if page.entries %}
+<h2 class="model-second">Questions you asked before there were conversations</h2>
+<div class="model-frame{% if picked %} model-picked{% endif %}">
+  {{ m.choose(page.entries, o, "Questions you asked") }}
+  {%- if not o %}{{ m.none_open("Choose a question to read self-learn’s answer.") }}{% else %}
+  <section class="model-open" aria-labelledby="asked-h">
+    {{ m.all(you_links.part("conversations"), "All the questions") }}
+    <div class="fit model-answer" data-fit="answer"><h2 id="asked-h">{{ o.t.question or o.title }}</h2>
+    <p class="one-ties">{% if o.t.when %}Asked on <time>{{ o.t.when }}</time>{{ ", about" if o.t.about and view.titles.get(o.t.about) else "." }}{% elif o.t.about and view.titles.get(o.t.about) %}About{% endif %}{% if o.t.about and view.titles.get(o.t.about) %} <a href="{{ you_links.conclusion(o.t.about) }}">{{ view.titles[o.t.about].rstrip(".") }}</a>.{% endif %}</p>
+    {% for part in (o.t.answer or "No answer was kept.").split("\n\n") if part.strip() %}<p>{{ part }}</p>{% endfor %}</div>
+  </section>
+  {%- endif %}
+</div>
+{%- endif %}
+{% endblock %}

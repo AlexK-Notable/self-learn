@@ -1,0 +1,259 @@
+/* The pages behind the findings (templates/you_model*.html): a list and the one
+   thing chosen from it, as on the findings page. Serif for what is said to the
+   person and what they said (theirs in italics), sans for everything around it.
+   A part marked .fit has a height only while static/you.js steps through it
+   (.steps on the page), so without script everything is shown. */
+.model-page {
+  --pie-for: light-dark(#174b39, #8cc7a5);
+  --pie-against: light-dark(#b35821, #e08a4e);
+  --pie-partly: light-dark(#d9a066, #b98a52);
+  --pie-unknown: light-dark(#a9b0a4, #7f8d84);
+  --pie-on: light-dark(#fdfef9, #122019);
+}
+:where(.model-page) p { margin: 0; }
+.model-page a { text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.model-page time { font: inherit; }
+
+/* Where this page is among the others. */
+.model-parts { display: flex; flex-wrap: wrap; gap: 2px 20px; border-bottom: 1px solid var(--rule); margin-bottom: 18px; }
+.model-parts a { padding: 5px 0 8px; font-size: 14.5px; color: var(--muted); text-decoration: none; }
+.model-parts a:hover { color: var(--action); }
+.model-parts a[aria-current] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px var(--action); }
+
+.model-head { margin-bottom: 20px; }
+#self-learn-ui-content .model-page h1 { font-size: 30px; line-height: 1.16; letter-spacing: -.02em; margin: 0 0 6px; max-width: 38em; text-wrap: balance; }
+.model-head p { max-width: 118ch; font-size: 15.5px; line-height: 1.5; color: var(--muted); }
+.model-head :is(.model-problem p, .model-lost) { color: var(--warning); margin-top: 4px; }
+.model-none { padding: 18px 0; color: var(--muted); }
+
+/* The list on the left, the open one on the right. */
+.model-frame { display: grid; grid-template-columns: 420px minmax(0, 1fr); gap: 22px; align-items: start; }
+.model-frame-pie { grid-template-columns: 300px minmax(0, 1fr); gap: 34px; }
+.choose ul { list-style: none; margin: 0; padding: 0; }
+.choose li + li { padding-top: 4px; }
+.choose a {
+  display: flex; gap: 11px; padding: 5px 12px 7px 8px; border: 1px solid var(--rule); border-radius: 6px;
+  background: var(--panel); color: var(--ink); font: 15.5px/1.25 var(--serif); text-decoration: none;
+}
+.choose a:hover { border-color: var(--action); }
+.choose a[aria-current] { border-color: var(--action); box-shadow: inset 0 0 0 1px var(--action); }
+.choose-n { flex: none; width: 27px; height: 27px; border-radius: 4px; background: var(--selection); text-align: center; font-size: 16px; line-height: 27px; }
+.choose a[aria-current] .choose-n { background: var(--action); color: var(--button-ink); }
+.choose-words { min-width: 0; align-self: center; }
+.choose small { display: block; margin-top: 2px; font: 13px/1.35 var(--sans); color: var(--muted); }
+
+.model-open, .one { min-width: 0; padding: 22px 28px 22px; background: var(--panel); border: 1px solid var(--rule); }
+#self-learn-ui-content .model-page h2 { font-size: 25px; line-height: 1.2; letter-spacing: -.01em; margin: 0 0 8px; max-width: 34em; text-wrap: balance; }
+#self-learn-ui-content .model-page h2.model-sub { font: 600 14.5px/1.35 var(--sans); letter-spacing: 0; grid-column: 1 / -1; margin: 14px 0 8px; }
+#self-learn-ui-content .model-page h2.model-second { margin: 26px 0 12px; }
+.model-limits, .model-lead { font-size: 15.5px; line-height: 1.5; color: var(--muted); max-width: 112ch; }
+.model-limits { padding-inline-start: 11px; border-inline-start: 3px solid var(--pie-against); }
+.model-lead { margin-bottom: 12px; }
+.model-on { margin: 8px 0 11px; font-size: 14.5px; }
+.model-all { display: none; }
+.model-prose p, .model-question > p:first-child { font: 20px/1.6 var(--serif); max-width: 64ch; }
+.model-question > p:first-child { font-size: 19px; line-height: 1.5; max-width: 72ch; }
+.model-answer > .one-ties { margin-bottom: 10px; }
+.model-answer p { font: 17px/1.55 var(--serif); max-width: 72ch; }
+.model-answer p + p { margin-top: .7em; }
+
+/* A pie and its words. */
+.pie { display: block; overflow: visible; }
+.pie path, .pie circle { stroke: var(--panel); stroke-width: 2; }
+.pie circle { stroke: none; }
+.model-frame-pie .pie path { stroke: var(--paper); }
+.pie-for, .pie-same, .pie-stood { fill: var(--pie-for); }
+.pie-against, .pie-different, .pie-reversed { fill: var(--pie-against); }
+.pie-partly { fill: var(--pie-partly); }
+.pie-not-known { fill: var(--pie-unknown); }
+.pie-n { font: 600 17px var(--sans); fill: var(--pie-on); pointer-events: none; }
+.pie-n-partly, .pie-n-not-known { fill: #1c1408; }
+.pie-slice:hover path, .pie-slice.pie-on path { stroke: var(--ink); stroke-width: 3; }
+.pie-key { list-style: none; margin: 0; padding: 0; }
+.pie-key li { display: grid; grid-template-columns: 13px minmax(0, 1fr); gap: 9px; align-items: baseline; padding: 4px 0; font-size: 14.5px; line-height: 1.38; }
+.pie-key b { font: 400 19px/1 var(--serif); margin-inline-end: 2px; }
+.pie-key a { color: inherit; text-decoration-color: var(--rule); }
+.pie-key a:hover { color: var(--action); text-decoration-color: currentColor; }
+.pie-key-on a { text-decoration-color: currentColor; }
+.pie-alone { display: block; color: var(--muted); }
+.pie-k { display: inline-block; width: 13px; height: 13px; border-radius: 2px; position: relative; top: 1px; background: var(--pie-for); }
+.pie-k-against, .pie-k-different, .pie-k-reversed { background: var(--pie-against); }
+.pie-k-partly { background: var(--pie-partly); }
+.pie-k-not-known { background: var(--pie-unknown); }
+:is(h2, .said-where) > .pie-k { margin-inline-end: 8px; }
+
+/* Conclusions in a list. */
+.rows { list-style: none; margin: 0; padding: 0; }
+.row { display: grid; grid-template-columns: 60px minmax(0, 1fr); gap: 18px; padding: 13px 0; border-top: 1px solid var(--rule); }
+.row-ordered { grid-template-columns: 24px 60px minmax(0, 1fr); }
+.row-n { font: 20px/1.3 var(--serif); color: var(--action); text-align: end; }
+#self-learn-ui-content .model-page .row h3 { font: 18px/1.28 var(--serif); letter-spacing: -.005em; margin: 0 0 3px; max-width: 78ch; }
+.row h3 a { color: var(--ink); text-decoration: none; }
+.row h3 a:hover { color: var(--action); text-decoration: underline; }
+.row-why { font-size: 14.5px; line-height: 1.42; color: var(--ink); max-width: 88ch; }
+.row-note { font-size: 14px; line-height: 1.4; color: var(--warning); }
+.row .pie-key li { padding: 1px 0; font-size: 14px; color: var(--muted); }
+.row .pie-key b { font: inherit; color: var(--ink); font-weight: 600; }
+.row .pie-k { width: 10px; height: 10px; }
+.row .pie-alone { display: none; }
+#self-learn-ui-content .model-page h3.rows-head { font: 600 14.5px/1.35 var(--sans); letter-spacing: 0; grid-column: 1 / -1; margin: 3px 0 -4px; padding: 0; }
+
+/* What was said, decided, predicted: a day, then the words. */
+.said { list-style: none; margin: 0; padding: 0; }
+.said-row { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 14px; padding: 10px 0; border-top: 1px solid var(--rule); }
+[data-fit=page] .said-row:first-child { border-top: 0; padding-top: 0; }
+.said-when { font-size: 13.5px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.said-when time, .said-when span { display: block; }
+.said-words { min-width: 0; }
+.said-where { font-size: 14px; line-height: 1.45; color: var(--muted); max-width: 86ch; }
+.said blockquote, .said-picked {
+  margin: 4px 0 0; padding-inline-start: 11px; border-inline-start: 3px solid var(--pie-for);
+  font: italic 16.5px/1.42 var(--serif); max-width: 74ch; white-space: pre-line;
+}
+.said-picked { font-style: normal; }
+.said-inferred { margin-top: 4px; font-size: 14.5px; line-height: 1.45; max-width: 86ch; }
+.said-by { margin-inline-end: 3px; font: 13px var(--sans); color: var(--muted); }
+.said-against :is(blockquote, .said-picked) { border-color: var(--pie-against); }
+.said-partly :is(blockquote, .said-picked) { border-color: var(--pie-partly); }
+.did { font: 17px/1.35 var(--serif); max-width: 82ch; }
+.did a { color: var(--ink); text-decoration-color: var(--rule); }
+.did a:hover { color: var(--action); text-decoration-color: currentColor; }
+.did + .said-where { margin-top: 4px; }
+.talk-draft-open { color: var(--action); font-weight: 600; }
+.facts > div { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 4px 16px; padding-bottom: 10px; }
+.facts { display: block; margin: 0; padding: 12px 0 0; border-top: 1px solid var(--rule); font-size: 15.5px; line-height: 1.5; }
+.facts dt { color: var(--muted); font-size: 14px; }
+.facts dd { margin: 0; max-width: 78ch; white-space: pre-line; }
+.facts-said { font: italic 17px/1.45 var(--serif); }
+.facts-short > div { grid-template-columns: 96px minmax(0, 1fr); padding-bottom: 2px; }
+.facts-short { padding: 5px 0 0; border: 0; font-size: 14.5px; line-height: 1.42; }
+
+/* One conclusion. */
+.one-where, .one-back { font-size: 14px; }
+.one-where { margin-bottom: 8px; }
+:is(.one-where, .one-back) a { color: var(--muted); text-decoration: none; }
+:is(.one-where, .one-back) a::before { content: "← "; }
+:is(.one-where, .one-back) a:hover { color: var(--action); text-decoration: underline; }
+.one-back { margin-bottom: 6px; }
+.one-lead + .facts { margin-top: 16px; }
+.one-lead { margin-top: 10px; font: 18px/1.48 var(--serif); max-width: 112ch; white-space: pre-line; }
+.one-held { margin-top: 9px; padding-inline-start: 11px; border-inline-start: 3px solid var(--action); font-size: 15px; }
+.case-file { white-space: pre-wrap; font: 14px/1.5 var(--sans); max-width: 96ch; }
+.one-whole { grid-template-columns: minmax(0, 1fr); }
+.kept { margin-bottom: 12px; padding: 9px 13px; border: 1px solid var(--rule); border-inline-start: 3px solid var(--warning); }
+.kept[hidden] { display: none; }
+.kept-why { font-size: 14px; line-height: 1.45; color: var(--muted); }
+.kept-words { margin-top: 4px; font: italic 16.5px/1.42 var(--serif); white-space: pre-line; }
+.kept .one-acts { margin-top: 8px; }
+.talk-rule { margin-top: 8px; font-size: 14px; line-height: 1.45; color: var(--muted); max-width: 110ch; }
+.one-answer > .talk-rule { grid-column: 1 / -1; margin-top: 12px; }
+.one-unsure { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--rule); color: var(--warning); }
+.after-words { min-width: 0; }
+.model-page .you-said { overflow-wrap: anywhere; }
+.model-unchosen { padding: 6px 0 0 6px; }
+a.you-act { text-decoration: none; }
+.one-old { margin-top: 9px; padding-inline-start: 11px; border-inline-start: 3px solid var(--pie-against); font-size: 15.5px; color: var(--warning); }
+.one-ties { margin-top: 7px; font-size: 14.5px; line-height: 1.45; color: var(--muted); max-width: 110ch; }
+.one-gone { margin-bottom: 10px; padding: 8px 12px; background: var(--warning-surface); border-inline-start: 3px solid var(--pie-against); font-size: 15px; }
+.one-tabs { display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: 16px; }
+.one-tabs a { padding: 5px 13px; border: 1px solid var(--rule); border-radius: 999px; font-size: 14px; color: var(--ink); text-decoration: none; }
+.one-tabs a:hover { border-color: var(--action); color: var(--action); }
+.one-tabs a[aria-current] { background: var(--action); border-color: var(--action); color: var(--button-ink); }
+.one-split { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 34px; margin-top: 18px; align-items: start; }
+.one-pie .pie-key { margin-top: 13px; }
+.one-note { margin-top: 10px; font-size: 13.5px; line-height: 1.42; color: var(--muted); }
+#self-learn-ui-content .model-page .one-side h2, #self-learn-ui-content .model-page #cases-h { font: 600 15px/1.4 var(--sans); letter-spacing: 0; max-width: none; text-wrap: wrap; }
+#self-learn-ui-content .model-page .one-back + .fit > h2 { font: 21px/1.25 var(--serif); }
+.one-answer { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 0 34px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--rule); }
+.one-answer > .you-said { grid-column: 1 / -1; }
+#self-learn-ui-content .model-page .one-right h2 { font-size: 21px; }
+.one-since { font-size: 14px; line-height: 1.45; color: var(--muted); }
+.one-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.one-acts form { margin: 0; }
+.one-reword { min-width: 0; margin: 0; }
+.one-reword label { display: block; margin-bottom: 5px; font-size: 15px; color: var(--ink); }
+.one-reword .you-send { margin-top: 8px; }
+.one-reword .one-acts .you-send { margin-top: 0; }
+.model-open .one-reword { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.one-after { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-bottom: 14px; padding: 9px 13px; background: var(--selection); border-inline-start: 3px solid var(--action); }
+.one-after form { margin: 0; }
+.one-after + .you-said:not(:empty) { margin-bottom: 12px; }
+
+/* Something they had settled that was changed: theirs, then the new one. */
+.changed { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; margin-bottom: 14px; }
+#self-learn-ui-content .model-page .changed h2 { font: 600 14.5px/1.4 var(--sans); letter-spacing: 0; color: var(--muted); }
+.changed time { font-weight: 400; }
+.changed-was, .changed-now { font: 21px/1.35 var(--serif); padding-inline-start: 12px; border-inline-start: 3px solid var(--pie-against); }
+.changed-now { border-color: var(--pie-for); }
+
+/* Telling self-learn something. */
+.tell { display: grid; grid-template-columns: 420px minmax(0, 1fr); gap: 22px; margin-top: 20px; }
+.tell label { display: block; margin-bottom: 4px; color: var(--ink); font: 21px/1.25 var(--serif); }
+.tell-words p { font-size: 14px; line-height: 1.45; color: var(--muted); }
+.tell-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+
+/* Heights, only while the page steps, so that all of it stays under 1,350 px.
+   A panel has the height and its stepped part takes what the rest leaves; a
+   panel that has to be stepped through keeps that height on every step.
+   When something more is said on the page (a confirmation, a refusal, a problem,
+   a longer text in a box) static/you.js takes what is too much from these heights:
+   --over from the part that is stepped most, then --over-2 from the one above it,
+   and last .tight makes the pie smaller. What was said is stepped through itself
+   when it is long, and evidence keeps the room for some lines whatever stands around it. */
+.steps .fit { box-sizing: border-box; min-height: 0; }
+.model-page .fit-bar { flex-wrap: wrap; row-gap: 6px; }
+.model-page .fit-count::before { content: "Part "; }  /* as on the findings page */
+.steps :is(.model-open, .one-side) { box-sizing: border-box; display: flex; flex-direction: column; max-height: var(--most, 850px); }
+.steps :is(.model-open, .one-side):has(> .fit:not(:where(.you-said, .model-question)) > .fit-bar) { height: var(--most, 850px); }
+.steps :is(.model-open, .one-side) > .fit:not(:where(.you-said, .model-question)):has(> .fit-bar) { flex: 1 1 0; min-height: 112px; }
+.steps .model-open > [data-fit=behind] { min-height: 72px; }
+.steps :is(.you-said, .after-words, [data-fit=kept]) { max-height: 112px; }
+.steps :is(.you-said, .after-words, [data-fit=kept]):has(> .fit-bar) { height: 112px; }
+.steps .after-words:has(> .fit-bar) { flex: 1 0 100%; }
+.steps :is(.model-open, .one-side) > :not(.fit) { flex: none; }
+.steps .choose .fit { max-height: var(--most, 850px); }
+.steps .choose .fit:has(> .fit-bar) { height: var(--most, 850px); }
+.steps { --most: max(300px, 850px - var(--over, 0px)); }
+/* An answer, or words from before, beside the question: the panel takes the room the page has left. */
+.steps .model-open:has(> form .kept:not([hidden]), > .you-said:not(:empty)) { --most: max(850px, 1010px - var(--over, 0px)); }
+.steps .model-open:has(> form .kept:not([hidden])) { --most: max(930px, 1010px - var(--over, 0px)); }
+.steps .model-open:has(> form .kept:not([hidden])) > .model-question { max-height: 130px; }
+.steps .model-open:has(> form .kept:not([hidden])) > .model-question:has(> .fit-bar) { height: 130px; }
+.steps .model-frame-index { --most: max(300px, 775px - var(--over, 0px)); }
+.steps .one-side { --most: max(210px, var(--beside, 0px), 425px - var(--over, 0px)); }  /* at least as high as the pie beside it */
+.steps .one-says { --says: max(130px, 312px - var(--over-2, 0px)); max-height: var(--says); }
+.steps .one-says:has(> .fit-bar) { height: var(--says); }
+.steps .model-question { max-height: 230px; flex: none; }
+.steps .model-open > .model-question:has(> .fit-bar) { height: 230px; flex: none; }
+.steps .talks-above { --most: max(200px, 400px - var(--over-2, 0px)); }
+.steps .model-second + .model-frame { --most: max(200px, 420px - var(--over, 0px)); }
+.steps .model-problem { max-height: 120px; }
+.tight .one-pie .pie { width: 112px; height: 112px; }
+.steps.tight .one-says { --says: 112px; }
+.tight .one-tabs { margin-top: 8px; }
+.tight .one-split { margin-top: 10px; }
+.tight .one-answer { margin-top: 10px; padding-top: 10px; }
+.steps.tight :is(.you-said, .after-words):has(> .fit-bar) { height: 92px; }
+
+@media (max-width: 960px) {
+  .model-frame, .model-frame-pie, .one-split, .one-answer, .changed, .tell { grid-template-columns: minmax(0, 1fr); }
+  .one-answer { gap: 18px; }
+  /* The list is one screen and the open one another, without a promise of height. */
+  .model-frame.model-picked .choose, .model-frame:not(.model-picked, .model-frame-pie) :is(.model-open, .model-unchosen) { display: none; }
+  .model-all { display: block; }
+  .steps :is(.model-open, .one-side), .steps :is(.model-open, .one-side):has(> .fit > .fit-bar) { max-height: none; height: auto; }
+  .steps :is(.you-said, .after-words, [data-fit=kept], [data-fit=behind]) { max-height: none; height: auto; min-height: 0; }
+  .steps :is(.model-open, .one-side) > .fit { max-height: 700px; }
+  .steps :is(.model-open, .one-side) > .fit:has(> .fit-bar) { flex: none; height: 700px; }
+  .steps :is(.one-says, .model-open > .model-question, .choose .fit) { max-height: none; }
+}
+@media (max-width: 520px) {
+  .model-parts { gap: 0 16px; }
+  .model-open, .one { padding: 16px 15px; }
+  .said-row { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .said-when time, .said-when span { display: inline; margin-inline-end: 10px; }
+  .facts > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .row { gap: 12px; }
+  .row-ordered { grid-template-columns: 20px 48px minmax(0, 1fr); gap: 9px; }
+  .row-ordered .pie { width: 48px; height: 48px; }
+}

@@ -94,11 +94,21 @@ def test_terminal_command_text_only_in_the_y11_exempt_surfaces() -> None:
     other exempt entries don't appear as template literals at all —
     `teach --supersedes` (action_bar.html) carries no `self-learn`
     prefix, stderr strips render runtime values, and the 403 recovery
-    line is generated in middleware, not a template."""
+    line is generated in middleware, not a template. A command is
+    ``self-learn`` and one of its verbs: "what self-learn has concluded" is
+    a sentence about it."""
     import re as _re3
 
+    from self_learn import cli
+
+    # The verbs are the command line's own. The pages about the person call
+    # self-learn by its name in ordinary sentences.
+    verbs = next(iter(cli._build_parser()._subparsers._group_actions)).choices  # noqa: SLF001
+    assert {"host", "teach", "user-model"} <= set(verbs)
     templates_dir = Path(__file__).resolve().parents[1] / "templates"
-    command_literal = _re3.compile(r"self-learn\s+[a-z]")
+    command_literal = _re3.compile(rf"self-learn\s+(?:{'|'.join(map(_re3.escape, sorted(verbs)))})(?![\w’'-])")
+    # Positive control: the one command that is meant to be there is recognised.
+    assert command_literal.search((templates_dir / "partials" / "host_add_bar.html").read_text(encoding="utf-8"))
     offenders = []
     for path in sorted(templates_dir.rglob("*.html")):
         if path.name == "host_add_bar.html":

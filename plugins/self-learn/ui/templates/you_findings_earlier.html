@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{#- The findings that have left the page, and what came of each. -#}
+{% block title %}Earlier findings · You · self-learn{% endblock %}
+{% block page_kind %}you{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="/static/you-findings.css">{% endblock %}
+{% block content %}
+<div class="find-page find-front">
+<p class="find-up"><a href="{{ you_links.HOME }}">The findings on your page</a></p>
+<div class="find-top">
+  <h1>Earlier findings</h1>
+  <p>Findings about you that are no longer on your page, and why. Each can still be opened, with whatever you said about it.</p>
+</div>
+{%- if not view %}
+<p class="find-notice" role="alert">{{ message }}</p><p class="find-why">What went wrong: {{ why }}</p>
+{%- elif not view.rows %}
+<p class="find-empty">{% if before %}There are no findings before these.{% else %}No finding has left the page yet.{% endif %}</p>
+{%- else %}
+<ol class="find-earlier">
+  {%- for r in view.rows %}
+  <li>
+    <p class="find-when">{% if r.ended %}{{ r.ended }}{% elif r.when %}Written {{ r.when }}{% endif %}</p>
+    <div><a href="{{ you_links.finding(r.id) }}">{{ r.headline }}</a>
+      {%- if r.came_of or r.state or r.talked %}
+      <p>{{ r.came_of or (r.state ~ "." if r.state else "") }}{% if r.talked %} You talked about it.{% endif %}</p>{% endif %}</div>
+  </li>
+  {%- endfor %}
+</ol>
+{%- endif %}
+<p class="find-more">{% if view and view.next %}<a href="{{ you_links.earlier() }}?before={{ view.next | urlencode }}">Older findings</a>{% endif %}
+  <a href="{{ you_links.MODEL }}">Everything self-learn has concluded about you</a></p>
+</div>
+{% endblock %}

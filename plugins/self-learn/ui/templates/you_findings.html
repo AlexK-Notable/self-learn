@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% import "partials/you_finding.html" as f %}
+{#- The front of the You section (you_findings_routes, you_findings_view): the
+    headlines on the left, the open finding on the right with its evidence and
+    the conversation about it. On a phone they are two screens: /you is the
+    headlines, a finding's own address the finding. -#}
+{% block title %}{{ view.open.headline if view.open and not front else "Findings about you" }} · You · self-learn{% endblock %}
+{% block page_kind %}you{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="/static/you-findings.css">{% endblock %}
+{% block extra_scripts %}{% include "partials/you_forward.html" %}
+{%- if view.open %}
+<script defer src="/static/you-talk.js"></script>
+{%- endif %}
+{%- if view.findings or view.open %}
+<script defer src="/static/you-fit.js"></script><script defer src="/static/you-findings.js"></script>
+{%- endif %}{% endblock %}
+{% block content %}
+<div class="find-page{% if front or not view.open %} find-front{% endif %}">
+<div class="find-top" data-now="top">
+  <h1>Findings about you</h1>
+  {%- if view.findings %}
+  <p>Self-learn wrote {{ "this finding" if view.findings | length == 1 else "these findings" }}
+    {%- if view.first %}{% if view.first == view.last %} on {{ view.last }}{% else %} between {{ view.first }} and {{ view.last }}{% endif %}{% endif %}.</p>
+  {%- endif %}
+  {%- if view.notice %}<p class="find-notice" role="status">{{ view.notice }}</p>{% endif %}
+</div>
+<div class="find-frame">
+  <nav class="find-list" aria-label="Findings">
+    {{ f.heads(view) }}
+    <p class="find-more">{% if view.earlier %}<a href="{{ you_links.earlier() }}">Earlier findings</a>{% endif %}
+      <a href="{{ you_links.MODEL }}">Everything self-learn has concluded about you</a></p>
+  </nav>
+  {%- if view.open %}
+  {{ f.finding(view.open, talk, unread_talk, front) }}
+  {%- else %}
+  <section class="find-panel find-none">
+    <p{% if view.state in ("failed", "unread") %} role="alert"{% endif %}>
+      {%- if gone %}Self-learn has no finding at this address.
+      {%- else %}{{ view.message or "There is no finding to show just now." }}{% endif %}</p>
+    {%- if why %}<p class="find-why">What went wrong: {{ why }}</p>{% endif %}
+    {%- if gone and view.findings %}<p class="find-why">Choose one of those that stand now.</p>
+    {%- elif gone and view.message %}<p class="find-why">{{ view.message }}</p>{% endif %}
+  </section>
+  {%- endif %}
+</div>
+</div>
+{% endblock %}

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% import "partials/components.html" as ui %}
+{#- The frame of every page behind the findings (you_routes, you_model_view):
+    where the page is among the others, its heading, and its one or two parts.
+    No page folds, scrolls inside or is longer than a screen and a half: what
+    does not fit a part marked data-fit is stepped through (static/you-fit.js). -#}
+{% block title %}{% block page_name %}Everything self-learn has concluded{% endblock %} · You · self-learn{% endblock %}
+{% block page_kind %}you{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="/static/you.css"><link rel="stylesheet" href="/static/you-model.css">{% endblock %}
+{% block extra_scripts %}<script defer src="/static/you-fit.js"></script><script defer src="/static/you.js"></script>{% if again.split("?")[0] == you_links.MODEL %}{% include "partials/you_forward.html" %}{% endif %}{% endblock %}
+{% block content %}
+<div class="you-page model-page">
+<nav class="model-parts" aria-label="Everything about you">
+  <a href="{{ you_links.HOME }}">Findings</a>
+  {%- for p in parts %}<a href="{{ p.href }}"{% if p.name == part %} aria-current="page"{% endif %}>{{ p.label }}</a>{% endfor %}
+</nav>
+{%- if read_error %}
+<div class="model-head"><h1>Everything self-learn has concluded about you</h1></div>
+{{ ui.state("error", "Self-learn could not read its conclusions about you just now.", again) }}
+{%- else %}
+{%- block page_body %}
+<div class="model-head"><h1>Self-learn has no conclusion at this address</h1>
+<p>It may have been put in other words since the link was made. <a href="{{ you_links.MODEL }}">See everything self-learn has concluded about you</a>.</p></div>
+{%- endblock %}
+{%- endif %}
+</div>
+{% endblock %}

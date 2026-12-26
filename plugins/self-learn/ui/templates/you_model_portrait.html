@@ -1,0 +1,30 @@
+{% extends "you_model.html" %}
+{% import "partials/you_model.html" as m %}
+{% block page_name %}How self-learn describes you{% endblock %}
+{% block page_body %}
+<div class="model-head">
+  <h1>How self-learn describes you</h1>
+  <p>{% if page.entries %}Agents read {{ "this paragraph" if page.entries | length == 1 else "these " ~ page.entries | length ~ " paragraphs" }} about you before any of the conclusions.{% elif view.state == "empty" %}Self-learn has not read your conversations yet. Self-learn tries every night.{% else %}Self-learn has not put you into words yet. What self-learn has concluded so far is under <a href="{{ you_links.MODEL }}">Conclusions</a>.{% endif %}</p>
+  {{- m.lost(page.lost, "The paragraph that link led to is not in this list now. Choose from the paragraphs as they are.", "paragraph") }}
+  {%- if view.problem %}<div class="fit model-problem" data-fit="problem"><p>Self-learn did not finish the last reading: {{ view.problem }}</p></div>{% endif %}
+</div>
+{%- set o = page.open %}
+{%- if page.entries %}
+<div class="model-frame{% if picked %} model-picked{% endif %}">
+  {{ m.choose(page.entries, o, "The paragraphs") }}
+  {%- if not o %}{{ m.none_open("Choose a paragraph to read it whole and to talk about it.") }}{% else %}
+  <section class="model-open" aria-label="Paragraph {{ o.n }}">
+    {{ m.all(you_links.part("portrait"), "All the paragraphs") }}
+    <div class="fit model-prose" data-fit="prose"><p>{{ o.text }}</p></div>
+    {%- if o.sure %}
+    <div class="one-acts">{{ m.talk_button("portrait", o.part, "#portrait-said", o.talking, o.reads) }}{% if not o.talking %}<span class="you-quiet">Is something off in this paragraph?</span>{% endif %}</div>
+    {{ m.talk_rule() }}
+    {{ m.reply("portrait-said") }}
+    {%- else %}
+    <p class="one-unsure">Self-learn cannot tell these paragraphs apart yet. A conversation could be about the wrong one, so you cannot start one here for now.</p>
+    {%- endif %}
+  </section>
+  {%- endif %}
+</div>
+{%- endif %}
+{% endblock %}

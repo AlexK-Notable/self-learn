@@ -1,0 +1,152 @@
+{#- The conversation about a finding, in the finding's own panel: what was said,
+    the change it came to, the buttons for it, and what agents would do. Each is
+    a region static/you-talk.js replaces whole; its head lists the data-
+    attributes it reads. Every string is escaped as text. -#}
+
+{% macro words(text, runs, how) -%}
+{%- if runs %}{% for run, changed in runs %}{% if changed %}<mark class="diff-{{ how }}">{{ run }}</mark>{% else %}{{ run }}{% endif %}{% endfor %}
+{%- else %}{{ text }}{% endif -%}
+{%- endmacro %}
+
+{% macro paras(who, text, class="") -%}
+<p class="said-who" data-carry-who>{{ who }}</p>
+<div class="{{ class }}"{% if who == "You" %} data-you-said{% endif %}>{% for p in text %}<p>{{ p }}</p>{% endfor %}</div>
+{%- endmacro %}
+
+{% macro log(v, unread=false) -%}
+{%- set turn = v.turn or {} %}
+<div data-talk-region="log"{% if unread %} data-talk-load{% endif %}{% if turn.running %} data-running data-seconds="{{ turn.seconds }}"{% endif %}{% if turn.owed %} data-owed{% endif %}>
+  <ol class="talk" aria-label="The conversation about this finding">
+    {%- for s in v.said %}
+    {%- if s.who == "you" %}
+    <li class="said said-you" data-fit-start data-carry="You">{{ paras("You", s.paras) }}</li>
+    {%- elif s.who == "agent" %}
+    <li class="said" data-carry="Self-learn">{{ paras("Self-learn", s.paras, "said-it") }}
+      {%- if s.problem %}<p class="said-problem">{{ s.problem }}</p>{% endif %}</li>
+    {%- else %}
+    <li class="said said-mark">{{ "You applied the change" if s.who == "applied" else "You undid it" }}{% if s.when %} · {{ s.when }}{% endif %}</li>
+    {%- endif %}
+    {%- endfor %}
+    {%- if turn.running %}
+    {%- if turn.message %}<li class="said said-you" data-fit-start data-carry="You">{{ paras("You", turn.message.split("\n\n") | select | list) }}</li>{% endif %}
+    <li class="said" data-live data-carry="Self-learn">
+      <p class="said-who" data-carry-who>Self-learn</p>
+      <div class="said-live said-it" data-live-reply>{{ turn.text }}</div>
+      <p class="said-wait" data-fit-whole><span data-live-words>{% if turn.drafting %}Getting the change right…{% elif turn.text %}Writing…{% else %}Thinking it over…{% endif %}</span>
+        <span data-live-secs>{% if not turn.text %}{{ turn.seconds }} s{% endif %}</span>
+        <button type="button" class="find-quiet" data-talk-stop>Stop</button></p>
+    </li>
+    {%- elif turn.owed %}
+    <li class="said">
+      <p class="find-error" role="alert">{% if turn.stopped %}You stopped the reply.{% elif turn.error %}Self-learn did not answer: {{ turn.error }}{% else %}Self-learn did not answer this.{% endif %}</p>
+      <p><button type="button" class="find-send find-send-quiet" data-talk-retry>Send the same words again</button></p>
+    </li>
+    {%- endif %}
+  </ol>
+</div>
+{%- endmacro %}
+
+{#- Its *name* ("Now") stands on the words themselves (.change-title::before): a
+    step can part a line, but never the name from the first words of it. -#}
+{% macro line(x, how, name=none) -%}
+<p class="change-title"{% if name %} data-name="{{ name }}" data-carry-who{% endif %}>{{ words(x.title, x.title_marked, how) }}</p>
+{%- if x.limits %}<p class="change-limits">{{ words(x.limits, x.limits_marked, how) }}</p>{% endif %}
+{%- endmacro %}
+
+{% macro card(c, together=none) -%}
+<li class="change-card" data-one data-key="{{ c.key }}" data-sig="{{ c.sig }}" data-name="{{ c.name }}">
+  <p class="change-kind">{{ c.label }} <span class="change-mark" data-mark hidden></span></p>
+  {%- if c.kind == "order" %}
+  <ol class="change-moves">{% for m in c.moves %}<li><b>{{ m.words }}</b> {{ m.title }}</li>{% endfor %}</ol>
+  <p class="change-why">Everything else keeps its place.</p>
+  {%- else %}
+  {%- if c.before %}
+  {%- set name = {"drop": "Self-learn would let go of", "settle": "The question"}.get(c.kind, "Now") %}
+  <div class="change-was" data-carry="{{ name }}">
+    {%- for b in c.before %}{{ line(b, "out", name if loop.first else none) }}{% endfor %}</div>
+  {%- endif %}
+  {%- if c.after %}
+  {%- set name = {"settle": "Your answer to it", "new": "Self-learn would add"}.get(c.kind, "After this change") %}
+  <div class="change-then" data-carry="{{ name }}">
+    {%- for a in c.after %}{{ line(a, "in", name if loop.first else none) }}
+    {%- if a.because and c.kind not in ("portrait", "settle") %}<p class="change-why">{{ a.because }}</p>{% endif %}
+    {%- endfor %}</div>
+  {%- endif %}
+  {%- if c.why %}<p class="change-why">{{ c.why }}</p>{% endif %}
+  {%- endif %}
+  {%- if together %}<p class="change-why">All of it together: {{ together }}</p>{% endif %}
+</li>
+{%- endmacro %}
+
+{% macro held(all) -%}
+<ul class="change-held">{% for a in all %}<li>{{ a.title }}{% if a.limits %} <span>{{ a.limits }}</span>{% endif %}</li>{% endfor %}</ul>
+{%- endmacro %}
+
+{% macro draft(v, flash=none) -%}
+{%- set flash = flash or {} %}
+<section data-talk-region="draft" data-draft="{{ v.draft.n if v.draft else '' }}" aria-label="The change">
+  {%- if flash.said %}<p class="change-done" role="status" tabindex="-1" data-talk-focus>{{ flash.said }}</p>{% endif %}
+  {%- if flash.applied %}
+  <p class="change-done" role="status" tabindex="-1" data-talk-focus>{{ flash.applied }}</p>
+  {%- if flash.now %}<p class="change-side">What self-learn holds now</p>{{ held(flash.now) }}{% endif %}
+  {%- if flash.gone %}<p class="change-side">What self-learn let go of</p>{{ held(flash.gone) }}{% endif %}
+  {%- if flash.order %}<p class="change-side">What moved</p>
+  <ol class="change-moves">{% for m in flash.order %}<li><b>{{ m.words }}</b> {{ m.title }}</li>{% endfor %}</ol>{% endif %}
+  {%- elif v.draft %}
+  <p class="change-why" data-draft-since hidden></p>
+  <ol class="changes">{% for c in v.draft.cards %}{{ card(c, v.draft.summary if loop.first and loop.length > 1 else none) }}{% endfor %}</ol>
+  {%- elif v.can_undo %}
+  <p class="change-done">You applied a change from this conversation, and agents go by it.</p>
+  {%- if v.in_use %}<p class="change-side">What self-learn holds now</p>{{ held(v.in_use) }}{% endif %}
+  {%- elif not flash.said %}
+  <p class="side-empty">Self-learn has not proposed a change yet.</p>
+  {%- endif %}
+</section>
+{%- endmacro %}
+
+{#- Always in sight under the change, whichever part of it is being read. -#}
+{% macro acts(v, flash=none) -%}
+{%- set flash = flash or {} %}
+{%- set n = v.draft.cards | length if v.draft else 0 %}
+<div class="change-acts" data-talk-region="acts">
+  {%- if flash.error %}<p class="find-error" role="alert" tabindex="-1" data-talk-focus>{{ flash.error }}</p>
+  {%- elif v.draft and not v.draft.fits and not flash.applied %}<p>Something this builds on has changed since. Write a word below, and self-learn brings it up to date.</p>{% endif %}
+  {%- if v.draft and not flash.applied %}
+  <button type="button" class="find-send" data-talk-post="apply" data-draft-n="{{ v.draft.n }}"{% if not v.draft.fits %} disabled{% endif %}>{{ "Apply this change" if n == 1 else "Apply all " ~ n ~ " changes" }}</button>
+  <button type="button" class="find-quiet" data-talk-post="clear">Empty the draft</button>
+  {%- endif %}
+  {%- if flash.applied or v.can_undo %}
+  <button type="button" class="{{ 'find-quiet' if v.draft and not flash.applied else 'find-send find-send-quiet' }}" data-talk-post="undo">{{ "Undo what you applied" if v.draft and not flash.applied else "Undo" }}</button>
+  {%- endif %}
+</div>
+{%- endmacro %}
+
+{% macro outcomes(v, waiting=false) -%}
+{%- set o = v.outcomes %}
+{%- set busy = o.state in ("pending", "running") or waiting %}
+<section data-talk-region="outcomes" data-state="{{ 'waiting' if waiting else o.state }}" data-draft="{{ o.n or '' }}"{% if busy %} aria-busy="true"{% endif %} aria-label="What agents would do">
+  {%- if busy %}
+  <p class="side-empty" role="status">{% if waiting %}Waiting for a free moment to work out what agents would do differently.{% else %}Working out what agents would do differently, with examples. It takes about twenty seconds, and you can go on talking.{% endif %}</p>
+  {%- elif o.state == "failed" %}
+  <p class="find-error" role="alert">Self-learn could not work this out{% if o.error %}: {{ o.error }}{% else %}.{% endif %}</p>
+  <button type="button" class="find-send find-send-quiet" data-talk-predict>Try again</button>
+  {%- elif o.state == "ready" %}
+  <ol class="changes">
+    {%- for x in o.examples %}
+    <li class="effect" data-one data-out>
+      <p class="change-kind effect-{{ x.effect | replace(' ', '-') }}">{{ x.effect_words }} <span>{% if x.made_up %}· in a made-up example{% elif x.when %}· in a case from {{ x.when }}{% endif %}</span></p>
+      <p class="change-title" data-out-situation>{{ x.situation }}</p>
+      <dl><div data-carry="Today"><dt data-carry-who>Today</dt><dd>{{ x.now }}</dd></div>
+        <div data-carry="With this change"><dt data-carry-who>With this change</dt><dd data-out-then>{{ x.then }}</dd></div></dl>
+      <p class="change-why">This is what self-learn expects, not something that happened. <button type="button" class="find-quiet" data-take>Talk about this example</button></p>
+      {%- if loop.first and o.note %}<p class="change-why">All of it together: {{ o.note }}</p>{% endif %}
+    </li>
+    {%- endfor %}
+  </ol>
+  {%- elif o.state == "aside" %}
+  <p class="side-empty" role="status">Self-learn set this aside to answer you.</p>
+  {%- else %}
+  <p class="side-empty">Self-learn has not proposed a change yet, so agents go on as they do.</p>
+  {%- endif %}
+</section>
+{%- endmacro %}
