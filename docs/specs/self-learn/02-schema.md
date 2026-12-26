@@ -7335,11 +7335,12 @@ moments without being told what for. Code counts and fills in. A third holds the
 never sorted under a type, and a missed prediction is told as a single case with what came of it.
 
 - **The file** is `user-findings.jsonl`, ledger content, append only. A row that cannot be read, or has a shape this version
-  does not know, is left out, and the highest sound `version` of an id counts. Ids are `find-`, `fend-` and `frun-`, each with 8
-  hex digits. Only `findings.commit` writes it: under the ledger lock, on a fresh look at the model, everything of one run in
-  one commit. A finding is sound only with its three template texts and its exhibits, and when each stored exhibit shows what
-  the row's own frozen sets hold: the kinds in their order, the sides of a pie of moments and how many there are of each, and
-  how many cases or predictions. That is held against the row itself and never against the model as it is today.
+  does not know, is left out, and the highest sound `version` of an id counts. Ids are `find-`, `fend-` and `frun-`, each with
+  8 hex digits. Only `findings.commit` writes it: under the ledger lock, on a fresh look at the model, everything of one run
+  in one commit. A finding is sound only with its three template texts and its exhibits, and when each stored exhibit shows
+  what the row's own frozen sets hold: the kinds in their order, the sides of a pie of moments and how many there are of each,
+  and how many cases or predictions. An exhibit names its sets in a list, and an offer without one is no offer. All this is
+  held against the row itself and never against the model as it is today.
   - `{op: finding, id, version, at, first_at, run, issue, text, sets, ranks, readings, exhibits, question, rests_on, inputs,
     filled, shown}`. `issue` is the point in one sentence, for the record. `text` has `headline`, `consequence`, `lead` and
     `settle` with their slots, `filled` what each slot became, and `shown` the finished finding. The page prints `shown`;
@@ -7417,7 +7418,8 @@ never sorted under a type, and a missed prediction is told as a single case with
   6. *Store*, through one function that asks everything again under the ledger lock: code and the check found nothing wrong with
      exactly these sentences, whatever was stopped or refused before; the ledger as it is then gives, to the letter, the ground
      and the sentences of the last check; the id is not in the ledger yet; and the person has not put the finding away or
-     opened a conversation about it meanwhile.
+     opened a conversation about it meanwhile. Last, the row as it would be read back goes through the reader's own check of a
+     sound finding. One that the page would pass over is refused: nothing makes way for it, and one that stands stays.
 - **When a verdict stands.** The *ground* of a finding is everything that was authored for it except its sentences (each set
   with its rule, each ranking, reading and exhibit, and the question, exactly as given), all members of every set, also those
   the check is shown only as a count, and all that the check is shown about it except its sentences: the rows with the exact

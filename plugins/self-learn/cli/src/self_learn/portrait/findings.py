@@ -521,7 +521,14 @@ _PREDICTIONS = {
 }
 
 
+def names_sets(exhibit: object) -> bool:
+    """Whether *exhibit* names its sets in a list. A string would name one by each of its letters."""
+    sets = exhibit.get("sets") if isinstance(exhibit, dict) else None
+    return isinstance(sets, list) and bool(sets) and all(isinstance(k, str) for k in sets)
+
+
 def _exhibit(row: dict, exhibit: dict, *, pending: bool) -> dict:
+    _check(names_sets(exhibit), "An exhibit needs a list of sets.")
     kind = exhibit["kind"]
     specs = [row["sets"][k] for k in exhibit["sets"]]
     predictions = row["_facts"]["predictions"]
@@ -729,7 +736,7 @@ def _as_defined(row: dict) -> bool:
     if not isinstance(row["exhibits"], list) or not row["exhibits"] or len(row["exhibits"]) != len(shown):
         return False
     for given, e in zip(row["exhibits"], shown, strict=True):
-        if e["kind"] != given["kind"] or not isinstance(given["sets"], list) or not given["sets"]:
+        if e["kind"] != given["kind"] or not names_sets(given):
             return False
         specs = [row["sets"][k] for k in given["sets"]]
         if e["kind"] == "cases" or specs[0]["kind"] == "predictions":
@@ -794,6 +801,11 @@ def _sound(row: dict) -> bool:
                 and row["inputs"] == _digest([row["sets"], row["ranks"], row["rests_on"], row.get("question")]))
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
+
+
+def readable(row: dict) -> bool:
+    """Whether the page would open *row* once it is stored: the reader's own check, on what it would read back."""
+    return _sound(json.loads(_json(row)))
 
 
 # ------------------------------------------------------- lifetime and places

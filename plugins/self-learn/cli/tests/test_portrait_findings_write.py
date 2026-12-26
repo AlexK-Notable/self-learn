@@ -1075,6 +1075,65 @@ def test_a_full_page_keeps_what_has_a_draft_open(world):
     assert world.night()["kept"] == 0 and world.book().ends == {}
 
 
+def full_page(world):
+    """Four findings, each old enough to make way, and something new to write about."""
+    world.write(*(offer(head) for head in HEADS[:4]))
+    world.night()
+    before = findings.path(world.home).read_text()
+    world.more()
+    world.next_night("2027-01-12T12:00:00Z")
+    world.clock += 9 * 86400
+    return before
+
+
+def on_page(world):
+    return {p.row["shown"]["headline"] for p in findings.places(world.book(), findings.stock(world.home)).values() if p.on_page}
+
+
+@pytest.mark.parametrize("sets", ["ab", [], None, {"a": 1, "b": 2}, ["a", ["b"]]])
+@pytest.mark.parametrize("by", ["the writer", "the repair", "a file"])
+def test_an_exhibit_without_a_list_of_sets_is_no_offer(world, tmp_path, by, sets):
+    """The letters of a string would name two sets, and the page could not read what came of it."""
+    full_page(world)
+    good = offer(HEADS[4])
+    bad = {**good, "exhibits": [{**good["exhibits"][0], "sets": sets}]}
+    if by == "a file":
+        file = tmp_path / "offers.json"
+        file.write_text(json.dumps([bad]))
+        done = findings_write.run(world.home, kind="hand", check_only=file)
+        assert (done["kept"], done["refused"]) == (0, 1)
+        return
+    world.write(bad if by == "the writer" else good)
+    if by == "the repair":
+        world.sessions.does["text"] = lambda p: world.sessions.text(p, faulty={(n, "lead") for n, b in enumerate(blocks(p), 1) if HEADS[4] in b})
+        world.sessions.does["repair"] = lambda _p: {"findings": [{"n": 1, **bad}]}
+    done = world.night()
+    assert done["kept"] == 0 and world.book().ends == {} and on_page(world) == set(HEADS[:4])
+    assert all(findings._sound(r) for line in findings.path(world.home).read_text().splitlines() if (r := json.loads(line))["op"] == "finding")
+
+
+@pytest.mark.parametrize("standing", [False, True])
+def test_the_door_asks_the_reader(world, monkeypatch, standing):
+    """The writer never looks at the day a finding took its place. The page does not open one without it."""
+    full_page(world)
+    world.write(offer(HEADS[4]))
+    real, handed = findings_write._door, []
+
+    def door(offer, stock, there):
+        if (offer.old is not None) is standing and offer.final:
+            offer.given, offer.final = ({**part, "first_at": "the other day"} for part in (offer.given, offer.final))
+            handed.append(offer)
+        return real(offer, stock, there)
+    monkeypatch.setattr(findings_write, "_door", door)
+    done = world.night()
+    assert handed and all("read" in o.why for o in handed)
+    assert "the other day" not in findings.path(world.home).read_text()
+    if standing:  # none has a new version, and those that were not old enough to go are as they were
+        assert {c["result"] for c in done["checked"].values()} == {"could_not"} and {r["version"] for r in world.book().findings.values()} == {1}
+    else:
+        assert (done["kept"], done["refused"]) == (0, 1) and world.book().ends == {} and on_page(world) == set(HEADS[:4])
+
+
 @pytest.mark.parametrize("last", ["2027-01-06", "2026-12-30"], ids=["one is old enough", "all are"])
 def test_a_finding_that_waits_for_a_place_holds_none(world, last):
     """Settled, gone from the page, taken up again by an undo while four others fill it (znote rvDC_FE6jnSIZoNelkgQ0)."""

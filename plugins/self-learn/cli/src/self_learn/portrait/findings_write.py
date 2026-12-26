@@ -584,7 +584,8 @@ def _formed(given: Any) -> bool:
     """Whether *given* is a finding at all, whatever may be wrong with it."""
     if not isinstance(given, dict) or not _clear(given) or not isinstance(text := given.get("text"), dict):
         return False
-    return (all(isinstance(text.get(k), str) and text[k].strip() for k in NEEDED) and isinstance(given.get("exhibits"), list)
+    return (all(isinstance(text.get(k), str) and text[k].strip() for k in NEEDED)
+            and isinstance(given.get("exhibits"), list) and all(map(findings.names_sets, given["exhibits"]))
             and isinstance(given.get("sets"), dict) and all(isinstance(given.get(k) or {}, dict) for k in ("readings", "ranks")))
 
 
@@ -1418,8 +1419,10 @@ def _door(offer: _Offer, stock: Stock, there: Iterable[dict]) -> dict | None:
     """A. The only way into the ledger, and the only place that says what may
     pass. Whatever happened on the way here, a repair that stopped, a ceiling, a
     login, all of it is asked again now: code finds nothing wrong, the check
-    found nothing wrong with these very sentences, and what they rest on and
-    were held against is still the same. *there* are the findings that
+    found nothing wrong with these very sentences, what they rest on and were
+    held against is still the same, and whoever reads the ledger takes the row
+    for a finding, by that reader's own rule and not by one of the writer's.
+    Nothing makes way for a row the page would pass over. *there* are the findings that
     stand, each as it will after this commit.
 
     C. An offer keeps its id while it waits, and one that is in the ledger
@@ -1440,6 +1443,8 @@ def _door(offer: _Offer, stock: Stock, there: Iterable[dict]) -> dict | None:
         offer.refuse("it was stored before")
     elif any(r["id"] != final["id"] and _headline(r["shown"]["headline"]) == _headline(final["shown"]["headline"]) for r in there):
         offer.refuse("a finding with this headline stands already")
+    elif not findings.readable(final):
+        offer.refuse("the page could not read it as it would be stored")
     return final if offer.over is None else None
 
 
