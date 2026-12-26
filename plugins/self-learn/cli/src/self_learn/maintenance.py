@@ -167,7 +167,7 @@ def _clip(text: str) -> str:
 def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> MaintenanceResult:
     """One maintenance recompile. The marker is written when the attempt
     starts, so a run that crashes waits a day instead of looping every tick."""
-    from . import selfcheck, verbs  # late: both are heavy, and serve imports this module
+    from . import empty_markers, selfcheck, verbs  # late: both are heavy, and serve imports this module
 
     home = Path(home)
     stamp = chrono.now_iso(
@@ -178,6 +178,10 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     for notice in skill_scripts.audit(home):
         print("serve: maintenance " + notice, file=sys.stderr)
     script_box.prune(cache_dir, now=now)
+    # Empty tracked sections need no compiler, ledger write or retry record.
+    markers = empty_markers.check(home, remove=True)
+    for message in markers:
+        print("serve: maintenance " + message, file=sys.stderr)
     found = selfcheck.unrecorded_targets(home)
     targets = [str(t) for t in found]
     # S-133: placed warning hooks the current compiler would
@@ -210,7 +214,7 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
         )
     if not found and not stale and not unplaced:
         state: dict[str, Any] = {
-            "last_attempt_at": stamp, "status": "idle", "targets": [],
+            "last_attempt_at": stamp, "status": "ran" if markers else "idle", "targets": [],
             "recorded": [], "refused": {},
         }
         if hooks_left:
