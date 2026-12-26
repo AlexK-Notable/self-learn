@@ -773,29 +773,11 @@ def _unrecorded_advice(home: Path, unknown_targets: list[str]) -> str:
     return words
 
 
-def _leftover_note(home: Path, failures: list[str]) -> str:
-    """The drift row's words for a file git tracks that still holds
-    self-learn's empty marker pair (:func:`verbs.leftover_markers`)."""
-    from . import maintenance, notices, verbs
+def _leftover_note(home: Path) -> str:
+    """Report the present checkout without relying on a previous run."""
+    from . import empty_markers
 
-    notes = []
-    refused = maintenance.last_refusals(home)
-    for target, work in verbs.leftover_markers(home).items():
-        if isinstance(work, str):
-            failures.append(f"self-learn left {target} alone because {work}")
-        elif str(target) in refused:
-            failures.append(f"last maintenance left {target} alone ({refused[str(target)]})")
-        elif work.marker_removal is None:
-            notes.append(f"the marker lines are gone from {target}, the next run will clear its receipt")
-        elif work.marker_removal.retiring:
-            failures.append(f"retirement of {work.marker_removal.retiring} in {target} was interrupted, "
-                            "the next recompile or daily maintenance will retry it")
-        else:
-            notes.append(f"the next recompile or daily maintenance will remove the empty marker lines in {target}")
-    for item in notices.uncommitted_removals(home)["items"]:
-        what = "empty marker lines" if item.get("markers") else "lines"
-        notes.append(f"self-learn removed {what} from {item['file']} and left the change uncommitted")
-    return "".join("; " + note for note in notes)
+    return "".join("; " + message for message in empty_markers.check(home))
 
 
 def _check_drift(
@@ -1029,7 +1011,7 @@ def _check_drift(
                                 "automated repair, the human retargets the "
                                 "pattern"
                             )
-    note = _inactive_note(inactive) + _leftover_note(home, failures)
+    note = _inactive_note(inactive) + _leftover_note(home)
     checked -= len(inactive)
     if failures:
         return Verdict.FAIL, "; ".join(failures) + note

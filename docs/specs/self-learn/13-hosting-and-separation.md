@@ -315,9 +315,9 @@ revert). Doc 13 promotes that to the general rule:
    file back and unstages it, as above. `recompile` removes a file
    emptied before this change only when its region is exactly what the
    compile record says self-learn wrote (`clean`). `CLAUDE.md` and
-   `CLAUDE.local.md` keep their marker pair except in tracked files in
-   plain hosts (S-NEXT-marker-lines, §5). In those files the last lesson
-   takes the pair with it. A tracked rules file also stays on disk.
+   `CLAUDE.local.md` keep their marker pair at retirement. In a plain
+   host a tracked rules file also stays, with its pair. Daily maintenance
+   removes empty pairs in these tracked files (S-NEXT-marker-lines, §5).
    *Amended 2026-10-31 (S-119):* `recompile` revisits a retired
    lesson's target so a stale line leaves it; when that target is gone from
    disk there is no line left anywhere, and the run no longer warns about it
@@ -766,43 +766,41 @@ census (S-105) counts it as a job's act, not a shell's. The job never calls a
 model.
 
 **Empty markers in a file git tracks** *(S-NEXT-marker-lines, amending
-S-271)*. When a registered plain host loses the last lesson in a tracked
-managed section, S-89 takes both marker lines out in the same edit. For
-pairs left by older versions, a full `recompile` and daily maintenance
-use the compile records to find the files, even without live lessons.
-The ordinary S-89 removal checks, locks, warning and project notice apply.
-Only a single exact pair qualifies. Spaces and tabs on an otherwise blank
-line between the markers are harmless. Those lines, all surrounding bytes
-and the file itself stay. A pair already missing its lesson line can leave
-when the person has adopted that edit. A link from `CLAUDE.md` to a file
-tracked in the same host stays a link. Self-learn edits the real file.
-A changed marker, other content, a linked directory or a link out of the
-host stops that file alone. Self-learn never stages or commits the host edit.
+S-271)*. A plain host's retirement still takes the lesson out under
+S-89 and records the resulting section as before. A full or targeted
+`recompile` leaves an empty tracked pair alone. Under normal operation the
+two lines stay for at most one night. Only daily maintenance removes them.
 
-The resolution commit keeps a receipt for the checked region and records
-the departing lesson ID, registration and target in `retiring`. After the
-host edit a separate journalled ledger commit clears the receipt. An old pair uses the same
-second step. If an editor saves between the removal check and the swap,
-or the filesystem refuses the swap, the job leaves the file alone. The
-next full recompile or daily run checks again against the current file.
-It can finish a pending retirement only while the region matches the
-receipt and no live lesson uses the file. A save outside the region is
-therefore kept. If the markers have already gone, it finishes the ledger
-step without another host edit. The drift row names pending and refused
-files and uncommitted removals. An interrupted retirement or refusal
-fails that check. A tracked plain file with no live lessons owes no
-marker pair once the section has gone.
+Each run checks the current plain registrations and their managed
+destinations on disk. These are the project's `CLAUDE.md`,
+`CLAUDE.local.md` and rules topics, and the skills root's `CLAUDE.md`
+and skill files. It follows a link only to a file inside the same host
+and git work tree. It leaves a shared `CLAUDE.md` alone when its two
+registrations use different modes. A project-only file still uses the
+project registration.
 
-A targeted recovery or adoption cannot sweep unrelated files. When a
-project and skills root share a file but use different modes, the sweep
-leaves an old tracked pair of uncertain origin alone. Live repairs and
-project-only files keep their usual registration rules.
+Under the ledger and host locks the job requires a tracked file with no
+routed lesson, one exact begin line and one exact end line. Between
+them only blank lines are allowed, including spaces and tabs. The two
+marker lines alone go. Every other byte and the file itself stay. The
+job uses S-89's tracked snapshot and line checks and checks the file
+version at replacement. A competing save or unavailable safe swap
+stops that edit. A later save is never rolled back to the old snapshot.
 
-**Limits.** As before, words added to the departing lesson itself between
-the hand-edit check and the read that plans its removal can leave with
-the lesson. The swap cannot protect a write through an editor's open
-handle to the old file after replacement. Where the filesystem cannot
-exchange files safely the job reports the refusal and keeps the receipt.
+The change stays unstaged and uncommitted. The job writes a line in
+the run's journal. It neither reads nor changes compile receipts for
+this work, leaves no separate notice and keeps no list to retry. A
+crash, discarded edit, branch switch, deletion or change of tracking
+is handled by inspecting the checkout afresh next night. Self-check
+reports pending pairs, current refusals with the file and reason, and
+uncommitted marker removals visible against HEAD. A retired record
+owes no markers in a tracked plain file where the section is gone.
+
+**Limits.** A crash during a swap or overlapping saves can leave a
+displaced file beside the target. An editor still writing to the old
+inode after replacement can lose that write. The existing retirement
+window also remains. Words added to the departing lesson itself after
+the hand-edit check but before regeneration can leave with that lesson.
 
 The host process’s two cache writes (the marker file and the re-exec rows) are
 `NOT_REPO_TRUTH`.

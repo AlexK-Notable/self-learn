@@ -344,7 +344,6 @@ def write_entry(
     by: str,
     host: str,
     mode: str,
-    retiring: dict[str, str] | None = None,
 ) -> Path:
     """Update ``<home>/compiled/<slug>.yaml``'s ``targets[key]`` entry and
     WRITE the file to disk. Commits NOTHING — the caller stages/commits
@@ -371,10 +370,6 @@ def write_entry(
         "at": _now_iso(),
         "by": by,
     }
-    if retiring is not None:
-        # The hash still describes the region before the host edit. Only
-        # that lesson may leave it when retrying a tracked retirement.
-        targets[key]["retiring"] = retiring
     buf = io.StringIO()
     y.dump(data, buf)
     # Sprint 2 M-I (D6): the compiled-record class -- atomic + fsync'd,
