@@ -842,7 +842,8 @@ def lapse_entry(
                     raise UserModelError(f"user-model lapse: {entry_id} is in the user's own words, which go into no other entry")
                 if entry_id in discuss.on_the_table(home):
                     raise UserModelError(f"user-model lapse: the user has {entry_id} in an open draft; "
-                                         "it stays until they apply that or let it go")
+                                         "it stays until they apply that or let it go"
+                                         + ("; part of that draft cannot be read" if entry_id in discuss.unreadable(home) else ""))
 
             new_entry = dict(found)
             new_entry["r"] = int(found["r"]) + 1

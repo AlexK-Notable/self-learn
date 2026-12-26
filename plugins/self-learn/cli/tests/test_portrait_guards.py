@@ -478,3 +478,45 @@ def test_a_new_case_never_takes_the_id_of_another(confirmed, monkeypatch):  # no
     drawn[:0] = ["c" * 8]  # one of this run that is not in the ledger yet
     (third,) = challenge.hear(home, {"cases": [case(entry, ids)]}, containers, moments.load(home).moments, "x", beside=[{"id": "chal-" + "c" * 8}])
     assert third["id"] == "chal-" + "d" * 8
+
+
+# ------------------------------------------------------- a draft that cannot be read
+
+
+def broken(home, about, draft):  # noqa: F811
+    """A conversation about *about* whose open draft was damaged on disk."""
+    disc = discuss.start(home, "entry", about)["discussion"]
+    discuss._append(home, disc, {"op": "said", "who": "you", "text": "not me"}, {"op": "draft", "n": 1, "draft": draft}, subject="seed")
+    return disc
+
+
+#: Each names the line NAMED somewhere, though not all where it belongs.
+DAMAGE = [{"drop": [None, {"id": "NAMED"}]}, {"drop": {"id": "NAMED"}}, {"drop": [{"id": None, "why": "NAMED"}]}, ["NAMED"],
+          {"entries": [{"key": "a", "from": {"id": "NAMED"}}]}, {"entries": ["NAMED"]}, {"entries": 5, "drop": [{"id": "NAMED"}]},
+          {"portrait": [None], "settled": [3], "drop": [{"id": "NAMED"}]}]
+
+
+@pytest.mark.parametrize("by", ["overseer", "steward"])
+@pytest.mark.parametrize("draft_", DAMAGE, ids=json.dumps)
+def test_a_damaged_draft_holds_what_it_names_and_nothing_else(home, by, draft_):  # noqa: F811
+    talked_of, named, other = reading(home), reading(home, "You bind"), reading(home, "You tape")
+    disc = broken(home, talked_of, json.loads(json.dumps(draft_).replace("NAMED", named)))
+    gone = {"contrary": "They glue."}
+    assert updates(home, by, *({"action": "lapse", "id": i, **gone} for i in (talked_of, named, other))) == ["refused", "refused", "applied"]
+    for i in (talked_of, named):
+        with pytest.raises(user_model.UserModelError, match="open draft.* cannot be read"):
+            user_model.lapse_entry(home, i, by=by, **gone)
+    assert discuss.in_hand(home) == ({talked_of, named}, [], set())  # the night asks the same
+    assert {i for i, since in discuss.held_entries(home).items() if since} == {talked_of, named}  # and the page
+    discuss.clear(home, disc)
+    user_model.lapse_entry(home, named, by=by, **gone)
+    assert held(home, named)["status"] == "LAPSED"
+
+
+def test_a_draft_that_can_be_read_holds_only_what_it_changes(home):  # noqa: F811
+    talked_of, named, other = reading(home), reading(home, "You bind"), reading(home, "You tape")
+    broken(home, talked_of, {"drop": [{"id": named, "why": f"like {other}"}], "summary": other})
+    assert discuss.on_the_table(home) == {named} and discuss.unreadable(home) == set()
+    with pytest.raises(user_model.UserModelError) as refused:
+        user_model.lapse_entry(home, named, by="overseer", contrary="They glue.")
+    assert "cannot be read" not in str(refused.value)
