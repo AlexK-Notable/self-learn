@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -913,10 +915,79 @@ def _browser_or_sentinel(gate: _BrowserGate):
     playwright_sync_api = pytest.importorskip("playwright.sync_api")
     with playwright_sync_api.sync_playwright() as p:
         b = p.chromium.launch()
+        _slow_down(b)
+        _BROWSERS.append(b)
         try:
             yield b
         finally:
+            _BROWSERS.remove(b)
             b.close()
+
+
+#: The browsers open now, for `_browser_test_ends`.
+_BROWSERS: list = []
+#: Seconds a browser test may take, its fixtures included. The slowest takes
+#: about four, and the slowest seen on a processor six times slower far under
+#: this; what lasts longer is stuck.
+_BROWSER_TEST_LIMIT = float(os.environ.get("SELF_LEARN_UI_BROWSER_TEST_LIMIT") or 120)
+
+
+@pytest.fixture(autouse=True)
+def _browser_test_ends(request: pytest.FixtureRequest):
+    """No browser test waits for ever. Playwright's own time limits do not
+    cover `page.evaluate` or `page.clock`: a call to a page that never answers
+    held a whole test run for 13 minutes (2026-12-26). When the time is up the
+    pages are closed, so the call that is stuck fails there and then, with
+    its line in the traceback."""
+    if request.node.get_closest_marker("js") is None:
+        yield
+        return
+    over = threading.Event()
+
+    def close_pages() -> None:
+        over.set()
+        for browser in list(_BROWSERS):
+            for context in list(browser._impl_obj.contexts):  # noqa: SLF001 - from another thread
+                asyncio.run_coroutine_threadsafe(context.close(), browser._loop)  # noqa: SLF001
+
+    limit = threading.Timer(_BROWSER_TEST_LIMIT, close_pages)
+    limit.daemon = True
+    limit.start()
+    try:
+        yield
+    finally:
+        limit.cancel()
+    if over.is_set():
+        pytest.fail(f"the browser test took longer than {_BROWSER_TEST_LIMIT:.0f} s; its pages were closed")
+
+
+#: ``SELF_LEARN_UI_CPU_SLOWDOWN=6`` runs every page of the browser tests on
+#: a processor six times slower (the browser's own throttling), to see here
+#: what a slow CI machine sees. Unset, nothing is changed.
+_CPU_SLOWDOWN = float(os.environ.get("SELF_LEARN_UI_CPU_SLOWDOWN") or 1)
+
+
+def _slow_down(browser) -> None:
+    if _CPU_SLOWDOWN <= 1:
+        return
+
+    def slowed(make):
+        def new_page(*args, **kwargs):
+            page = make(*args, **kwargs)
+            page.context.new_cdp_session(page).send(
+                "Emulation.setCPUThrottlingRate", {"rate": _CPU_SLOWDOWN})
+            return page
+        return new_page
+
+    make_context = browser.new_context
+
+    def new_context(*args, **kwargs):
+        context = make_context(*args, **kwargs)
+        context.new_page = slowed(context.new_page)
+        return context
+
+    browser.new_context = new_context
+    browser.new_page = slowed(browser.new_page)
 
 
 @pytest.fixture(scope="session", autouse=True)
