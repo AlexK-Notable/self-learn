@@ -845,7 +845,9 @@ input names the command in `tool_input.command`, as Bash's does.
      hook.tools — an example naming an unguarded tool is vacuous and the
      validator refuses it). `path_regex` is validated against **grep -E
      itself** (the engine the guard runs), memoized for the freshness
-     paths.
+     paths. Guard validation, the empty-match check, replay and newly generated
+     Bash scripts cap each grep at 128 MiB of address space, and validation
+     refuses a pattern that exhausts it with a plain-language reason.
   2. **Who writes the script bytes was unstated** — resolved by the
      M2-21 precedent applied to executables: `stamp_proposal` (the one
      path both `proposal validate` and the worker's step-4 flow through)
