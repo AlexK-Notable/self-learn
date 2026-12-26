@@ -482,28 +482,103 @@ def test_merging_ships_off(merging):
     assert merging is False
 
 
-def test_with_merging_off_nothing_is_brought_together(home, monkeypatch, line):  # noqa: F811
-    twin = add(home, *seed(home), title="You tape", **ACTS)
+@pytest.fixture
+def off(monkeypatch):
     monkeypatch.setattr(distil, "MERGING", False)
-    before = {k: held(home, k) for k in (line, twin)}
-    both = {**BOTH, "moments": before[twin]["moments"], "replaces": [line, twin], "why": WHY}
+
+
+def test_with_merging_off_no_session_is_asked_to(home, monkeypatch, off, line):  # noqa: F811
+    add(home, *seed(home), title="You tape", **ACTS)
     doctrines, plain = [], misses.answer
     monkeypatch.setattr(misses, "answer", lambda home, **k: doctrines.append(k["doctrine"]) or plain(home, **k))
-    for change in (fold(line, twin), both):
-        assert "not brought together for now" in faults(home, change)
-        distil._apply(home, rethink(changes=[change]), state(home)[1], "2026")
-        (i,) = missed(home, went_by=[line], start=40 if change is both else 60)
-        prompts = model(monkeypatch, *[changed(i, change)] * 2)
-        misses.look(home)
-        assert "not brought together for now" in prompts[1] and i in left(home)
-        assert '"into": "um-' not in prompts[0] and distil.APART in prompts[0]
-        assert {k: held(home, k) for k in (line, twin)} == before
+    (i,) = missed(home, went_by=[line])
+    prompts = model(monkeypatch, ruling(ruled(i)))
+    misses.look(home)
     prompt = distil._prompt(home, *state(home), None)
-    assert distil.APART in prompt and '"into": "um-' not in prompt and "also stand behind" not in prompt
+    for text in (prompts[0], prompt):
+        assert '"into": "um-' not in text and distil.APART in text
+    assert "also stand behind" not in prompt
     assert "Bring lines together" not in doctrines[0] and "ringing lines together" not in distil.doctrine()
-    assert reworded(home, twin)  # a line can still be said better
     monkeypatch.setattr(distil, "MERGING", True)
     assert "Bringing lines together" in distil.doctrine() and "JOINING" not in distil.doctrine()
+
+
+@pytest.mark.parametrize("why", [{}, {"why": WHY}, {"why": "x" * 600}])
+def test_with_merging_off_one_line_for_several_costs_no_night(home, monkeypatch, off, why):  # noqa: F811
+    """The reviewer's first example. It is written as it always was: what spoke for them goes along, what spoke against does not."""
+    ids = seed(home, 6)
+    x, b, c = add(home, ids[0], title="You sew", **ACTS), add(home, ids[1], against=[ids[4]], title="You stitch"), add(home, ids[2], title="You bind")
+    prompts = model(monkeypatch, rethink(changes=[{"do": "evidence", "id": x, "moments": [ids[5]]}, {**BOTH, "moments": [ids[3]], "replaces": [b, c], **why}]))
+    distil.distil(home)
+    (new,) = [e for e in held(home).values() if e["title"] == BOTH["title"]]
+    assert len(prompts) == 1 and held(home, x)["moments"] == [ids[0], ids[5]]
+    assert (set(new["moments"]), new.get("against") or []) == ({ids[1], ids[2], ids[3]}, [])
+    assert {held(home, i)["changed_condition"] for i in (b, c)} == {f"consolidated-into:{new['id']}"}
+    assert not any(held(home, i).get("joined_because") for i in (b, c)) and lines(home)[b]["dropped_because"] == f"Became: {BOTH['title']}"
+    page.restore(home, b)  # it is more than that one in other words
+    assert held(home, new["id"])["status"] == "CURRENT"
+
+
+def test_with_merging_off_one_line_for_several_brings_what_the_case_before_left_out(home, monkeypatch, off):  # noqa: F811
+    """The reviewer's second example."""
+    q, m, n, r, p = seed(home, 5)
+    a, b, c = add(home, q, against=[m], title="You sew"), add(home, n, title="You tape"), add(home, r, title="You staple")
+    distil._apply(home, rethink(), state(home)[1], "2026", "2026")
+    i, j = missed(home, went_by=[a, b], n=2)
+    model(monkeypatch, ruling(
+        ruled(i, "changed", LEARNED, changes=[{**BOTH, "title": "You sew by hand", "moments": [q], "replaces": [a]},
+                                              {"do": "evidence", "id": b, "moments": [p]}]),
+        ruled(j, "changed", LEARNED, changes=[{**BOTH, "title": "You tape a spine", "moments": [m], "replaces": [b, c]}])))
+    before = standing(home)
+    assert misses.look(home)["calls"] == 1 and left(home) == []
+    (d,) = [e for e in held(home).values() if e["title"] == "You tape a spine"]
+    assert d["status"] == "CURRENT" and set(d["moments"]) == {m, n, p, r} and before <= standing(home)
+
+
+def test_with_merging_off_a_line_they_settled_meanwhile_stays_and_the_other_is_replaced(home, off):  # noqa: F811
+    ids = seed(home)
+    a, b = add(home, ids[0], title="You sew"), add(home, ids[1], title="You stitch")
+    page.answer(home, a, verdict="right")
+    distil._apply(home, rethink(changes=[{**BOTH, "moments": [ids[2]], "replaces": [b, a]}]), state(home)[1], "2026")
+    (new,) = [e for e in held(home).values() if e["title"] == BOTH["title"]]
+    assert (held(home, a)["status"], held(home, b)["status"], new["moments"]) == ("CURRENT", "LAPSED", [ids[2], ids[1]])
+    page.restore(home, b)  # it was written for more than this one
+    assert held(home, new["id"])["status"] == "CURRENT"
+
+
+@pytest.mark.parametrize("into", ["another", "itself", "none there", "argued against"])
+@pytest.mark.parametrize("where", ["the rethink", "a case"])
+def test_with_merging_off_a_drop_into_another_is_a_drop(home, monkeypatch, off, line, where, into):  # noqa: F811
+    twin = add(home, *seed(home, 2, start=20), title="You tape", **ACTS)
+    if into == "argued against" and where == "a case":
+        pytest.skip("a case argues or changes, not both")
+    change = fold(line, {"itself": line, "none there": "um-ffff"}.get(into, twin))
+    before, (i,) = held(home, twin), missed(home, went_by=[line])
+    if where == "a case":
+        prompts = model(monkeypatch, changed(i, change))
+        misses.look(home)
+        assert left(home) == [] and stored(home)[-1]["outcome"]["touched"] == [{"id": line, "did": "dropped"}]
+    else:
+        proposed = {**rethink(changes=[change]), "cases": [case(twin, later(home, 6, 50), instead=None)] if into == "argued against" else []}
+        prompts = [proposed]
+        assert not any("argued against in the same answer" in w or "together" in w for w in distil.check(proposed, *state(home)))
+        distil._apply(home, proposed, state(home)[1], "2026")
+    assert len(prompts) == 1 and (held(home, line)["status"], held(home, line)["changed_condition"]) == ("LAPSED", WHY)
+    assert held(home, twin) == before
+
+
+@pytest.mark.parametrize("on", [False, True])
+@pytest.mark.parametrize("where", ["the rethink", "a case"])
+def test_a_new_line_that_gives_way_to_itself_costs_only_that_link(home, monkeypatch, line, where, on):  # noqa: F811
+    monkeypatch.setattr(distil, "MERGING", on)
+    twin, (extra,) = add(home, *seed(home, 2, start=20), title="You tape", **ACTS), seed(home, 1, start=30)
+    changes = [{**BOTH, "moments": [extra], "yields_to": ["both", twin]}, {**BOTH, "key": "k", "title": "You sew", "moments": [extra], "yields_to": ["k"]},
+               {"do": "evidence", "id": twin, "moments": [extra]}]
+    (i,) = missed(home, went_by=[line])
+    prompts = model(monkeypatch, changed(i, *changes) if where == "a case" else rethink(changes=changes))
+    misses.look(home) if where == "a case" else distil.distil(home)
+    links = {e["title"]: e.get("yields_to") or [] for e in held(home).values()}
+    assert len(prompts) == 1 and (links[BOTH["title"]], links["You sew"]) == ([twin], []) and extra in held(home, twin)["moments"]
 
 
 # ------------------------------------------------- the step that looks at single cases

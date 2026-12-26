@@ -466,18 +466,18 @@ def _read(item: dict, containers: dict[str, list[dict]], known: dict[str, dict],
 
 def _concerns(a: dict) -> set[str]:
     """The conclusions that the answer *a* would change, let another go into, ask about or argue against."""
-    from .distil import _ids
+    from .distil import _ids, into_of
 
     ids = {i for c in a["changes"] for i in (_ids(c, "replaces") if c["do"] in ("principle", "belief") else [str(c["id"])])}
-    ids |= {str(c["into"]) for c in a["changes"] if c["do"] == "drop" and c.get("into") is not None}
+    ids |= {into for c in a["changes"] if (into := into_of(c)) is not None}
     return ids | set((a["question"] or {}).get("beliefs") or []) | ({str(a["case"].get("against"))} if a["case"] else set())
 
 
 def _merges(a: dict) -> bool:
     """Whether the answer *a* brings conclusions together."""
-    from .distil import _ids
+    from .distil import is_merge
 
-    return any(c.get("into") is not None if c["do"] == "drop" else len(_ids(c, "replaces")) > 1 for c in a["changes"] if c["do"] != "evidence")
+    return any(map(is_merge, a["changes"]))
 
 
 def _touches(a: dict) -> set[str]:
