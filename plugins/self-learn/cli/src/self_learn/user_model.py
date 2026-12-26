@@ -137,7 +137,7 @@ _FORBIDDEN_RE = re.compile(r"\b(ratified|ruled|stated|contradicted)\b", re.IGNOR
 #: text: never escaped, never silently accepted.
 #: Every character the reader ends a line at (`str.splitlines`), not only the
 #: newline: after any other the rest of a value read back as a field too
-#: (S-NEXT-model-guards).
+#: (S-276).
 _STRUCTURAL_RE = re.compile(r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]|^#+", re.MULTILINE)
 
 
@@ -794,7 +794,7 @@ def lapse_entry(
     given: dict[str, object] = {"changed_condition": changed_condition, "contrary": contrary,
                                 "consolidated_into": consolidated_into, "at": at}
     # The stored text is what readers follow, so a reason spelled like it is a
-    # consolidation too, with all that goes with one (S-NEXT-model-guards). Both
+    # consolidation too, with all that goes with one (S-276). Both
     # spellings come to the id as the reader will see it, before it is looked up.
     changed_text = named[0]
     if consolidated_into or changed_text.strip().startswith(_INTO):

@@ -1,4 +1,4 @@
-"""What a job or a second click may not end (S-NEXT-model-guards).
+"""What a job or a second click may not end (S-276).
 
 What would hurt: a conclusion in the person's own words, or one they have open
 in a draft, that a job folds into another; or an old answer to a case that is
