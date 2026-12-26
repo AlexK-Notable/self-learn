@@ -48,6 +48,7 @@ health-detail   jobs, word limits and the premise checks, with
                 (``details``) each check's lesson and history
 nightly-week    seven nights of steward runs
 job-days        what each job did on each day of a range of dates
+user-findings   findings about the person and their history
 user-model      what self-learn believes about the person
 user-discussion one conversation about that model
 rule-use        every rule in use: sessions reached, times set off,
@@ -666,6 +667,23 @@ def _read_user_model(home: Path, args: dict) -> dict:
     return page.data(home)
 
 
+def _read_user_findings(home: Path, args: dict) -> dict:
+    from .portrait import findings
+
+    view = _text(args, "view")
+    _gate(home)
+    if view in (None, "page"):
+        _only(args, "view", "open")
+        return findings.page(home, _text(args, "open"))
+    if view == "earlier":
+        _only(args, "view", "before", "limit")
+        limit = args.get("limit", 10)
+        if type(limit) is not int or limit < 1:
+            raise ReadRefused(wire.KIND_BAD_REQUEST, "limit must be a positive integer")
+        return findings.earlier(home, _text(args, "before"), limit)
+    raise ReadRefused(wire.KIND_BAD_REQUEST, "choose page or earlier")
+
+
 def _read_user_discussion(home: Path, args: dict) -> dict:
     """One conversation about the model, with its draft and what that
     would change (`portrait/discuss.py`)."""
@@ -681,6 +699,7 @@ def _read_user_discussion(home: Path, args: dict) -> dict:
 READS: dict[str, Callable[[Path, dict], Any]] = {
     "user-discussion": _read_user_discussion,
     "user-model": _read_user_model,
+    "user-findings": _read_user_findings,
     "library": _read_library,
     "host-add-info": _read_host_add_info,
     "decisions": _read_decisions,
@@ -1184,7 +1203,13 @@ def _load_readers() -> None:
     )
     from .occasions import spend, states, store  # noqa: F401
     from .overseer import conversation  # noqa: F401
-    from .portrait import discuss  # noqa: F401
+    from .portrait import discuss, findings, job  # noqa: F401
+    # The writer arrives separately. Preload it when installed.
+    from importlib import import_module
+    from importlib.util import find_spec
+    writer = f"{__package__}.portrait.findings_write"
+    if find_spec(writer) is not None:
+        import_module(writer)
     from .primitives import fsops, locks, names, procs, text  # noqa: F401
 
     # Bind the lazy platform backends before a landing can change them.

@@ -1277,6 +1277,188 @@ returns, row for row; it computes no value and keeps no copy of the registry.
   values show in words (`session` as "Each session on its own", `digest`,
   `auto` as "Automatic"); any other value shows as the CLI sent it.
 
+### 2.8 You: the findings, and the pages behind them *(S-253; findings S-285; the pages added 2026-12-26, S-288)*
+
+`/you` shows the few findings self-learn has written about the person, each with
+its conversation in the same panel. Everything self-learn has concluded about them
+stays one step behind, under `/you/model`, where `/you` used to show it as one long
+page. The model is 02 §3a.14, a conversation 02 §3a.15 and a finding 02 §3a.20.
+
+**What holds for all of these pages.** Nothing folds, nothing offers "show more",
+and nothing scrolls inside, except a box the person types in: it grows to about six
+lines and then scrolls. What does not fit its part is stepped through
+(`static/you-fit.js`): "Previous" and "Next" in a list to choose from, "Previous
+part" and "Next part" in evidence and text, with a count ("Part 1 of 3"). Without
+scripts everything is shown. At 1440 × 900 no page is taller than 1,350 px with the
+longest text a writer may produce, also after a confirmation, a refusal or a reading
+problem. The server draws each page, and what is open on it is in its address. The
+pages call self-learn by its name.
+
+**Acts.** Each act is one `user-model` verb through the verb runner (02 §3a.14,
+§3a.16, §3a.20). A refused one shows the verb's sentence by its control and leaves the
+typed words where they are. A conversation has its own address too, `/you/talk/<id>`.
+Its draft changes nothing until the person applies it. When an undo took a draft back
+and kept the current order of perspectives (S-284), the verb's sentence says so after
+the press, and it stays in the conversation in place of "You undid it", on that page
+and in the panel of a finding alike.
+
+#### The findings page
+
+The headlines stand on the left in the order of the read, and one finding is open on
+the right. `/you` opens the first; `/you/findings/{id}` opens the one named, including
+one no longer on the page, which says so above its headline and says why it left. The
+pages of everything self-learn has concluded are linked from every state.
+
+**One read.** The page is drawn from the read `user-findings` (02 §3a.10b; its shape is
+`fixtures/user-findings.json`) and, when the finding has a conversation, that
+conversation. The read is treated as untrusted: missing or
+misshapen parts are left out, a date that is not known is not written, and every
+string is escaped as text. If it cannot be read the page answers 503 and says so. A
+well-formed address with no finding answers 404 and says so, with the page's own
+message below; when learning is switched off nothing was looked up, and the page says
+only that.
+
+**The open finding** shows, in this order: the headline; the consequence; the lead;
+what came of it and what has changed since it was written, when there is anything to
+say; the middle; what would settle it; the box; and the button that takes it off the
+page or puts it back.
+
+**The evidence.** A proportion is a pie with its counts beside it, never a pair of
+tallies. The pie is drawn on the server as SVG. A slice with quotations can be chosen,
+from its legend or the pie, and shows them with their dates, each marked "You said" or
+"You picked". Evidence that all points one way has no pie. A reading stands only with
+the slice named by `reading.side`, with its exceptions below it; without that key it
+stands apart from both, as being about one of the two sides. Nothing is inferred from
+quotations that read alike. When fewer moments are quoted than counted, the page says
+how many are quoted. Cases stand beside the predictions pie when `result` and `of`
+name one of its slices, and by themselves otherwise, without a heading that counts
+them, since the page does not know which result they are from; a case without its
+prediction, choice or outcome is left out. Every note is kept. Several exhibits are
+chosen by name.
+
+**The conversation** takes place in the same panel. Before the first message the
+evidence has the whole middle. After it, the middle has two halves: on the left the
+evidence, the change, or what agents would do, chosen by name; on the right what was
+said. Only Apply changes the model, and the page says so beside the box at all times,
+also after a refusal. The panel's parts are four regions, `log`, `draft`, `acts` and
+`outcomes`, each replaced whole by the one of the same `data-talk-region` in
+`?view=panel`. `acts` holds Apply, Empty the draft and Undo, stands outside the
+stepped part, and is always in sight. What agents would do is asked for once by itself
+for each draft. After that it is offered with a line saying why it is not there: "Try
+again" after a failure, "Work out what this draft would change" when it was set aside
+or there was no room.
+
+**Stepping through changes and examples.** They are shown one at a time, with one row
+for both levels: "Change 1 of 3 · Part 1 of 2" leads through the parts of a change and
+then to the next, and its buttons name where they go. The kind of a change or an
+example stands under that row, outside the stepped text. When a step begins inside a
+message, a quotation, a case or one side of a change, its speaker or name is said
+again above it. The chosen row of a legend stands on the same step as its pie.
+
+**What may change under the reader.** After a reply and on every ledger refresh the
+page asks for itself again. When the version is the same, it replaces the parts marked
+`data-now` together, each only when its content changed: heading and notice, list,
+on-page label, notes, question and move button. When the version is another, it
+reloads if nothing is typed and there is no conversation; otherwise nothing is
+swapped, a notice says that the finding was rewritten, and Send is held until the
+person has opened the new one. Opening it first saves the words for this finding and
+reads them back. If the browser could not keep them, the page stays, asks the person
+to copy them, and opens the new one at the next press. The displayed version goes with
+every message, and the server refuses (409) a message written under another. A finding
+with a conversation that leaves the list keeps a link under it.
+
+**Size.** The panel's limit is what the header, the notice and the footer leave; its
+middle gives way first, to 230 px at least. The list on the left keeps to the same
+limit: long words are hyphenated, and a list that is still too long is stepped by
+whole headlines.
+
+**States.** Switched off, failed, waiting for the first findings, looked and found
+nothing, and none on the page now: each is the read's sentence in the panel's place.
+When findings stand and the last run failed, a notice above them says so. Earlier
+findings are linked from every state but waiting and unreadable, and in the state
+`nothing` only with `has_earlier`.
+
+**Taking a finding off the page** is `POST /you/findings/{id}/put-away`, and putting
+it back is `…/back`. They run `user-model put-away <id> [--back] --json`. Success
+answers 200 with `HX-Redirect` to the finding's address. When it was taken back to a
+full page the address carries `?back=full`, and the page says once that four other
+findings are on it; the flag leaves the address with the first render, and a refresh
+shows the finding's current reason. A refusal answers 409, and its reason stands in
+place of the button, with a way to try again.
+
+**Earlier findings** (`/you/findings/earlier`, older ones with `?before=`) lists the
+findings no longer on the page with the day each left and why. Where that day is not
+known, the day it was written stands there, marked "Written". Each can still be opened.
+
+**Narrow screens.** Up to 1,040 px the list stands above the panel. Up to 700 px the
+list and the finding are two screens, with "All findings" leading back; the date and
+the notice about a failed run stand with the finding, and the panel's halves stand one
+above the other.
+
+**Colours** are set for light and dark in `static/you-findings.css`. A side keeps its
+colour in the pie, the legend, the heading and the rule beside its quotations, and is
+always named in words as well.
+
+#### The pages behind the findings
+
+Everything self-learn has concluded about the person has an address under
+`/you/model`, drawn from the read `user-model` (02 §3a.10b) and, for one decision, the
+case read.
+
+- **The index.** `/you/model` lists the perspectives, or how the person decides and
+  the subjects while the read has `perspectives: null`. `?open=` chooses one and shows
+  its conclusions; the first is open when nothing was asked for. "Conclusions without a
+  perspective yet" holds every other one. The box for telling self-learn something is
+  here.
+- **One conclusion.** `/you/model/<um-…>`, standing or ended. `?side=for|against`
+  chooses whose moments are shown; `?show=decisions|predictions|changes` shows what
+  went by it or what self-learn changed in it; `?case=` opens one decision and
+  `&file=1` its case file. `?from=` and `?at=` carry the list and row the person came
+  from. The acts answer in place, and the address follows when the conclusion gets
+  another id. An unknown id is a 404 with the way back.
+- **Undoing an act.** After "That's not me" stands an Undo that puts the conclusion
+  back. After "Keep it in my words" stands an Undo that takes back the new wording and
+  nothing else: it posts the new entry's id as `undo_reword`, and the server runs
+  `user-model restore OLD --undo-reword NEW` (02 §3a.14). It is offered only when the
+  verb named a new entry. An `undo_reword` that is empty, malformed or the original's
+  own id is a 400 and reaches no verb, since without the flag the verb would keep both
+  wordings. A refusal is said beside the Undo and the page stays as it is. Words typed
+  under the new wording go back into the original's box. "Put it back" on a dropped
+  conclusion's own page is the ordinary restore.
+- **The other parts.** `portrait`, `questions`, `predictions`, `told`, `dropped`,
+  `changed` and `conversations` are a page each. `dropped` includes conclusions known
+  only from the history.
+- **Choosing before answering.** Where the person answers something, nothing is open
+  until they choose it: with no `?open=`, an empty one, one that is gone or a number
+  from an old link, the page shows its list alone, and says why when a link led there.
+  A single waiting change is open at once.
+- **Questions and paragraphs** are named by a key, their id or a fingerprint of their
+  text, never by their place. An act on one reads the model again and finds its place
+  now; when it is gone or reads differently nothing is sent, the person's words stay,
+  and the page says so. Two that read the same without an id, and all that follow a
+  damaged row, are shown but not offered for an answer or a conversation, and the
+  server refuses them. (The read leaves damaged rows out and counts places without them,
+  so the second case only guards against another read.) Words typed under an earlier wording are never put in the box:
+  they stand apart with that wording, until the person takes them over or discards
+  them.
+- **Conversations that count without Apply.** After one about the whole model, a
+  conclusion, a paragraph, a question or a prediction, the next rethink reads the
+  person's side of it, unless a draft is waiting. One about a finding changes the model
+  only through Apply. The pages say this beside every
+  control that starts such a conversation, and beside Send.
+- **Counts.** A pie shows only counts the read gives, with the conclusion's own two
+  phrases beside it. Without a phrase there is dated evidence in words and no pie.
+  Where the read holds a part, the page gives the part and the total. Beside a chart of
+  predictions stands how many of those shown self-learn put into words after seeing the
+  choice. When all predictions are in the read, the chart is drawn from them; when the
+  totals cannot be right, the page says so and still shows the predictions.
+- **Ids.** Nouns stand in for ids in what is read. What is edited or posted is the
+  original text, and the person's own sentences are never changed.
+- **Heights.** A long reply, and words from an earlier wording, are stepped through in
+  a place of their own. Evidence that is stepped has at least 112 px.
+- **Old links** (`/you#belief-…`, `/you/model#…` and the other anchors of the long
+  page) are passed on to the page that now holds that part.
+
 ## 3. Process & data architecture
 
 **The files are the only truth; the server is a reader and a

@@ -74,15 +74,15 @@ window.SelfLearnTalk = (() => {
   const flat = text => (text || "").replace(/\s+/g, " ").trim();
   // Paragraphs on the page lose their breaks: compare without any spacing.
   const same = (a, b) => (a || "").replace(/\s+/g, "") === (b || "").replace(/\s+/g, "");
-  // On its own page self-learn is "it", as on the page it belongs to; a panel
-  // calls it by its name.
+  // Both call self-learn by its name. A page of its own has a draft beside the
+  // conversation; a panel speaks of the changes to its finding.
   const SAYS = {
     page: {
-      answering: "It is still answering. Send this when its answer is in.",
-      lost: "It did not take your message", back: " It is back in the box.",
-      said: "It said: ", replied: "It replied.",
-      working: "Still working. It may be changing the draft…", more: "Say more, push back, or ask it something.",
-      unknown: "It did not work this out.", aside: "It set this aside to answer you.",
+      answering: "Self-learn is still answering. Send this when the answer is in.",
+      lost: "Your message did not reach self-learn", back: " You will find it in the box again.",
+      said: "Self-learn said: ", replied: "Self-learn replied.",
+      working: "Still working. Self-learn may be changing the draft…", more: "Say more, push back, or ask self-learn something.",
+      unknown: "Self-learn did not work this out.", aside: "Self-learn set this aside to answer you.",
       error: "you-error", quiet: "you-quiet", button: "you-act",
     },
     panel: {
@@ -445,7 +445,7 @@ window.SelfLearnTalk = (() => {
       const reply = root.querySelectorAll('[data-talk-region="log"] .said-it');
       const last = reply.length ? flat(reply[reply.length - 1].textContent.replace(/^\s*(It|Self-learn) said:/, "")) : "";
       const changed = replyMoved || now.another;
-      if (root.querySelector("[data-owed]")) tell("No reply came. Try again sends the same words.");
+      if (root.querySelector("[data-owed]")) tell("Self-learn did not reply. Try again sends the same words.");
       else tell((last ? says.said + last : says.replied) + (changed ? " The draft changed." : ""));
       if (changed && moved && region("draft")) {
         moved.hidden = region("draft").getBoundingClientRect().top < window.innerHeight;
@@ -515,7 +515,7 @@ window.SelfLearnTalk = (() => {
     function staleOutcomes() {
       const out = region("outcomes");
       if (!out || !out.dataset.state || out.dataset.state === "none") return;
-      draw(out, "stale", "talk-wait", "The draft changed. Working out what the new one would do…");
+      draw(out, "stale", "talk-wait", "The draft changed. Self-learn is working out what the new one would change…");
       out.setAttribute("aria-busy", "true");
       watchOutcomes();
     }
@@ -635,7 +635,7 @@ window.SelfLearnTalk = (() => {
         asked.delete(disc + " " + out.dataset.draft);
         asks.delete(out.dataset.draft);
         shut = false;
-        draw(out, "pending", "talk-wait", "Working out what this draft would change…");
+        draw(out, "pending", "talk-wait", "Self-learn is working out what this draft would change…");
         out.setAttribute("aria-busy", "true");
         watchOutcomes();
       } else if (button.matches("[data-take]")) {

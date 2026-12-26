@@ -692,7 +692,7 @@ def test_no_agent_is_told_to_give_way_to_a_line_that_was_dropped(home, monkeypat
     prompts = model(monkeypatch, ruling(ruled(i)), "Because you said so.")
     misses.look(home)
     page.ask(home, "why?", about=points)
-    behind, _ids = discuss._behind(home, {"kind": "entry", "ref": points}, state(home)[1])
+    behind, _ids, _full = discuss._behind(home, {"kind": "entry", "ref": points}, state(home)[1])
     assert "You wax the thread" in behind and all("You wax the thread" in p for p in prompts)
     assert not any("gives way to: " in text for text in (*prompts, behind))
     page.restore(home, a)

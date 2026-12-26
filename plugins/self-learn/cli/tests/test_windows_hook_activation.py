@@ -483,6 +483,7 @@ def _route_with_previous_emitter(env, monkeypatch, block: dict | None, examples:
     overrides = {} if block is None else {"hook": block, "examples": examples}
     with monkeypatch.context() as m:
         m.setattr(hook_compiler, "_locale_pin", lambda record_id, mode: "")
+        m.setattr(hook_compiler, "_GREP_FUNCTION", "\n")
         seed_hook(env, **overrides)
         verbs.route(env.home, ROUTE_RID)
     record = Record.from_path(env.resolved())
@@ -522,20 +523,22 @@ def test_a_deny_guard_from_the_previous_emitter_keeps_its_approved_bytes(route_e
 
 
 def test_the_rule_vouches_for_every_form_a_deny_guard_was_written_in():
-    """The locale pin (decision 180) and the blank-input test (UI-B10) each
-    came or did not come with a stored guard; the rule decides as all four
-    forms do. A script no emitter wrote is still refused."""
+    """Recognize the capped script and all four pre-ceiling forms, including
+    the variants of the locale pin and blank-input test."""
     from support import make_behavior
 
     current = script_for_hook(RID, TRIGGER, DENY)
     record = make_behavior(record_id=RID, trigger=TRIGGER)
     forms = [current, *hook_compiler.earlier_emitter_scripts(current, RID, "deny")]
-    assert len(set(forms)) == 4
+    assert len(set(forms)) == 5
     for script in forms:
         meta = {**DENY, "script": script}
         artifact, note = hook_activation.rule_for_record(record, meta, script_name(RID, TRIGGER))
         assert artifact["record_id"] == RID and (note is None) == (script == current)
         assert hook_compiler.replay_examples_native(script, DENY_EXAMPLES, DENY, RID) == []
+        if script == forms[1]:
+            assert note is not None and "memory ceiling" in note
+            assert "locale pin" not in note and "blank-input test" not in note
     with pytest.raises(hook_activation.RuleUnavailable, match="not what the current compiler makes"):
         hook_activation.rule_for_record(
             record, {**DENY, "script": current + "# x\n"}, script_name(RID, TRIGGER))
@@ -554,6 +557,7 @@ def test_a_rule_installed_before_the_blank_test_changed_is_still_registered(
     record, name = make_behavior(record_id=RID, trigger=TRIGGER), script_name(RID, TRIGGER)
     with monkeypatch.context() as m:
         m.setattr(hook_compiler, "_DENY_BLANK_TEST", hook_compiler._DENY_BLANK_TEST_BEFORE)
+        m.setattr(hook_compiler, "_GREP_FUNCTION", "\n")
         meta = {**DENY, "script": script_for_hook(RID, TRIGGER, DENY), "examples": DENY_EXAMPLES}
         installed, note = hook_activation.rule_for_record(record, meta, name, DENY_EXAMPLES)
         assert note is None  # control: the older compiler's own rule

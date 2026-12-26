@@ -84,7 +84,7 @@ def test_applying_makes_it_theirs_and_undo_puts_it_back(learned, monkeypatch):
         discuss.apply(home, disc, 1)
 
     discuss.undo(home, disc)
-    assert standing(home) == ["You would rather fix the cause"]
+    assert standing(home) == ["You would rather water deeply"]
     hidden = [{"id": i, "fixed": False} for i in split_rows]
     assert view.portrait(home) == {**before, "order": hidden + before["order"]}
     shown = discuss.data(home, disc)
@@ -123,7 +123,7 @@ def test_undo_takes_back_only_its_own_change(learned, monkeypatch):
     doc = view.portrait(home)
     assert doc["portrait"] == ["You fix things for good.", "You like linen."]
     assert doc["kept"] == ["You fix things for good."] and [u["text"] for u in doc["unsure"]] == ["Does it hold for toys?"]
-    assert sorted(standing(home)) == ["You label jars", "You would rather fix the cause"]
+    assert sorted(standing(home)) == ["You label jars", "You would rather water deeply"]
 
 
 def test_the_night_keeps_what_they_settled(learned, monkeypatch):
@@ -155,7 +155,7 @@ def test_what_they_let_go_stays_gone_and_their_order_holds(learned, monkeypatch)
     again = {"changes": [{**proposal(ids)["changes"][0]}], "portrait": ["P."], "unsure": []}
     prompts = model(monkeypatch, {**again, "order": [sew, label, "root"]}, {**again, "order": [label, sew, "root"]})
     distil.distil(home)
-    assert "You would rather fix the cause" in prompts[0].split("THIS IS NOT THEM")[1]
+    assert "You would rather water deeply" in prompts[0].split("THIS IS NOT THEM")[1]
     assert "keep it" in prompts[1]
     assert standing(home) == ["You label", "You sew"]
 
@@ -173,7 +173,7 @@ def test_the_night_never_brings_back_what_they_removed_or_reworded(learned, monk
     again = {"changes": proposal(ids)["changes"], "order": [mine["id"], "root"], "unsure": []}
     prompts = model(monkeypatch, {**again, "portrait": ["You like linen."]}, {**again, "portrait": ["You sew."]})
     distil.distil(home)
-    assert "You would rather fix the cause" in prompts[0].split("REPLACED THESE")[1].split("\n\n")[0]
+    assert "You would rather water deeply" in prompts[0].split("REPLACED THESE")[1].split("\n\n")[0]
     assert "had it removed: You like linen." in prompts[1]
     assert standing(home) == ["You rebind books"]
 
@@ -191,7 +191,7 @@ def test_the_night_leaves_an_unapplied_draft_to_them(learned, monkeypatch):
     distil.distil(home)
     assert "toys are another matter" not in prompts[0] and f"leave them as they are)\n- {entry}" in prompts[0]
     assert "is changing it now" in prompts[1] and "exactly: You like linen." in prompts[1]
-    assert standing(home) == ["You would rather fix the cause"] and not view.portrait(home).get("kept")
+    assert standing(home) == ["You would rather water deeply"] and not view.portrait(home).get("kept")
     assert discuss.data(home, disc)["draft"]["fits"]
     discuss.say(home, disc, "no, leave it")
     assert job.worth_distilling(home, 0) and "toys are another matter" in discuss.for_distiller(home)

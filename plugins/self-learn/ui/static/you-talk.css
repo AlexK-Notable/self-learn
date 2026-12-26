@@ -87,6 +87,7 @@
 .talk-compose textarea { min-height: 84px; }
 .talk-compose-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 8px; }
 .talk-hint { font-size: 13px; color: var(--muted); }
+.talk-rule { margin: 8px 0 0; font-size: 13.5px; line-height: 1.45; color: var(--muted); }
 .you-send:disabled { opacity: .55; cursor: default; }
 .talk-moved { margin: 8px 0 0; font-size: 14px; }
 .talk-moved a { color: var(--action); font-weight: 600; }

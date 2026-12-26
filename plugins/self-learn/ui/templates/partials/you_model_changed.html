@@ -1,0 +1,52 @@
+{#- What self-learn changed of what the person had settled, one at a time
+    (you_model_view.argued). Their word on one swaps the whole of it
+    (you_routes.argued), with `after`: {message, called}. -#}
+{% import "partials/you_model.html" as m %}
+{%- set o = page.open if page else none %}
+{%- set waits = page and page.entries %}
+<div id="changed">
+<div class="model-head">
+  <h1>{% if waits %}Self-learn changed something you had settled{% elif page %}No changes are waiting for your word{% else %}Self-learn could not read the changes again just now{% endif %}</h1>
+  <p>{% if waits %}Self-learn needs a lot of new evidence for this, and a second agent has to agree. You still have the last word.{% elif page %}When self-learn finds strong evidence against something you wrote or confirmed, the change stands here until you have had the last word.{% else %}Reload the page to see whether another one waits.{% endif %}</p>
+  {%- if page and not after %}{{ m.lost(page.lost, "The change that link led to does not wait for your word now.", "change") }}{% endif %}
+</div>
+{%- if after %}
+<div class="one-after" role="status" tabindex="-1" data-you-focus><div class="fit after-words" data-fit="reply"><p>{% if after.called %}About “{{ after.called }}”: {% endif %}{{ after.message }}</p></div></div>
+{%- endif %}
+{%- if waits %}
+<div class="{{ 'model-frame' if page.entries | length > 1 else 'model-alone' }}{% if picked %} model-picked{% endif %}">
+  {%- if page.entries | length > 1 %}{{ m.choose(page.entries, o, "What was changed") }}{% endif %}
+  {%- if not o %}{{ m.none_open("Choose a change to see why self-learn made it and to have the last word.") }}{% else %}
+  {%- set a = o.a %}
+  <section class="model-open" aria-label="The change">
+    {%- if page.entries | length > 1 %}{{ m.all(you_links.part("changed"), "All the changes") }}{% endif %}
+    <div class="fit" data-fit="case">
+      <div class="changed">
+        <div><h2>{{ "You said this was not you" if a.not_them else "You had settled on" }}{% if a.since %} <time>{{ a.since }}</time>{% endif %}</h2>
+          <p class="changed-was">{{ a.was }}</p></div>
+        <div><h2>{{ "Self-learn now concludes" if a.now else "Self-learn has let this go" }}</h2>
+          {%- if a.now %}<p class="changed-now">{{ a.now }}</p>{% endif %}
+          {%- if a.limits %}<p class="model-limits">{{ a.limits }}</p>{% endif %}</div>
+      </div>
+      {%- if a.why %}<p class="one-lead">{{ a.why }}</p>{% endif %}
+      {%- if a.argument or a.for_keeping %}
+      <dl class="facts">
+      {%- if a.argument %}<div><dt>The case for the change</dt><dd>{{ a.argument }}</dd></div>{% endif %}
+      {%- if a.for_keeping %}<div><dt>What spoke for keeping yours</dt><dd>{{ a.for_keeping }}</dd></div>{% endif %}
+      </dl>
+      {%- endif %}
+      {%- if a.moments %}{{ m.said(a.moments, "against", "What you said since") }}{% endif %}
+    </div>
+    <div class="one-acts">
+      {%- for word, label in (("fair", "That’s fair"), ("back", "Put mine back")) %}
+      <button type="button" class="you-act" hx-post="/you/argued/{{ a.id }}/{{ word }}" hx-target="#changed" hx-swap="outerHTML" hx-vals='{{ {"title": a.written} | tojson }}' data-you-act="{{ word }}">{{ label }}</button>
+      {%- endfor %}
+      {%- if a.new %}{{ m.talk_button("entry", a.new, "#said-" ~ a.id) }}{% endif %}
+    </div>
+    {%- if a.new %}{{ m.talk_rule() }}{% endif %}
+    {{ m.reply("said-" ~ a.id) }}
+  </section>
+  {%- endif %}
+</div>
+{%- endif %}
+</div>

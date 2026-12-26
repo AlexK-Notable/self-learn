@@ -7,9 +7,11 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import re
 import socket
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -31,8 +33,18 @@ expect = pytest.importorskip("playwright.sync_api").expect
 pytestmark = pytest.mark.js
 
 TOKEN = "js-you-talk-token"
+#: What the page at /you is drawn from, as both packages have it.
+FINDINGS = json.loads((Path(__file__).resolve().parents[4] / "docs/specs/self-learn/fixtures/user-findings.json").read_text())
 #: Two findings and the conversation about each.
 ONE, TWO = ("find-00000001", "disc-00000001"), ("find-00000002", "disc-00000002")
+
+
+def _findings(home, *, open_id=None, view="page", before=None) -> dict:
+    """The example; only its own open finding is open in it."""
+    data = copy.deepcopy(FINDINGS[view])
+    if open_id not in (None, FINDINGS["page"]["open"]["id"]):
+        data["open"] = None
+    return data
 
 
 def _empty(disc: str, finding: str) -> dict:
@@ -55,6 +67,7 @@ def world(tmp_path, monkeypatch):
     talks = {DISCUSSION["id"]: copy.deepcopy(DISCUSSION), ONE[1]: _empty(ONE[1], ONE[0]), TWO[1]: _empty(TWO[1], TWO[0])}
     monkeypatch.setattr(ledger, "user_discussion", lambda home, disc: copy.deepcopy(talks[disc]))
     monkeypatch.setattr(ledger, "user_model", lambda home: you_fixture.user_model())
+    monkeypatch.setattr(ledger, "user_findings", _findings)
     home = tmp_path / "home"
     home.mkdir()
     listener = socket.create_server(("127.0.0.1", 0))
@@ -168,7 +181,7 @@ def _pass(page, seconds: float, true=None) -> None:
 #: A page of ours with nothing of a conversation on it, and room for one.
 ROOM = """() => {
   document.querySelector("main").innerHTML = `<div id="room">
-    <div data-talk-region="log" data-talk-load></div><div data-talk-region="draft"></div><div data-talk-region="outcomes"></div>
+    <div data-talk-region="log" data-talk-load></div><div data-talk-region="draft"></div><div data-talk-region="acts"></div><div data-talk-region="outcomes"></div>
     <div data-talk-form><textarea></textarea><button type="button" data-talk-send>Send</button><p data-talk-line></p></div>
     <div data-talk-announce></div></div>`;
   window.swaps = [];
@@ -202,7 +215,7 @@ def test_the_page_of_a_conversation_talks_through_the_same_script(page, world):
     expect(page.locator("#talk-log .said-it").last).to_contain_text("Here is what I think.")
     expect(page.locator("[data-talk-send]")).to_be_enabled()
     page.get_by_role("button", name="Apply these changes").click()
-    expect(page.locator(".talk-applied")).to_contain_text("What it holds now")
+    expect(page.locator(".talk-applied")).to_contain_text("What self-learn concludes now")
     expect(page.locator(".talk-applied")).to_be_focused()
 
 
@@ -223,20 +236,35 @@ def test_an_old_link_to_the_front_leads_to_that_conclusion(page, world, monkeypa
     model["argued"] = [{"id": "chal-0a1b2c3d", "was": "You sand everything twice.", "now": "You sand once."}]
     monkeypatch.setattr(ledger, "user_model", lambda home: model)
     page.goto(world.url + "/you#belief-um-a102")
-    page.wait_for_url("**/you/model#belief-um-a102")
-    expect(page.locator("#belief-um-a102 > details")).to_have_attribute("open", "")
-    # Every place the page ever had a link to, by the anchor it has there now.
-    for old, now in {"portrait": "portrait", "unsure": "unsure", "foresight": "foresight", "told": "told-fold", "told-fold": "told-fold",
-                     "dropped-fold": "dropped-fold", "argued": "argued", "how-you-decide": "how-you-decide", "noticed": "noticed",
-                     "noticed-2": "noticed-2"}.items():
-        page.goto("about:blank")
-        page.goto(f"{world.url}/you#{old}")
-        page.wait_for_url(f"**/you/model#{now}")
-        expect(page.locator(f"[id='{now}']")).to_have_count(1)
-    page.goto("about:blank")
+    page.wait_for_url("**/you/model/um-a102")
+    # Every place the page ever had a link to, by the page that has it now.
+    for old, heading in {
+            "portrait": "How self-learn describes you", "unsure": "2 things self-learn cannot", "questions": "2 things self-learn cannot",
+            "foresight": "Self-learn predicted 30", "predictions": "Self-learn predicted 30", "told": "What you told", "told-fold": "What you told",
+            "dropped-fold": "Conclusions self-learn has dropped", "dropped": "Conclusions self-learn has dropped", "argued": "Self-learn changed",
+            "changed": "Self-learn changed", "conversations": "Your conversations", "how-you-decide": "How you decide", "noticed": "Through the year",
+            "noticed-2": "Beds and paths", "belief-um-a102": you_fixture.PRINCIPLES[1]["title"]}.items():
+        for front in ("/you", "/you/model"):  # where it was at first, and where it was after that
+            page.goto("about:blank")
+            page.goto(f"{world.url}{front}#{old}")
+            shown = page.locator("#open-h" if heading in ("How you decide", "Beds and paths", "Through the year") else "h1")
+            expect(shown).to_contain_text(heading)
+    # A link pressed on the index itself, and one to what is on it.
+    page.goto(world.url + "/you/model")
+    page.evaluate("location.hash = 'noticed-3'")
+    expect(page.locator("#open-h")).to_have_text("Birds and beasts")
+    # Where a page stays, its script has run once it is loaded, and leaving is told at once.
     page.add_init_script("window.left = []; navigation.addEventListener('navigate', e => window.left.push(e.destination.url));")
+    page.goto(world.url + "/you/model#you-talk-form")
+    assert page.evaluate("window.left") == [] and page.url.endswith("/you/model#you-talk-form")
+    page.goto("about:blank")
+    page.goto(world.url + "/you#you-talk-form")
+    page.wait_for_url("**/you/model#you-talk-form")
+    expect(page.locator("#you-talk-text")).to_be_visible()
+    # What no page ever had stays where it is, on the finding that is open.
+    page.goto("about:blank")
     page.goto(world.url + "/you#something-else")
-    # Its script has run by now, and leaving is told at once.
+    expect(page.locator("main")).to_contain_text(FINDINGS["page"]["open"]["headline"])
     assert page.evaluate("window.left") == [] and page.url.endswith("/you#something-else")
 
 
@@ -253,7 +281,7 @@ def test_the_first_words_start_the_conversation_where_the_finding_stands(page, w
     expect(page.locator("#room [data-live]")).to_be_visible()
     assert page.url == world.url + "/you/model"
     assert page.evaluate("window.swaps.at(-1)") == {
-        "disc": ONE[1], "regions": ["log", "draft", "outcomes"], "running": True, "draft": None, "moved": False}
+        "disc": ONE[1], "regions": ["log", "draft", "acts", "outcomes"], "running": True, "draft": None, "moved": False}
     world.talks[ONE[1]]["draft"] = copy.deepcopy(DISCUSSION["draft"])
     world.answer(ONE[1], "It is.", "Is that so?")
     expect(page.locator("#room .said-it").last).to_contain_text("It is.")
@@ -279,7 +307,7 @@ def test_after_unmount_the_first_conversation_changes_nothing_in_the_second(page
     page.evaluate("window.live.unmount()")
     page.evaluate(ROOM)
     page.evaluate(MOUNT, [TWO[0], TWO[1]])
-    expect(page.locator("#room .talk-opening")).to_be_visible()  # its own conversation, asked for on mounting
+    expect(page.locator("#room ol.talk")).to_be_attached()  # its own conversation, asked for on mounting
     page.evaluate("window.swaps = []")
     before = page.evaluate("document.getElementById('room').innerHTML")
     asked = []
@@ -424,7 +452,7 @@ def test_a_panel_used_again_offers_nothing_of_the_one_before(page, world, disc):
     room = page.locator("#room")
     expect(room).not_to_contain_text(ONE[1])
     assert page.locator("#room [data-talk-region] button:enabled").count() == 0
-    assert page.locator("#room [data-talk-region]").count() == 3
+    assert page.locator("#room [data-talk-region]").count() == 4
     # Even a button put there by hand does nothing before its parts are in.
     page.evaluate("""() => document.querySelector('[data-talk-region=draft]').insertAdjacentHTML(
       'beforeend', '<button type="button" id="stray" data-talk-post="apply" data-draft-n="3">Apply</button>')""")
@@ -437,7 +465,7 @@ def test_a_panel_used_again_offers_nothing_of_the_one_before(page, world, disc):
         held.give()
         expect(room).to_contain_text(f"Only in {TWO[1]}")
         apply.click()
-        expect(page.locator(".talk-applied")).to_be_visible()
+        expect(page.locator(".change-done")).to_be_visible()
         assert [c[3] for c in world.app.state.runner.calls if "apply" in c] == [TWO[1]]
 
 
@@ -580,7 +608,7 @@ def test_a_message_taken_when_the_talk_cannot_be_read_is_not_offered_again(page,
     _room(page, world)
     page.evaluate(MOUNT, [ONE[0], disc])
     if disc:
-        expect(page.locator("#room .talk-opening")).to_be_visible()
+        expect(page.locator("#room ol.talk")).to_be_attached()
     real = ledger.user_discussion
 
     def broken(home, disc):
@@ -1038,7 +1066,7 @@ def test_a_start_from_a_button_says_that_the_finding_was_rewritten(page, world, 
 def test_a_page_that_lost_its_access_stops_asking_and_says_how_to_go_on(page, world, monkeypatch):
     _room(page, world)
     page.evaluate(MOUNT, list(ONE))
-    expect(page.locator("#room .talk-opening")).to_be_visible()
+    expect(page.locator("#room ol.talk")).to_be_attached()
     monkeypatch.setattr(ledger, "user_discussion", lambda home, disc: (_ for _ in ()).throw(ledger.ReadFailed("busy")))
     _box(page).fill("accepted")
     _press_send(page)

@@ -70,6 +70,22 @@ def render(doc: dict) -> str:
     return json.dumps(stored(doc), ensure_ascii=False, indent=1) + "\n"
 
 
+def readable(question: Any) -> bool:
+    """Whoever writes the list of questions back leaves one that is not as it was."""
+    return isinstance(question, dict) and isinstance(question.get("text"), str) and bool(question["text"].strip())
+
+
+def questions(doc: dict) -> list[dict]:
+    """The waiting questions that can be read. A place in the list is a place
+    among these, for the page and for whoever opens a conversation from it."""
+    return [u for u in doc.get("unsure") or [] if readable(u)]
+
+
+def paragraphs(doc: dict) -> list[str]:
+    """The paragraphs of the portrait that can be read, counted the same way."""
+    return [p for p in doc.get("portrait") or [] if isinstance(p, str) and p.strip()]
+
+
 def in_order(principles: list[dict], order: list[str]) -> list[dict]:
     """The CURRENT principles, the distiller's order first."""
     place = {entry_id: n for n, entry_id in enumerate(order)}
@@ -135,8 +151,8 @@ def for_agents(home: Path, *, predictions: bool = True) -> str:
         return [e for c in letters for e in containers.get(c, []) if e.get("status") == "CURRENT"]
 
     stands, parts = standing(containers), [HOW_TO_USE]
-    if doc.get("portrait"):
-        parts.append("WHO THEY ARE (written to them)\n" + "\n\n".join(doc["portrait"]))
+    if prose := paragraphs(doc):
+        parts.append("WHO THEY ARE (written to them)\n" + "\n\n".join(prose))
     for title, entries, show in (
         ("IN THEIR OWN WORDS", held("A"), 1),
         ("FACTS ABOUT THEIR SETUP, FROM THEM", held("E"), 1),
@@ -145,7 +161,7 @@ def for_agents(home: Path, *, predictions: bool = True) -> str:
     ):
         if entries:
             parts.append(title + "\n" + "\n\n".join(entry_text(e, known, stands, show=show, record=record(e["id"])) for e in entries))
-    if unsure := [u["text"] for u in doc.get("unsure") or [] if predictions or not u.get("misses")]:
+    if unsure := [u["text"] for u in questions(doc) if predictions or not u.get("misses")]:
         parts.append("NOT SURE\n" + "\n".join(
             f"- {t if len(t) <= QUESTION_CHARS else t[:QUESTION_CHARS].rstrip() + '...'}" for t in unsure[-QUESTIONS:])
             + (f"\n({len(unsure) - QUESTIONS:,} more are not shown.)" if len(unsure) > QUESTIONS else ""))

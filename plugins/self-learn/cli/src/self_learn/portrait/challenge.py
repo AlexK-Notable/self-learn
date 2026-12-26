@@ -264,6 +264,10 @@ def _their_words(home: Path, target: dict) -> str:
     ref = str(target.get("entry", {}).get("ref") or "")
     if ref.startswith("discussion:"):
         talk = moments.jsonl(discuss.folder(home) / f"{ref.partition(':')[2]}.jsonl")
+        if talk and not discuss.teaches(talk[0].get("about") or {}):
+            entry = target["entry"]["id"]
+            made = next((i for i, r in enumerate(talk) if r.get("op") == "applied" and entry in (r.get("made") or [])), 0)
+            talk = talk[:made]
         return "\n".join(f"  {json.dumps(r['text'], ensure_ascii=False)}" for r in talk if r.get("who") == "you")
     return "\n".join(f"  {json.dumps(s['verbatim'], ensure_ascii=False)}" for s in statements.list_statements(home)
                      if isinstance(s.get("verbatim"), str) and (

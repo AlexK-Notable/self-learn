@@ -106,7 +106,7 @@ def test_the_phrases_last_until_the_line_is_reworded(home, monkeypatch):  # noqa
     assert phrases(home, new) == (None, None) and held(home, new)["moments"] == ids
 
 
-@pytest.mark.parametrize("title, kept", [("You would rather fix the cause", True), ("You rebind books", False)])
+@pytest.mark.parametrize("title, kept", [("You would rather water deeply", True), ("You rebind books", False)])
 def test_a_talked_through_line_keeps_them_only_if_it_reads_the_same(home, monkeypatch, title, kept):  # noqa: F811
     ids = seed(home, 5)
     model(monkeypatch, proposal(ids))
@@ -262,7 +262,8 @@ def test_a_draft_that_reads_the_same_cannot_bring_it_back(home, monkeypatch):  #
     assert any(off in w and "nothing about" in w for w in discuss.check(named, home))
     assert not discuss.check({"entries": [{**line, "title": "You rebind and sew", "moments": [off]}]}, home)
     disc = discuss.start(home, "entry", entry)["discussion"]
-    model(monkeypatch, f"Yes.\n{discuss.MARK}\n" + json.dumps({"summary": "s", "entries": [line]}))
+    model(monkeypatch, f"Yes.\n{discuss.MARK}\n" + json.dumps({"summary": "s", "entries": [line]}),
+          {"summary": "s", "entries": [line]})  # asked again, with what is behind the other one
     discuss.say(home, disc, "they are one")
     discuss.apply(home, disc, 1)
     (new,) = [e for e in held(home).values() if e["status"] == "CURRENT"]
@@ -521,7 +522,7 @@ def test_a_prediction_comes_with_their_words_and_what_it_went_by(home, monkeypat
     found = page.data(home)["foresight"]
     same, missed = found["recent"]
     assert missed["quote"] == "bind it properly 10" and missed["did"] == "Chose to sew."
-    assert missed["from"] == [{"id": entry, "title": "You would rather fix the cause"}]
+    assert missed["from"] == [{"id": entry, "title": "You would rather water deeply"}]
     assert missed["topic"] == "a cracked spine"
     # A miss is a case to read, never a kind: what the model says of "missed" is not kept (S-264).
     assert "missed" not in missed and "missed" not in found and "missed" not in foresight.rows(home)[0]

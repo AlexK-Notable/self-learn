@@ -9,10 +9,11 @@ import copy
 import html
 import json
 import re
+from pathlib import Path
 
 import pytest
 
-from self_learn_ui import ledger, routes, you_talk_view
+from self_learn_ui import ledger, routes, you_talk_view, you_view
 from self_learn_ui.runner import FakeRunner, RunResult
 
 import you_fixture
@@ -20,32 +21,40 @@ from test_inbox import HX, Reads, _doc, make_client
 
 DISC = "disc-0a1b2c3d"
 PRINCIPLE = you_fixture.PRINCIPLES[0]
-ORDER_BEFORE = [{"title": t} for t in ("Small and certain", "Check the real thing", "Plain words", "Decide and say so")]
+PARAGRAPHS = you_fixture.USER_MODEL["portrait"]["paragraphs"]
+
+
+def _named(text: str) -> dict:
+    """How the page names a paragraph or a question it shows."""
+    return {"ref": you_view.part_key(text), "reads": you_view.reads(text)}
+
+
+ORDER_BEFORE = [{"title": t} for t in ("Water at dawn", "Beans by the corn", "Early tomatoes", "The wild corner")]
 
 DISCUSSION = {
     "id": DISC,
     "about": {"kind": "entry", "ref": PRINCIPLE["id"], "text": PRINCIPLE["title"]},
     "started": "2026-12-14T21:00:00Z",
     "said": [
-        {"at": "2026-12-14T21:01:00Z", "who": "you", "text": "This is two things.\n\nOne is about bugs.", "problem": None},
+        {"at": "2026-12-14T21:01:00Z", "who": "you", "text": "This is two things.\n\nOne is about frost.", "problem": None},
         {"at": "2026-12-14T21:01:20Z", "who": "agent", "text": "Then let me hold them apart.", "problem": None},
     ],
     "draft": {"n": 3, "summary": "It would hold this as two things.", "fits": True, "cards": [
         {"kind": "split", "before": [{"id": PRINCIPLE["id"], "title": PRINCIPLE["title"], "because": "b", "limits": None}],
-         "after": [{"title": "You want the narrow fix for a known bug.", "because": "From the reviews.", "limits": None,
+         "after": [{"title": "You water at dawn in dry weeks.", "because": "From July.", "limits": None,
                     "principle": True, "moments": 2},
-                   {"title": "You want the cause found when a fix keeps coming back.", "because": "From the parser.",
-                    "limits": "Except late at night.", "principle": True, "moments": 1}]},
+                   {"title": "You leave the hose alone when frost is near.", "because": "From the first cold night.",
+                    "limits": "Except under glass.", "principle": True, "moments": 1}]},
         {"kind": "order", "before": ORDER_BEFORE,
          "after": [ORDER_BEFORE[0], ORDER_BEFORE[3], ORDER_BEFORE[1], ORDER_BEFORE[2]]},
     ]},
     "outcomes": {"note": "Mostly the same.", "examples": [
-        {"source": None, "date": None, "situation": "A typo in your own notes.", "now": "Fix it.",
-         "then": "Fix it.", "effect": "same"},
-        {"source": "case-1a2b3c4d", "date": "2026-12-10", "situation": "A failing nightly check.",
-         "now": "Patch it again.", "then": "Look for the cause first.", "effect": "changes"},
-        {"source": None, "date": None, "situation": "Someone else's project at night.", "now": "Leave a note.",
-         "then": "Rewrite their module.", "effect": "too far"},
+        {"source": None, "date": None, "situation": "A dry week in June.", "now": "Water at six.",
+         "then": "Water at six.", "effect": "same"},
+        {"source": "case-70d1e5a9", "date": "2026-08-20", "situation": "A clear night in April.",
+         "now": "Water the seedlings.", "then": "Leave the seedlings dry.", "effect": "changes"},
+        {"source": None, "date": None, "situation": "The neighbour's beds in August.", "now": "Ask over the fence.",
+         "then": "Water them too.", "effect": "too far"},
     ]},
     "can_undo": False,
 }
@@ -66,25 +75,29 @@ def test_every_part_of_the_page_opens_a_conversation(world):
     model = state["model"]
     model["foresight"]["recent"][1]["moment"] = "mo-00000042"
     model["discussions"] = [
-        {"id": "disc-11111111", "about": {"kind": "portrait", "ref": "1", "text": "x"}, "at": "2026-12-15T10:00:00Z", "state": "talk"},
+        {"id": "disc-11111111", "about": {"kind": "portrait", "ref": "0", "text": PARAGRAPHS[1]}, "at": "2026-12-15T10:00:00Z", "state": "talk"},
         {"id": DISC, "about": {"kind": "entry", "ref": PRINCIPLE["id"], "text": PRINCIPLE["title"]},
          "at": "2026-12-14T21:00:00Z", "state": "draft"},
     ]
-    page = client.get("/you/model").text
+    pages = {at: client.get(f"/you/model{at}").text for at in (
+        "", "/um-a101", "/um-a102", *(f"/portrait?open={you_view.part_key(p)}" for p in PARAGRAPHS), f"/questions?open={you_view.part_key(model['unsure'][0]['text'])}", "/predictions?case=mo-00000042", "/conversations")}
+    page = "".join(pages.values())
     # One way in from each part, each carrying what it is about.
     opens = [json.loads(html.unescape(v)) for v in re.findall(r"hx-vals='([^']*)'", page)]
     pairs = {(o["about"], o.get("ref")) for o in opens}
-    assert {("entry", "um-a102"), ("portrait", "2"), ("unsure", "0"), ("guess", "mo-00000042"), ("all", None)} <= pairs
-    assert len([o for o in opens if o["about"] == "portrait"]) == len(model["portrait"]["paragraphs"])
+    assert {("entry", "um-a102"), ("portrait", you_view.part_key(PARAGRAPHS[2])), ("unsure", you_view.part_key(model["unsure"][0]["text"])), ("guess", "mo-00000042"), ("all", None)} <= pairs
+    assert len([o for o in opens if o["about"] == "portrait"]) == len(PARAGRAPHS) - 1
+    # It is the paragraph's own words that say which conversation is about it, not its place.
+    back = pages[f"/portrait?open={you_view.part_key(PARAGRAPHS[1])}"]
+    assert 'href="/you/talk/disc-11111111" data-you-act="back"' in back and '"about": "portrait"' not in back
     assert '"about": "all"' in page and "Ask it about this" not in page
     # An open conversation is picked up, not started again; the unfinished draft is listed first.
-    belief = page.split('id="belief-um-a101"')[1].split('id="said-um-a101"')[0]
-    assert "Back to your conversation" in belief
-    recent = page.split('class="talk-recent-list"')[1].split("</ul>")[0]
+    assert "Back to your conversation" in pages["/um-a101"] and "Back to your conversation" not in pages["/um-a102"]
+    recent = pages["/conversations"]
     assert recent.index(f"/you/talk/{DISC}") < recent.index("/you/talk/disc-11111111")
     assert "Changes not applied yet" in recent
 
-    opened = client.post("/you/talk/start", data={"about": "portrait", "ref": "2", "at": "#portrait-said"}, headers=HX)
+    opened = client.post("/you/talk/start", data={"about": "portrait", **_named(PARAGRAPHS[2]), "at": "#portrait-said"}, headers=HX)
     assert runner.calls[-1] == ["user-model", "discuss", "start", "--about", "portrait", "--ref=2", "--json"]
     assert opened.headers["HX-Redirect"] == f"/you/talk/{DISC}"
     client.post("/you/talk/start", data={"about": "all", "words": "-why so careful?"}, headers=HX)
@@ -94,12 +107,40 @@ def test_every_part_of_the_page_opens_a_conversation(world):
                                                        "--words=-why so careful?", "--stream"])
     calls = len(runner.calls)
     for bad in ({"about": "entry", "ref": "--about=all"}, {"about": "guess", "ref": "um-a101"},
-                {"about": "portrait"}, {"about": "everything"}):
+                {"about": "portrait"}, {"about": "portrait", "ref": "0"}, {"about": "unsure", "ref": "1"}, {"about": "everything"}):
         assert client.post("/you/talk/start", data=bad, headers=HX).status_code == 400
     assert len(runner.calls) == calls
     runner.queue_result(RunResult(1, stderr="That part of the page has changed. Reload it.\n"))
-    refused = client.post("/you/talk/start", data={"about": "unsure", "ref": "0", "at": "#unsure-1-said"}, headers=HX)
-    assert refused.headers["HX-Retarget"] == "#unsure-1-said" and "That part of the page has changed" in refused.text
+    refused = client.post("/you/talk/start", data={"about": "unsure", **_named(model["unsure"][0]["text"]), "at": "#unsure-said"}, headers=HX)
+    assert refused.headers["HX-Retarget"] == "#unsure-said" and "That part of the page has changed" in refused.text
+
+
+@pytest.mark.parametrize("about", ["portrait", "unsure"])
+def test_a_conversation_is_about_what_they_read_wherever_it_stands_now(world, monkeypatch, about):
+    client, runner, _ask, state = world
+    model = state["model"]
+    rows = model["portrait"]["paragraphs"] if about == "portrait" else model["unsure"]
+    second = rows[1] if about == "portrait" else rows[1]["text"]
+    asked = {"about": about, **_named(second), "at": "#here"}
+
+    def start() -> list[str] | None:
+        runner.calls.clear()
+        answer = client.post("/you/talk/start", data=asked, headers=HX)
+        if runner.calls:
+            return [a for a in runner.calls[0] if a.startswith("--ref=")]
+        assert answer.headers["HX-Retarget"] == "#here"
+        return answer.text
+
+    assert start() == ["--ref=1"]
+    # A row the page leaves out still has its place in self-learn's own list.
+    rows.insert(0, " " if about == "portrait" else {"text": ""})
+    assert start() == ["--ref=2"]
+    del rows[:2]
+    assert start() == ["--ref=0"]
+    rows[0] = "Something else." if about == "portrait" else {"text": "Something else?"}
+    assert "since you opened the page" in start()
+    monkeypatch.setattr(ledger, "user_model", lambda home: (_ for _ in ()).throw(ledger.ReadFailed("busy")))
+    assert "nothing was sent" in start()
 
 
 FINDING = "find-7c1e0a42"
@@ -143,14 +184,15 @@ def _ways_back(page: str) -> list[str]:
 
 
 @pytest.mark.parametrize(("about", "there"), [
-    ({"kind": "entry", "ref": PRINCIPLE["id"]}, f"/you/model/{PRINCIPLE['id']}"), ({"kind": "portrait", "ref": "1"}, "/you/model/portrait"),
-    ({"kind": "unsure", "ref": "0"}, "/you/model/questions"), ({"kind": "guess", "ref": "mo-00000042"}, "/you/model/predictions"),
-    ({"kind": "all"}, "/you/model/portrait")])
+    ({"kind": "entry", "ref": PRINCIPLE["id"]}, f"/you/model/{PRINCIPLE['id']}"), ({"kind": "portrait", "ref": "1"}, f"/you/model/portrait?open={you_view.part_key('x')}"),
+    ({"kind": "unsure", "ref": "0"}, f"/you/model/questions?open={you_view.part_key('x')}"),
+    ({"kind": "unsure", "ref": "0", "id": "ask-00000001"}, "/you/model/questions?open=ask-00000001"),
+    ({"kind": "guess", "ref": "mo-00000042"}, "/you/model/predictions?case=mo-00000042"), ({"kind": "all"}, "/you/model")])
 def test_a_conversation_leads_back_to_what_it_is_about(world, about, there):
     client, _runner, _ask, state = world
     state["talk"]["about"] = {**about, "text": "x"}
     assert _ways_back(client.get(f"/you/talk/{DISC}").text) == ["/you/model", there]
-    assert client.get(there, follow_redirects=False).status_code == 302
+    assert client.get(there, follow_redirects=False).status_code == 200
 
 
 REWRITTEN = "Self-learn has rewritten this finding since you opened it. Look at it as it is now before you send this."
@@ -342,7 +384,7 @@ def test_the_conversation_shows_its_draft_and_what_it_would_do(world):
     client, *_ = world
     text = client.get(f"/you/talk/{DISC}").text
     assert PRINCIPLE["title"] in text and "This is two things." in text and "Then let me hold them apart." in text
-    assert text.count("Nothing here changes anything until you apply it.") == 1
+    assert text.count("Nothing in the draft changes what self-learn concludes until you apply the draft.") == 1
     # The split becomes two, numbered; the order shows only what moved.
     split = text.split("change-card draft-split")[1].split("</li>\n<li")[0]
     assert "Split into two" in split and split.count('class="draft-n"') == 2
@@ -351,7 +393,7 @@ def test_the_conversation_shows_its_draft_and_what_it_would_do(world):
     # Too far first; a made-up example says so; a real one carries its day.
     outcomes = text.split('id="talk-outcomes"')[1]
     assert outcomes.index("Goes too far") < outcomes.index("Would change") < outcomes.index("Stays the same")
-    assert outcomes.count("A made-up example") == 2 and "From Thu 10 Dec" in outcomes
+    assert outcomes.count("A made-up example") == 2 and "From Thu 20 Aug" in outcomes
     assert 'data-state="ready"' in outcomes and outcomes.count("data-take") == 3
     assert 'data-talk-post="apply" data-draft-n="3"' in text
 
@@ -396,7 +438,7 @@ def test_a_reply_that_never_came_is_sent_again_word_for_word(world):
     client, _runner, ask, state = world
     state["talk"]["said"].append({"at": "2026-12-14T21:05:00Z", "who": "you", "text": "--and twice", "problem": None})
     page = client.get(f"/you/talk/{DISC}").text
-    assert "No reply came to this." in page and "data-talk-retry" in page and "--and twice" in page
+    assert "Self-learn did not reply to this." in page and "data-talk-retry" in page and "--and twice" in page
     client.post(f"/you/talk/{DISC}/retry", headers=HX)
     assert ask.command_calls[-1] == (f"talk:{DISC}", ["user-model", "discuss", "say", DISC,
                                                        "--words=--and twice", "--stream"])
@@ -416,8 +458,8 @@ def test_apply_takes_the_draft_on_screen_and_offers_undo(world):
     state["talk"] = applied_talk
     text = applied.text
     assert runner.calls[-1][-2] == "--draft=3"
-    assert "Applied. The agents go by this from now on." in text and "What it holds now" in text
-    assert "You want the cause found when a fix keeps coming back." in text
+    assert "Applied. The agents go by this from now on." in text and "What self-learn concludes now" in text
+    assert "You leave the hose alone when frost is near." in text
     assert 'data-talk-post="undo"' in text and 'href="/you/model" class="talk-back-link"' in text
     reloaded = client.get(f"/you/talk/{DISC}").text
     assert "What you applied from this conversation is in use." in reloaded and "Undo it" in reloaded
@@ -445,6 +487,28 @@ def test_an_order_change_names_only_what_moved():
     after = [{"title": t} for t in ("A", "D", "B", "C", "N", "E")]
     assert [(m["title"], m["from"], m["to"]) for m in you_talk_view.moves(before, after)] == [
         ("D", 4, 2), ("N", None, 5)]
+
+
+#: "It" where the one meant is self-learn: "It said", "ask it something", "its answer".
+FOR_SELF_LEARN = re.compile(r"\b[Ii]t(?: (?:is still|is working|is waiting|did|does|said|says|replied|set|may|will|would|could|has|knows|thinks|concludes?d?)\b|’s still)"
+                            r"|\b(?:ask|tell|told) it\b|\bits (?:answer|reply|words|name)\b", re.I)
+
+
+def test_the_page_of_a_conversation_calls_self_learn_by_its_name(world):
+    client, _runner, ask, state = world
+    static = Path(you_view.__file__).resolve().parents[2] / "static"
+    script = "\n".join(line for line in (static / "you-talk.js").read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("//"))
+    said = re.findall(r'"([^"\n]*)"|`([^`]*)`', script)
+    state["talk"]["draft"]["summary"] = "Two things in place of one."  # the agent's own words are not the page's
+    pages = [client.get(f"/you/talk/{DISC}").text]
+    state["talk"] = {**DISCUSSION, "said": [], "draft": None, "outcomes": None}
+    pages.append(client.get(f"/you/talk/{DISC}").text)
+    state["talk"] = {**DISCUSSION, "said": DISCUSSION["said"][:1], "draft": None, "outcomes": None, "can_undo": True}
+    pages.append(client.get(f"/you/talk/{DISC}").text)
+    texts = [a or b for a, b in said] + [re.sub(r"<[^>]+>", " ", page.split("<main")[1]) for page in pages]
+    assert sum("elf-learn" in text for text in texts) > 10  # the sentences are there to be read
+    assert [m.group(0) for text in texts for m in FOR_SELF_LEARN.finditer(text)] == []
+    assert FOR_SELF_LEARN.search("It set this aside to answer you.") and FOR_SELF_LEARN.search("push back, or ask it something")
 
 
 def test_conversation_remembers_that_undo_left_the_order_alone(world):

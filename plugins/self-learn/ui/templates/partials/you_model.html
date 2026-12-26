@@ -1,0 +1,119 @@
+{#- What the pages behind the findings share. Every string here came from the
+    person's ledger and is escaped as text. -#}
+
+{#- A pie (you_model_view.pie). `chosen`: slices are links, and which is on.
+    Its words stand beside it, so it is a picture of them and no more. -#}
+{% macro pie(v, chosen=none) -%}
+{%- if v %}
+<svg class="pie" width="{{ v.size }}" height="{{ v.size }}" viewBox="0 0 {{ v.size }} {{ v.size }}" role="img" aria-label="{{ v.words }}">
+  {%- for s in v.slices %}
+  {%- set shape %}{% if s.whole %}<circle cx="{{ v.r }}" cy="{{ v.r }}" r="{{ v.r }}" class="pie-{{ s.key }}"/>{% else %}<path d="{{ s.d }}" class="pie-{{ s.key }}"/>{% endif %}
+  {%- if s.numbered %}<text x="{{ s.x }}" y="{{ s.y }}" text-anchor="middle" class="pie-n pie-n-{{ s.key }}">{{ s.n }}</text>{% endif %}{% endset %}
+  {%- if s.href %}<a href="{{ s.href }}" tabindex="-1" class="pie-slice{% if s.key == chosen %} pie-on{% endif %}">{{ shape }}</a>{% else %}<g>{{ shape }}</g>{% endif %}
+  {%- endfor %}
+</svg>
+{%- endif %}
+{%- endmacro %}
+
+{#- The words of a pie: how many times, and what the person did in them. A side
+    without such words has no pie, and says when its moments were (`line`). -#}
+{% macro key(parts, chosen=none) -%}
+<ul class="pie-key">
+  {%- for p in parts %}
+  <li{% if p.key == chosen %} class="pie-key-on"{% endif %}><span class="pie-k pie-k-{{ p.key }}" aria-hidden="true"></span>
+    {%- set words %}{% if p.words %}<b>{{ "{:,}".format(p.n) }}</b> {{ p.words }}{% else %}{{ p.line }}{% endif %}{% endset %}
+    <span>{% if p.href and p.n %}<a href="{{ p.href }}"{% if p.key == chosen %} aria-current="true"{% endif %}>{{ words }}</a>{% else %}{{ words }}{% endif %}
+    {%- if p.alone %}<span class="pie-alone">{{ p.alone }}</span>{% endif %}</span></li>
+  {%- endfor %}
+</ul>
+{%- endmacro %}
+
+{#- A conclusion in a list: its two sides, its sentence, the way to its page.
+    `head`: the heading of the rows from here on, which stays with the first. -#}
+{% macro row(r, n=none, head=none) -%}
+<li class="row{% if n %} row-ordered{% endif %}" data-fit-whole{% if r.here %} data-here{% endif %}>
+  {%- if head %}<h3 class="rows-head">{{ head }}</h3>{% endif %}
+  {%- if n %}<span class="row-n">{{ n }}</span>{% endif %}
+  <div class="row-pie">{{ pie(r.pie) }}</div>
+  <div class="row-words">
+    <h3>{% if r.href %}<a href="{{ r.href }}" data-conclusion>{{ r.b.title }}</a>{% else %}{{ r.b.title }}{% endif %}</h3>
+    {%- if r.sentence %}<p class="row-why">{{ r.sentence }}</p>{% endif %}
+    {%- if r.note %}<p class="row-note">{{ r.note }}</p>{% endif %}
+    {%- if r.b.out_of_date %}<p class="row-note">This looks out of date: the last {{ r.b.out_of_date }} conversations about it went the other way.</p>{% endif %}
+    {{ key(r.sides) }}
+  </div>
+</li>
+{%- endmacro %}
+
+{#- What the person said or did, and what it was about. `side`: its colour;
+    `head`: a heading, which stays with the first. -#}
+{% macro said(moments, side="for", head=none) -%}
+<ul class="said said-{{ side }}">
+  {%- for m in moments %}
+  <li class="said-row" data-fit-whole>
+    {%- if head and loop.first %}<h2 class="model-sub">{{ head }}</h2>{% endif %}
+    <p class="said-when">{% if m.when %}<time datetime="{{ m.at }}">{{ m.when }}</time>{% endif %}{% if m.project %}<span>{{ m.project }}</span>{% endif %}</p>
+    <div class="said-words">
+      {%- if m.situation or m.mood %}<p class="said-where">{{ m.situation or "" }}{% if m.mood %} {{ m.mood }}{% endif %}</p>{% endif %}
+      {%- if m.quote %}<blockquote><span class="said-by">You said</span> “{{ m.quote }}”</blockquote>{% endif %}
+      {%- if m.picked %}<p class="said-picked">You picked “{{ m.picked }}”.</p>{% endif %}
+      {%- if m.shows %}<p class="said-inferred"><span class="said-by">Self-learn inferred</span> {{ m.shows }}</p>{% endif %}
+    </div>
+  </li>
+  {%- endfor %}
+</ul>
+{%- endmacro %}
+
+{#- The list on the left of a page: one of them is open on the right. -#}
+{% macro choose(entries, open, label) -%}
+<nav class="choose" aria-label="{{ label }}">
+  <div class="fit" data-fit="list" data-fit-name="{{ label }}" data-fit-choose><ul>
+  {%- for e in entries %}
+  <li data-fit-whole><a href="{{ e.href }}"{% if open and e.key == open.key %} aria-current="true"{% endif %}>
+    {%- if e.n %}<span class="choose-n" aria-hidden="true">{{ e.n }}</span>{% endif %}<span class="choose-words">{{ e.title }}
+    {%- if e.under %}<small>{{ e.under }}</small>{% endif %}</span></a></li>
+  {%- endfor %}
+  </ul></div>
+</nav>
+{%- endmacro %}
+
+{#- On a narrow screen the list and the open one are two screens: the way back. -#}
+{% macro all(href, words) -%}<p class="one-back model-all"><a href="{{ href }}">{{ words }}</a></p>{%- endmacro %}
+
+{#- Opening a conversation about one part of the model (you_talk_routes.start), or
+    the way back to the open one. A refusal is said on the line at `at`. `reads`:
+    how a question or a paragraph read here. It stands outside every form, whose
+    words would go with it. -#}
+{% macro talk_button(about, ref, at, talking=none, reads=none) -%}
+{%- if talking %}<a class="you-act" href="{{ you_links.conversation(talking.id) }}" data-you-act="back">Back to your conversation</a>
+{%- if talking.state == "draft" %}<span class="you-quiet">Changes you have not applied are waiting there.</span>{% endif %}
+{%- else %}<button type="button" class="you-act" hx-post="/you/talk/start" hx-swap="none"
+  hx-vals='{{ ({"about": about, "ref": ref, "at": at, "reads": reads} if reads else {"about": about, "ref": ref, "at": at}) | tojson }}' data-you-act="talk">Talk it through</button>
+{%- endif %}
+{%- endmacro %}
+
+{#- What saying something in such a conversation does: said wherever one is begun. -#}
+{% macro talk_rule() -%}
+<p class="talk-rule">When you talk this through, self-learn reads what you say the next night and may change a conclusion because of it, unless a draft is waiting. Only a conversation about a finding waits until you press Apply.</p>
+{%- endmacro %}
+
+{#- What was asked for in the address is not there (`why`: you_model_view._lost): the
+    page says so and shows none in its place. -#}
+{% macro lost(why, gone, what="conclusion") -%}
+{% if why %}<p class="model-lost" role="status">{% if why == "place" %}That link gave only a place in the list, and a different {{ what }} can stand there by now. Choose the {{ what }} you meant.{% else %}{{ gone }}{% endif %}</p>{% endif %}
+{%- endmacro %}
+
+{#- In the place of the open one, while none is chosen. -#}
+{% macro none_open(words) -%}<p class="model-none model-unchosen">{{ words }}</p>{%- endmacro %}
+
+{#- The line that says what came of an act; what does not fit it is stepped through. -#}
+{% macro reply(id) -%}<div class="fit you-said" data-fit="reply" id="{{ id }}" role="status" aria-live="polite"></div>{%- endmacro %}
+
+{% macro notes(lines) -%}{% for line in lines %}<p class="one-note">{{ line }}</p>{% endfor %}{%- endmacro %}
+
+{#- *reword* is the wording to take back: only it goes. Without it, a conclusion comes back beside whatever stands. -#}
+{% macro restore(id, title, label, reword=none) -%}
+<form hx-post="/you/belief/{{ id }}/restore" hx-target="#conclusion" hx-swap="outerHTML">
+  <input type="hidden" name="title" value="{{ title or '' }}">{% if reword %}<input type="hidden" name="undo_reword" value="{{ reword }}">{% endif %}<button type="submit" class="you-act">{{ label }}</button>
+</form>
+{%- endmacro %}

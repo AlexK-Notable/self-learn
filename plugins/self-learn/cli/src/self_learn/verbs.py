@@ -108,6 +108,7 @@ from .hook_compiler import (
     deny_guard_problem,
     hook_event,
     hook_mode,
+    pre_ceiling_script,
     previous_blank_test_script,
     replay_examples,
     script_for_hook,
@@ -3269,7 +3270,7 @@ def _prepare_hook_route(
             "the §5.1 compile input; re-analyze or author a hook proposal"
         )
     script = data.get("script")
-    if not script:
+    if not isinstance(script, str) or not script:
         raise NeedsPerson(
             f"hook proposal for {record.id} has no stamped script — run "
             f"`self-learn proposal validate {record.id}` (the CLI "
@@ -3286,20 +3287,18 @@ def _prepare_hook_route(
     # record_sha binds the RECORD, not the script bytes — a hand edit of
     # the stamped script (or its hook block) after `proposal validate`
     # would otherwise route bytes nobody re-generated. Generation is
-    # deterministic, so re-derive and compare. A deny guard stamped and
-    # approved before UI-B10 holds the older blank-input test and is still
-    # the generator's own: it routes verbatim, as approved (M3-2), and the
-    # next recompile or maintenance run replaces that one line. (One stamped
-    # before the locale pin is refused, as before: a fresh review pins it.)
+    # deterministic, so re-derive and compare. Proposals stamped before
+    # the grep ceiling or the deny blank-input fix still route verbatim
+    # (M3-2). Before the locale pin, as before, they need fresh approval.
     from .ledger_ops import _generate_hook_script  # same module family
 
     try:
         rederived = _generate_hook_script(record, data)
     except ProposalError as exc:
         raise NeedsPerson(str(exc)) from exc
-    if script != rederived and script != previous_blank_test_script(
-        rederived, record.id, hook_mode(data["hook"])
-    ):
+    uncapped = pre_ceiling_script(rederived)
+    older_blank_test = previous_blank_test_script(uncapped, record.id, hook_mode(data["hook"]))
+    if script not in (rederived, uncapped, older_blank_test):
         raise NeedsPerson(
             f"stamped script for {record.id} does not match its "
             "re-derived bytes — the proposal's script or hook block "

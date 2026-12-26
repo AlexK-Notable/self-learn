@@ -1,0 +1,52 @@
+{% extends "you_model.html" %}
+{% import "partials/you_model.html" as m %}
+{% block page_body %}
+<div class="model-head">
+  <h1>Everything self-learn has concluded about you</h1>
+  {%- if view.state == "empty" %}
+  <p>Self-learn has not read your conversations yet. Self-learn tries every night, and this page fills in once a reading has finished.</p>
+  {%- else %}
+  <p>Every night self-learn reads your conversations with coding agents and writes down how you like things done. The agents that look after your lessons go by {% if page.counts %}these {{ page.counts }}{% else %}these conclusions{% endif %} when they settle something without asking you.
+    {%- if view.reading_line %} {{ view.reading_line }}{% endif %}{% if view.perspectives %} Your perspectives are numbered: when two of them pull different ways, the one higher up usually wins.{% endif %}</p>
+  {%- endif %}
+  {{- m.lost(page.lost, "What that link led to is not in this list now. Choose from the list as it is.") }}
+  {%- if view.problem %}<div class="fit model-problem" data-fit="problem"><p>Self-learn did not finish the last reading: {{ view.problem }}</p></div>{% endif %}
+</div>
+{%- set o = page.open %}
+{%- if page.entries %}
+<div class="model-frame model-frame-index{% if picked %} model-picked{% endif %}">
+  {{ m.choose(page.entries, o, "What self-learn has concluded") }}
+  {%- if not o %}{{ m.none_open("Choose one from the list to see what goes with it.") }}{% else %}
+  <section class="model-open" aria-labelledby="open-h">
+    {{ m.all(you_links.MODEL, "Everything self-learn has concluded about you") }}
+    <h2 id="open-h">{{ o.title }}</h2>
+    {%- if o.b %}
+    {%- if o.b.limits %}<p class="model-limits">{{ o.b.limits }}</p>{% endif %}
+    {%- if o.b.id %}<p class="model-on"><a href="{{ you_links.conclusion(o.b.id) }}?from={{ o.b.id }}" data-perspective>{% if o.b["for"].n + o.b.against.n %}What you said and did that this rests on{% else %}More about this perspective{% endif %}</a></p>{% endif %}
+    {%- elif o.lead %}<p class="model-lead">{{ o.lead }}</p>{% endif %}
+    <div class="fit" data-fit="rows" data-fit-name="The conclusions" data-fit-choose>
+      {%- if o.sections %}
+      <ul class="rows">{% for s in o.sections %}{% for r in s.rows %}{{ m.row(r, loop.index if s.ordered else none, s.title if loop.first) }}{% endfor %}{% endfor %}</ul>
+      {%- else %}
+      <p class="model-none">No other conclusion goes with this perspective yet.</p>
+      {%- endif %}
+    </div>
+  </section>
+  {%- endif %}
+</div>
+{%- endif %}
+<form class="tell" id="you-talk-form" hx-post="/you/talk" hx-target="#you-talk-said" hx-swap="innerHTML">
+  <div class="tell-words">
+    <label for="you-talk-text">Is something missing, or wrong?</label>
+    <p>What you tell self-learn is kept at once, in your words. Talking it over opens a conversation about all of this. Self-learn reads what you say there on a following night and may change a conclusion because of it, unless a draft of changes is waiting there for you to apply.</p>
+  </div>
+  <div class="tell-box">
+    <textarea id="you-talk-text" name="words" rows="3" data-draft-key="talk"
+      placeholder="For example: I read long reports on paper, not on a screen."></textarea>
+    <p class="tell-acts"><button type="submit" class="you-send">Tell self-learn</button>
+      <button type="button" class="you-send you-send-quiet" hx-post="/you/talk/start" hx-swap="none"
+        hx-vals='{"about": "all", "at": "#you-talk-said"}' data-you-act="talk-all">Talk it over</button></p>
+    {{ m.reply("you-talk-said") }}
+  </div>
+</form>
+{% endblock %}
