@@ -845,7 +845,12 @@ input names the command in `tool_input.command`, as Bash's does.
      hook.tools — an example naming an unguarded tool is vacuous and the
      validator refuses it). `path_regex` is validated against **grep -E
      itself** (the engine the guard runs), memoized for the freshness
-     paths.
+     paths. Guard validation, the empty-match check, replay and newly generated
+     Bash scripts give each grep at most 128 MiB of data-segment memory when
+     the host supports that limit, and keep the inherited limit if setting it
+     fails. On Linux the data limit leaves read-only mappings such as the locale
+     archive available. Validation names memory exhaustion plainly, and Linux can
+     refuse patterns that fit the Windows evaluator's separate compilation-work limit.
   2. **Who writes the script bytes was unstated** — resolved by the
      M2-21 precedent applied to executables: `stamp_proposal` (the one
      path both `proposal validate` and the worker's step-4 flow through)
