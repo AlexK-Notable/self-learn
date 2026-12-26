@@ -774,9 +774,12 @@ def lapse_entry(
             "user-model lapse: needs exactly one of --changed-condition / "
             "--contrary / --consolidated-into"
         )
+    if not isinstance(named[0], str):  # an agent's update is YAML, and a job must be able to refuse it and go on
+        raise UserModelUsageError(f"user-model lapse: the cause must be text, got {type(named[0]).__name__}")
     if UM_ID_RE.match(entry_id) is None:
         raise UserModelUsageError(f"user-model lapse: malformed entry id {entry_id!r}")
 
+    given = {"changed_condition": changed_condition, "contrary": contrary, "consolidated_into": consolidated_into, "at": at}
     # The stored text is what readers follow, so a reason spelled like it is a
     # consolidation too, with all that goes with one (S-NEXT-model-guards).
     if (spelled := (changed_condition or contrary or "").strip()).startswith(_INTO):
@@ -801,10 +804,8 @@ def lapse_entry(
     # a newline could turn into forged structure. Checked field by field
     # (`ONE_LINE_FIELDS["lapse"]`), which refuses everything the rendered
     # `changed_text` would and names the fields the overseer is told about.
-    _refuse_structural_fields("lapse", {
-        "changed_condition": changed_condition, "contrary": contrary,
-        "consolidated_into": consolidated_into, "at": at,
-    })
+    # As they were given: what is trimmed off above was still in the update.
+    _refuse_structural_fields("lapse", given)
 
     # Astra 4/10 (item 6): `_load`/`_find` (and the checks that depend on
     # what they find — permission-by-container, already-LAPSED) are

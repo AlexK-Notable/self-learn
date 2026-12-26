@@ -6,10 +6,14 @@ carried out again after they said otherwise."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from self_learn import user_model
+from self_learn import execution_evidence, steward, user_model
+from self_learn.overseer import run as overseer_run
 from self_learn.portrait import challenge, discuss, distil, page
+from support import commit_all
 from test_portrait import home, model, seed  # noqa: F401  (home is a fixture)
 from test_portrait_challenge import case, confirmed, later, night  # noqa: F401  (confirmed is a fixture)
 from test_portrait_fit import add, held
@@ -127,3 +131,46 @@ def test_an_answer_and_what_it_does_are_one_commit(confirmed, monkeypatch, fair,
     assert len(commits) == 1 and challenge.path(home) in commits[0]
     assert [r["answered"] for r in challenge.rows(home)] == ["fair" if fair else "put back"]
     assert held(home, entry)["status"] == ("LAPSED" if fair else "CURRENT")
+
+
+# ------------------------------------------- what an update may say, and how it is refused
+
+
+def reading(home, title="You sew"):  # noqa: F811
+    return user_model.add_entry(home, container="C", title=title, because="x", source="system-reading", ref="x", statements=["stmt-1"], by="steward")
+
+
+def updates(home, by, *payloads):  # noqa: F811
+    """What became of each update in a run of the job *by*, done the way a run does it."""
+    ops = [{"id": f"op-{n:012x}", "kind": "model", "payload": p, "state": "pending", "baseline": None, "result": None}
+           for n, p in enumerate(payloads)]
+    path = execution_evidence.manifest_path(home, "d2400006")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "run_id": "d2400006", "maintenance": ops, "packets": [{"maintenance": ops}]}) + "\n")
+    commit_all(home, "self-learn: prepare maintenance")
+    if by == "overseer":
+        overseer_run._maintain_manifest(home, "d2400006")
+    else:
+        steward._maintain_manifest(home, "d2400006", 1)
+    found = execution_evidence.read_manifest(home, "d2400006", at="HEAD")
+    return [op["state"] for op in (found["maintenance"] if by == "overseer" else found["packets"][0]["maintenance"])]
+
+
+@pytest.mark.parametrize("by", ["overseer", "steward"])
+@pytest.mark.parametrize("field", ["contrary", "changed_condition", "consolidated_into"])
+def test_a_cause_that_is_not_text_is_refused_and_the_rest_goes_on(home, by, field):  # noqa: F811
+    mine, other = reading(home), reading(home, "You bind")
+    assert updates(home, by, {"action": "lapse", "id": mine, field: ["They glue."]},
+                   {"action": "lapse", "id": other, "contrary": "They glue."}) == ["refused", "applied"]
+    assert held(home, mine)["status"] == "CURRENT" and held(home, other)["status"] == "LAPSED"
+    with pytest.raises(user_model.UserModelUsageError, match="must be text"):
+        user_model.lapse_entry(home, mine, by=by, **{field: ["They glue."]})
+
+
+@pytest.mark.parametrize("field", ["contrary", "changed_condition", "consolidated_into"])
+def test_a_line_break_is_refused_wherever_it_stands(home, field):  # noqa: F811
+    """Also where the trimming of a free spelling would take it off."""
+    mine, other = reading(home), reading(home, "You bind")
+    with pytest.raises(user_model.UserModelError, match="structural refusal"):
+        user_model.lapse_entry(home, mine, by="steward", **{field: ("" if field == "consolidated_into" else "consolidated-into:") + other + "\n"})
+    assert held(home, mine)["status"] == "CURRENT"
