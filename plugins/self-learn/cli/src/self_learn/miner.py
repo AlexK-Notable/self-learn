@@ -50,7 +50,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
@@ -256,6 +256,15 @@ def cap_for(sessions_scanned: int, *, home: Path | str | None = None) -> int:
     per, _per_source = settings.resolve_setting(resolved_home, settings.by_name("miner.cap_per_session"))
     cap_max, _max_source = settings.resolve_setting(resolved_home, settings.by_name("miner.cap_max"))
     return min(cast(int, per) * max(sessions_scanned, 1), cast(int, cap_max))
+
+
+def _note_caps(home: Path, result: MineResult, sessions: int) -> None:
+    """Where a landing stood against the two settings of :func:`cap_for`. The
+    second is an average, over the sessions read."""
+    landed, held = len(result.landed), sum(o["outcome"] == "waiting-cap" for o in result.outcomes)
+    cap, most = cap_for(sessions, home=home), settings.resolve_int(home, "miner.cap_max")
+    usage.limit("miner.cap_max", 0, landed, left=held if cap == most else 0, home=home)
+    usage.limit("miner.cap_per_session", 0, landed / max(sessions, 1), left=held if cap < most else 0, home=home)
 
 
 def pending_gate(*, home: Path | str | None = None) -> int:
@@ -3405,6 +3414,13 @@ def _own_folders_prefix() -> str:
     return mining_tasks.folder_slug(miner_dir().parent.parent)
 
 
+def _note_filed(home: Path, store: mining_tasks.Store, filed: int) -> None:
+    since = datetime.now(timezone.utc) - timedelta(hours=mining_tasks.NIGHT_HOURS)
+    after = store.filed_since(since)
+    full = after >= settings.resolve_int(home, "miner.tasks_per_night")
+    usage.limit("miner.tasks_per_night", after - filed, after, left=len(store.approved()) if full else 0, since=since, home=home)
+
+
 def _tasks_night(home: Path, run_id: str, result: MineResult, *, tracker: Any = None,
                  sent: provenance.SentIndex | None = None) -> None:
     """S-155's nightly step: check the ripe items, file the approved ones
@@ -3431,6 +3447,7 @@ def _tasks_night(home: Path, run_id: str, result: MineResult, *, tracker: Any = 
             tries=settings.resolve_int(home, "miner.tasks_tries"), counted=True,
         )
         mining_tasks.append_night(miner_dir(), run_id, rep)
+        _note_filed(home, store, len(rep.filed))
     except Exception as exc:  # noqa: BLE001 -- the tasks step never fails the mining run
         log(f"run {run_id}: unfinished-work step skipped ({type(exc).__name__}: {str(exc)[:200]})")
         return
@@ -3630,11 +3647,12 @@ def _run_session_engine(
             total = worker.fast_status(home)["total_pending"]
             limit = pending_gate(home=home)
             gate_seen.update(closed=total >= limit, pending=total, gate=limit)
+            usage.limit("miner.pending_gate", total, reached=gate_seen["closed"], value=limit, home=home)
             if gate_seen["closed"]:
                 log(f"run {run_id}: held — {total} pending ≥ gate {limit}")
         return bool(gate_seen["closed"])
 
-    def drain(new: list[mining_waiting.Answer], cap: int) -> DrainReport:
+    def drain(new: list[mining_waiting.Answer], sessions: int) -> DrainReport:
         """Land the waiting answers, earlier runs' first, under the lock.
         Every run that is not a preview drains, whether or not it called
         anyone; a lock it cannot take leaves every answer waiting. Every
@@ -3642,7 +3660,7 @@ def _run_session_engine(
         nothing (landing adds pending records to a review queue that is
         already full), and the answers wait for the first run after it
         opens."""
-        answers = earlier + new
+        answers, cap = earlier + new, cap_for(sessions, home=home)
         for answer in answers:
             tasks = answer.doc.get("tasks", [])
             if tasks:
@@ -3674,6 +3692,7 @@ def _run_session_engine(
                     landed = _drain_waiting(home, answers, result, cap, run_id, sent=sent)
                     report.landed_earlier, report.landed_this_run = landed.landed_earlier, landed.landed_this_run
                     report.terminal = landed.terminal
+                    _note_caps(home, result, sessions)
                     _commit_landing(home, result, run_id, no_push=no_push,
                                     also=landed.commit_also)
                     # the marks come after a commit that succeeded
@@ -3732,7 +3751,7 @@ def _run_session_engine(
         result.status = status
         summary["reason"] = reason
         if not preview:
-            report = drain([], cap_for(0, home=home))
+            report = drain([], 0)
             summary["waiting"] = report.as_dict()
             _journal({**jbase, "status": status, "reason": reason[:300], "waiting": _waiting_counts(report),
                       "duration_secs": round(time.time() - t0, 1)})
@@ -3763,7 +3782,7 @@ def _run_session_engine(
     plans: list[engine_mod.Plan] = []
     processed: list[tuple[SessionSlice, bool]] = []  # skipped: their cursors advance
     to_call: list[tuple[SessionSlice, engine_mod.Plan, bool]] = []
-    deferred = 0
+    deferred = over = 0
     provenance_held = 0
     seen: set[str] = set()
     halted_by_reason: Counter[str] = Counter()
@@ -3786,6 +3805,7 @@ def _run_session_engine(
                 # run), and at most `max_sessions_per_run` calls: the rest
                 # wait behind their cursors
                 deferred += 1
+                over += s.session_id not in seen
                 continue
             seen.add(s.session_id)
             hp = halt_point(s, mined_scheduled=mined_scheduled)
@@ -3842,6 +3862,10 @@ def _run_session_engine(
                        f"{mining_sources.SKIP_AFTER} is skipped)" if held_text else ""))
     gated = bool(to_call) and not preview and gate_closed()
     calling = bool(to_call) and not gated
+    if gated:
+        usage.limit("miner.pending_gate", gate_seen["pending"], left=len(to_call), value=gate_seen["gate"], home=home)
+    else:
+        usage.limit("miner.max_sessions_per_run", 0, len(to_call), left=over, value=cfg.max_sessions, home=home)
 
     if not calling and preview:
         engine_mod.drop_copies(folder.path / "copies")
@@ -3874,6 +3898,13 @@ def _run_session_engine(
             [plan for _s, plan, _h in to_call], make_spec=make_spec, call=_session_call,
             parallel=cfg.parallel, max_usd=cfg.max_usd,
         )
+        usage.limit("miner.max_run_usd", 0, sum(rec.counted_usd for rec in calls.values() if rec.started),
+                    left=sum(not rec.started for rec in calls.values()), value=cfg.max_usd, home=home)
+        usage.limit("miner.parallel", 0, min(len(to_call), cfg.parallel), reached=len(to_call) > cfg.parallel, value=cfg.parallel, home=home)
+        for _s, plan, _halt in to_call:
+            if plan.spine is not None:
+                usage.limit("miner.spine_tokens", plan.spine.tokens_whole, item=plan.session_id, value=cfg.spine_tokens, home=home,
+                            left=int(plan.spine.tokens_est < plan.spine.tokens_whole), left_as="shortened")
 
         # ---- check
         roots = list(dict.fromkeys([transcripts_root(home), *refs.transcript_roots(home)]))
@@ -3934,7 +3965,7 @@ def _run_session_engine(
             _advance_cursors(processed)
 
         # ---- land: every waiting answer, earlier runs' first
-        report = drain(list(saved.values()), cap_for(len(results), home=home))
+        report = drain(list(saved.values()), len(results))
         after_landing(report, earlier + list(saved.values()))
     else:
         report = DrainReport()
@@ -4101,6 +4132,7 @@ def _night_failed(home: Path, run_id: str, cause: str) -> str:
         first, count = now, 0
     count += 1
     more = settings.resolve_int(home, "miner.failed_runs_per_night") - count
+    usage.limit("miner.failed_runs_per_night", count - 1, count, reached=more < 1, since=now - NIGHT_FAILURE_WINDOW_SECS, home=home)
     if more < 1:
         (miner_dir() / "miner.last-run").touch()
         _night_failures_clear()
@@ -4301,6 +4333,8 @@ def file_reviewed_run(home: Path | str, run_id: str, *, file_cap: int | None = N
         mine = {key for key, item in live.items.items() if item.get("reviewed_run") == run_id}
         filed = mining_tasks.file_approved(live, tracker, cap, run_id=run_id, only=mine)
         live.save()
+        if file_cap is None:
+            _note_filed(home, live, len(filed.filed))
         log(f"file-from {run_id}: took {taken} item(s), filed {len(filed.filed)}"
             + (f" ({', '.join(filed.filed)})" if filed.filed else "") + (f"; {filed.failure}" if filed.failure else ""))
         return {

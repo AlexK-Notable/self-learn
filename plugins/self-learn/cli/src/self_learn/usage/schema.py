@@ -66,7 +66,8 @@ CREATE TABLE endings (
 CREATE TABLE limits (
   limit_name TEXT PRIMARY KEY,           -- the setting's own name
   unit       TEXT NOT NULL,              -- what is counted: calls usd sessions lessons steps tries seconds ...
-  per        TEXT NOT NULL,              -- call run night day week month item
+  per        TEXT NOT NULL,              -- call session run night day week month item, or
+                                         -- moment: at one time
   words      TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
 
@@ -184,17 +185,19 @@ CREATE TABLE limit_checks (
   id           TEXT PRIMARY KEY,
   run_id       TEXT NOT NULL REFERENCES runs,
   limit_name   TEXT NOT NULL REFERENCES limits,
+  step         TEXT REFERENCES steps,    -- for a limit that several kinds of work have: which of them
   call_id      TEXT,                     -- for a limit on one call
   item_id      TEXT,                     -- for a limit on one lesson, finding or stretch: its id, never its words
   {_time('at', needed=True)},
-  {_time('period_start')},               -- what the count belongs to. NULL for a limit on one call or item
+  {_time('period_start')},               -- what the count belongs to. NULL: the run, or one call or item
   {_time('period_end')},                 -- the first moment after it
-  value        REAL,                     -- the limit then. NULL: none was set
+  value        REAL,                     -- the limit then. NULL: none was set, or it is worked out
   value_from   TEXT NOT NULL CHECK (value_from IN ('config', 'env', 'override', 'default', 'fixed')),
+                                         -- fixed: not the setting's own; the command said another, or a tighter one held
   used_before  REAL,
   used_after   REAL,
   {_flag('filled')},                     -- the count stood at the limit
-  {_flag('reached')},                    -- it stopped, refused or shortened something
+  {_flag('reached')},                    -- it stopped, refused, shortened or put off something
   {_count('left_undone')},               -- NULL: not known
   left_unit    TEXT,                     -- what left_undone counts
   left_as      TEXT CHECK (left_as IN ('waits', 'dropped', 'shortened')),

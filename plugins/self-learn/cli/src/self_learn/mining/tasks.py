@@ -42,7 +42,7 @@ from typing import Any, Callable, Container, Iterable, Mapping, Sequence
 
 from ..invocation.contract import McpTool, McpToolset, ToolReply
 from ..primitives import fsops, names
-from .. import provenance, refs
+from .. import provenance, refs, usage
 from ..scan import redact
 from . import spine as spine_mod, waiting
 from .tracker import WORKER_LABEL, Project, Tracker, TrackerError, TrackerRefused
@@ -774,6 +774,8 @@ def check_batch(
         if dec is None:
             if out.failure is None:  # a failed call is the run's, not the item's
                 item["checks"] = int(item.get("checks") or 0) + 1
+                usage.limit("miner.tasks_tries", item["checks"] - 1, item["checks"], item=item["key"], value=tries,
+                            left=int(item["checks"] >= tries), left_as="dropped")
                 if item["checks"] >= tries:
                     item["status"] = "skipped"
                     item["decision"] = {"file": False, "reason": "unchecked", "note": f"no usable decision in {_checks(tries)}",
@@ -991,6 +993,10 @@ def night(
         most = max(0, per_night - len(tonight))
         batch = [item for item in store.ripe(now, settle_days) if item["key"] not in attempted | tonight][:most]
         attempted.update(item["key"] for item in batch)
+        if counted:
+            left = sum(item["key"] not in attempted | tonight for item in store.ripe(now, settle_days))
+            usage.limit("miner.tasks_checked_per_night", len(tonight), len(tonight) + len(batch), left=left, value=per_night,
+                        since=now - timedelta(hours=NIGHT_HOURS), until=now)
         if not batch:
             break
         if counted:

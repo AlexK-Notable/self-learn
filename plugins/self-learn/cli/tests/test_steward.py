@@ -14,6 +14,7 @@ from ruamel.yaml import YAML
 import pytest
 
 from _test_locks import hold_lock
+from test_usage_limits import noted  # noqa: F401
 from self_learn import cli as cli_mod
 from self_learn import (
     cases,
@@ -1582,7 +1583,7 @@ def test_schema_failure_is_reattempted_with_its_own_fresh_repair_turn(tmp_path, 
 
 
 def test_three_failed_attempts_close_the_run_out_and_a_fourth_run_starts_a_new_one(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, noted  # noqa: F811
 ):
     """S-68 ruling 2: "after 3 failed attempts the run is closed so new
     runs can start". Nothing before this test ran a third time, so
@@ -1619,6 +1620,9 @@ def test_three_failed_attempts_close_the_run_out_and_a_fourth_run_starts_a_new_o
 
     assert fourth.run_id != stuck_run
     assert fourth.status == "applied" and fourth.decided == fresh
+    assert [n[:4] for n in noted["runs.attempt_cap", "steward.decide"]] == [
+        (3, 0, 1, False), (3, 1, 2, False), (3, 2, 3, False), (3, 0, 1, False)]
+    assert (10, 0, 2, False) in [n[:4] for n in noted["steward.packet_size"]]
 
 
 def test_failed_receipt_write_leaves_the_packet_open_and_the_case_is_redriven(

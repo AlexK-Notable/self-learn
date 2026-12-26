@@ -17,6 +17,7 @@ import pytest
 import _test_platform as requires
 from ruamel.yaml import YAML
 
+from test_usage_limits import noted  # noqa: F401
 from self_learn import batch, cases, execution_evidence, gitops, intents, settings, user_model, verbs, worker
 from self_learn import reads, report_titles
 from self_learn import overseer as overseer_package
@@ -355,7 +356,7 @@ def test_phase_a_timeout_never_starts_b(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("guard", [0, 1, 2])
 def test_a_guard_below_the_three_model_calls_a_run_makes_holds_before_any_call(
-    tmp_path, monkeypatch, guard
+    tmp_path, monkeypatch, guard, noted  # noqa: F811
 ):
     """S-66: "About 50 model calls per run is a runaway guard." A run makes
     three (phase A, phase S, then phase B; two before SK4, 2026-10-31); a
@@ -371,6 +372,7 @@ def test_a_guard_below_the_three_model_calls_a_run_makes_holds_before_any_call(
     assert result.model_calls == 0
     assert calls == []
     assert not (home / "overseer").exists()
+    assert noted["overseer.max_model_calls"] == [(guard, 0, 0, True, 3, "calls", "waits")]
 
 
 def test_a_guard_of_exactly_three_admits_a_complete_run(tmp_path, monkeypatch):

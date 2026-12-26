@@ -15,6 +15,7 @@ import functools
 import os
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -157,6 +158,8 @@ class Run:
     #: The ledger it is about, and the night or day it was meant for.
     home: Path | None = None
     work_date: str = field(default_factory=lambda: time.strftime("%Y-%m-%d"))
+    #: Rows about its limits (`limits.limit`) that its next save takes along.
+    checks: deque[dict[str, Any]] = field(default_factory=deque)
 
     def result(self, value: Any) -> None:
         """Take the job's status and own id from what it returned: an object
@@ -243,6 +246,10 @@ def run(job: str, *, home: Path | str | None = None, started_by: str | None = No
     here = Run(job, started_by or by_hand(), parent_id=outer.id if outer else None,
                home=_path(home) or (outer.home if outer else None))
     here.work_date = work_date or here.work_date
+    if outer is None:
+        from .limits import brought  # late: it needs this module
+
+        brought(here)
     token = _RUN.set(here)
     _record(here)
     try:

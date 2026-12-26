@@ -296,7 +296,7 @@ def test_the_ids_of_each_provider_are_kept(name):
 
 @pytest.mark.parametrize("bad", [
     lambda run, call: call[1].update(model_asked=SECRET), lambda run, call: call[1].update({"id) --": 1}),
-    lambda run, call: call[1].update(items="3"), lambda run, call: run[1].update(own_id="/home/somebody")])
+    lambda run, call: call[1].update(items="3"), lambda run, call: run[1].update(own_id="/home/someone")])
 def test_a_waiting_file_is_held_to_the_same_rules(home, bad, capfd):
     db.save(home, [run_row()])
     run = run_row()

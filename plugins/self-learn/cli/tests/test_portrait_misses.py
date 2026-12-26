@@ -15,6 +15,7 @@ import pytest
 from self_learn import cli, user_model
 from self_learn.primitives import chrono
 from self_learn.portrait import call, challenge, discuss, distil, fit, foresight, job, misses, moments, page, view
+from test_usage_limits import noted  # noqa: F401
 from test_portrait import ACTS, home, model, proposal, seed  # noqa: F401  (home is a fixture)
 from test_portrait_challenge import case, later
 from test_portrait_fit import TIMED_OUT, add, held
@@ -175,7 +176,7 @@ def test_a_case_nobody_could_hear_leaves_the_miss_in_line(home, monkeypatch, lin
     assert misses.look(home)["looked_at"] == 0 and left(home) == [i]
 
 
-def test_the_nights_cases_are_shared_by_every_job(home, monkeypatch, line):  # noqa: F811
+def test_the_nights_cases_are_shared_by_every_job(home, monkeypatch, line, noted):  # noqa: F811
     page.answer(home, line, verdict="right")
     later(home, 6, 50)
     args = home, user_model.show(home)["containers"], moments.load(home).moments
@@ -184,6 +185,7 @@ def test_the_nights_cases_are_shared_by_every_job(home, monkeypatch, line):  # n
     moments.append(home, challenge.path(home), [{**heard, "id": f"chal-0000000{n}"} for n in range(3)], subject="seed")
     assert challenge.brief(*args) == ""
     assert any("at most 0 more tonight" in w for w in challenge.faults(home, {"cases": [case(line, [])]}, *args[1:]))
+    assert (3, True, 1, "cases", "waits") in [n[2:] for n in noted["user_model.cases_per_night"]]
 
 
 def test_a_new_principle_takes_the_place_of_the_one_it_replaces(home, monkeypatch, line):  # noqa: F811
@@ -407,7 +409,7 @@ def test_misses_of_the_same_line_are_seen_together(home, monkeypatch, line):  # 
     assert misses.look(home)["left"] == 0 and put == [[a, c], [b]]
 
 
-def test_the_night_looks_at_them_with_nothing_else_new_within_its_calls(home, monkeypatch, line):  # noqa: F811
+def test_the_night_looks_at_them_with_nothing_else_new_within_its_calls(home, monkeypatch, line, noted):  # noqa: F811
     monkeypatch.setattr(misses, "AT_ONCE", 1)
     ids = missed(home, n=5)
     monkeypatch.setattr(foresight, "unlearned", lambda _home: [])
@@ -420,6 +422,7 @@ def test_the_night_looks_at_them_with_nothing_else_new_within_its_calls(home, mo
     assert (done["status"], done["looked"]["left"], done["distilled"], put) == ("ok", 2, None, [[i] for i in ids[:3]])
     assert shares == [1]
     assert job.run(home, now=3e9)["looked"]["left"] == 0
+    assert (3, 0, 3, True, 2, "predictions", "waits") in noted["user_model.miss_calls_per_night"]
 
 
 def test_no_login_is_said_and_costs_no_miss_its_place(home, monkeypatch, line):  # noqa: F811

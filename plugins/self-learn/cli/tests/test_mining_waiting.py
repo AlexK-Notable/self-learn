@@ -27,6 +27,7 @@ from self_learn.mining import check, contract, engine, flags as flags_mod
 from self_learn.mining import waiting as mining_waiting
 from self_learn.primitives import fsops
 from self_learn.records import Record
+from test_usage_limits import noted  # noqa: F401
 from support import commit_all, git
 from test_mining_engine import (  # noqa: F401 -- fixtures
     Backend, FakeOutcome, _called, _flagged, _sighting, _store_rows, _waiting, asst, backend, cursor, home, host,
@@ -278,7 +279,7 @@ def test_a_run_with_no_new_sessions_drains_and_records_it(home, root, backend, t
     assert third.status == "idle" and journal_last()["status"] == "idle"
 
 
-def test_the_flood_gate_holds_waiting_answers_until_it_opens(home, root, backend, tmp_path, monkeypatch):
+def test_the_flood_gate_holds_waiting_answers_until_it_opens(home, root, backend, tmp_path, monkeypatch, noted):  # noqa: F811
     sid, held = "s1gatedrn-0000", "s2gatehld-0000"
     write_session(root, sid, session_rows(sid, host(tmp_path)))
     backend.answers[sid] = output([lesson()])
@@ -304,6 +305,7 @@ def test_the_flood_gate_holds_waiting_answers_until_it_opens(home, root, backend
     assert _rec(opened)["waiting"]["landed_earlier"] == 1 and len(pending(home)) == 2
     run(home)
     assert len(pending(home)) == 2
+    assert any(n[3] for n in noted["miner.pending_gate"])
 
 
 def test_a_busy_lock_leaves_every_waiting_answer_byte_identical(home, root, backend, tmp_path, monkeypatch):
@@ -325,7 +327,7 @@ def test_a_busy_lock_leaves_every_waiting_answer_byte_identical(home, root, back
     assert len(third.landed) == 2 and _waiting() == [] and len(backend.specs) == 2
 
 
-def test_the_cap_holds_drained_items_in_their_order(home, root, backend, tmp_path, monkeypatch):
+def test_the_cap_holds_drained_items_in_their_order(home, root, backend, tmp_path, monkeypatch, noted):  # noqa: F811
     monkeypatch.setenv("SELF_LEARN_MINE_CAP_MAX", "1")
     sids = ["s1capord-0000", "s2capord-0000", "s3capord-0000"]
     for sid in sids:
@@ -351,6 +353,7 @@ def test_the_cap_holds_drained_items_in_their_order(home, root, backend, tmp_pat
         got += landed_from(run(home))
     assert got == [*order, late]  # oldest first: this run's new answer waits behind the earlier ones
     assert _waiting() == [] and len(backend.specs) == 4
+    assert (1, 0, 1, True, 2, "lessons", "waits") in noted["miner.cap_max"]
 
 
 def test_a_fork_appearing_while_its_parent_s_answer_waits_lands_each_output_once(home, root, backend, tmp_path,
@@ -1077,8 +1080,8 @@ def test_a_chain_whose_middle_fails_lands_each_output_once(home, root, backend, 
     backend.answers[b] = [FakeOutcome(ok=False, failure="exit", detail="boom", rc=1)]
     backend.answers[c] = output([l_c])
     first = run(home)
-    assert _called(backend) == [a, b, c] and len(first.landed) == 2
-    assert cursor(pa)["lines"] == 7 and cursor(pb) is None and cursor(pc)["lines"] == 11
+    assert _called(backend)[0] == a and set(_called(backend)[1:]) == {b, c}  # those two at once, in either order
+    assert len(first.landed) == 2 and cursor(pa)["lines"] == 7 and cursor(pb) is None and cursor(pc)["lines"] == 11
     assert f"{b}-u-8" not in _store_rows()  # b claimed its turn; c's save does not teach it
     backend.answers[b] = output([l_b])
     second = run(home)

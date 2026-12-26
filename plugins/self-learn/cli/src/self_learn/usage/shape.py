@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 from .context import JOBS, STARTERS, STEPS
 
@@ -50,10 +50,79 @@ STATUSES: dict[str, str] = {
     "idle": "idle", "busy": "busy", "too-soon": "held",
     **dict.fromkeys(("failed", "refused", "runaway", "timed-out", "closed", "crashed"), "failed"),
 }
-#: The limits on model use, by their settings' names, and what they count.
-#: Filled with the code that records them.
-LIMITS: tuple[str, ...] = ()
-UNITS: tuple[str, ...] = ()
+
+
+class Limit(NamedTuple):
+    """What a setting that bounds model work counts, over what, and what is
+    left undone when it is reached."""
+
+    unit: str
+    per: str
+    left: str
+
+
+#: By the settings' own names. Their words are `settings_plain`'s.
+LIMITS: dict[str, Limit] = {
+    "miner.max_sessions_per_run": Limit("sessions", "run", "sessions"),
+    "miner.max_run_usd": Limit("usd", "run", "sessions"),
+    "miner.parallel": Limit("calls", "moment", "sessions"),
+    "miner.cap_max": Limit("lessons", "run", "lessons"),
+    "miner.cap_per_session": Limit("lessons", "session", "lessons"),
+    "miner.pending_gate": Limit("lessons", "moment", "sessions"),
+    "miner.spine_tokens": Limit("tokens", "item", "sessions"),
+    "miner.tasks_per_night": Limit("tasks", "night", "tasks"),
+    "miner.tasks_checked_per_night": Limit("tasks", "night", "tasks"),
+    "miner.tasks_tries": Limit("tries", "item", "tasks"),
+    "miner.failed_runs_per_night": Limit("runs", "night", "runs"),
+    "occasions.calls_per_night": Limit("calls", "run", "pieces"),
+    "occasions.pieces_per_call": Limit("pieces", "call", "pieces"),
+    "occasions.wait_days": Limit("days", "item", "pieces"),
+    "occasions.checks_per_call": Limit("findings", "call", "findings"),
+    "occasions.search_calls": Limit("calls", "run", "lessons"),
+    "occasions.parallel": Limit("calls", "moment", "calls"),
+    "occasions.api_monthly_usd": Limit("usd", "month", "calls"),
+    "occasions.embed_monthly_usd": Limit("usd", "month", "requests"),
+    "user_model.stretches_per_night": Limit("stretches", "run", "stretches"),
+    "user_model.predictions_per_night": Limit("predictions", "run", "predictions"),
+    "user_model.upkeep_calls_per_night": Limit("calls", "run", "conclusions"),
+    "user_model.miss_calls_per_night": Limit("calls", "run", "predictions"),
+    "user_model.miss_tries": Limit("tries", "item", "predictions"),
+    "user_model.cases_per_night": Limit("cases", "night", "cases"),
+    "user_model.rethink_after_moments": Limit("moments", "moment", "runs"),
+    "user_model.rethink_after_days": Limit("days", "moment", "runs"),
+    "user_model.rethink_tries": Limit("tries", "run", "runs"),
+    "user_model.sorted_per_night": Limit("conclusions", "run", "conclusions"),
+    "user_model.sorting_calls_per_night": Limit("calls", "night", "conclusions"),
+    "user_model.tries": Limit("tries", "item", "items"),
+    "user_model.findings_calls_per_night": Limit("calls", "night", "calls"),
+    "user_model.findings_calls_by_hand": Limit("calls", "day", "calls"),
+    "user_model.findings_runs_per_week": Limit("runs", "week", "runs"),
+    "user_model.findings_tries": Limit("tries", "item", "findings"),
+    "worker.batch_cap": Limit("lessons", "call", "lessons"),
+    "worker.tries_per_lesson": Limit("tries", "item", "lessons"),
+    "steward.packet_size": Limit("lessons", "call", "lessons"),
+    "steward.turns_per_lesson": Limit("steps", "call", "calls"),
+    "steward.cooldown_secs": Limit("seconds", "moment", "runs"),
+    "runs.attempt_cap": Limit("tries", "item", "items"),
+    "premises.changed_per_night": Limit("rules", "run", "rules"),
+    "premises.backfill_per_night": Limit("rules", "run", "rules"),
+    "premises.rotation_per_night": Limit("rules", "run", "rules"),
+    "overseer.max_model_calls": Limit("calls", "run", "calls"),
+    "overseer.script_reviews_per_run": Limit("reviews", "run", "reviews"),
+    "scripts.reviews_per_day": Limit("reviews", "day", "reviews"),
+    "ask.at_once": Limit("calls", "moment", "calls"),
+    "titles.tries": Limit("tries", "item", "titles"),
+    "sdk.max_turns.worker": Limit("steps", "call", "calls"),
+    "sdk.max_turns.analyst": Limit("steps", "call", "calls"),
+    "sdk.max_turns.miner": Limit("steps", "call", "calls"),
+    "sdk.max_turns.steward": Limit("steps", "call", "calls"),
+    "sdk.max_turns.overseer": Limit("steps", "call", "calls"),
+    "sdk.max_turns.ask": Limit("steps", "call", "calls"),
+    "sdk.max_budget_usd": Limit("usd", "call", "calls"),
+    "pane.max_turns": Limit("steps", "call", "calls"),
+    "pane.max_budget_usd": Limit("usd", "session", "calls"),
+}
+UNITS = tuple(sorted({k.left for k in LIMITS.values()}))
 #: What the one-time import reads, by its place in the cache.
 SOURCES = ("serve.journal", "miner.journal", "miner.runs", "miner.tasks", "steward.journal", "overseer.journal",
            "occasions.runs", "occasions.journal", "occasions.embedding", "titles.journal", "portrait.journal",
@@ -64,12 +133,14 @@ _EXIT = re.compile(r"exit-\d{1,3}")
 #: Exceptions that say a run was stopped, not that it went wrong.
 _STOPS = frozenset({"KeyboardInterrupt", "SystemExit", "CancelledError", "GeneratorExit", "_Interrupted", "_Stopped",
                     "_StopRequested"})
+#: Ones that say another run was going on.
+_BUSY = frozenset({"Busy", "TitlePassBusy"})
 
 
 def ending(status: str | None, raised: str | None) -> str:
     """How a run ended, from its job's own word and what was raised."""
     if raised is not None:
-        return "interrupted" if raised in _STOPS else "failed"
+        return "interrupted" if raised in _STOPS else "busy" if raised in _BUSY else "failed"
     if status is not None and _EXIT.fullmatch(status):
         return "failed"
     return STATUSES.get(status or "ok", "ok")
@@ -146,7 +217,7 @@ RULES: dict[str, dict[str, Rule]] = {
         "reported_usd": _number, "estimated_usd": _number, "price_list": _DAY,
     },
     "limit_checks": {
-        "id": _ID, "run_id": _ID, "limit_name": _one_of(*LIMITS), "call_id": _ID,
+        "id": _ID, "run_id": _ID, "limit_name": _one_of(*LIMITS), "step": _one_of(*STEPS), "call_id": _ID,
         "item_id": _like(r"(?:[a-z]{2,8}-)?[0-9a-f]{4,32}"), "at": _TIME, "period_start": _TIME, "period_end": _TIME,
         "value": _number, "value_from": _one_of("config", "env", "override", "default", "fixed"),
         "used_before": _number, "used_after": _number, "filled": _FLAG, "reached": _FLAG, "left_undone": _whole,

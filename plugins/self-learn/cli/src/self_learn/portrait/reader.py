@@ -148,6 +148,8 @@ def read(home: Path, *, limit: int | None = None, say: Any = lambda _line: None)
         # Save the updated retry list before the ledger bookmark can move past a new gap.
         fsops.private_write(retry_path, json.dumps(retrying))
     todo = waiting if limit is None else waiting[:limit]
+    if limit is not None:
+        usage.limit("user_model.stretches_per_night", 0, len(todo), left=len(waiting) - len(todo), value=limit, home=home)
     done = {"chunks": 0, "left": len(waiting), "turns": 0, "skipped": 0, "moments": 0, "refused": 0, "problem": None}
     if todo:
         _read_chunks(home, todo, done, say, track_ids=bool(retrying))
@@ -176,6 +178,9 @@ def _read_chunks(home: Path, todo: list[list[words.Turn]], done: dict[str, Any],
                 found, refused = future.result()
             except CallFailed as exc:
                 tries[key] = tries.get(key, 0) + (0 if exc.environment else 1)
+                if not exc.environment:
+                    usage.limit("user_model.tries", tries[key] - 1, tries[key], left=int(tries[key] >= most), left_as="dropped",
+                                of="stretches", item=key, step="user-model.read", value=most, home=home)
                 if tries[key] < most:
                     fsops.private_write(tries_path, json.dumps(tries))
                     done["problem"] = str(exc)

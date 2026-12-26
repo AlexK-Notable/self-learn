@@ -56,6 +56,7 @@ from self_learn import (
 from self_learn.invocation.contract import Outcome
 from self_learn.overseer import health
 from self_learn.records import Record
+from test_usage_limits import noted  # noqa: F401
 from support import commit_all, make_env
 from test_steward import _configure_steward, _dump_yaml, _stage_dir
 from test_steward_inputs import _publish_disposition
@@ -268,7 +269,7 @@ def test_a_lesson_with_a_broken_probe_is_offered_at_age_one_day_first(tmp_path):
 # ============================================ 6. the nightly quota
 
 
-def test_the_quota_is_auto_by_default_and_a_number_overrides_it(tmp_path):
+def test_the_quota_is_auto_by_default_and_a_number_overrides_it(tmp_path, noted):  # noqa: F811
     assert steward_inputs.rotation_quota("auto", 149, 90) == 3
     assert steward_inputs.rotation_quota("auto", 300, 90) == 5
     assert steward_inputs.rotation_quota("auto", 0, 90) == 1
@@ -286,6 +287,7 @@ def test_the_quota_is_auto_by_default_and_a_number_overrides_it(tmp_path):
     assert len(_offered(home)) == 4
     _config(home, "premises:\n  rotation_per_night: '0'\n")
     assert _offered(home) == []
+    assert any(n[3] and n[4] for n in noted["premises.rotation_per_night"])
 
 
 # ============================================== 7. the case shape

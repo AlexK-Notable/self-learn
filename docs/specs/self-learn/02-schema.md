@@ -7556,8 +7556,8 @@ spending records that guard real money (§§3a.17–18) stay as they are. The ta
 
 - **What is there.** `runs` and `calls` (a call belongs to one run and is of one step that its job may have); `call_models`,
   what a call used of each model, side work of Claude Code's included; `plan_windows`, what Claude Code said of the plan's
-  own limits, which are the whole account's and never self-learn's share; `limits` and `limit_checks`, for the limits on
-  model use, which nothing fills yet; `period_totals`, amounts known only as a sum, never added to the calls; `imports`,
+  own limits, which are the whole account's and never self-learn's share; `limits` and `limit_checks`, where runs stood
+  against the limits on model use; `period_totals`, amounts known only as a sum, never added to the calls; `imports`,
   `imported_sessions`, `gaps`, `refused_values`, `taken_up`, `schema_history`; the lists of names the code fills; and the view `call_totals`.
 - **What the figures mean.** `payer` is read from the environment the session is started with. On the plan, dollars are
   what the same work costs on an API key. `reported_usd` is a call's own cost by Claude Code's account. In a session that goes
@@ -7567,6 +7567,19 @@ spending records that guard real money (§§3a.17–18) stay as they are. The ta
   `estimated_usd` comes from self-learn's own price list, with the list's date. `cost_known` and `tokens_known` say `complete`,
   `partial` or `none`. The view gives no sum that has a part missing; the `known_` column beside it says what is known. A call that timed out has the input its replies
   reported and no cost.
+- **Limits.** Every setting that bounds model work (`usage/shape.LIMITS`; a test holds the list against the settings page) leaves
+  a row where a run compares it with a count: the setting, its value then and where that came from, the count before and after,
+  and the time the count belongs to, where it is one longer than the run. `filled` says the count stood at the limit, `reached` that
+  the limit stopped, shortened or put off something, `left_undone` how much, and `left_as` whether that `waits`, was `dropped` or
+  was `shortened`. So a night that ends at 20 of 20 with nothing left is told from one that was cut off. Asking again about the
+  same thing in a run changes its row: the highest count stays, and that it was reached. `step` tells apart the kinds of work that share a
+  setting, `item_id` the lessons, findings or stretches that each have tries of their own (an id, or a hash of one), and
+  `call_id` the session that a limit on steps or price was for. `runs.attempt_cap` and the like are noted at each try, not on the
+  nights that pass over what was given up. A check costs the job nothing: its row goes with the run's next save.
+- **Runs that did not start.** A job that finds itself held or another one going on has its row, `held` or `busy`. When new
+  work for the steward waits and only `steward.cooldown_secs` keeps the open nightly slot from being taken, the service leaves
+  one `held` run for the slot. A question, summary or reply that the web pages turn down over `ask.at_once` leaves one too.
+  `runs.work_date` is the night a run was meant for: for the steward, the date of the slot its due check goes by.
 - **When.** A call's row is saved before anything is sent and once more when it is over, however it ends; so a call that
   was killed is a row without an end. A session refused for its bill, or for a backend that is not there, is a row
   that was `not-started`, with who would have paid. A run and its calls are of one ledger. A run is saved at its start and its end, also one that found nothing to do. A dry

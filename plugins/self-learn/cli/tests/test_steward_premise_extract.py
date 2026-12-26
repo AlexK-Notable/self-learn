@@ -63,6 +63,7 @@ from self_learn import (
 )
 from self_learn.invocation.contract import Outcome
 from self_learn.records import Record
+from test_usage_limits import noted  # noqa: F401
 from support import commit_all, make_behavior, make_env, proposal_dict
 from test_steward import _configure_steward, _dump_yaml, _stage_dir
 from test_steward_inputs import _publish_disposition
@@ -326,19 +327,20 @@ def test_the_pace_is_ten_by_default_tier_c_and_zero_pauses_it(tmp_path):
     assert _extract(home) == []
 
 
-def test_ten_a_night_from_a_larger_backlog(tmp_path):
+def test_ten_a_night_from_a_larger_backlog(tmp_path, noted):  # noqa: F811
     env = make_env(tmp_path)
     home = env.ledger
     ids = [f"lrn-f6e001{n:02d}" for n in range(12)]
     for rid in ids:
         _routed(env, rid)
     assert _extract(home) == ids[:10]
+    assert (10, 0, 10, True, 2, "rules", "waits") in noted["premises.backfill_per_night"]
 
 
 # ======================================== 3. a moved premise comes first
 
 
-def test_a_lesson_whose_move_waits_is_not_offered_for_extract(tmp_path, monkeypatch):
+def test_a_lesson_whose_move_waits_is_not_offered_for_extract(tmp_path, monkeypatch, noted):  # noqa: F811
     env = make_env(tmp_path)
     home = env.ledger
     _routed(env, A, follow_up={"action": "bind the unit", "unblocks_on": "the unit is bound"})
@@ -355,6 +357,7 @@ def test_a_lesson_whose_move_waits_is_not_offered_for_extract(tmp_path, monkeypa
     assert [(row["record"], row["kind"]) for row in rows] == [(B, EXTRACT)]
     # an earlier input of the run that names B keeps B out too
     assert steward._premise_inputs(home, exclude={B}) == []
+    assert (True, 1, "rules", "waits") in [n[3:] for n in noted["premises.changed_per_night"]]
 
 
 # ===================================================== 4. the due check

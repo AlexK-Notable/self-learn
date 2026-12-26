@@ -18,11 +18,12 @@ import shutil
 import sys
 import uuid
 from collections.abc import Callable, Iterable, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from . import gitops, intents, script_box, script_proof, settings, skill_registry, skill_writer, worker
-from .usage import Tag, as_run
+from .usage import Tag, as_run, limit
 from .primitives import chrono, fsops, links, names
 from .script_screen import screen
 
@@ -246,7 +247,9 @@ def review(home: Path | str, ident: str, *, note: str, run: str | None = None) -
         today = chrono.now_iso()[:10]
         attempts = [review for r in records for review in [r.get("review"), *r.get("superseded_reviews", [])] if review]
         count = sum(1 for r in attempts if (r.get("run") == run if run else r.get("run") is None and r["at"][:10] == today))
-        cap = int(str(_setting(home, "overseer.script_reviews_per_run" if run else "scripts.reviews_per_day")))
+        cap = int(str(_setting(home, name := "overseer.script_reviews_per_run" if run else "scripts.reviews_per_day")))
+        limit(name, count, count + (count < cap), left=int(count >= cap), value=cap, home=home,
+              since=None if run else datetime.fromisoformat(f"{today}T00:00:00+00:00"))
         if count >= cap:
             raise ValueError("script review cap reached; version stays drafted")
         row["screen"] = check.record()

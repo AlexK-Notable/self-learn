@@ -10,13 +10,13 @@ from __future__ import annotations
 import functools
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, ParamSpec, cast
 
-from . import db, shape
+from . import db, limits, shape
 from .context import STEPS, Run, Tag, by_hand, current, current_step, fits, new_request, same_ledger
 
 __all__ = ["Call", "call", "embedding", "nothing", "payer", "payer_of", "refused", "run_row", "usable"]
@@ -49,10 +49,22 @@ def _of(run: Run) -> dict[str, Any]:
     }
 
 
+def _checks(run: Run) -> list[db.Row]:
+    """What was noted about limits since the last save. A pop is safe with
+    other threads of the run adding to it."""
+    rows: list[db.Row] = []
+    while run.checks:
+        try:
+            rows.append(("limit_checks", run.checks.popleft()))
+        except IndexError:
+            break
+    return rows
+
+
 def run_row(run: Run) -> None:
     """Save *run* as it stands. One without a ledger is nobody's."""
     if run.home is not None:
-        db.save(run.home, [("runs", _of(run))], soon=run.ended_at is None)
+        db.save(run.home, [("runs", _of(run)), *_checks(run)], soon=run.ended_at is None)
 
 
 def payer(env: Mapping[str, str], provider: str = "anthropic") -> str:
@@ -154,6 +166,9 @@ class Call:
     tool_denials: int = 0
     result: Any = None
     windows: list[dict[str, Any]] = field(default_factory=list)
+    #: The settings that bound this one session: what each came to for it,
+    #: and for how many of what the setting counts by (`steward.turns_per_lesson`).
+    bounds: dict[str, tuple[float, int]] = field(default_factory=dict)
     _began: float = field(default_factory=time.monotonic)
     _over: float | None = None
 
@@ -175,10 +190,11 @@ class Call:
     # -------------------------------------------------- while it runs
 
     @_never_fails
-    def launch(self, model: str | None, env: Mapping[str, str], *, resumes: str | None = None) -> None:
+    def launch(self, model: str | None, env: Mapping[str, str], *, resumes: str | None = None,
+               bounds: Mapping[str, tuple[float, int]] | None = None) -> None:
         """All is ready and nothing is sent. *env*: what the session's
         environment adds to this process's."""
-        self.model_asked = model
+        self.model_asked, self.bounds = model, dict(bounds or {})
         try:
             self.payer = payer({**os.environ, **env})
         except Exception:  # noqa: BLE001 -- the call counts, whoever pays
@@ -266,7 +282,7 @@ class Call:
         row, models = self._used()
         self._save({**row, "ending": ending, "failure": failure, "failure_class": getattr(outcome, "failure_class", None),
                     "result_subtype": getattr(self.result, "subtype", None),
-                    "http_status": getattr(self.result, "api_error_status", None)}, models)
+                    "http_status": getattr(self.result, "api_error_status", None)}, models, self._bounded())
 
     @_never_fails
     def answer(self, *, input_tokens: int | None, whole: bool) -> None:
@@ -333,6 +349,20 @@ class Call:
                     here[name] = (here[name] or 0) + more
         return [self._priced(model, "answer", counts) for model, counts in sums.items()]
 
+    def _bounded(self) -> list[db.Row]:
+        """Where it stood against the settings that bound it, once it is over.
+        Claude Code says itself which one stopped it."""
+        rows: list[db.Row] = []
+        subtype = getattr(self.result, "subtype", None)
+        for name, (value, of) in self.bounds.items():
+            money = name.endswith("_usd")
+            used = _dollars(getattr(self.result, "total_cost_usd", None)) if money else getattr(self.result, "num_turns", None)
+            stopped = subtype == ("error_max_budget_usd" if money else "error_max_turns")
+            rows.append(("limit_checks", limits.row(
+                self.run, name, None if used is None else 0, None if used is None else used / of, value=value / of,
+                left=int(stopped), left_as="dropped", call_id=self.id, home=self.home)))
+        return rows
+
     def _split(self, name: str, used: Mapping[str, Any], usage: Any) -> dict[str, Any]:
         written = _int(used, "cacheCreationInputTokens")
         five, hour = _int(used, "cacheCreationEphemeral5mInputTokens"), _int(used, "cacheCreationEphemeral1hInputTokens")
@@ -354,7 +384,8 @@ class Call:
         usd, listed = estimated(model, counts, getattr(self.result, "num_turns", None))
         return {"model": model, "role": role, **counts, "estimated_usd": usd, "price_list": listed}
 
-    def _save(self, end: Mapping[str, Any] | None = None, models: list[dict[str, Any]] | None = None) -> None:
+    def _save(self, end: Mapping[str, Any] | None = None, models: list[dict[str, Any]] | None = None,
+              checks: Iterable[db.Row] = ()) -> None:
         row = {
             "id": self.id, "run_id": self.run.id, "job": self.run.job, "step": self.tag.step, "kind": self.kind,
             "request_id": self.tag.request, "attempt": self.tag.attempt, "model_asked": self.model_asked, "payer": self.payer,
@@ -373,6 +404,7 @@ class Call:
             ("runs", _of(self.run)), ("calls", row),
             *(("call_models", {"call_id": self.id, "slot": n, **m}) for n, m in enumerate(models or ())),
             *(("plan_windows", w) for w in (self.windows if end is not None else ())),
+            *checks, *_checks(self.run),
         ], soon=True)
 
 

@@ -3,6 +3,7 @@
 import pytest
 
 from self_learn import worker
+from test_usage_limits import noted  # noqa: F401
 from test_worker import MERGE_NO_SHAS, env, sdk_fake_worker, seed_pending, shim_writes
 from test_repair import _write_script
 
@@ -218,7 +219,7 @@ def test_uncompilable_hook_never_lands(env, sdk_fake_worker, monkeypatch):
     assert dest not in worker._read_install_journal()
 
 
-def test_repeated_refusals_free_the_slot_and_retry_automatically(env, sdk_fake_worker, monkeypatch):
+def test_repeated_refusals_free_the_slot_and_retry_automatically(env, sdk_fake_worker, monkeypatch, noted):  # noqa: F811
     from test_repair import _dump, _valid_trace
 
     older = seed_pending(env, created_at="2025-01-01T00:00:00Z")
@@ -239,6 +240,7 @@ def test_repeated_refusals_free_the_slot_and_retry_automatically(env, sdk_fake_w
         assert [e.record.id for e in worker._enumerate(env.home)[0]] == [newer, older]
     draft.unlink()
     assert worker._enumerate(env.home)[0][0].record.id == older
+    assert (True, 1, "lessons", "waits") in [n[3:] for n in noted["worker.batch_cap"]] and (3, 2, 3, True) in [n[:4] for n in noted["worker.tries_per_lesson"]]
 
 
 def test_worker_retries_one_transient_call(env, monkeypatch):

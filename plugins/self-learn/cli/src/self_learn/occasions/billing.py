@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
 
-from .. import settings
+from .. import settings, usage
 from ..primitives import fsops, locks, names
 
 __all__ = ["KEY_ENV", "child_env", "estimate", "forget_provider_limit", "give_key", "hold_key", "key_present",
@@ -454,6 +454,10 @@ def _cap(home: Path | str) -> float:
 
 def _spent(home: Path | str, row: Mapping[str, Any], *, by_hand: bool = False, more: float = 0.0) -> str | None:
     cap, counted = _cap(home), _counted(row)
+    over = cap == 0 or counted >= cap or counted + more > cap
+    if over or by_hand or not row.get("provider_limit"):  # else it is Anthropic's own limit that holds
+        usage.limit(CAP_SETTING, counted, counted + (0 if over else more), reached=over, home=home,
+                    **usage.this_month(datetime.now(timezone.utc)))
     if cap == 0:
         return f"{CAP_SETTING} is 0 or cannot be read, so nothing may be spent on the API key."
     if row.get("provider_limit") and not by_hand:

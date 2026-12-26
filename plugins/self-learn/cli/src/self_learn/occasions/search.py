@@ -98,7 +98,8 @@ def _plan(home, store, now, pieces, limit, live):
     all_ids = {p.id for p, _ in pieces}
     oldest = min(at for _, at in pieces)
     batches, batch, pairs = [], {}, 0
-    for _, _, rid, placed, sha in sorted(quiet):
+    left = 0
+    for n, (_, _, rid, placed, sha) in enumerate(sorted(quiet)):
         bucket, record = live.buckets[rid], live.records[rid]
         eligible = all_ids
         if placed >= oldest or bucket.scope == "project":
@@ -110,7 +111,8 @@ def _plan(home, store, now, pieces, limit, live):
         if pairs + size > _PAIRS:
             batches.append(batch)
             if len(batches) == limit:
-                return batches
+                batch, left = {}, len(quiet) - n
+                break
             batch, pairs = {}, 0
         sections = _body_sections(record)
         query = sections["Trigger" if record.type == "behavior" else "Fact"]
@@ -118,6 +120,7 @@ def _plan(home, store, now, pieces, limit, live):
         pairs += size
     if batch:
         batches.append(batch)
+    usage.limit("occasions.search_calls", 0, len(batches), left=left, value=limit, home=home)
     return batches
 
 
@@ -227,6 +230,7 @@ def _embed(home, store, now, provider, inputs, query, result):
     def reserve():
         if bound * _PRICE > spend.remaining(home, now):
             status = spend.status(home, now)
+            usage.limit("occasions.embed_monthly_usd", status["usd"], reached=True, home=home, **usage.this_month(now))
             result["limit_reached"] = status["usd"] is not None and status["cap"] > 0
             result["note"] = status["why"] or "The next batch would exceed this month's embedding limit."
             raise ValueError("Embedding stopped")
@@ -260,6 +264,7 @@ def _embed(home, store, now, provider, inputs, query, result):
             try:
                 spend.record(home, tokens, now, replacing=bound)
                 result["embedding_usd"] += (tokens - bound) * _PRICE
+                spend.status(home, now)  # it notes the month's sum as it is now
             except Exception:
                 result["note"] = "Could not confirm the cost of embedding this work."
     new = dict(zip(inputs, vectors))

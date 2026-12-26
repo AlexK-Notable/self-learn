@@ -1655,6 +1655,7 @@ def _record_refusals(home: Path, batch: list, result: RunResult, unreadable: set
             rows[rid] = {"body": sha_anchor(entry.record.body), "draft": state[0],
                          "count": count, "last": time.time()}
             counted.add(rid)
+            usage.limit("worker.tries_per_lesson", count - 1, count, left=int(count >= tries), item=rid, value=tries, home=home)
             if count == tries:
                 log(f"run: {rid} refused {'once' if count == 1 else f'{count} times'} — retry in 24 hours or when the input changes")
         else:
@@ -1715,7 +1716,9 @@ def _enumerate(
             needing = [(order, entry) for order, entry in needing
                        if resume.get(_resume_key(entry), 0) < _RESUME_LIMIT]
     needing.sort(key=lambda item: item[0])
-    batch = [entry for _, entry in needing[: batch_cap(home)]]
+    most = batch_cap(home)
+    batch = [entry for _, entry in needing[:most]]
+    usage.limit("worker.batch_cap", 0, len(batch), left=len(needing) - len(batch), value=most, home=home)
     return batch, len(needing) - len(batch), total_pending, per_bucket
 
 

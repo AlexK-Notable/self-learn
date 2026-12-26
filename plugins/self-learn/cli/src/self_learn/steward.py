@@ -2141,6 +2141,8 @@ def _premise_extract_inputs(
         }))
     if ordered:
         rows = _extract_order(home, rows)
+    if limit is None:
+        usage.limit("premises.backfill_per_night", 0, min(len(rows), cap), left=max(len(rows) - cap, 0), value=cap, home=home)
     return [row for _record, row in rows[:cap]]
 
 
@@ -2322,6 +2324,7 @@ def _premise_review_inputs(
     if not found:
         return []
     cap = steward_inputs.premise_rotation_per_night(home, placed, days)
+    usage.limit("premises.rotation_per_night", 0, min(len(found), cap), left=max(len(found) - cap, 0), value=cap, home=home)
     return [candidate.row for candidate in found[:cap]]
 
 
@@ -2408,7 +2411,9 @@ def _premise_inputs(home: Path, exclude: set[str]) -> list[dict]:
     be written (02 §3a.10.7) nor to be re-read: its move is decided first,
     and that decision writes or re-records them."""
     units, waiting = _premise_moved_unit_lists(home, exclude)
-    taken = [row for unit in units[: steward_inputs.premise_changed_per_night(home)] for row in unit]
+    most = steward_inputs.premise_changed_per_night(home)
+    taken = [row for unit in units[:most] for row in unit]
+    usage.limit("premises.changed_per_night", 0, min(len(units), most), left=max(len(units) - most, 0), value=most, home=home)
     extract = _premise_extract_inputs(home, exclude=set(exclude) | waiting)
     review = _premise_review_inputs(
         home, exclude=set(exclude) | waiting | {row["record"] for row in extract}
@@ -7790,6 +7795,9 @@ def _drive_run(
         plans = steward_inputs.keep_groups_together(
             plans, steward_inputs.intact_groups(eligible)
         )
+        size, _unrelated = steward_inputs.packet_limits(int(packet_size))
+        largest = max((len(plan.members) for plan in plans), default=0)
+        usage.limit("steward.packet_size", 0, largest, reached=largest >= size and len(plans) > 1, value=size, home=home)
         by_record = {row["record"]: row for row in eligible}
         packet_rows = []
         observations: list[str] = []
@@ -7861,7 +7869,9 @@ def _drive_run(
         # would also mean a close-out whose ledger write failed could
         # never be retried "with no count of its own" (02-schema §3a).
         attempts_made = _attempt_count(packet_record)
+        this_part = {"item": f"{run_id} {packet_index}", "step": "steward.decide", "value": attempt_cap, "home": home}
         if _exhausted(manifest, packet_record, attempt_cap):
+            usage.limit("runs.attempt_cap", attempts_made, left=len(_non_terminal_records(packet_record)), left_as="dropped", of="lessons", **this_part)
             if dry_run:
                 # The rehearsal reports everything the real close-out
                 # would give up, not just the records: a packet can reach
@@ -7908,6 +7918,7 @@ def _drive_run(
         stage.mkdir(parents=True, exist_ok=True)
         attempt_at = chrono.now_iso()
         attempt_no = attempts_made if _retry_only(manifest, packet_record) else attempts_made + 1
+        usage.limit("runs.attempt_cap", attempts_made, attempt_no, **this_part)
         if dry_run:
             if needs_model:
                 _reattempt_packet(packet_record)

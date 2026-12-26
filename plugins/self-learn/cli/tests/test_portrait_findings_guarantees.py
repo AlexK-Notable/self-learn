@@ -12,6 +12,7 @@ import pytest
 
 from self_learn.portrait import findings, findings_write
 from self_learn.portrait.call import CallFailed
+from test_usage_limits import noted  # noqa: F401
 from test_portrait_findings_write import AGAINST, Killed, Sessions, blocks, offer, world  # noqa: F401  (a fixture)
 
 FLOOD, ALWAYS, THIN = "after a flood", "without fail", "In one of the"
@@ -145,7 +146,7 @@ def test_nights_that_go_wrong_anywhere(world, monkeypatch, tmp_path, at, how):  
 
 
 @pytest.mark.parametrize("how", ["malformed", "first missing", "quota", "never sent", "killed"])
-def test_an_offer_that_waits_is_tried_again_on_three_later_nights(world, monkeypatch, how):  # noqa: F811
+def test_an_offer_that_waits_is_tried_again_on_three_later_nights(world, monkeypatch, how, noted):  # noqa: F811
     """Nobody has seen it, and whatever goes wrong with it, it does not hold up new writing for longer."""
     world.sessions = replies = Replies()
     monkeypatch.setattr(findings_write, "answer", replies)
@@ -175,6 +176,7 @@ def test_an_offer_that_waits_is_tried_again_on_three_later_nights(world, monkeyp
     replies.sent.clear()
     world.clock += 86400
     assert world.night()["kept"] == 1 and replies.kinds == ["write", "rows", "text"] and world.one()["id"] != key
+    assert (3, 3, 3, True, 1, "findings", "dropped") in noted["user_model.findings_tries"]
 
 
 @pytest.mark.parametrize("how", ["malformed", "killed"])

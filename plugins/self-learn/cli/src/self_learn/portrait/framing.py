@@ -204,6 +204,9 @@ def skip(home: Path, why: dict[str, str]) -> dict[str, int]:
     most = settings.resolve_int(home, "user_model.tries")  # for a decision whose own transcript or calls fail
     for moment, reason in why.items():
         tries = int(before.get(moment, {}).get("tries") or 0) + (reason in FAILED)
+        if reason in FAILED:
+            usage.limit("user_model.tries", tries - 1, tries, left=int(tries >= most), left_as="dropped", of="predictions",
+                        item=moment, step="user-model.guess", value=most, home=home)
         row: dict[str, Any] = {"moment": moment, "at": chrono.now_iso(), "skipped": reason}
         if reason not in FINAL and not reason.startswith(TOO_LATE) and tries < most:
             row["tries"] = tries

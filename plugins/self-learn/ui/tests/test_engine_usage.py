@@ -14,7 +14,8 @@ from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
 from self_learn.primitives import locks
 from self_learn.sdksession.fake import FakeSdkClient
-from self_learn.usage import db, record
+from self_learn.usage import db, limits, record
+from self_learn_ui import ask_runner
 from self_learn_ui.engine import sdk
 from self_learn_ui.engine.base import PaneContext
 
@@ -229,3 +230,38 @@ def test_a_chat_whose_claude_code_does_not_start_was_never_sent(home, monkeypatc
 
     chat(home, monkeypatch, Missing(home), script)
     assert rows(home, "calls", "ending") == [("not-started",)]
+
+
+def test_each_message_says_how_near_the_chats_limits_it_came(home, monkeypatch):
+    async def script(engine, context):
+        await heard(engine.start(context))
+        await engine.close()
+
+    chat(home, monkeypatch, Client(home, answer(0.25)), script)
+    assert rows(home, "limit_checks", "limit_name, value, used_after, reached") == [
+        ("pane.max_turns", 5, 1, 0), ("pane.max_budget_usd", 1, 0.25, 0)]
+
+
+def test_an_answer_too_many_leaves_a_run_that_says_so_and_a_repeat_does_not(home, monkeypatch):
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_ASK_AT_ONCE", "1")
+
+    async def go():
+        runner = ask_runner.FakeAskRunner(publish=lambda _e: None, hold=True, home=home)
+        assert runner.turned_down("one") is None and await runner.start("one", "why?") is None
+        assert runner.turned_down("one")  # still being answered: no limit
+        assert runner.turned_down("two")
+        assert runner.turned_down("summary:x", "summaries")
+
+    asyncio.run(go())
+    assert sorted(rows(home, "runs", "job, ending")) == [("ask", "held"), ("summaries", "held")]
+    assert rows(home, "limit_checks", "limit_name, value, used_before, reached, left_undone") == [("ask.at_once", 1, 1, 1, 1)] * 2
+
+
+def test_a_turn_is_told_which_of_those_at_once_it_is(home):
+    async def go():
+        runner = ask_runner.RealAskRunner(home=home, publish=lambda _e: None, argv_prefix=["x"], env={"A": "b"})
+        runner._begin("one", "why?")
+        runner._begin("two", "why?")
+        return runner._turn_env()
+
+    assert asyncio.run(go()) == {"A": "b", "SELF_LEARN_HOME": str(home), limits.AT_ONCE_ENV: "2"}

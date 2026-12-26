@@ -12,6 +12,7 @@ from self_learn import cli, script_box, script_proof, skill_scripts as scripts, 
 from self_learn.invocation_sdk import backend as sdk
 from self_learn.invocation.contract import Containment
 from self_learn.overseer import skills
+from test_usage_limits import noted  # noqa: F401
 from support import git
 
 PY = "#!/usr/bin/env python3\n"
@@ -211,7 +212,7 @@ def test_other_systems_refuse_to_run_review_and_activate(env, monkeypatch, capsy
     assert why in scripts.listed(env.home)[0]["cannot_run_here"]
 
 
-def test_caps_screen_and_new_versions(env, monkeypatch):
+def test_caps_screen_and_new_versions(env, monkeypatch, noted):  # noqa: F811
     calls = fake(monkeypatch)
     (env.home / "config.yaml").write_text("scripts:\n  reviews_per_day: 1\noverseer:\n  script_reviews_per_run: 1\n")
     a = held(env)
@@ -232,6 +233,7 @@ def test_caps_screen_and_new_versions(env, monkeypatch):
     assert newer["state"] == "drafted" and scripts.get(env.home, a["id"])["state"] == "active"
     with pytest.raises(ValueError, match="superseded"):
         scripts.review(env.home, a["id"], note="old")
+    assert (1, 1, 1, True, 1, "reviews", "waits") in noted["scripts.reviews_per_day"] and (1, 1, 1, True, 1, "reviews", "waits") in noted["overseer.script_reviews_per_run"]
 
 
 def test_a_draft_the_screen_refused_is_said_once_in_plain_words_not_every_run(env, monkeypatch):

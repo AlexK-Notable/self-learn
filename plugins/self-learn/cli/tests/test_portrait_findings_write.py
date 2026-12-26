@@ -13,6 +13,7 @@ from self_learn.portrait import call, discuss, findings, findings_write, foresig
 from self_learn.portrait.call import CallFailed
 from self_learn.portrait.findings_types import Thread
 from self_learn.primitives import chrono, locks
+from test_usage_limits import noted  # noqa: F401
 from support import make_home
 
 A, B = "um-1a2b", "um-2a3b"
@@ -865,7 +866,7 @@ def test_the_nights_have_a_ceiling_of_their_own(world, spent, kinds, reason):
     assert (world.sessions.kinds, done["reason"]) == (kinds, reason)
 
 
-def test_how_often_findings_are_written_is_the_persons_number(world, monkeypatch):
+def test_how_often_findings_are_written_is_the_persons_number(world, monkeypatch, noted):  # noqa: F811
     monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_RUNS_PER_WEEK", "0")
     done = world.night()
     assert (done["calls"], done["reason"], done["problem"]) == (0, "write_limit", None) and "allow no new findings" in done["message"]
@@ -874,6 +875,7 @@ def test_how_often_findings_are_written_is_the_persons_number(world, monkeypatch
     world.entry["because"] = "You said so over and over."
     world.next_night()
     assert "written once in the last seven days" in world.night()["message"]
+    assert any(n[3] for n in noted["user_model.findings_runs_per_week"])
 
 
 def test_how_often_it_was_written_is_counted_and_not_read_off_the_limit(world, monkeypatch):
@@ -1432,12 +1434,13 @@ def test_a_run_says_how_many_calls_it_needed_and_had(world, kind):
 
 
 @pytest.mark.parametrize("kind", ["night", "hand"])
-def test_the_calls_of_a_run_are_the_persons_number(world, monkeypatch, kind):
+def test_the_calls_of_a_run_are_the_persons_number(world, monkeypatch, kind, noted):  # noqa: F811
     monkeypatch.setenv(f"SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_CALLS_{'PER_NIGHT' if kind == 'night' else 'BY_HAND'}", "4")
     checks(world, ["The steward"])
     done = findings_write.run(world.home, kind=kind)
     assert (done["calls"], done["reason"]) == (3, "call_limit") and world.sessions.kinds == ["write", "rows", "text"]
     assert "1 of the 4" in done["problem"]
+    assert (4, 0, 3, True) in [n[:4] for n in noted[findings_write.CALLS[kind]]]
 
 
 def test_nothing_of_the_mending_is_carried_to_another_run(world):

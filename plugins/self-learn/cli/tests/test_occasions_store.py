@@ -16,6 +16,7 @@ from self_learn.mining import sources
 from self_learn.occasions import call, land, pieces, presence, spend, store
 from self_learn.primitives import fsops
 from self_learn.provider import ProviderRefused
+from test_usage_limits import noted  # noqa: F401
 from support import make_home
 from test_skill_loads import _write, _write_always_loaded
 
@@ -163,7 +164,7 @@ def test_delivery_stays_in_its_file_and_time(logs):
     assert presence.judge(home, parent, rec, "2026-12-01T12:00:00Z") == ("unknown", False)
 
 
-def test_spend_survives_rebuild_and_bad_data_stops_embedding(logs, monkeypatch):
+def test_spend_survives_rebuild_and_bad_data_stops_embedding(logs, monkeypatch, noted):  # noqa: F811
     home, _ = logs
     monkeypatch.setenv("SELF_LEARN_OVERRIDE_OCCASIONS_EMBED_MONTHLY_USD", "20")
     spend.record(home, 1_000_000, NOW)
@@ -199,6 +200,7 @@ def test_spend_survives_rebuild_and_bad_data_stops_embedding(logs, monkeypatch):
         spend.record(home, 100, NOW)
     assert path.read_bytes() == previous
     assert spend.remaining(home, NOW) == 0
+    assert any(n[3] for n in noted["occasions.embed_monthly_usd"])
 
 
 def test_routes_reject_other_billing_and_keep_the_key_local(logs, monkeypatch):

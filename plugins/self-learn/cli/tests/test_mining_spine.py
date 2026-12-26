@@ -245,6 +245,7 @@ def test_s4_typed_turns_are_byte_identical_and_mined_messages_shorten_first(root
     assert "AGENT (L2): " + m[:400] + " [shortened from 3000 chars — open_stretch(after_turn=1) shows it whole] " + m[-400:] + "\n" in tight.text
     assert n in tight.text  # the new stretch is untouched
     assert not tight.over_budget
+    assert tight.tokens_whole == full.tokens_whole == full.tokens_est > tight.tokens_est  # S-NEXT-usage: what it was before
 
     tighter = build_spine(s, 3, 4, spine_tokens=1_000)
     assert n[:1200] + " [shortened from 3000 chars — open_stretch(after_turn=2)" in tighter.text

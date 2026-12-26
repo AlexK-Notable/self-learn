@@ -315,6 +315,9 @@ def _seed(db: sqlite3.Connection, clock: _Clock) -> None:
         put("starters", "started_by", ((n, h, w) for n, (h, w) in STARTERS.items()))
         put("payers", "payer", ((n, r, w) for n, (r, w) in shape.PAYERS.items()))
         put("endings", "ending", shape.ENDINGS.items())
+        from ..settings_plain import plain_for  # late: it is above this module
+
+        put("limits", "limit_name", ((n, k.unit, k.per, plain_for(n).label) for n, k in shape.LIMITS.items()))
 
 
 def _open(home: Path, clock: _Clock, *, lost: str, soon: bool = False) -> sqlite3.Connection:

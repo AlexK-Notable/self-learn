@@ -27,6 +27,7 @@ from self_learn.mining import check, contract, engine, flags as flags_mod, tools
 from self_learn.mining import waiting as mining_waiting
 from self_learn.mining.spine import SESSION_OPENINGS, SpineFlag
 from self_learn.records import Record
+from test_usage_limits import noted  # noqa: F401
 from support import commit_all, git, make_home
 
 PROJECT = "-work-host"
@@ -340,7 +341,7 @@ def test_e2_parallel_is_clamped_to_eight(home, monkeypatch):
 # ===================================================================== E3
 
 
-def test_e3_the_runaway_guard_stops_calls_and_keeps_their_cursors(home, root, tmp_path, monkeypatch):
+def test_e3_the_runaway_guard_stops_calls_and_keeps_their_cursors(home, root, tmp_path, monkeypatch, noted):  # noqa: F811
     b = Backend(cost=3.0)
     monkeypatch.setattr(invocation.registry, "backend_for", lambda *a, **k: b)
     monkeypatch.setenv("SELF_LEARN_MINER_PARALLEL", "1")
@@ -363,6 +364,7 @@ def test_e3_the_runaway_guard_stops_calls_and_keeps_their_cursors(home, root, tm
         else:
             assert cursor(p) is None and rows[p.stem]["out_status"] is None
     assert contract.validate_run(rec) == []
+    assert (5.0, 0, 6.0, True, 2, "sessions", "waits") in noted["miner.max_run_usd"]
 
 
 def test_partial_retry_price_stops_the_next_session(home, root, backend, tmp_path, monkeypatch):
@@ -1461,7 +1463,7 @@ def test_two_transient_failures_in_a_row_make_exactly_one_retry(home, root, back
     assert calls["attempts"] == 2 and calls["ok"] is False
 
 
-def test_max_sessions_per_run_defers_the_rest_behind_their_cursors(home, root, backend, tmp_path, monkeypatch):
+def test_max_sessions_per_run_defers_the_rest_behind_their_cursors(home, root, backend, tmp_path, monkeypatch, noted):  # noqa: F811
     monkeypatch.setenv("SELF_LEARN_MINER_MAX_SESSIONS_PER_RUN", "2")
     sids = ["s1maxone-0000", "s2maxtwo-0000", "s3maxthr-0000"]
     paths = [write_session(root, sid, session_rows(sid, host(tmp_path))) for sid in sids]
@@ -1470,6 +1472,7 @@ def test_max_sessions_per_run_defers_the_rest_behind_their_cursors(home, root, b
     assert cursor(paths[2]) is None and cursor(paths[0])["lines"] == 7
     run(home)
     assert _called(backend, 2) == sids[2:] and cursor(paths[2])["lines"] == 7
+    assert (2, 0, 2, True, 1, "sessions", "waits") in noted["miner.max_sessions_per_run"]
 
 
 def test_project_resurfacing_counts_only_the_rejected_records_project(home, root, backend, tmp_path):

@@ -42,10 +42,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
-from self_learn import settings
+from self_learn import settings, usage
 from self_learn.primitives import procs
+from self_learn.usage import limits as usage_limits
 
 from . import uilog
+from .chat_usage import aside
 from .runner import release_after, resolve_self_learn_argv_prefix, stop_windows, windows_stopped_code
 
 __all__ = [
@@ -193,8 +195,7 @@ class AskRunner(ABC):
         if turn is not None and not turn.finished:
             return ("A summary of this report is already being written." if summary
                     else "Still answering your last question.")
-        live = sum(1 for t in self._turns.values() if not t.finished)
-        if live >= (most := self._at_once()):
+        if self._live() >= (most := self._at_once()):
             many = {2: "Two", 3: "Three", 4: "Four", 5: "Five", 6: "Six"}.get(most, str(most))
             if summary:
                 return ("An answer or summary is already being written; try again when it is finished." if most == 1
@@ -202,6 +203,18 @@ class AskRunner(ABC):
             return ("A question is already being answered on another item; ask again when it is finished." if most == 1
                     else f"{many} questions are already being answered on other items; ask again when one finishes.")
         return None
+
+    def turned_down(self, key: str, job: str = "ask") -> str | None:
+        """:meth:`refusal` for a turn that was asked for. One too many leaves a
+        run of *job* in the usage database that says so."""
+        refused, turn, home = self.refusal(key), self._turns.get(key), self.home
+        if refused is not None and home is not None and (turn is None or turn.finished):
+            live, most = self._live(), self._at_once()
+            aside(lambda: usage.held(job, home, uuid.uuid4(), "ask.at_once", live, started_by=usage.by_hand(), value=most, left=1))
+        return refused
+
+    def _live(self) -> int:
+        return sum(1 for t in self._turns.values() if not t.finished)
 
     def _at_once(self) -> int:
         """How many turns the UI may have in flight, asked anew each time."""
@@ -313,6 +326,11 @@ class RealAskRunner(AskRunner):
         full["SELF_LEARN_HOME"] = str(self._home)
         return full
 
+    def _turn_env(self) -> dict[str, str]:
+        """For a turn that has just begun: its usage record says which one of
+        those the settings allow at once it is."""
+        return {**self._full_env(), usage_limits.AT_ONCE_ENV: str(self._live())}
+
     def _turn_timeout(self) -> float:
         if self._ask_timeout is not None:
             return self._ask_timeout
@@ -325,14 +343,14 @@ class RealAskRunner(AskRunner):
         return _DEFAULT_ASK_TIMEOUT_SECS
 
     async def start(self, item_id: str, message: str, *, header: dict | None = None) -> str | None:
-        refused = self.refusal(item_id)
+        refused = self.turned_down(item_id)
         if refused is not None:
             return refused
         turn = self._begin(item_id, message)
         try:
             proc = await procs.async_owned_child(
                 *self._argv_prefix, "ask", item_id, "--message-file", "-", "--stream",
-                env=self._full_env(), stdin=asyncio_subprocess.PIPE,
+                env=self._turn_env(), stdin=asyncio_subprocess.PIPE,
                 stdout=asyncio_subprocess.PIPE, stderr=asyncio_subprocess.PIPE,
             )
         except OSError as exc:
@@ -365,7 +383,7 @@ class RealAskRunner(AskRunner):
 
     async def start_summary(self, kind: str, ref: str, *, again: bool = False) -> str | None:
         key = summary_key(kind, ref)
-        refused = self.refusal(key)
+        refused = self.turned_down(key, "summaries")
         if refused is not None:
             return refused
         turn = self._begin(key, "", channel="summary")
@@ -373,7 +391,7 @@ class RealAskRunner(AskRunner):
             proc = await procs.async_owned_child(
                 *self._argv_prefix, "summarise", f"{kind}:{ref}", "--stream",
                 *(["--again"] if again else []),
-                env=self._full_env(), stdin=asyncio_subprocess.DEVNULL,
+                env=self._turn_env(), stdin=asyncio_subprocess.DEVNULL,
                 stdout=asyncio_subprocess.PIPE, stderr=asyncio_subprocess.PIPE,
             )
         except OSError as exc:
@@ -387,14 +405,14 @@ class RealAskRunner(AskRunner):
 
     async def start_command(self, key: str, argv: list[str], *, message: str = "",
                             stream: bool = False, channel: str = "command") -> str | None:
-        refused = self.refusal(key)
+        refused = self.turned_down(key, "talk" if argv[:2] == ["user-model", "discuss"] else "user-model")
         if refused is not None:
             return refused
         turn = self._begin(key, message, channel=channel)
         try:
             proc = await procs.async_owned_child(
                 *self._argv_prefix, *argv,
-                env=self._full_env(), stdin=asyncio_subprocess.DEVNULL,
+                env=self._turn_env(), stdin=asyncio_subprocess.DEVNULL,
                 stdout=asyncio_subprocess.PIPE, stderr=asyncio_subprocess.PIPE,
             )
         except OSError as exc:

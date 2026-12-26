@@ -275,13 +275,17 @@ def backfill(home: Path, *, limit: int = 0, automatic: bool = False, reports: bo
 
     if locks.held_here(gitops.commit_lock_path(home)):
         raise ledger_ops.LedgerOpsError("Backfill needs the ledger lock to be released before calling the model.")
-    folder = cache_dir(home)
-    folder.mkdir(parents=True, exist_ok=True)
-    with locks.repo_section(folder / "pass.lock", 0, "another title pass", timeout_error=TitlePassBusy):
-        return _pass(home, folder, limit=limit, automatic=automatic, reports=reports, now=time.time() if now is None else now)
+    return _only_pass(home, limit=limit, automatic=automatic, reports=reports, now=time.time() if now is None else now)
 
 
 @usage.as_run("titles")
+def _only_pass(home: Path, **how: Any) -> dict[str, Any]:
+    folder = cache_dir(home)
+    folder.mkdir(parents=True, exist_ok=True)
+    with locks.repo_section(folder / "pass.lock", 0, "another title pass", timeout_error=TitlePassBusy):
+        return _pass(home, folder, **how)
+
+
 def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: bool, now: float) -> dict[str, Any]:
     candidates, damaged = _inventory(home, automatic=automatic, reports=reports)
     model = _model(home) if candidates else ""
@@ -341,6 +345,8 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: boo
             state["billing_hold"] = {"reason": reason, "retry_at": now + RETRY_SECONDS}
             _save_retry_state(state_path, state)
             break
+        tries = settings.resolve_int(home, "titles.tries")
+        usage.limit("titles.tries", passes, passes + 1, left=int(passes + 1 >= tries), left_as="dropped", item=rid, value=tries, home=home)
         pending["reason"] = reason
         state[rid] = pending
         _save_retry_state(state_path, state)

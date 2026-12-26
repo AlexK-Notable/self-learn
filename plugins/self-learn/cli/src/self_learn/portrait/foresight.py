@@ -16,7 +16,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from .. import user_model
+from .. import usage, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
 from . import framing, moments, view
@@ -166,6 +166,7 @@ def guess(home: Path, *, limit: int, done: dict[str, Any] | None = None) -> int:
     why |= {m["id"]: framing.SECRET for m in due if secret_scan(m["id"])}
     due = [m for m in due if m["id"] not in why]
     old = max(0, len(due) - limit)
+    usage.limit("user_model.predictions_per_night", 0, len(due) - old, left=old, value=limit, home=home)
     why |= dict.fromkeys((m["id"] for m in due[:old]), framing.CROWDED)
     stamp = f"{int(time.time()):x}"
     from . import voice  # it builds on this module

@@ -205,8 +205,8 @@ def _entry(module, inner, call):
     _entry(portrait_job, "_alone", lambda h: ("user-model", lambda: portrait_job.refresh_words(h))),
     _entry(findings_write, "_pass", lambda h: ("user-model", lambda: findings_write.run(h, kind="night"))),
     _entry(occasions_job, "_alone", lambda h: ("occasions", lambda: occasions_job.run(h))),
-    _entry(lesson_title_job, "_inventory", lambda h: ("titles", lambda: lesson_title_job._pass(
-        h, h, limit=1, automatic=False, reports=False, now=0.0))),
+    _entry(lesson_title_job, "_inventory", lambda h: ("titles", lambda: lesson_title_job._only_pass(
+        h, limit=1, automatic=False, reports=False, now=0.0))),
     _entry(ask, "_clock", lambda h: ("ask", lambda: ask.run_ask(h, "att-1", "why"))),
     _entry(ask, "_resolve_timeout", lambda h: ("login", lambda: ask.check_login(h))),
     _entry(summarise, "parse_target", lambda h: ("summaries", lambda: summarise.run_summarise(h, "x"))),

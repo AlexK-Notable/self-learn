@@ -265,7 +265,8 @@ class SdkPaneEngine(PaneEngine):
                 raise ChatRefused(refused)
         assert self._approved is not None
         options, self._approved = self._approved[1], None
-        self._usage = ChatUsage(ctx.self_learn_home, self._model, options.env)
+        self._usage = ChatUsage(ctx.self_learn_home, self._model, options.env,
+                                max_turns=options.max_turns, max_budget_usd=options.max_budget_usd)
         with self._usage.turn(ctx.first_message) as call:
             await self._usage.launch(call, resumes=options.resume)
             client = ClaudeSDKClient(options=options)

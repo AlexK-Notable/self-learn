@@ -366,6 +366,23 @@ def _max_budget_usd(*, home: Path | str) -> float | None:
     return cast("float | None", value)
 
 
+def _bounds(spec: SessionSpec, options: ClaudeAgentOptions) -> dict[str, tuple[float, int]]:
+    """The settings that bound this session, for the usage database. A session
+    that names its own limit has none, but for the steward's, whose limit is
+    ``steward.turns_per_lesson`` for each lesson in it."""
+    found: dict[str, tuple[float, int]] = {}
+    turns, money = getattr(options, "max_turns", None), getattr(options, "max_budget_usd", None)
+    items = spec.usage.items if spec.usage is not None else None
+    if turns is not None and spec.max_turns is None:
+        if name := _MAX_TURNS_SETTING_NAME.get(SELECTOR_FOR_SURFACE.get(spec.surface, "")):
+            found[name] = turns, 1
+    elif turns is not None and spec.surface == "steward" and items:
+        found["steward.turns_per_lesson"] = turns, items
+    if money is not None:
+        found["sdk.max_budget_usd"] = money, 1
+    return found
+
+
 class CliSessionPolicy:
     """This engine's `sdksession.policy.SessionPolicy` (spec §4.3),
     structurally -- no import of `SessionPolicy` is needed to satisfy a
@@ -1100,7 +1117,7 @@ async def _drive(spec: SessionSpec, call: usage_record.Call | None = None) -> Sd
         )
 
     if call is not None:
-        call.launch(options.model, options.env, resumes=options.resume)
+        call.launch(options.model, options.env, resumes=options.resume, bounds=_bounds(spec, options))
     client = ClaudeSDKClient(options=options)
     if os.name == "nt":
         # S-180: the one place every CLI model-backed command passes

@@ -17,10 +17,10 @@ from typing import Any
 from self_learn import provider, usage
 from self_learn.usage import record
 
-__all__ = ["ChatUsage"]
+__all__ = ["ChatUsage", "aside"]
 
 
-def _aside(save: Callable[[], None]) -> None:
+def aside(save: Callable[[], None]) -> None:
     """Off the page's loop. Where no thread is to be had, the row goes
     without its end: the page is worth more."""
     try:
@@ -35,8 +35,11 @@ def _aside(save: Callable[[], None]) -> None:
 class ChatUsage:
     """One chat, from its first message to its close."""
 
-    def __init__(self, home: Path | str, model: str, env: Mapping[str, str]) -> None:
+    def __init__(self, home: Path | str, model: str, env: Mapping[str, str], *, max_turns: int | None = None,
+                 max_budget_usd: float | None = None) -> None:
         self._home, self._model, self._env = home, model, env
+        self._bounds = {name: (value, 1) for name, value in (
+            ("pane.max_turns", max_turns), ("pane.max_budget_usd", max_budget_usd)) if value is not None}
         self._run: usage.Run | None = None
         self._turn: record.Call | None = None
         #: What broke a turn that nothing was raised for, and how the last one ended.
@@ -53,7 +56,7 @@ class ChatUsage:
             except Exception:  # noqa: BLE001 -- see the module
                 pass
 
-        _aside(save)
+        aside(save)
 
     def _next(self, text: str) -> record.Call:
         """The call of the next message. It goes on with the turn before,
@@ -93,17 +96,17 @@ class ChatUsage:
         if result is None:
             stopped = raised or self._broke or asyncio.CancelledError()
             self._ended = "failed" if isinstance(stopped, Exception) else "stopped"
-            _aside(lambda: call.finish(raised=stopped))
+            aside(lambda: call.finish(raised=stopped))
             return
         self._ended = "failed" if result.is_error else "ok"
         ended = SimpleNamespace(ok=not result.is_error, failure="exit" if result.is_error else None,
                                 session_id=result.session_id, denials=result.permission_denials)
-        _aside(lambda: call.finish(ended))
+        aside(lambda: call.finish(ended))
 
     async def launch(self, call: record.Call, *, resumes: str | None = None) -> None:
         """Save the row of *call*, before anything of it is sent."""
         try:
-            await asyncio.to_thread(call.launch, self._model, self._env, resumes=resumes)
+            await asyncio.to_thread(call.launch, self._model, self._env, resumes=resumes, bounds=self._bounds)
         except RuntimeError:  # no thread to be had
             pass
 
@@ -123,4 +126,4 @@ class ChatUsage:
             run.raised = "CancelledError"
         else:
             run.status = self._ended
-        _aside(lambda: record.run_row(run))
+        aside(lambda: record.run_row(run))
