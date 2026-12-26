@@ -135,7 +135,10 @@ _FORBIDDEN_RE = re.compile(r"\b(ratified|ruled|stated|contradicted)\b", re.IGNOR
 #: heading — the gate's own probe forged one. Refused here the same
 #: secret-scan-style way `cases._refuse_headings` refuses a case's free
 #: text: never escaped, never silently accepted.
-_STRUCTURAL_RE = re.compile(r"\n|^#+", re.MULTILINE)
+#: Every character the reader ends a line at (`str.splitlines`), not only the
+#: newline: after any other the rest of a value read back as a field too
+#: (S-NEXT-model-guards).
+_STRUCTURAL_RE = re.compile(r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]|^#+", re.MULTILINE)
 
 
 def _refuse_structural(*texts: str | None) -> None:
@@ -143,7 +146,7 @@ def _refuse_structural(*texts: str | None) -> None:
         if text and _STRUCTURAL_RE.search(text):
             raise UserModelError(
                 "user-model: a free-text field contains an embedded newline "
-                "or a leading '#' heading-shaped line — refused (structural "
+                "(or another line separator) or a leading '#' heading-shaped line — refused (structural "
                 "refusal, gate r2 B1)"
             )
 
@@ -485,6 +488,13 @@ def _text_list(name: str, value: object) -> list[str]:
 _INTO = "consolidated-into:"
 
 
+def went_into(entry: dict) -> str:
+    """The id *entry* names as the one it went into, however it was spelled;
+    "" when it ended for another reason or stands."""
+    text = str(entry.get("changed_condition") or "").strip()
+    return text.removeprefix(_INTO).strip() if text.startswith(_INTO) and entry.get("status") == "LAPSED" else ""
+
+
 def became(containers: dict[str, list[dict]]) -> dict[str, str]:
     """For each entry that ended in favour of another, the CURRENT one it is
     today, through as many as it takes. One whose line was dropped is not here."""
@@ -546,8 +556,8 @@ def _render_entry(e: dict) -> str:
     lines.append(f"- conditions: {_fmt_list(e.get('conditions') or [])}")
     lines.append(f"- status: {e['status']}")
     if e["status"] == "LAPSED":
-        lines.append(f"- lapsed_at: {e['lapsed_at']}")
-        lines.append(f"- changed_condition: {e['changed_condition']}")
+        # Older records may lack either: they stay as they are, and never stop the next write.
+        lines += [f"- {name}: {e.get(name) or ''}".rstrip() for name in ("lapsed_at", "changed_condition")]
         if e.get("joined_because"):
             lines.append(f"- joined_because: {e['joined_because']}")
     lines.append(f"- source: {e['source']}")
@@ -776,23 +786,19 @@ def lapse_entry(
         )
     if not isinstance(named[0], str):  # an agent's update is YAML, and a job must be able to refuse it and go on
         raise UserModelUsageError(f"user-model lapse: the cause must be text, got {type(named[0]).__name__}")
+    if not named[0].strip().removeprefix(_INTO).strip():
+        raise UserModelUsageError("user-model lapse: the cause is blank; say what changed, what speaks against it or where it went")
     if UM_ID_RE.match(entry_id) is None:
         raise UserModelUsageError(f"user-model lapse: malformed entry id {entry_id!r}")
 
     given = {"changed_condition": changed_condition, "contrary": contrary, "consolidated_into": consolidated_into, "at": at}
     # The stored text is what readers follow, so a reason spelled like it is a
-    # consolidation too, with all that goes with one (S-NEXT-model-guards).
-    if (spelled := (changed_condition or contrary or "").strip()).startswith(_INTO):
-        changed_condition = contrary = None
-        consolidated_into = spelled.removeprefix(_INTO)
-    if consolidated_into is not None:
-        changed_text = f"consolidated-into:{consolidated_into}"
-    else:
-        changed_text = changed_condition or contrary
-    # `named` above already guarantees exactly one of the three is
-    # truthy, so this is never None here — asserted, not re-validated,
-    # purely so the type checker sees a plain `str` from here on.
-    assert changed_text is not None
+    # consolidation too, with all that goes with one (S-NEXT-model-guards). Both
+    # spellings come to the id as the reader will see it, before it is looked up.
+    changed_text = named[0]
+    if consolidated_into or changed_text.strip().startswith(_INTO):
+        consolidated_into = changed_text.strip().removeprefix(_INTO).strip()
+        changed_text = f"{_INTO}{consolidated_into}"
     _check_vocabulary(changed_text)
     # B2 (item 2): the changed-condition/contrary text is free text like
     # any other — scan it before it can ever reach the committed file.
@@ -831,7 +837,7 @@ def lapse_entry(
             if by in ("steward", "overseer", "distiller"):
                 from .portrait import discuss  # it builds on this module
 
-                if consolidated_into is not None and found.get("source") == "own-words":  # whoever wrote them down
+                if consolidated_into and found.get("source") == "own-words":  # whoever wrote them down
                     raise UserModelError(f"user-model lapse: {entry_id} is in the user's own words, which go into no other entry")
                 if entry_id in discuss.on_the_table(home):
                     raise UserModelError(f"user-model lapse: the user has {entry_id} in an open draft; "

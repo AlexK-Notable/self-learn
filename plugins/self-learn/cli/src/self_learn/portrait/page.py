@@ -451,6 +451,8 @@ def restore(home: Path, entry_id: str, *, receipt: Callable[[], dict[Path, str]]
             _l, now = user_model._find(containers, user_model.became(containers).get(entry_id, ""))  # noqa: SLF001
             if (newer is not None and newer["status"] == "CURRENT" and newer.get("rewrote") == entry_id
                     and newer.get("source") != "own-words" and not newer.get("confirmed_at")
+                    # ``rewrote`` alone does not tell: older records of a line that went into it may have left it there.
+                    and not any(user_model.went_into(e) == into for held in containers.values() for e in held if e["id"] != entry_id)
                     and newer["id"] not in discuss.on_the_table(home)):
                 user_model.lapsed(newer, "you put back what it had replaced")
                 challenge.swap(containers, doc, newer["id"], entry["id"])

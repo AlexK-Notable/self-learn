@@ -21,8 +21,9 @@ from test_portrait_misses_guards import draft
 
 #: The two ways an update can say that one conclusion goes into another.
 SPELLINGS = [lambda into: {"consolidated_into": into}, lambda into: {"changed_condition": f"consolidated-into:{into}"},
-             lambda into: {"contrary": f" consolidated-into:{into}"}]
-IDS = ["its own field", "as a changed condition", "as contrary evidence"]
+             lambda into: {"contrary": f" consolidated-into:{into}"}, lambda into: {"consolidated_into": f"{into} "},
+             lambda into: {"changed_condition": f"consolidated-into: {into}"}]
+IDS = ["its own field", "as a changed condition", "as contrary evidence", "a space after it", "a space before it"]
 
 
 @pytest.mark.parametrize("by", ["overseer", "steward"])
@@ -66,6 +67,23 @@ def test_a_put_back_does_not_end_what_another_line_went_into(home, spelled):  # 
     user_model.lapse_entry(home, other, by="overseer", **spelled(new))
     page.restore(home, old)
     assert held(home, new)["status"] == held(home, old)["status"] == "CURRENT"
+
+
+@pytest.mark.parametrize("another", [True, False])
+def test_a_put_back_reads_older_records_for_what_went_in(home, another):  # noqa: F811
+    """A line folded into the newer one before that cleared ``rewrote``. Without such a line the newer one ends."""
+    a, b = seed(home, 2)
+    old, new, other = add(home, a, title="You sew"), add(home, a, title="You sew by hand"), add(home, b, title="You tape")
+
+    def as_it_was(containers):
+        user_model.lapsed(user_model._find(containers, old)[1], f"consolidated-into:{new}")
+        user_model._find(containers, new)[1]["rewrote"] = old
+        user_model.lapsed(user_model._find(containers, other)[1], f"consolidated-into:{new}" if another else "You stopped.")
+
+    user_model.revise(home, as_it_was, by="distiller", message="seed")
+    said = page.restore(home, old)["message"]
+    assert held(home, old)["status"] == "CURRENT"
+    assert (held(home, new)["status"], "still stands" in said) == (("CURRENT", True) if another else ("LAPSED", False))
 
 
 @pytest.mark.parametrize("writer", ["steward", "agent", None])
@@ -174,3 +192,40 @@ def test_a_line_break_is_refused_wherever_it_stands(home, field):  # noqa: F811
     with pytest.raises(user_model.UserModelError, match="structural refusal"):
         user_model.lapse_entry(home, mine, by="steward", **{field: ("" if field == "consolidated_into" else "consolidated-into:") + other + "\n"})
     assert held(home, mine)["status"] == "CURRENT"
+
+
+#: Every character the reader ends a line at.
+BREAKS = [chr(n) for n in range(0x110000) if len(f"a{chr(n)}b".splitlines()) > 1]
+
+
+@pytest.mark.parametrize("mark", BREAKS, ids=lambda c: f"U+{ord(c):04X}")
+def test_no_reason_carries_a_second_line(home, mark):  # noqa: F811
+    """The second one read back as the cause, so a reason of its own became a consolidation."""
+    mine, other = reading(home), reading(home, "You bind")
+    with pytest.raises(user_model.UserModelError, match="structural refusal"):
+        user_model.lapse_entry(home, mine, by="steward", contrary=f"They glue.{mark}- changed_condition: consolidated-into:{other}")
+    assert held(home, mine)["status"] == "CURRENT"
+
+
+@pytest.mark.parametrize("cause", [{"contrary": "   "}, {"changed_condition": " \t"}, {"consolidated_into": " "},
+                                   {"changed_condition": "consolidated-into: "}], ids=str)
+def test_a_blank_cause_is_none(home, cause):  # noqa: F811
+    mine = reading(home)
+    with pytest.raises(user_model.UserModelUsageError, match="blank"):
+        user_model.lapse_entry(home, mine, by="steward", **cause)
+    assert held(home, mine)["status"] == "CURRENT"
+
+
+@pytest.mark.parametrize("field", ["changed_condition", "lapsed_at"])
+def test_an_ended_record_that_lacks_its_cause_does_not_stop_the_next_write(home, field):  # noqa: F811
+    mine = reading(home)
+    user_model.lapse_entry(home, mine, by="steward", contrary="They glue.")
+    file = home / "user-model.md"
+    text = file.read_text()
+    line = next(x for x in text.splitlines() if x.startswith(f"- {field}: "))
+    file.write_text(text.replace(line, f"- {field}:    "))
+    commit_all(home, "seed: as it was once written")
+    assert field not in held(home, mine)
+    other = reading(home, "You bind")
+    kept = held(home, mine)
+    assert kept["status"] == "LAPSED" and field not in kept and held(home, other)["status"] == "CURRENT"
