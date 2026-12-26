@@ -92,8 +92,8 @@ On the cases:
   the guess has been changed since, say that.
 - A guess is made before self-learn learns from the decision. Where a case says "counted since the guess",
   self-learn has learned from it already: those lines count what the person did there as evidence, and some were
-  written because of it. Say that self-learn has learned this since, and what the line says now. You are not told
-  when a line was written. Never say that the guess overlooked a line, or that the model already held one, unless
+  written because of it. Say that self-learn has learned this since, and what the conclusion says now. You are not
+  told when a line was written. Never say that the guess overlooked a line, or that the model already held one, unless
   the case names that line among those it went by.
 - A decision that was reversed says "self-learn decided" and "what followed". See there who reversed it. When it was
   an agent, that is the agent's view: it does not show what the person wants, and "why" never says the person did it.
@@ -135,7 +135,11 @@ That you also wanted the shelf cleared was for that day." Or: "Self-learn believ
 at night. What you wanted was the short wait, not the patch, and the conclusion now says so."
 {distil.CHANGE_RULES}
 {distil.TOGETHER}
-{voice.TO_THEM} This goes for every "why", the questions, and every title, reason and limit."""
+{voice.TO_THEM} This goes for every "why", the questions, and every title, reason and limit.
+In all of these a line of the model is "a conclusion", never "a line", and a principle is "a perspective", never "a
+principle" or "a line": the person knows them by those names only. So not "a line now says so" but "a conclusion now
+says so". Name self-learn when you say what was guessed, believed or learned: "self-learn believed", not "the model
+held"."""
 
 
 # -------------------------------------------------------------- what was right
