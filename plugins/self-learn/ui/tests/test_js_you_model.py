@@ -16,6 +16,7 @@ from self_learn_ui.runner import RunResult
 
 import you_fixture
 import you_model_fixture as made
+from browser_page import settled, until
 from test_js_you_talk import browser, page, world  # noqa: F401 - the server and the browser
 
 expect = pytest.importorskip("playwright.sync_api").expect
@@ -42,23 +43,6 @@ INSIDE = """() => { const main = document.querySelector("main");
           wide: document.documentElement.scrollWidth > innerWidth, tall: document.documentElement.scrollHeight}; }"""
 
 
-def _settled(page):  # noqa: F811
-    page.evaluate("() => document.fonts.ready.then(() => new Promise(done => requestAnimationFrame(() => setTimeout(done, 80))))")
-
-
-def _comes_to_rest(page):  # noqa: F811
-    """What the page is like once an answer is on it: the stepped parts are measured
-    again a moment after a swap, later on a busy machine. It has five seconds to fit,
-    and is measured once more after that, so it must also stay so."""
-    for _ in range(50):
-        seen = page.evaluate(INSIDE)
-        if seen["tall"] <= MOST and not seen["over"] and not seen["cut"]:
-            break
-        page.wait_for_timeout(100)
-    page.wait_for_timeout(300)
-    return page.evaluate(INSIDE)
-
-
 @pytest.fixture
 def longest(monkeypatch, world):  # noqa: F811
     model = made.full(long=True)
@@ -71,7 +55,7 @@ def longest(monkeypatch, world):  # noqa: F811
 @pytest.mark.parametrize("state", STATES)
 def test_no_page_is_long_folds_or_scrolls_inside(page, world, longest, state):  # noqa: F811
     page.goto(world.url + you_links.MODEL + state)
-    _settled(page)
+    settled(page)
     seen = page.evaluate(INSIDE)
     assert seen["tall"] <= MOST, seen
     assert (seen["folds"], seen["scrolls"], seen["over"], seen["cut"], seen["wide"]) == (0, [], [], [], False)
@@ -81,14 +65,14 @@ def test_no_page_is_long_folds_or_scrolls_inside(page, world, longest, state):  
 def test_on_a_phone_nothing_is_cut_off(page, world, longest, state):  # noqa: F811
     page.set_viewport_size({"width": 430, "height": 932})
     page.goto(world.url + you_links.MODEL + state)
-    _settled(page)
+    settled(page)
     seen = page.evaluate(INSIDE)
     assert (seen["folds"], seen["scrolls"], seen["over"], seen["cut"], seen["wide"]) == (0, [], [], [], False)
 
 
 def test_stepping_shows_every_conclusion_of_the_chosen_perspective(page, world, longest):  # noqa: F811
     page.goto(world.url + you_links.MODEL)
-    _settled(page)
+    settled(page)
     region = page.locator('[data-fit="rows"]')
     later = region.get_by_role("button", name="Next", exact=True)
     seen = set()
@@ -103,7 +87,7 @@ def test_stepping_shows_every_conclusion_of_the_chosen_perspective(page, world, 
 
 def test_what_is_taller_than_its_part_is_read_to_the_end(page, world, longest):  # noqa: F811
     page.goto(world.url + you_links.conclusion("um-a101"))
-    _settled(page)
+    settled(page)
     region = page.locator('[data-fit="said"]')
     later = region.get_by_role("button", name="Next part", exact=True)
     read = ""
@@ -123,7 +107,7 @@ def test_what_is_taller_than_its_part_is_read_to_the_end(page, world, longest): 
 def test_the_chosen_one_is_in_sight_when_its_list_is_stepped(page, world, longest):  # noqa: F811
     last = longest["unsure"][-1]["id"]
     page.goto(f"{world.url}{you_links.part('questions')}?open={last}")
-    _settled(page)
+    settled(page)
     expect(page.locator('[data-fit="list"] .fit-bar')).to_be_visible()
     expect(page.locator('[data-fit="list"] [aria-current]')).to_be_visible()
 
@@ -141,6 +125,7 @@ def test_an_act_answers_on_the_page_and_keeps_what_was_typed_when_refused(page, 
     box.fill("I dig it over myself.")
     page.get_by_role("button", name="Keep it in my words").click()
     expect(page.locator("#said-um-a102")).to_contain_text("try again in a minute")
+    settled(page)
     expect(box).to_have_value("I dig it over myself.")
     assert asked == [["user-model", "answer", "um-a102", "--words=I dig it over myself.", "--json"]]
 
@@ -177,7 +162,10 @@ def _one(world, page, press, *, verb: list[str], says: str | None = None):  # no
     press()
     if says:
         expect(page.locator("main")).to_contain_text(says)
-    page.wait_for_timeout(150)
+    if "discuss" in verb:
+        page.wait_for_url("**/you/talk/**")
+    until(page, lambda: _calls(world), "nothing was asked for")
+    settled(page)
     assert _calls(world) == [verb] and world.ask.command_calls == []
 
 
@@ -209,7 +197,7 @@ def test_each_control_does_its_own_one_thing(page, world, monkeypatch):  # noqa:
         ("/changed", "Talk it through", None, [*about, "entry", "--ref=um-a101", "--json"]),
     ]:
         page.goto(world.url + you_links.MODEL + at)
-        _settled(page)
+        settled(page)
         if typed:
             page.locator(typed[0]).fill(typed[1])
         button = page.locator("main").get_by_role("button", name=name, exact=True)
@@ -221,7 +209,7 @@ def test_each_control_does_its_own_one_thing(page, world, monkeypatch):  # noqa:
     # Every button there is on those pages was pressed, but for the steps.
     for at in {at for at, _name in done}:
         page.goto(world.url + you_links.MODEL + at)
-        _settled(page)
+        settled(page)
         there = {t.strip() for t in page.locator("main button:not(.fit-step):visible").all_inner_texts()}
         assert there == {name for where, name in done if where == at}, at
     # What an act offers next: taking back a no, and taking back a new wording.
@@ -231,6 +219,7 @@ def test_each_control_does_its_own_one_thing(page, world, monkeypatch):  # noqa:
     model["dropped"].insert(0, model["principles"].pop(0))  # as the act will leave it
     page.get_by_role("button", name="That’s not me").click()
     expect(page.get_by_role("button", name="Undo", exact=True)).to_be_visible()
+    settled(page)
     _one(world, page, page.get_by_role("button", name="Undo", exact=True).click, verb=[*base, "restore", other["id"], "--json"])
     third, taken = model["principles"][0], world.app.state.runner.run
 
@@ -243,6 +232,7 @@ def test_each_control_does_its_own_one_thing(page, world, monkeypatch):  # noqa:
     page.get_by_label("Put it in your own words").fill("My own.")
     page.get_by_role("button", name="Keep it in my words").click()
     expect(page.locator(".one-after button")).to_have_text(["Undo"])
+    settled(page)
     _one(world, page, page.get_by_role("button", name="Undo", exact=True).click, verb=[*base, "restore", third["id"], "--undo-reword", "um-c820", "--json"])
 
 
@@ -340,6 +330,7 @@ def test_only_the_words_that_were_sent_are_done_with(page, world, monkeypatch): 
     box.fill("Not finished yet")
     page.get_by_role("button", name="That’s right").click()
     expect(page.locator(".one-after")).to_be_visible()
+    settled(page)
     expect(box).to_have_value("Not finished yet")
     # More is typed while the first words are on their way: it moves to the new conclusion.
     held = threading.Event()
@@ -356,6 +347,7 @@ def test_only_the_words_that_were_sent_are_done_with(page, world, monkeypatch): 
     box.fill("First, and then more.")
     held.set()
     expect(page.locator(".one-after")).to_contain_text("Kept.")
+    settled(page)
     expect(page.locator("#words-um-c999")).to_have_value("First, and then more.")
 
 
@@ -383,13 +375,16 @@ def test_undoing_a_new_wording_brings_the_old_one_back_and_loses_no_words(page, 
     page.get_by_label("Put it in your own words").fill("First.")
     page.get_by_role("button", name="Keep it in my words").click()
     page.wait_for_url("**/um-c999")
+    settled(page)
     page.locator("#words-um-c999").fill("First, and then more.")
     # Refused, the page stays as it is and says why beside the Undo.
     page.get_by_role("button", name="Undo", exact=True).click()
     expect(page.locator(f"#said-{old['id']}")).to_contain_text("This was settled another way.")
+    settled(page)
     expect(page.locator("h1")).to_have_text("First.")
     page.get_by_role("button", name="Undo", exact=True).click()
     page.wait_for_url(f"**/{old['id']}")
+    settled(page)
     expect(page.locator("h1")).to_have_text(old["title"])
     expect(page.locator(".one-after")).to_contain_text("Self-learn restored the previous wording.")
     expect(page.locator(".one-after button")).to_have_count(0)
@@ -422,7 +417,7 @@ def test_a_page_stays_short_whatever_is_said_on_it(page, world, longest, monkeyp
 
     monkeypatch.setattr(world.app.state.runner, "run", run)
     page.goto(world.url + you_links.MODEL + at)
-    _settled(page)
+    settled(page)
     if box:
         page.locator(box).fill("I water in the morning.\n" * 160)
         assert page.locator(box).evaluate("e => e.clientHeight") < 170  # about six lines, then it scrolls
@@ -442,7 +437,7 @@ def test_a_page_stays_short_when_no_conversation_can_be_opened(page, world, long
     monkeypatch.setattr(world.app.state.runner, "run", refuse)
     longest["discussions"] = []
     page.goto(world.url + you_links.MODEL + at)
-    _settled(page)
+    settled(page)
     page.get_by_role("button", name=re.compile("^Talk it (through|over)$")).click()
     expect(page.locator("main")).to_contain_text(WIDE[:30])
     _is_short(page, "refused")
@@ -467,7 +462,8 @@ def test_an_earlier_wording_and_a_long_refusal_leave_the_evidence_readable(page,
 
 
 def _is_short(page, said: str) -> None:  # noqa: F811
-    seen = _comes_to_rest(page)
+    settled(page)
+    seen = page.evaluate(INSIDE)
     assert seen["tall"] <= MOST, (said, seen)
     assert (seen["folds"], seen["scrolls"], seen["over"], seen["cut"]) == (0, [], [], []), (said, seen)
     assert page.evaluate(SQUEEZED) == [], said
@@ -475,7 +471,7 @@ def _is_short(page, said: str) -> None:  # noqa: F811
 
 def test_a_walk_through_a_list_its_pie_and_back(page, world, longest):  # noqa: F811
     page.goto(world.url + you_links.MODEL)
-    _settled(page)
+    settled(page)
     rows = page.locator('[data-fit="rows"]')
     step = {name: rows.get_by_role("button", name=name, exact=True) for name in ("Previous", "Next")}
     total = sum(len(longest["perspectives"][0][how]) for how in ("supports", "limits", "stretches"))
@@ -491,7 +487,8 @@ def test_a_walk_through_a_list_its_pie_and_back(page, world, longest):  # noqa: 
     last.click()
     expect(page.locator("h1")).to_have_text(title)
     page.locator(".one-where a").click()
-    _settled(page)
+    expect(rows).to_be_visible()
+    settled(page)
     expect(rows.locator(f'a[href="{href}"]')).to_be_visible()
     for was in reversed(firsts):
         step["Previous"].click()
@@ -499,7 +496,7 @@ def test_a_walk_through_a_list_its_pie_and_back(page, world, longest):  # noqa: 
 
     b = next(b for b in longest["principles"] if len(b["acted_on"]["moments"]) != len(b["acted_against"]["moments"]))
     page.goto(world.url + you_links.conclusion(b["id"]))
-    _settled(page)
+    settled(page)
     counts = {"for": len(b["acted_on"]["moments"]), "against": len(b["acted_against"]["moments"])}
     # Each slice takes the part of the circle its number does, and says that number.
     drawn = page.evaluate("""() => { const pie = document.querySelector(".one-pie svg"), r = pie.viewBox.baseVal.width / 2;
@@ -512,8 +509,8 @@ def test_a_walk_through_a_list_its_pie_and_back(page, world, longest):  # noqa: 
         assert abs(share - n / sum(counts.values())) < .02 and number == str(n), key
     for key, side in (("against", "acted_against"), ("for", "acted_on")):
         page.locator(".pie-key").get_by_role("link", name=b[side]["phrase"]).click()
-        _settled(page)
         expect(page.locator(".one-side h2")).to_have_text(re.compile(re.escape(f"The {counts[key]} times you {b[side]['phrase']}")))
+        settled(page)
         expect(page.locator(".pie-on path")).to_have_class(f"pie-{key}")
         newest = b[side]["moments"][0]
         expect(page.locator(f'.one-side time[datetime="{newest["at"]}"]').first).to_be_visible()

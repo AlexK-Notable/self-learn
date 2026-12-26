@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 import uvicorn
 
+from browser_page import PATIENCE, events_in, stop_clock, stream_up, until, watch_stream
 from conftest import _browser_or_sentinel
 from self_learn_ui import ledger
 from self_learn_ui.app import create_app
@@ -91,17 +92,25 @@ def world(tmp_path, monkeypatch):
         assert time.monotonic() < until, "in-process uvicorn never started"
         time.sleep(0.02)
 
+    def run(coro):
+        return asyncio.run_coroutine_threadsafe(coro, loop).result(PATIENCE)
+
+    async def end(key: str) -> None:
+        ask.release(key)
+        await ask.wait(key)
+
+    def publish(event: dict) -> None:
+        loop.call_soon_threadsafe(hub.publish_nowait, event)
+
     def answer(disc: str, text: str, said: str) -> None:
         """The turn ends: what was said and the reply are in the ledger."""
         talks[disc]["said"] += [{"at": "2026-12-26T10:01:00Z", "who": "you", "text": said, "problem": None},
                                 {"at": "2026-12-26T10:01:20Z", "who": "agent", "text": text, "problem": None}]
-        loop.call_soon_threadsafe(ask.release, f"talk:{disc}")
+        run(end(f"talk:{disc}"))
 
     try:
         yield SimpleNamespace(url=f"http://127.0.0.1:{port}", app=app, ask=ask, talks=talks, answer=answer,
-                              release=lambda key: loop.call_soon_threadsafe(ask.release, key),
-                              publish=lambda event: loop.call_soon_threadsafe(hub.publish_nowait, event),
-                              run=lambda coro: asyncio.run_coroutine_threadsafe(coro, loop).result(5))
+                              release=lambda key: run(end(key)), publish=publish, run=run)
     finally:
         for task in list(ask._release):  # noqa: SLF001 - nothing may hold the server open
             loop.call_soon_threadsafe(ask.release, task)
@@ -114,18 +123,59 @@ def browser(_browser_gate):
     yield from _browser_or_sentinel(_browser_gate)
 
 
+#: Counts the page's requests on their way: one is over when what the page does
+#: with its answer is done, and has asked for whatever it asks for next.
+FLYING = """(() => { window.flying = 0; const real = window.fetch;
+  window.fetch = async (...what) => {
+    window.flying += 1;
+    try {
+      const answer = await real(...what), text = await answer.text();
+      answer.text = async () => text;
+      answer.json = async () => JSON.parse(text);
+      return answer;
+    } finally {
+      const turn = new MessageChannel();
+      turn.port1.onmessage = () => { window.flying -= 1; };
+      turn.port2.postMessage(0);
+    }
+  }; })()"""
+
+
 @pytest.fixture
 def page(browser, world):
+    """A page whose time stands still: its clocks (a look every four seconds, a
+    second try after three, "Yes, empty it" for five) ring in ``_pass`` only."""
     context = browser.new_context(viewport={"width": 1440, "height": 900})
     pg = context.new_page()
     pg.errors = []
+    pg.held = []
     pg.on("pageerror", lambda e: pg.errors.append(str(e)))
+    watch_stream(pg)
+    pg.add_init_script(FLYING)
+    stop_clock(pg)
     pg.goto(f"{world.url}/?token={TOKEN}")
     try:
         yield pg
         assert pg.errors == []
     finally:
         context.close()
+
+
+def _quiet(page) -> None:
+    """Every answer the test does not hold back has come and been dealt with."""
+    until(page, lambda: page.evaluate("window.flying") == sum(h.back for h in page.held), "a request never ended")
+
+
+def _pass(page, seconds: float, true=None) -> None:
+    """So many seconds go by for the page, each answer let in as it comes; or
+    fewer, when what they are to bring is *true* before."""
+    for _ in range(round(seconds * 2)):
+        _quiet(page)
+        if true and true():
+            return
+        page.clock.run_for(500)
+    _quiet(page)
+    assert true is None or true(), f"not within {seconds} s of the page's time"
 
 
 #: A page of ours with nothing of a conversation on it, and room for one.
@@ -140,8 +190,10 @@ MOUNT = """([ref, disc]) => { window.live = SelfLearnTalk.mount(document.getElem
   {disc, about: "finding", ref, view: "panel", onSwap: now => window.swaps.push(now)}); }"""
 
 
-def _room(page, world):
+def _room(page, world, stream: bool = True):
     page.goto(world.url + "/you/model")
+    if stream:
+        stream_up(page, world.publish)
     page.evaluate(ROOM)
     page.add_script_tag(url="/static/you-talk.js")
 
@@ -149,6 +201,7 @@ def _room(page, world):
 def test_the_page_of_a_conversation_talks_through_the_same_script(page, world):
     disc = DISCUSSION["id"]
     page.goto(f"{world.url}/you/talk/{disc}")
+    stream_up(page, world.publish)
     box = page.locator("#talk-text")
     box.fill("One more thing")
     box.press("Control+Enter")
@@ -200,9 +253,10 @@ def test_an_old_link_to_the_front_leads_to_that_conclusion(page, world, monkeypa
     page.goto(world.url + "/you/model")
     page.evaluate("location.hash = 'noticed-3'")
     expect(page.locator("#open-h")).to_have_text("Birds and beasts")
+    # Where a page stays, its script has run once it is loaded, and leaving is told at once.
+    page.add_init_script("window.left = []; navigation.addEventListener('navigate', e => window.left.push(e.destination.url));")
     page.goto(world.url + "/you/model#you-talk-form")
-    page.wait_for_timeout(100)
-    assert page.url.endswith("/you/model#you-talk-form")
+    assert page.evaluate("window.left") == [] and page.url.endswith("/you/model#you-talk-form")
     page.goto("about:blank")
     page.goto(world.url + "/you#you-talk-form")
     page.wait_for_url("**/you/model#you-talk-form")
@@ -211,8 +265,7 @@ def test_an_old_link_to_the_front_leads_to_that_conclusion(page, world, monkeypa
     page.goto("about:blank")
     page.goto(world.url + "/you#something-else")
     expect(page.locator("main")).to_contain_text(FINDINGS["page"]["open"]["headline"])
-    page.wait_for_timeout(100)
-    assert page.url.endswith("/you#something-else")
+    assert page.evaluate("window.left") == [] and page.url.endswith("/you#something-else")
 
 
 def test_the_first_words_start_the_conversation_where_the_finding_stands(page, world):
@@ -235,6 +288,7 @@ def test_the_first_words_start_the_conversation_where_the_finding_stands(page, w
     expect(page.locator("#room [data-talk-post=apply]")).to_be_visible()
     now = page.evaluate("window.swaps.find(s => s.moved)")
     assert now["draft"] == 3 and now["running"] is False
+    assert len(_starts(world)) == 1  # the press before it was mounted sent nothing, not even late
 
 
 def test_after_unmount_the_first_conversation_changes_nothing_in_the_second(page, world):
@@ -262,8 +316,9 @@ def test_after_unmount_the_first_conversation_changes_nothing_in_the_second(page
     world.answer(ONE[1], "The first one's answer.", "To the first")
     page.evaluate("disc => document.dispatchEvent(new CustomEvent('self-learn:sse', "
                   "{detail: {type: 'talk', item: 'talk:' + disc, ev: 'end'}}))", ONE[1])
+    events_in(page, world.publish)
     # Longer than its fallback clock (4 s), which must have stopped too.
-    page.wait_for_timeout(4600)
+    _pass(page, 5)
     assert page.evaluate("document.getElementById('room').innerHTML") == before
     assert page.evaluate("window.swaps") == [] and asked == []
     # One press sends once, to the second.
@@ -310,17 +365,14 @@ def test_words_taken_after_the_finding_was_left_are_not_kept(page, world):
     so they are not in the box when the first is opened again."""
     _room(page, world)
     page.evaluate(MOUNT, [ONE[0], ONE[1]])
-    held = []
-    page.route(f"**/{ONE[1]}/say*", lambda route: held.append(route))
+    held = Held(page, f"**/{ONE[1]}/say*")
     page.locator("#room textarea").fill("On its way")
     page.locator("[data-talk-send]").click()
     page.evaluate("window.live.unmount()")
     page.evaluate(MOUNT, [TWO[0], TWO[1]])
     page.locator("#room textarea").fill("Mine")
-    page.wait_for_timeout(50)
-    with page.expect_response(f"**/{ONE[1]}/say*"):
-        held[0].continue_()
-    page.wait_for_timeout(100)
+    held.wait()
+    held.give()
     expect(page.locator("#room textarea")).to_have_value("Mine")
     expect(page.locator("#room [data-live]")).to_have_count(0)
     page.evaluate("window.live.unmount()")
@@ -335,28 +387,32 @@ class Held:
     """Answers kept back until the test lets them go, in the order it likes."""
 
     def __init__(self, page, pattern: str) -> None:
-        self.page, self.routes, self.kept, self.pattern = page, [], [], pattern
+        self.page, self.routes, self.kept, self.given = page, [], [], 0
+        page.held.append(self)
         page.route(pattern, self._keep)
 
     def _keep(self, route) -> None:
         self.routes.append(route)
         self.kept.append(None)
 
+    @property
+    def back(self) -> int:
+        return len(self.routes) - self.given
+
     def wait(self, n: int = 1) -> None:
-        until = time.monotonic() + 5
-        while len(self.routes) < n:
-            assert time.monotonic() < until, f"{len(self.routes)} of {n} requests came"
-            self.page.wait_for_timeout(20)
+        until(self.page, lambda: len(self.routes) >= n, f"{n} requests never came")
 
     def reach(self, i: int = 0) -> None:
         """Let request *i* reach the server; its answer stays back."""
         self.kept[i] = self.routes[i].fetch()
 
-    def give(self, i: int = 0) -> None:
-        if self.kept[i] is None:
+    def give(self, i: int = 0, **answer) -> None:
+        """Its own answer, or the one made up here; returns when the page has it."""
+        if self.kept[i] is None and not answer:
             self.reach(i)
-        self.routes[i].fulfill(response=self.kept[i])
-        self.page.wait_for_timeout(120)
+        self.given += 1
+        self.routes[i].fulfill(**answer or {"response": self.kept[i]})
+        _quiet(self.page)
 
 
 def _swap_to(page, finding: str, disc: str | None) -> None:
@@ -401,10 +457,11 @@ def test_a_panel_used_again_offers_nothing_of_the_one_before(page, world, disc):
     page.evaluate("""() => document.querySelector('[data-talk-region=draft]').insertAdjacentHTML(
       'beforeend', '<button type="button" id="stray" data-talk-post="apply" data-draft-n="3">Apply</button>')""")
     page.locator("#stray").click()
-    page.wait_for_timeout(100)
-    assert not [c for c in world.app.state.runner.calls if "apply" in c]
     if disc:
         held.wait()
+    _quiet(page)
+    assert not [c for c in world.app.state.runner.calls if "apply" in c]
+    if disc:
         held.give()
         expect(room).to_contain_text(f"Only in {TWO[1]}")
         apply.click()
@@ -425,7 +482,8 @@ def test_a_conversation_that_cannot_be_read_says_so_and_is_asked_for_again(page,
     line = page.locator("[data-talk-line]")
     expect(line).to_contain_text("could not read this conversation")
     monkeypatch.setattr(ledger, "user_discussion", real)
-    expect(page.locator("#room")).to_contain_text(f"Only in {ONE[1]}", timeout=8000)
+    _pass(page, 3.5)
+    expect(page.locator("#room")).to_contain_text(f"Only in {ONE[1]}")
     expect(line).to_have_text("")
 
 
@@ -563,7 +621,8 @@ def test_a_message_taken_when_the_talk_cannot_be_read_is_not_offered_again(page,
     expect(line).to_contain_text("Self-learn has your message")
     expect(_box(page)).to_have_value("")
     monkeypatch.setattr(ledger, "user_discussion", real)
-    expect(page.locator("#room [data-live]")).to_be_visible(timeout=8000)
+    _pass(page, 3.5)
+    expect(page.locator("#room [data-live]")).to_be_visible()
     expect(page.locator("[data-talk-region=log]")).to_contain_text("accepted")
     expect(line).to_have_text("")
     assert len([k for k, _ in world.ask.command_calls if k == f"talk:{ONE[1]}"]) == 1
@@ -580,11 +639,11 @@ def test_words_do_not_follow_to_another_finding_when_nothing_can_be_stored(page,
     expect(_box(page)).to_have_value("Only for the first")
 
 
-COUNT_CLOCKS = """() => { window.clocks = new Set(); window.started = 0;
+COUNT_CLOCKS = """() => { window.clocks = new Set();
       for (const [set, clear] of [['setTimeout', 'clearTimeout'], ['setInterval', 'clearInterval']]) {
         const make = window[set], end = window[clear];
         window[set] = (act, ms, ...rest) => { const id = make((...a) => { if (set === 'setTimeout') clocks.delete(id); act(...a); }, ms, ...rest);
-          if (new Error().stack.includes('you-talk.js')) { clocks.add(id); started += 1; } return id; };
+          if (new Error().stack.includes('you-talk.js')) clocks.add(id); return id; };
         window[clear] = id => { clocks.delete(id); end(id); };
       } }"""
 
@@ -599,12 +658,14 @@ def test_the_clocks_of_a_reply_and_of_an_unread_prediction_end_with_it(page, wor
     page.route(f"**/{ONE[1]}/parts*", lambda route: route.abort() if lost else route.continue_())
     with page.expect_event("requestfailed", lambda q: "/parts" in q.url):
         page.evaluate(MOUNT, list(ONE))
-    page.wait_for_timeout(100)
+    _quiet(page)
     assert page.evaluate("clocks.size") == 2  # the fallback, and the next read
     page.route(f"**/{ONE[1]}/say*", lambda route: route.fulfill(status=200, content_type="text/html", body=(
         '<div data-talk-region="log" data-running data-seconds="0"><p data-live><i data-live-reply></i><i data-live-words></i><i data-live-secs></i></p></div>')))
     _box(page).fill("Go on")
     _press_send(page)
+    expect(page.locator("#room [data-live]")).to_be_attached()
+    page.clock.run_for(1000)
     expect(page.locator("#room [data-live-secs]")).to_have_text("1 s")
     assert page.evaluate("clocks.size") == 3  # and the seconds of the reply
     page.evaluate("window.live.unmount()")
@@ -621,9 +682,8 @@ def test_no_clock_outlives_the_conversation(page, world):
     expect(empty).to_have_text("Yes, empty it")
     page.evaluate("window.button = document.querySelector('[data-talk-post=clear]')")
     page.locator("[data-take]").first.click()  # said aloud a moment later
-    # Counted as started, not as still running: the short one may already have
-    # rung on a slow machine (seen in CI, 2 where 3 were wanted).
-    assert page.evaluate("started") >= 3 and page.evaluate("clocks.size") >= 1
+    # The fallback, "Yes, empty it", and what is to be said aloud: all still to ring.
+    assert page.evaluate("clocks.size") == 3
     page.evaluate("window.live.unmount()")
     assert page.evaluate("clocks.size") == 0
     assert page.evaluate("window.button.textContent") == "Empty the draft"
@@ -649,20 +709,23 @@ def test_an_answer_that_comes_late_changes_nothing_in_the_next_one(page, world, 
         _press_send(page)
         expect(page.locator("#room [data-live]")).to_be_visible()
     if step == "outcomes":
-        world.ask.hold = False
-        page.wait_for_timeout(100)
-        for key in list(world.ask._release):  # noqa: SLF001
-            world.ask.release(key)
-        expect(page.locator(press)).to_be_visible(timeout=9000)
+        key = f"outcomes:{ONE[1]}"
+        until(page, lambda: key in world.ask._release)  # noqa: SLF001
+        world.release(key)
+        expect(page.locator(press)).to_be_visible()
+        _quiet(page)
     if step != "parts":
         held = Held(page, f"**/{ONE[1]}/{step}*")
     if press:
         page.locator(press).click()
+    if step == "live":
+        page.clock.run_for(4000)
     held.wait()
     assert "view=panel" in held.routes[0].request.url
     _swap_to(page, *TWO)
     room = page.locator("#room")
     expect(room).to_contain_text(f"Only in {TWO[1]}")
+    _quiet(page)
     _box(page).fill("Typed here")
     page.evaluate("window.swaps = []")
     before = page.evaluate("document.getElementById('room').innerHTML")
@@ -681,7 +744,8 @@ def test_a_late_look_at_one_reply_does_not_write_in_the_reply_of_the_next(page, 
     _box(page).fill("To one")
     _press_send(page)
     expect(live).to_be_attached()
-    held.wait()  # the fallback's look, after four seconds
+    page.clock.run_for(4000)
+    held.wait()  # the fallback's look
     _swap_to(page, *TWO)
     _box(page).fill("To two")
     _press_send(page)
@@ -690,11 +754,14 @@ def test_a_late_look_at_one_reply_does_not_write_in_the_reply_of_the_next(page, 
     expect(live).to_have_text("Short.")
     asked = []
     page.on("request", lambda r: asked.append(r.url) if ONE[1] in r.url else None)
-    held.routes[0].fulfill(status=200, content_type="application/json", body=json.dumps(
+    held.give(status=200, content_type="application/json", body=json.dumps(
         {"say": {"running": True, "text": "A much longer reply, all of it for the first."}, "outcomes": {"running": False}}))
-    page.wait_for_timeout(150)
     expect(live).to_have_text("Short.")
     assert asked == []
+
+
+def _state(out, state: str):
+    return lambda: out.get_attribute("data-state") == state
 
 
 def _unread_once(world, monkeypatch, after: int):
@@ -726,7 +793,7 @@ def test_a_prediction_goes_on_when_its_first_answer_could_not_be_read(page, worl
     started = lambda: [k for k, _ in world.ask.command_calls if k == f"outcomes:{disc}"]
     if room:
         # Taken: only the read is made again, and then the fallback sees it end.
-        expect(out).to_have_attribute("data-state", "running", timeout=6000)
+        _pass(page, 6, _state(out, "running"))
         assert posts.count("outcomes") == 1 and "parts" in gets
         world.talks[disc]["outcomes"] = copy.deepcopy(DISCUSSION["outcomes"])
         world.release(f"outcomes:{disc}")
@@ -734,6 +801,7 @@ def test_a_prediction_goes_on_when_its_first_answer_could_not_be_read(page, worl
         # Not taken: nothing says it was, and it is offered.
         offer = page.get_by_role("button", name=WORK_OUT)
         expect(offer).to_be_visible()
+        _quiet(page)
         assert started() == [] and page.get_by_text("That is done").count() == 0
         full[0] = False
         offer.click()
@@ -741,7 +809,7 @@ def test_a_prediction_goes_on_when_its_first_answer_could_not_be_read(page, worl
         assert posts.count("outcomes") == 2
         world.talks[disc]["outcomes"] = copy.deepcopy(DISCUSSION["outcomes"])
         world.release(f"outcomes:{disc}")
-    expect(out).to_have_attribute("data-state", "ready", timeout=9000)
+    _pass(page, 9, _state(out, "ready"))
     assert len(started()) == 1
 
 
@@ -776,23 +844,16 @@ def test_what_is_done_next_about_a_prediction(page, world):
 WORK_OUT = "Work out what this draft would change"
 
 
-def _unpredicted(page, world):
+def _unpredicted(page, world, stream: bool = True):
     """A draft without its effects, not mounted yet: how often the command was
     started, how often the page asked for it, and the region."""
     _with_draft(world, ONE[1])
     world.talks[ONE[1]]["outcomes"] = None
-    _room(page, world)
+    _room(page, world, stream)
     posts = []
     page.on("request", lambda r: posts.append(r.url) if r.method == "POST" and "/outcomes" in r.url else None)
     return (lambda: len([k for k, _ in world.ask.command_calls if k == f"outcomes:{ONE[1]}"]), posts,
             page.locator("[data-talk-region=outcomes]"))
-
-
-def _until(page, true) -> None:
-    until = time.monotonic() + 5
-    while not true():
-        assert time.monotonic() < until
-        page.wait_for_timeout(20)
 
 
 def test_a_prediction_whose_answers_are_lost_is_started_once(page, world):
@@ -801,23 +862,23 @@ def test_a_prediction_whose_answers_are_lost_is_started_once(page, world):
     lost = [False]
 
     def answer(route):
-        got = route.fetch()
-        route.abort() if lost[0] or "/outcomes" in route.request.url else route.fulfill(response=got)
+        lost[0] = lost[0] or "/outcomes" in route.request.url  # from its request on, none arrives
+        gone, got = lost[0], route.fetch()
+        route.abort() if gone else route.fulfill(response=got)
 
     page.route(f"**/{ONE[1]}/outcomes*", answer)
     page.route(f"**/{ONE[1]}/parts*", answer)
     page.evaluate(MOUNT, list(ONE))
-    expect(out).to_have_attribute("data-state", "pending")
-    lost[0] = True
-    _until(page, lambda: started() == 1)
+    until(page, lambda: started() == 1)
     world.release(f"outcomes:{ONE[1]}")
-    page.wait_for_timeout(6500)
+    _pass(page, 6.5)
+    expect(out).to_have_attribute("data-state", "pending")
     assert started() == 1 and len(posts) == 1
     lost[0] = False
     again = page.locator("[data-talk-predict]")
-    expect(again).to_be_visible(timeout=5000)
+    _pass(page, 5, again.is_visible)
     expect(out).to_have_attribute("data-state", "failed")
-    page.wait_for_timeout(5500)
+    _pass(page, 5.5)
     assert started() == 1 and len(posts) == 1
     page.unroute(f"**/{ONE[1]}/outcomes*")
     again.click()
@@ -830,9 +891,9 @@ def test_a_request_that_never_arrived_ends_on_try_again(page, world):
     page.route(f"**/{ONE[1]}/outcomes*", lambda route: route.abort())
     page.evaluate(MOUNT, list(ONE))
     again = page.locator("[data-talk-predict]")
-    expect(again).to_be_visible(timeout=6000)
+    _pass(page, 6, again.is_visible)
     expect(out).not_to_have_attribute("aria-busy", "true")
-    page.wait_for_timeout(5500)
+    _pass(page, 5.5)
     assert started() == 0 and len(posts) == 1
     page.unroute(f"**/{ONE[1]}/outcomes*")
     again.click()
@@ -854,11 +915,13 @@ def test_a_new_draft_is_asked_for_whatever_became_of_the_one_before(page, world,
     page.route(f"**/{ONE[1]}/parts*", lambda route: route.abort() if unread[0] else route.continue_())
     with page.expect_event("requestfailed", lambda r: "/parts" in r.url):
         page.evaluate(MOUNT, list(ONE))
-    # It ends, and its end brings the examples before the page reads again.
+    _quiet(page)
+    # It ends, and its end brings the examples: the page's own next read is
+    # three seconds away, and no time passes.
     unread[0] = False
     world.talks[ONE[1]]["outcomes"] = copy.deepcopy(DISCUSSION["outcomes"])
     world.release(f"outcomes:{ONE[1]}")
-    expect(out).to_have_attribute("data-state", "ready", timeout=2000)
+    expect(out).to_have_attribute("data-state", "ready")
     if by == "this page":
         _box(page).fill("And now")
         _press_send(page)
@@ -891,21 +954,21 @@ def test_a_prediction_stopped_by_a_message_is_offered_again(page, world, opened)
     world.answer(ONE[1], "The same draft.", "One thing first")
     expect(page.locator("#room .said-it").last).to_contain_text("The same draft.")
     expect(out).to_contain_text("set this aside to answer you")
-    page.wait_for_timeout(5500)
+    _pass(page, 5.5)
     assert started() == 1 and len(posts) == 1
     page.get_by_role("button", name=WORK_OUT).click()
     expect(out).to_have_attribute("data-state", "running")
     assert started() == 2 and len(posts) == 2
 
 
-def _refused_once(page, world, monkeypatch):
+def _refused_once(page, world, monkeypatch, stream: bool = True):
     """The page asked, and there was no room for it."""
-    started, posts, out = _unpredicted(page, world)
+    started, posts, out = _unpredicted(page, world, stream)
     full = [True]
     monkeypatch.setattr(world.ask, "refusal", lambda key: "busy" if full[0] else None)
     page.evaluate(MOUNT, list(ONE))
-    _until(page, lambda: len(posts) == 1)
-    page.wait_for_timeout(200)
+    until(page, lambda: len(posts) == 1)
+    _quiet(page)
     full[0] = False
     return started, posts, out
 
@@ -934,31 +997,32 @@ def _taken_unread(page, world) -> None:
 
 def test_a_prediction_refused_for_want_of_room_is_the_person_s_to_ask_for(page, world, monkeypatch):
     page.route("**/events*", lambda route: route.abort())
-    started, posts, out = _refused_once(page, world, monkeypatch)
+    started, posts, out = _refused_once(page, world, monkeypatch, stream=False)
     _taken_unread(page, world)
-    page.wait_for_timeout(5500)
+    _pass(page, 5.5)
     assert started() == 0 and len(posts) == 1
     expect(out).to_contain_text("Two other answers are being written elsewhere just now.")
     expect(out).not_to_have_attribute("aria-busy", "true")
     page.get_by_role("button", name=WORK_OUT).click()
     # Taken, unread, and failed: only read from here on.
-    expect(out).to_have_attribute("data-state", "failed", timeout=5000)
+    until(page, lambda: len(posts) == 2)
+    _pass(page, 5, _state(out, "failed"))
     expect(page.locator("[data-talk-predict]")).to_have_text("Try again")
-    page.wait_for_timeout(5500)
+    _pass(page, 5.5)
     assert started() == 1 and len(posts) == 2
 
 
 def test_a_refused_message_starts_no_second_prediction(page, world):
     page.route("**/events*", lambda route: route.abort())
-    started, posts, out = _unpredicted(page, world)
+    started, posts, out = _unpredicted(page, world, stream=False)
     _taken_unread(page, world)
     with page.expect_response(lambda a: "/parts" in a.url and a.status == 503):
         page.evaluate(MOUNT, list(ONE))
     _box(page).fill("x" * 25_000)
     _press_send(page)
     expect(page.locator("[data-talk-line]")).to_contain_text("4,000 characters")
-    expect(out).to_have_attribute("data-state", "failed", timeout=5000)
-    page.wait_for_timeout(5500)
+    _pass(page, 5, _state(out, "failed"))
+    _pass(page, 5.5)
     assert started() == 1 and len(posts) == 1
 
 
@@ -969,7 +1033,7 @@ def test_a_failure_from_another_page_starts_no_second_prediction(page, world, mo
     world.run(world.ask.start_command(key, ["x"], message="3", channel="talk"))
     world.release(key)
     expect(out).to_have_attribute("data-state", "failed")
-    page.wait_for_timeout(5500)
+    _pass(page, 5.5)
     assert started() == 1 and len(posts) == 1
     expect(page.locator("[data-talk-predict]")).to_have_text("Try again")
 
@@ -978,11 +1042,11 @@ def test_coming_back_to_a_conversation_does_not_ask_for_its_prediction_again(pag
     started, posts, out = _unpredicted(page, world)
     page.route(f"**/{ONE[1]}/outcomes*", lambda route: route.abort())
     page.evaluate(MOUNT, list(ONE))
-    _until(page, lambda: len(posts) == 1)
+    until(page, lambda: len(posts) == 1)
     _swap_to(page, *TWO)
     _swap_to(page, *ONE)
-    expect(page.locator("[data-talk-predict]")).to_be_visible(timeout=6000)
-    page.wait_for_timeout(500)
+    _pass(page, 6, page.locator("[data-talk-predict]").is_visible)
+    _pass(page, 5.5)
     assert len(posts) == 1
 
 
@@ -1010,11 +1074,12 @@ def test_a_page_that_lost_its_access_stops_asking_and_says_how_to_go_on(page, wo
     expect(line).to_contain_text("Self-learn has your message")
     _box(page).fill("A new thought")
     page.context.clear_cookies()
-    expect(line).to_contain_text("from the tray", timeout=6000)
+    _pass(page, 3.5)
+    expect(line).to_contain_text("from the tray")
     expect(line).to_contain_text("Your last message arrived.")
     asked = []
     page.on("request", lambda r: asked.append(r.url) if "/you/talk/" in r.url else None)
-    page.wait_for_timeout(4500)
+    _pass(page, 4.5)
     assert asked == []
     expect(_box(page)).to_have_value("A new thought")
     assert len([k for k, _ in world.ask.command_calls if k == f"talk:{ONE[1]}"]) == 1

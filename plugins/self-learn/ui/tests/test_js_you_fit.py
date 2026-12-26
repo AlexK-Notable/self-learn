@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from browser_page import until
 from conftest import _browser_or_sentinel
 
 expect = pytest.importorskip("playwright.sync_api").expect
@@ -20,6 +21,10 @@ PLACE = """<!doctype html><style>
   p { margin: 0 0 .6em } .live { white-space: pre-wrap } .big { font-size: 30px }
 </style><div id="part">%s</div>"""
 FIT = "at => { window.fitted = SelfLearnFit.fit(document.getElementById('part'), {at}); }"
+#: A measuring takes no time by the page's clock, however slow the machine: it
+#: rests only after a slow one, for three times as long, and what a test looks at
+#: would be there or not by how fast that was. The test about resting sets its own.
+QUICK = "() => { performance.now = () => 0; }"
 #: What a person can read in the part now, without the buttons.
 READ = """() => { const part = document.getElementById("part"), bar = part.querySelector(".fit-bar");
   const shown = bar && !bar.hidden ? bar.style.display : null;
@@ -57,6 +62,7 @@ def show(browser):
         pages.append(page)
         page.set_content(PLACE % inside)
         page.add_script_tag(path=str(STATIC / "you-fit.js"))
+        page.evaluate(QUICK)
         page.evaluate(FIT, at)
         _settled(page)
         return page
@@ -67,16 +73,8 @@ def show(browser):
 
 
 def _settled(page):
+    """The two frames in which a change is seen and measured are over."""
     page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 30))))")
-
-
-def _until(page, true) -> None:
-    """Measuring may rest after a slow one: wait for what must come, for a while."""
-    for _ in range(100):
-        if true():
-            return
-        page.wait_for_timeout(50)
-    assert true()
 
 
 def _words(text: str) -> list[str]:
@@ -135,8 +133,7 @@ def test_a_word_wider_than_the_part_wraps(show, word):
     "<div data-fit-whole><svg width='900' height='300' viewBox='0 0 900 300'></svg></div>",
 ])
 def test_a_graphic_too_large_is_drawn_smaller_in_its_proportions(show, item):
-    page = show(item)
-    page.wait_for_timeout(60)
+    page = show(item)  # its picture is loaded: setting the content waits for that
     was = {"svg": (300, 620), "img": (500, 900)}.get(item[1:4], (900, 300))
     box = page.evaluate("() => { const r = document.querySelector('#part svg, #part img').getBoundingClientRect(); return [r.width, r.height]; }")
     assert page.evaluate(HOLDS) and min(box) > 90
@@ -268,10 +265,10 @@ def test_it_is_measured_again_when_what_is_in_it_changes(show):
     total = lambda: int(page.locator(".fit-count").inner_text().split(" of ")[1])
     was = total()
     page.evaluate("document.getElementById('more').hidden = false")
-    _until(page, lambda: total() > was)
+    until(page, lambda: total() > was)
     before = total()
     page.evaluate("document.getElementById('more').className = 'big'")
-    _until(page, lambda: total() > before)
+    until(page, lambda: total() > before)
     # A part of it swapped for a short one: everything stands there again.
     page.evaluate("document.getElementById('more').remove(); document.querySelector('#part p').outerHTML = '<p>Done.</p>'")
     expect(page.locator(".fit-bar")).to_have_count(0)
@@ -280,16 +277,22 @@ def test_it_is_measured_again_when_what_is_in_it_changes(show):
 
 def test_what_comes_while_a_slow_measuring_rests_is_shown_too(show):
     page = show(f"<p id='text'>{PROSE}</p>", "last")
-    # Every measuring takes 200 ms by the clock, so it rests 600 ms after each.
-    page.evaluate("() => { let now = 0; performance.now = () => (now += 200); }")
+    # Every measuring takes 200 ms by the clock, so it rests 600 ms after each;
+    # and a rest ends when the test says so.
+    page.evaluate("""() => { let now = 0; performance.now = () => (now += 200);
+      const later = window.setTimeout; window.rests = [];
+      window.setTimeout = (act, ms, ...more) => ms === 600 ? window.rests.push(act) : later(act, ms, ...more); }""")
     add = "text => document.getElementById('text').append(text)"
     page.evaluate(add, " And one more.")
     _settled(page)
     assert _words(page.evaluate(READ))[-1] == "more."
+    assert page.evaluate("rests.length") == 1
     page.evaluate(add, " " + "Then a good deal more. " * 60 + "Endmark.")
     _settled(page)
     assert not page.evaluate(HOLDS)  # it does rest: what came sticks out for now
-    _until(page, lambda: page.evaluate(HOLDS))
+    page.evaluate("rests.shift()()")
+    _settled(page)
+    assert page.evaluate(HOLDS)
     assert _words(page.evaluate(READ))[-1] == "Endmark."
     count = page.locator(".fit-count").inner_text()
     page.evaluate("window.fitted.to('last')")
@@ -309,13 +312,14 @@ def test_a_font_that_comes_late_is_measured_with(browser):
         page.set_content("<style>@font-face { font-family: late; src: url(http://fonts.example.invalid/late.ttf); size-adjust: 300%; font-display: swap }"
                          "#part p { font-family: late, serif }</style>" + PLACE % f"<p>{letters} Endmark.</p>", wait_until="commit")
         page.add_script_tag(path=str(STATIC / "you-fit.js"))
+        page.evaluate(QUICK)
         page.evaluate(FIT, "last")
-        _until(page, lambda: held)
+        until(page, lambda: held)
         _settled(page)  # its own first look at the size is over: only the font is still to come
         total = lambda: int((page.locator(".fit-count").all_inner_texts() or ["1 of 1"])[0].split(" of ")[1])
         before = total()
         held[0].fulfill(status=200, content_type="font/ttf", body=font, headers={"Access-Control-Allow-Origin": "*"})
-        _until(page, lambda: total() > before)
+        until(page, lambda: total() > before)
         assert page.evaluate(HOLDS) and _words(page.evaluate(READ))[-1] == "Endmark."
         count = total()
         page.evaluate("window.fitted.to('last')")
