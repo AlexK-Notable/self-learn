@@ -16,7 +16,7 @@ from typing import Any
 from .. import settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import challenge, decided, foresight, misses, moments, outcomes, view, voice
+from . import challenge, decided, foresight, links, misses, moments, outcomes, view, voice
 from .call import answer as model_answer
 from .call import cache_dir
 from .distil import NOT_THEM, TITLE_MAX
@@ -247,6 +247,7 @@ def data(home: Path | str) -> dict[str, Any]:
         "argued_past": [{k: r.get(k) for k in ("id", "at", "upheld", "answered")} | {k: came_of.say(r.get(k)) for k in ("was", "why")}
                         for r in reversed(cases) if r["id"] not in current_cases],
         "talk": list(reversed(moments.jsonl(_talk_path(home))))[:20],
+        **links.for_page(home, containers, doc.get("order") or []),
     }
 
 
