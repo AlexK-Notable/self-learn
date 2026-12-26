@@ -19,7 +19,7 @@ from typing import Any, ParamSpec, cast
 from . import db, limits, shape
 from .context import STEPS, Run, Tag, by_hand, current, current_step, fits, new_request, same_ledger
 
-__all__ = ["Call", "call", "embedding", "nothing", "payer", "payer_of", "refused", "run_row", "usable"]
+__all__ = ["Call", "call", "embedding", "estimate_again", "nothing", "payer", "payer_of", "refused", "run_row", "usable"]
 
 _P = ParamSpec("_P")
 #: What `ask.payer` calls whoever pays when the plan does not.
@@ -138,6 +138,29 @@ def estimated(model: str | None, counts: Mapping[str, int | None], turns: int | 
     except ValueError:
         return None, None
     return usd, billing.PRICES_OF
+
+
+def estimate_again(home: Path | str) -> int:
+    """Give each model's part of a call that was saved with its tokens and
+    without an estimate the one the price list knows by now: a model's price
+    can come onto the list after its calls were saved, as with the sessions
+    brought in from the kept copies. An estimate that is there is never
+    changed, and no database is made for it. How many were given. Raises as
+    :func:`db.filling` does."""
+    if not db.path(home).exists():
+        return 0
+    given = 0
+    with db.filling(home) as (base, _add, _where):
+        open_ = base.execute(
+            f"SELECT m.call_id, m.slot, m.model, c.turns, {', '.join('m.' + n for n in _COUNTS)} FROM call_models m "
+            "JOIN calls c ON c.id = m.call_id WHERE m.estimated_usd IS NULL AND m.model IS NOT NULL "
+            "AND m.input_tokens IS NOT NULL AND m.output_tokens IS NOT NULL").fetchall()
+        for ident, slot, model, turns, *counts in open_:
+            usd, listed = estimated(model, dict(zip(_COUNTS, counts)), turns)
+            if usd is not None:
+                given += base.execute("UPDATE call_models SET estimated_usd = ?, price_list = ? WHERE call_id = ? AND slot = ? "
+                                      "AND estimated_usd IS NULL", (usd, listed, ident, slot)).rowcount
+    return given
 
 
 def _same_model(one: str, other: str) -> bool:

@@ -7564,7 +7564,10 @@ spending records that guard real money (§§3a.17–18) stay as they are. The ta
   on with an earlier one it is the running total less the total of the turn before. That is worked out by a later save, from the
   rows, and only when the turn before is surely the last one: with rows waiting or lost since, or an end without a total, the
   part stays NULL and the running total is kept.
-  `estimated_usd` comes from self-learn's own price list, with the list's date. `cost_known` and `tokens_known` say `complete`,
+  `estimated_usd` comes from self-learn's own price list, with the list's date. The list also holds the models before the
+  current ones, for estimates only: the API key never pays for one. A model's part of a call that was saved with its tokens and
+  without an estimate gets one once the list knows its model, at the day's upkeep and at `usage status`; an estimate that is
+  there is never changed *(S-292)*. `cost_known` and `tokens_known` say `complete`,
   `partial` or `none`. The view gives no sum that has a part missing; the `known_` column beside it says what is known. A call that timed out has the input its replies
   reported and no cost.
 - **Limits.** Every setting that bounds model work (`usage/shape.LIMITS`; a test holds the list against the settings page) leaves
