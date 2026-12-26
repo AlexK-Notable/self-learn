@@ -336,8 +336,9 @@ MAX_PATTERN_CHARS = 4096
 _MAX_GROUP_DEPTH = 32
 _MAX_STACKED = 4
 #: Emitter work units (one per node visit and per repeat copy, whether or not
-#: it emits an instruction): ``((){1000}){1000}`` emits nothing but is refused.
-_MAX_COMPILE_WORK = 100_000
+#: it emits an instruction). In particular, refuse the nested empty-group
+#: expansion that exhausts the Bash guard's grep memory ceiling.
+_MAX_COMPILE_WORK = 24_000
 
 
 def _has_assert(node) -> bool:

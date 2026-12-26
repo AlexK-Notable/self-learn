@@ -12,7 +12,9 @@
   are pinned, as the Bash deny script already was (`test_hook_compiler`), so
   a change to the emitter that moves a placed guard's bytes cannot pass
   unnoticed. Values taken 2026-12-07 at master `fdb9f0d8` and re-taken
-  unchanged on the integration branch.
+  unchanged on the integration branch. S-286 (2026-12-26, 08 §8.1)
+  re-measured all five after confirming that only the grep data-limit
+  line changed from the pre-ceiling emitter at 0c24e3cf.
 
 Synthetic ids, paths and messages.
 """
@@ -125,24 +127,24 @@ PINS = {
     "deny Edit|Write": (
         (_RID, "About to edit a stored config", ["Edit", "Write"], r"(^|/)\.storage/",
          "self-learn lrn-0a1b2c3d: stop the 'container' first"), {},
-        "87f4e938630a08ce97146652972401d795044f230c1296607ce517d8f2f948d6"),
+        "21f839088dcb675b9b47644b6f5347e1dbcbe7f9491bfa6e34d4628202896845"),
     "deny Bash|Edit|Write": (
         (_RID, "About to run pkill -f with a pattern", ["Bash", "Edit", "Write"], _REGEX,
          "self-learn lrn-0a1b2c3d: no"), {},
-        "5cac99299eaf0df41039160880d5d541497ba232978ee59a16aaaf0c6e2c4af8"),
+        "8a184dde9ad07f860779c526ed683ca058cff8182f592fdc7ba013eef6f95617"),
     "warn PreToolUse Bash|Edit": (
         (_RID, "About to run pkill -f", ["Bash", "Edit"], _REGEX, _MESSAGE),
         {"mode": "warn", "event": "PreToolUse"},
-        "7ead53b7cb5b98e0eea660184a8d0d88e54dfe10d0807ee09033e31715e8f2d6"),
+        "a212d0c94594eb4cac3cdc8dcd0de29e79015181f8067d1d54c3317942a318fa"),
     "warn PostToolUse Bash": (
         (_RID, "About to run pkill -f", ["Bash"], _REGEX, _MESSAGE),
         {"mode": "warn", "event": "PostToolUse"},
-        "7b21d215d45830dfe1189f2553cd2763f14e911bbd202030d91d2aafcd2c3609"),
+        "c164f9ebcd74ec46590c4fc769ed2e7efd38452bb2a06d6297674f68b659b986"),
     "warn PreToolUse Write": (
         (_RID, "About to write a lock file", ["Write"], r"\.lock$",
          "a lock file is written by its tool"),
         {"mode": "warn", "event": "PreToolUse"},
-        "bc2c0abe88629e7c184e84d31c4203796c273db9a688a544af4003590818eb9b"),
+        "d72b885986d6c8f9ad52e63eb27afdcf9f32b87474a1a620eb4e3e13b05cae6c"),
 }
 
 
