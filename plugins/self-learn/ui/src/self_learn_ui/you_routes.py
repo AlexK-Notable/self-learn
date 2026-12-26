@@ -34,7 +34,7 @@ TOO_LONG = f"That is longer than {MAX_WORDS:,} characters; say it in fewer words
 DONE_WORDS = {
     "right": "Noted. It will keep using this, now as something you agreed with.",
     "not-me": "It no longer believes this.",
-    "words": "It now holds this in your words.",
+    "words": "Self-learn now uses your wording.",
     "restore": "It believes this again.",
     "tell": "Noted. It will use this from now on.",
 }
@@ -110,7 +110,7 @@ async def _after(request: Request, *, old_id: str, new_id: str | None, slot: str
         where, found = you_view.find(view, new_id or old_id)
     return _render(request, "partials/you_belief_after.html", {
         "b": found, "where": where, "slot": slot, "old_id": old_id, "message": message,
-        "undo": undo, "title": (title or "").strip()[:300] or None,
+        "undo": undo, "undo_reword": new_id, "title": (title or "").strip()[:300] or None,
         "titles": (view or {}).get("titles") or {},
     })
 
@@ -143,18 +143,24 @@ async def answer(request: Request, belief_id: str, verdict: str | None = Form(No
     result = await request.app.state.runner.run(argv)
     if not result.ok:
         return _refused_at(request, said_at, _refusal(result, "It could not record that."))
-    return await _after(request, old_id=belief_id, new_id=_new_id(result) if done == "words" else None,
+    new_id = _new_id(result) if done == "words" else None
+    return await _after(request, old_id=belief_id, new_id=new_id,
                         slot=_slot(slot), message=_said(result, done),
-                        undo=belief_id if done != "right" else None, title=title)
+                        undo=belief_id if done == "not-me" or new_id else None, title=title)
 
 
 @router.post("/you/belief/{belief_id}/restore", response_class=HTMLResponse)
 async def restore(request: Request, belief_id: str, slot: str | None = Form(None),
-                  title: str | None = Form(None)) -> HTMLResponse:
+                  title: str | None = Form(None), undo_reword: str | None = Form(None)) -> HTMLResponse:
     if not you_view.BELIEF_ID.fullmatch(belief_id):
         return HTMLResponse("No such belief.", status_code=404)
-    result = await request.app.state.runner.run(["user-model", "restore", belief_id, "--json"])
+    if undo_reword is not None and not you_view.BELIEF_ID.fullmatch(undo_reword):
+        return HTMLResponse("Unknown wording.", status_code=400)
+    flags = ["--undo-reword", undo_reword] if undo_reword else []
+    result = await request.app.state.runner.run(["user-model", "restore", belief_id, *flags, "--json"])
     if not result.ok:
+        if undo_reword:
+            return _refused_at(request, f"#undo-{belief_id}", _refusal(result, "Self-learn could not undo your rewording."))
         return _refused_at(request, f"#said-{belief_id}",
                            _refusal(result, "It could not put that back."))
     return await _after(request, old_id=belief_id, new_id=None, slot=_slot(slot),

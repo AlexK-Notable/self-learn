@@ -215,6 +215,22 @@ def test_an_act_moves_the_belief_and_offers_undo(world):
     assert "Back again." in back and 'data-you-act="not-me"' in back and ">Undo<" not in back
 
 
+@pytest.mark.parametrize("visible", [True, False])
+def test_undo_a_reword_names_exactly_the_wording_the_verb_made(world, visible):
+    client, runner, _, state = world
+    new = "um-c820"
+    if visible:
+        state["model"]["principles"][0]["id"] = new
+    runner.queue_result(RunResult(0, stdout=json.dumps({"entry": new, "standing": "yours"})))
+    out = client.post("/you/belief/um-a101/answer", data={"words": "I collect jars", "slot": "principle"}, headers=HX)
+    assert 'hx-post="/you/belief/um-a101/restore"' in out.text and ">Undo</button>" in out.text
+    assert f'name="undo_reword" value="{new}"' in out.text
+    runner.queue_result(RunResult(1, stderr="Please reload."))
+    result = client.post("/you/belief/um-a101/restore", data={"undo_reword": new}, headers=HX)
+    assert runner.calls[-1] == ["user-model", "restore", "um-a101", "--undo-reword", new, "--json"]
+    assert f'id="{result.headers["HX-Retarget"][1:]}"' in out.text
+
+
 def test_a_refusal_keeps_the_form_and_its_text(world):
     client, runner, *_ = world
     runner.queue_result(RunResult(2, stderr="warming up\nIt is rewriting its notes just now; try again in a minute.\n"))

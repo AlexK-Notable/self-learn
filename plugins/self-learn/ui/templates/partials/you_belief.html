@@ -54,9 +54,11 @@
 </button>
 {%- endmacro %}
 
-{% macro undo_form(undo, slot, title) -%}
+{% macro undo_form(undo, slot, title, undo_reword) -%}
 <form hx-post="/you/belief/{{ undo }}/restore" hx-target="closest [data-belief]" hx-swap="outerHTML" class="belief-undo">
   <input type="hidden" name="slot" value="{{ slot }}"><input type="hidden" name="title" value="{{ title or '' }}">
+  {% if undo_reword %}<input type="hidden" name="undo_reword" value="{{ undo_reword }}">
+  <span id="undo-{{ undo }}" role="status"></span>{% endif %}
   <button type="submit" class="you-act">Undo</button>
 </form>
 {%- endmacro %}
@@ -133,7 +135,7 @@
   {%- endif %}
   {%- if after %}
   <div class="belief-after" role="status" tabindex="-1" data-you-focus data-draft-done="{{ 'words-' ~ after.old_id }}">
-    <p>{{ after.message }}</p>{% if after.undo %}{{ undo_form(after.undo, slot, b.title) }}{% endif %}
+    <p>{{ after.message }}</p>{% if after.undo %}{{ undo_form(after.undo, slot, b.title, after.undo_reword) }}{% endif %}
   </div>
   {%- endif %}
   {%- if b.id %}<p class="you-said" id="said-{{ b.id }}" role="status" aria-live="polite"></p>{% endif %}
@@ -142,11 +144,11 @@
 
 {#- A belief that has just left the list it was in (or came back from the
     dropped list): its title, what happened, and the undo when there is one. -#}
-{% macro moved(title, slot, message, undo=none, old_id=none) -%}
+{% macro moved(title, slot, message, undo=none, old_id=none, undo_reword=none) -%}
 <li class="belief belief-{{ slot }} belief-moved" data-belief{% if old_id %} id="belief-{{ old_id }}"{% endif %}>
   {%- if title %}<p class="belief-title belief-moved-title">{{ title }}</p>{% endif %}
   <div class="belief-after" role="status" tabindex="-1" data-you-focus{% if old_id %} data-draft-done="words-{{ old_id }}"{% endif %}>
-    <p>{{ message }}</p>{% if undo %}{{ undo_form(undo, slot, title) }}{% endif %}
+    <p>{{ message }}</p>{% if undo %}{{ undo_form(undo, slot, title, undo_reword) }}{% endif %}
   </div>
   {%- if old_id %}<p class="you-said" id="said-{{ old_id }}" role="status" aria-live="polite"></p>{% endif %}
 </li>
