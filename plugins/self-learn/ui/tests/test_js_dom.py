@@ -70,6 +70,7 @@ from support import (
     seed_record,
 )
 
+from browser_page import PATIENCE, stop_clock, stream_up, until, watch_stream
 from conftest import _browser_or_sentinel
 
 if TYPE_CHECKING:
@@ -118,9 +119,9 @@ _SHUTDOWN_TIMEOUT_S = 10.0
 #: starved one. Confirmed at 20000: 3/3 under the same load, 0
 #: regressions solo.
 _RELOAD_TIMEOUT_MS = 20000
-#: How long to wait before concluding a reload was correctly DEFERRED.
-#: Also loopback-fast; a held leg must never navigate within this window.
-_DEFER_QUIET_S = 1.8  # exceed the 1.5 s refresh debounce before asserting a hold
+#: How much of the page's own time passes before concluding a reload was
+#: correctly DEFERRED: more than app.js's RELOAD_QUIET_MS (1.5 s).
+_DEFER_QUIET_MS = 1800
 
 TOKEN = "js-dom-harness-token"
 
@@ -188,17 +189,6 @@ class ServerHandle:
 
     def subscriber_count(self) -> int:
         return self._refresh_hub.subscriber_count
-
-    def wait_for_subscriber(self, minimum: int = 1, timeout: float = 5.0) -> None:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if self.subscriber_count() >= minimum:
-                return
-            time.sleep(0.02)
-        raise AssertionError(
-            f"no SSE subscriber appeared within {timeout}s "
-            f"(count={self.subscriber_count()})"
-        )
 
     def occupy_proposal(self, proposal: VerbProposal) -> None:
         self._slot.clear()
@@ -500,20 +490,38 @@ def _authenticate(page: "Page", server: ServerHandle) -> None:
 
 def _open(page: "Page", server: ServerHandle, path: str) -> None:
     if not page.context.cookies():
+        watch_stream(page)
         _authenticate(page, server)
     page.goto(f"{server.base_url}{path}", wait_until="load")
-    server.wait_for_subscriber(1)
+    # This very page's stream: the server's count of subscribers can still be
+    # that of the page just left, and what is pushed then never arrives.
+    stream_up(page, server.push_envelope)
 
 
 def _arm_reload_sentinel(page: "Page") -> None:
     """Set a window flag that a real ``location.reload()`` (fresh JS
-    context) wipes — the observable difference between deferred and fired."""
-    page.evaluate("window.__navMarker = true")
+    context) wipes — the observable difference between deferred and fired.
+    A reload that has only begun is told at once by the navigation API. The
+    page's clock can be moved on from here (it also runs by itself)."""
+    page.clock.install()
+    page.evaluate("""() => {
+        window.__navMarker = true;
+        window.__leaving = false;
+        navigation.addEventListener("navigate", () => { window.__leaving = true; });
+    }""")
+
+
+def _push_refresh(page: "Page", server: ServerHandle, scope: str) -> None:
+    """A refresh from the server, which the page has had when this returns."""
+    before = page.evaluate("window.__refreshes")
+    server.push_refresh(scope)
+    until(page, lambda: page.evaluate("window.__refreshes") > before, "the refresh never arrived")
 
 
 def _assert_deferred(page: "Page") -> None:
-    time.sleep(_DEFER_QUIET_S)
-    assert page.evaluate("window.__navMarker === true"), "reload was NOT deferred (page reloaded)"
+    page.clock.run_for(_DEFER_QUIET_MS)
+    assert page.evaluate("window.__navMarker === true && !window.__leaving"), (
+        "reload was NOT deferred (page reloaded)")
 
 
 def _assert_reloaded(page: "Page") -> None:
@@ -525,7 +533,8 @@ def _assert_reloaded(page: "Page") -> None:
             if page.evaluate("window.__navMarker === undefined"):
                 return
         except sync_api.Error as exc:
-            if "Execution context was destroyed" not in str(exc):
+            if not any(gone in str(exc) for gone in (
+                    "Execution context was destroyed", "Cannot find context with specified id")):
                 raise
         time.sleep(0.02)
     raise AssertionError("the deferred reload never completed")
@@ -538,6 +547,22 @@ def _dispatch_htmx(page: "Page", event_name: str, path: str) -> None:
         """([name, path]) => {
             const e = new CustomEvent(name, { detail: { requestConfig: { path } } });
             document.dispatchEvent(e);
+        }""",
+        [event_name, path],
+    )
+
+
+def _release_reload(page: "Page", event_name: str, path: str) -> None:
+    """The same event, when it sets off the reload that was held: it comes a
+    turn after this call has its answer. Sent within the call, the reload can
+    take the page away before the answer is out ("Execution context was
+    destroyed", seen in CI on 2026-12-26)."""
+    page.evaluate(
+        """([name, path]) => {
+            const turn = new MessageChannel();
+            turn.port1.onmessage = () => document.dispatchEvent(
+                new CustomEvent(name, { detail: { requestConfig: { path } } }));
+            turn.port2.postMessage(0);
         }""",
         [event_name, path],
     )
@@ -673,7 +698,7 @@ def _abandon_swap(page: "Page", server: ServerHandle) -> tuple[list[str], dict]:
     return warnings, held
 
 
-def _poll_held_actively(page: "Page", held: dict, timeout: float = 5.0) -> float:
+def _poll_held_actively(page: "Page", held: dict, timeout: float = PATIENCE) -> float:
     """Pump Playwright callbacks until the POST is intercepted.
 
     A Python sleep can leave the route callback queued for the entire
@@ -688,7 +713,14 @@ def _poll_held_actively(page: "Page", held: dict, timeout: float = 5.0) -> float
     return time.monotonic() - t0
 
 
-def _wait_for_js_flag(page: "Page", expr: str, timeout: float = 5.0) -> None:
+def _warned(page: "Page", warnings: list[str], text: str) -> list[str]:
+    """The warnings with *text*, once there is one. The page has said it by
+    then; Playwright may still have to bring it."""
+    until(page, lambda: any(text in w.lower() for w in warnings), f"no warning with {text!r}: {warnings}")
+    return [w for w in warnings if text in w.lower()]
+
+
+def _wait_for_js_flag(page: "Page", expr: str, timeout: float = PATIENCE) -> None:
     """Poll a page-global boolean from the Python side. Equivalent in
     effect to Playwright's `wait_for_function` on the same expression;
     either is correct here.
@@ -712,7 +744,7 @@ def _wait_for_js_flag(page: "Page", expr: str, timeout: float = 5.0) -> None:
     raise AssertionError(f"{expr!r} never became true within {timeout}s")
 
 
-def _start_frame_recorder(page: "Page") -> None:
+def _start_frame_recorder(page: "Page", server: ServerHandle) -> None:
     """A SECOND, in-page EventSource — app.js's own is closure-private,
     so the only way to observe real server-published SSE frames from a
     test is to open another subscriber and record what it sees (§4.5's
@@ -726,6 +758,12 @@ def _start_frame_recorder(page: "Page") -> None:
             };
         }"""
     )
+
+    def hears() -> bool:
+        server.push_envelope({"type": "test-hello"})
+        return page.evaluate("window.__frames.length > 0")
+
+    until(page, hears, "the recorder never heard the server")
 
 
 # ============================================================= item 1:
@@ -749,12 +787,12 @@ class TestReloadDeferLegA:
         )
         _arm_reload_sentinel(page)
 
-        server.push_refresh("front")
+        _push_refresh(page, server, "front")
         _assert_deferred(page)  # leg (a) holds
 
         # Dismiss the error, then a (non-confirm) settle drives releaseReload.
         page.evaluate("document.querySelector('[data-verb-error]').remove()")
-        _dispatch_htmx(page, "htmx:afterSettle", "/record/x/action/arm")
+        _release_reload(page, "htmx:afterSettle", "/record/x/action/arm")
         _assert_reloaded(page)  # deferred-not-dropped
 
 
@@ -769,10 +807,10 @@ class TestReloadDeferLegB:
         _dispatch_htmx(page, "htmx:beforeRequest", "/record/x/action/confirm")
         _arm_reload_sentinel(page)
 
-        server.push_refresh("front")
+        _push_refresh(page, server, "front")
         _assert_deferred(page)  # leg (b) holds
 
-        _dispatch_htmx(page, "htmx:afterSettle", "/record/x/action/confirm")
+        _release_reload(page, "htmx:afterSettle", "/record/x/action/confirm")
         _assert_reloaded(page)  # settle clears the flag AND releases
 
     @pytest.mark.parametrize(
@@ -796,10 +834,10 @@ class TestReloadDeferLegB:
         _dispatch_htmx(page, "htmx:beforeRequest", "/record/x/action/confirm")
         _arm_reload_sentinel(page)
 
-        server.push_refresh("front")
+        _push_refresh(page, server, "front")
         _assert_deferred(page)
 
-        _dispatch_htmx(page, error_event, "/record/x/action/confirm")
+        _release_reload(page, error_event, "/record/x/action/confirm")
         _assert_reloaded(page)
 
 
@@ -816,12 +854,12 @@ class TestReloadDeferLegC:
         )
         _arm_reload_sentinel(page)
 
-        server.push_refresh("front")
+        _push_refresh(page, server, "front")
         _assert_deferred(page)  # leg (c) holds
 
         # Disarm, then a settle releases.
         page.evaluate("document.getElementById('t-armed').setAttribute('data-armed', 'false')")
-        _dispatch_htmx(page, "htmx:afterSettle", "/record/x/action/arm")
+        _release_reload(page, "htmx:afterSettle", "/record/x/action/arm")
         _assert_reloaded(page)
 
 
@@ -903,7 +941,7 @@ class TestCommitDriftArmedSurvivesRefresh:
         assert page.query_selector('.action-bar[data-armed="true"]') is not None
         _arm_reload_sentinel(page)
 
-        server.push_refresh("front")
+        _push_refresh(page, server, "front")
         _assert_deferred(page)  # leg (c) holds the armed guided-commit bar
 
         # Confirm/second-refusal always re-renders the WHOLE #dom_id
@@ -914,7 +952,7 @@ class TestCommitDriftArmedSurvivesRefresh:
             "([id, html]) => { document.getElementById(id).outerHTML = html; }",
             [dom_id, unarmed_html],
         )
-        _dispatch_htmx(page, "htmx:afterSettle", "/record/x/action/commit-drift/confirm")
+        _release_reload(page, "htmx:afterSettle", "/record/x/action/commit-drift/confirm")
         _assert_reloaded(page)
 
 
@@ -968,7 +1006,7 @@ class TestErrorStripSurvivesInFlightRefresh:
         # RealRunner's post-subprocess refresh_callback (and routes.py's
         # explicit _force_refresh, called before result.ok is even
         # checked) do in production.
-        server.push_refresh(f"record:{REC_BRIEF}")
+        _push_refresh(page, server, f"record:{REC_BRIEF}")
         _assert_deferred(page)  # leg (b) holds — nothing armed/erroring yet
 
         # The confirm response arrives: a failed verb re-renders the
@@ -994,7 +1032,7 @@ class TestErrorStripSurvivesInFlightRefresh:
         # Defer-never-drop, chained: dismiss/re-render removes the strip
         # (leg (a)'s pinned release) and a settle still fires the reload.
         page.evaluate("id => document.getElementById(id).remove()", dom_id)
-        _dispatch_htmx(page, "htmx:afterSettle", "/record/x/action/arm")
+        _release_reload(page, "htmx:afterSettle", "/record/x/action/arm")
         _assert_reloaded(page)
 
 
@@ -1011,14 +1049,29 @@ class TestRedirectOutranksTheRefresh:
         page.route("**/mine/run", lambda route: route.fulfill(
             status=200, headers={"HX-Redirect": "/?notice=mine-requested"}, body=""))
 
-        def slow(route) -> None:
-            time.sleep(_DEFER_QUIET_S)  # past app.js's RELOAD_QUIET_MS
-            route.continue_()
-
-        page.route("**/?notice=mine-requested", slow)
-        server.push_refresh("front")
-        page.locator('button[hx-post="/mine/run"]').click()
-        expect(page.get_by_text("You asked for a read of your sessions.")).to_be_visible(timeout=15000)
+        # The reload the refresh asks for falls due in the worst moment: once
+        # the page has begun to leave and the next one is still held back. The
+        # page rings it itself; Playwright's clock waits for a navigation to
+        # end, and this one ends only after the ring.
+        page.evaluate("""() => {
+            const later = window.setTimeout, due = [];
+            window.setTimeout = (act, ms, ...more) =>
+                ms === 1500 ? due.push(act) : later(act, ms, ...more);
+            navigation.addEventListener("navigate", () => later(() => {
+                const rung = due.splice(0);
+                rung.forEach(act => act());
+                if (rung.length) console.log("the reload was due");
+            }, 0), {once: true});
+        }""")
+        slow: list = []
+        said: list[str] = []
+        page.route("**/?notice=mine-requested", lambda route: slow.append(route))
+        page.on("console", lambda msg: said.append(msg.text))
+        _push_refresh(page, server, "front")
+        page.locator('button[hx-post="/mine/run"]').click(no_wait_after=True)
+        until(page, lambda: slow and "the reload was due" in said, "the page was never sent on")
+        slow[0].continue_()
+        expect(page.get_by_text("You asked for a read of your sessions.")).to_be_visible()
 
 
 class TestReloadDeferLegD:
@@ -1043,14 +1096,14 @@ class TestReloadDeferLegD:
         )
         _arm_reload_sentinel(page)
 
-        server.push_refresh("front")
+        _push_refresh(page, server, "front")
         _assert_deferred(page)  # leg (d) holds — even though nothing is armed
 
         # The offer's only pinned release is navigating away; simulate the
         # human having left this rendering (removed from the DOM) followed
         # by a settle, which re-checks the predicate and releases.
         page.evaluate("document.getElementById('t-offer').remove()")
-        _dispatch_htmx(page, "htmx:afterSettle", "/record/x/action/arm")
+        _release_reload(page, "htmx:afterSettle", "/record/x/action/arm")
         _assert_reloaded(page)
 
 
@@ -1127,14 +1180,14 @@ class TestReloadDeferLegF:
         # nothing held it, and this exact push would have reloaded the
         # page, wiping the just-rendered evidence before a human could
         # read it.
-        server.push_refresh(f"record:{REC_BRIEF}")
+        _push_refresh(page, server, f"record:{REC_BRIEF}")
         _assert_deferred(page)  # leg (f) holds
 
         # Defer-never-drop: the leg's only pinned release is navigating
         # away (§3.5 — no dismiss route exists for it). Simulate that,
         # then a settle re-checks the predicate and releases.
         page.evaluate('document.querySelector("[data-verb-success]").remove()')
-        _dispatch_htmx(page, "htmx:afterSettle", "/record/x/action/arm")
+        _release_reload(page, "htmx:afterSettle", "/record/x/action/arm")
         _assert_reloaded(page)
 
 
@@ -1316,7 +1369,7 @@ class TestReloadRaceLiveOrdering:
         # is still in flight, exactly as RealRunner's own post-subprocess
         # refresh_callback (and routes.py's explicit _force_refresh) do
         # before the handler has even finished building the response.
-        server.push_refresh(f"record:{REC_BRIEF}")
+        _push_refresh(page, server, f"record:{REC_BRIEF}")
         _assert_deferred(page)  # leg (b) holds — offer doesn't exist yet
 
         # The confirm response arrives and htmx swaps: the armed bar is
@@ -1335,7 +1388,7 @@ class TestReloadRaceLiveOrdering:
         # Defer-never-drop, chained: once the offer is genuinely gone, a
         # settle still releases the pending reload.
         page.evaluate("document.getElementById('t-offer').remove()")
-        _dispatch_htmx(page, "htmx:afterSettle", "/record/x/action/arm")
+        _release_reload(page, "htmx:afterSettle", "/record/x/action/arm")
         _assert_reloaded(page)
 
 
@@ -1364,19 +1417,19 @@ class TestClickActionSettleGating:
         was watching. See the sibling test below (N11/M1) for the
         complementary case — an UNRELATED failure must release
         NOTHING."""
-        _open(page, server, f"/record/{REC_BRIEF}")
+        _open_with_paused_clock(page, server)
         page.evaluate(
             "document.dispatchEvent(new CustomEvent('htmx:afterSwap', {detail: {}}))"
         )
         held = _hold_post(page, "/action/arm")
         page.keyboard.press("e")
+        assert page.evaluate("window.__routeClicks") == 0  # control: it does wait
         page.evaluate(
             "document.dispatchEvent(new CustomEvent('htmx:sendError', {detail: {}}))"
         )
-        elapsed = _poll_held_actively(page, held, timeout=2.0)
-        assert elapsed < 0.3, (
-            f"drain was not immediate: {elapsed:.3f}s (the fallback alone is 500ms)"
-        )
+        # No time has passed for the page, so no timer can have let it go.
+        assert page.evaluate("window.__routeClicks") == 1, "drain was not immediate"
+        _poll_held_actively(page, held)
 
     def test_f14_for_an_unrelated_request_releases_nothing(
         self, page: "Page", server: ServerHandle
@@ -1420,7 +1473,7 @@ class TestClickActionSettleGating:
         page.evaluate(
             "document.dispatchEvent(new CustomEvent('htmx:afterSettle', {detail: {}}))"
         )
-        _poll_held_actively(page, held, timeout=3.0)
+        _poll_held_actively(page, held)
         assert page.evaluate("window.__routeClicks") == 1
 
     def test_bare_after_swap_with_no_settle_drops_via_fallback_timer(
@@ -1443,7 +1496,7 @@ class TestClickActionSettleGating:
         different way (no warning ever fires, `_poll_held_actively`-
         style waits would hang instead of observing a clean drop);
         today it is GREEN."""
-        _open(page, server, f"/record/{REC_BRIEF}")
+        _open_with_paused_clock(page, server)
         page.evaluate(
             "document.dispatchEvent(new CustomEvent('htmx:afterSwap', {detail: {}}))"
         )
@@ -1454,14 +1507,10 @@ class TestClickActionSettleGating:
         )
         held = _hold_post(page, "/action/arm")
         page.keyboard.press("e")
-        for _ in range(60):
-            if any("dropped" in w.lower() for w in warnings):
-                break
-            page.evaluate("() => true")
-            time.sleep(0.02)
-        drop_warnings = [w for w in warnings if "dropped" in w.lower()]
+        page.clock.run_for(600)
+        drop_warnings = _warned(page, warnings, "dropped")
         assert len(drop_warnings) == 1, f"expected exactly one drop warning, got: {warnings}"
-        assert "route" not in held, (
+        assert page.evaluate("window.__routeClicks") == 0 and "route" not in held, (
             "the bare, never-settling swap fired a click instead of dropping it"
         )
 
@@ -1493,7 +1542,7 @@ class TestClickActionSettleGating:
         page.evaluate(
             "document.dispatchEvent(new CustomEvent('htmx:afterSettle', {detail: {}}))"
         )
-        _poll_held_actively(page, held, timeout=3.0)
+        _poll_held_actively(page, held)
         assert page.evaluate("window.__routeClicks") == 1
 
     def test_deferred_click_reresolves_element_not_a_detached_node(
@@ -1516,7 +1565,7 @@ class TestClickActionSettleGating:
         `htmx:afterSettle` fires, same as reality, and does not trip
         the fire-time wired veto (clickAction's own docblock) that
         exists to drop an UNWIRED replacement, not a wired one."""
-        _open(page, server, f"/record/{REC_BRIEF}")
+        _open_with_paused_clock(page, server)
         page.evaluate(
             "document.dispatchEvent(new CustomEvent('htmx:afterSwap', {detail: {}}))"
         )
@@ -1536,7 +1585,6 @@ class TestClickActionSettleGating:
         page.evaluate(
             "document.dispatchEvent(new CustomEvent('htmx:afterSettle', {detail: {}}))"
         )
-        time.sleep(0.3)
         assert page.evaluate("window.__freshClicked") is True
         assert page.evaluate("window.__staleClicked") is False
 
@@ -1628,7 +1676,7 @@ class TestClickActionSettleGating:
                 }));
             }"""
         )
-        _poll_held_actively(page, held, timeout=2.0)
+        _poll_held_actively(page, held)
         assert page.evaluate("window.__routeClicks") == 1
 
         # And the system is genuinely clean afterward, not merely
@@ -1649,7 +1697,7 @@ class TestClickActionSettleGating:
         # affected by "route"'s still-open request.
         held.clear()
         page.keyboard.press("x")
-        _poll_held_actively(page, held, timeout=2.0)
+        _poll_held_actively(page, held)
 
     def test_deferred_click_no_ops_when_record_changes_before_fire(
         self, page: "Page", server: ServerHandle
@@ -1679,7 +1727,7 @@ class TestClickActionSettleGating:
         afterSettle dispatched below, well inside the 500ms fallback
         bound, so there is no ambiguity about which mechanism produced
         the drop."""
-        _open(page, server, f"/record/{REC_BRIEF}")
+        _open_with_paused_clock(page, server)
         page.evaluate(
             "document.dispatchEvent(new CustomEvent('htmx:afterSwap', {detail: {}}))"
         )
@@ -1699,23 +1747,14 @@ class TestClickActionSettleGating:
         page.evaluate(
             "document.dispatchEvent(new CustomEvent('htmx:afterSettle', {detail: {}}))"
         )
-        # Same CDP console-delivery lag as the other warning-checking
-        # tests in this class -- poke to flush it. This releases via
-        # the REAL afterSettle above (not the 500ms fallback), so the
-        # warning is expected within milliseconds, not 500ms.
-        for _ in range(25):
-            if any("record changed from" in w for w in warnings):
-                break
-            page.evaluate("() => true")
-            time.sleep(0.02)
-        record_warnings = [w for w in warnings if "record changed from" in w]
+        record_warnings = _warned(page, warnings, "record changed from")
         assert len(record_warnings) == 1, (
             f"expected exactly one record-id-guard warning, got: {warnings}"
         )
         assert REC_BRIEF in record_warnings[0] and "a-different-record" in record_warnings[0], (
             f"warning did not name both records: {record_warnings[0]!r}"
         )
-        assert "route" not in held, (
+        assert page.evaluate("window.__routeClicks") == 0 and "route" not in held, (
             "fired a deferred click after the record changed underneath it"
         )
 
@@ -1773,7 +1812,7 @@ class TestClickActionSettleGating:
                 }));
             }"""
         )
-        _poll_held_actively(page, held, timeout=3.0)
+        _poll_held_actively(page, held)
         assert page.evaluate("window.__routeClicks") == 1
 
     def test_dispatch_fallback_drops_when_swap_has_not_really_settled(
@@ -1797,7 +1836,7 @@ class TestClickActionSettleGating:
         not stuck), leave the bar armed so the next key press
         dispatches normally, and warn once, naming the record and the
         elapsed time."""
-        _open(page, server, f"/record/{REC_BRIEF}")
+        _open_with_paused_clock(page, server)  # so that it settles, or gives up, when told to
         page.evaluate("htmx.config.defaultSettleDelay = 1500")
         warnings: list[str] = []
         page.on(
@@ -1823,8 +1862,11 @@ class TestClickActionSettleGating:
         # (the 1500ms override has not elapsed) -- this defers via
         # pendingSwaps, same as any other settle-gated dispatch.
         page.keyboard.press("s")  # any non-Enter, non-n key while armed -> disarm
-        time.sleep(0.7)  # past the 500ms dispatch fallback, still well under 1500ms
+        page.clock.run_for(700)  # past the 500ms dispatch fallback, still well under 1500ms
 
+        drop_warnings = _warned(page, warnings, "dropped")
+        assert len(drop_warnings) == 1, f"expected exactly one drop warning, got: {warnings}"
+        assert REC_BRIEF in drop_warnings[0]
         assert len(disarm_posts) == 0, (
             f"the dispatch fired into an unsettled swap: {disarm_posts}"
         )
@@ -1834,25 +1876,11 @@ class TestClickActionSettleGating:
         assert page.query_selector('.action-bar[data-armed="true"]') is not None, (
             "the bar disarmed even though the dispatch should have been dropped"
         )
-        # CDP console-event delivery measurably lags a pure Python-side
-        # sleep on this host (same phenomenon _poll_held_actively works
-        # around for network events) -- an active poke flushes it.
-        for _ in range(25):
-            if any("dropped" in w.lower() for w in warnings):
-                break
-            page.evaluate("() => true")
-            time.sleep(0.02)
-        drop_warnings = [w for w in warnings if "dropped" in w.lower()]
-        assert len(drop_warnings) == 1, f"expected exactly one drop warning, got: {warnings}"
-        assert REC_BRIEF in drop_warnings[0]
 
-        time.sleep(1.0)  # let the real 1500ms settle actually complete
+        page.clock.run_for(1000)  # the 1500ms settle actually completes
 
         page.keyboard.press("s")  # press again -- the bag is empty now, fires for real
-        deadline = time.monotonic() + 3.0
-        while len(disarm_posts) == 0 and time.monotonic() < deadline:
-            page.evaluate("() => true")
-            time.sleep(0.02)
+        page.wait_for_selector('.action-bar[data-armed="false"]')  # its answer is in
         assert len(disarm_posts) == 1, f"expected exactly one disarm POST, got: {disarm_posts}"
 
     def test_dispatch_level_fallback_drops_under_a_continuous_swap_stream(
@@ -1912,12 +1940,12 @@ class TestClickActionSettleGating:
         # way or the other, well before the stream (~3s) or its tail
         # tokens' own self-eviction (up to ~3.5s) could empty the bag.
         page.clock.run_for(1000)
+        drop_warnings = _warned(page, warnings, "dropped")
         assert page.evaluate("window.__routeClicks") == 0
         assert "route" not in held, (
             "the dispatch fired into unwired content under a continuous, "
             "never-settling swap stream -- it must be DROPPED instead"
         )
-        drop_warnings = [w for w in warnings if "dropped" in w.lower()]
         assert len(drop_warnings) == 1, f"expected exactly one drop warning, got: {warnings}"
 
         # code gate r5 (B-1/B-2): once the stream stops and every
@@ -1946,7 +1974,7 @@ class TestClickActionSettleGating:
                 }
             }"""
         )
-        _poll_held_actively(page, held, timeout=2.0)
+        _poll_held_actively(page, held)
         assert page.evaluate("window.__routeClicks") == 1
 
     def test_submit_guard_blocks_a_native_post_when_htmx_has_not_wired_the_form(
@@ -1974,7 +2002,7 @@ class TestClickActionSettleGating:
         alive and queryable afterward -- a dropped keystroke, not a
         catastrophe. Also pins NIT-A (code gate r8): this branch's
         "Still loading" hint, previously untested anywhere."""
-        _open(page, server, f"/record/{REC_BRIEF}")
+        _open_with_paused_clock(page, server)  # so that it settles, or gives up, when told to
         page.evaluate("htmx.config.defaultSettleDelay = 1500")
         warnings: list[str] = []
         page.on(
@@ -1999,12 +2027,16 @@ class TestClickActionSettleGating:
         # Bypass clickAction() entirely -- a raw DOM click on the
         # confirm button, landing while the arm swap is still
         # genuinely mid-settle (the 1500ms override has not elapsed).
-        page.evaluate(
+        left = page.evaluate(
             """() => {
+                window.__left = [];
+                navigation.addEventListener("navigate", e => window.__left.push(e.destination.url));
+                document.addEventListener("htmx:beforeRequest", () => window.__left.push("a request"));
                 document.querySelector('[data-key-action="confirm"]').click();
+                return window.__left;
             }"""
         )
-        time.sleep(0.3)
+        assert left == [], f"the click went somewhere: {left}"
 
         assert len(confirm_posts) == 0, (
             f"a raw click on an unwired submit button still reached the "
@@ -2017,19 +2049,12 @@ class TestClickActionSettleGating:
         assert page.query_selector('.action-bar[data-armed="true"]') is not None, (
             "the page is no longer the same document -- a navigation destroyed it"
         )
-        # Same CDP console-delivery lag as the other warning-checking
-        # tests in this class -- poke to flush it. Text matches the
-        # "not yet wired" branch specifically (code gate r6, MAJOR-1) --
-        # this confirm form DOES carry hx-post directly, so it goes
+        # The text is that of the "not yet wired" branch (code gate r6,
+        # MAJOR-1): this confirm form DOES carry hx-post directly, so it goes
         # through the timing check, not the never-intercepted one (see
         # test_native_submission_is_blocked_forever_for_a_form_with_no_
         # htmx_verb_or_boost below for that branch).
-        for _ in range(25):
-            if any("htmx did not yet appear wired" in w for w in warnings):
-                break
-            page.evaluate("() => true")
-            time.sleep(0.02)
-        blocked_warnings = [w for w in warnings if "htmx did not yet appear wired" in w]
+        blocked_warnings = _warned(page, warnings, "htmx did not yet appear wired")
         assert len(blocked_warnings) == 1, (
             f"expected exactly one submit-guard warning, got: {warnings}"
         )
@@ -2072,6 +2097,7 @@ class TestClickActionSettleGating:
         typed note text survives (never cleared, never lost) since
         nothing but the native navigation is prevented."""
         _open(page, server, f"/record/{REC_BRIEF}")
+        stop_clock(page)  # the hint stands for three seconds of the page's time
         warnings: list[str] = []
         page.on(
             "console",
@@ -2080,19 +2106,16 @@ class TestClickActionSettleGating:
         final_url_before = page.url
         note = page.locator('.action-bar input[name="note"]')
         note.fill("nwhy")
+        page.evaluate("""() => { window.__left = [];
+            navigation.addEventListener("navigate", e => window.__left.push(e.destination.url)); }""")
         note.press("Enter")
-        time.sleep(0.3)
 
+        assert page.evaluate("window.__left") == []
         assert page.url == final_url_before, (
             f"navigated away: {page.url!r} -- Enter in the note field "
             f"triggered a native implicit submission (MAJOR-1's original bug)"
         )
-        for _ in range(25):
-            if any("htmx will never intercept it" in w for w in warnings):
-                break
-            page.evaluate("() => true")
-            time.sleep(0.02)
-        blocked_warnings = [w for w in warnings if "htmx will never intercept it" in w]
+        blocked_warnings = _warned(page, warnings, "htmx will never intercept it")
         assert len(blocked_warnings) == 1, (
             f"expected exactly one never-intercepted warning, got: {warnings}"
         )
@@ -2120,6 +2143,7 @@ class TestClickActionSettleGating:
         for _ in range(3):
             page.keyboard.press("e")
             page.clock.run_for(700)  # each press has its own 500ms fallback
+        until(page, lambda: len(warnings) >= 3, "fewer than three warnings")
         drops = [w for w in warnings if "dropped" in w.lower()]
         assert len(drops) == 3 and all("aged out" not in w for w in drops), warnings
         assert "route" not in held
@@ -2128,7 +2152,7 @@ class TestClickActionSettleGating:
         # paused, a deferred press cannot pass by running a timer later.
         page.clock.run_for(8000)
         page.keyboard.press("e")
-        _poll_held_actively(page, held, timeout=2.0)
+        _poll_held_actively(page, held)
 
     def test_abandoned_ceiling_never_drains_a_dispatch_that_is_still_queued(
         self, page: "Page", server: ServerHandle
@@ -2138,7 +2162,7 @@ class TestClickActionSettleGating:
         page.clock.run_for(10200)
         page.keyboard.press("e")
         page.clock.run_for(300)
-        assert len([w for w in warnings if "aged out" in w.lower()]) == 1, warnings
+        assert len(_warned(page, warnings, "aged out")) == 1, warnings
         page.clock.run_for(300)  # the press's own fallback should have been cleared
         drops = [w for w in warnings if "dropped" in w.lower()]
         assert len(drops) == 1 and "aged out" in drops[0].lower(), warnings
@@ -2208,7 +2232,7 @@ class TestClickActionSettleGating:
         assert "route" not in held, (
             "the dispatch fired before any resolution arrived at all"
         )
-        aged_out_warnings = [w for w in warnings if "aged out" in w.lower()]
+        aged_out_warnings = _warned(page, warnings, "aged out")
         assert len(aged_out_warnings) == 1, (
             f"expected the ceiling to proactively drop the queued "
             f"dispatch with an aged-out warning, got: {warnings}"
@@ -2262,8 +2286,7 @@ class TestClickActionSettleGating:
         page.evaluate(
             "document.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}))"
         )
-        time.sleep(0.2)
-        unexaminable_warnings = [w for w in warnings if "could not examine" in w]
+        unexaminable_warnings = _warned(page, warnings, "could not examine")
         assert len(unexaminable_warnings) == 1, (
             f"expected the fail-closed warning for an unexaminable submit "
             f"target, got: {warnings}"
@@ -2285,7 +2308,7 @@ class TestClickActionSettleGating:
         back to firing on the keyed wait alone, exactly the r1-r6
         behavior, rather than silently deafening the keyboard forever
         (the coordinator's own explicit "worse than the bug" concern)."""
-        _open(page, server, f"/record/{REC_BRIEF}")
+        _open_with_paused_clock(page, server)
         warnings: list[str] = []
         page.on(
             "console",
@@ -2316,16 +2339,9 @@ class TestClickActionSettleGating:
                 }));
             }"""
         )
-        for _ in range(100):
-            if any("not wired at fire time" in w for w in warnings) or "route" in held:
-                break
-            page.evaluate("() => true")
-            time.sleep(0.02)
-        assert "route" not in held, (
+        _warned(page, warnings, "not wired at fire time")
+        assert page.evaluate("window.__routeClicks") == 0 and "route" not in held, (
             "clicked into a target that read as unwired at fire time"
-        )
-        assert any("not wired at fire time" in w for w in warnings), (
-            f"expected the fire-time veto warning, got: {warnings}"
         )
 
         # (b) mechanism absent entirely (the canary itself missing) --
@@ -2349,7 +2365,7 @@ class TestClickActionSettleGating:
                 }));
             }"""
         )
-        _poll_held_actively(page, held2, timeout=3.0)
+        _poll_held_actively(page, held2)
         assert "route" in held2, (
             "with the marker mechanism entirely absent, the dispatch "
             "never fired at all -- fail-closed here deafens the "
@@ -2454,20 +2470,13 @@ class TestClickActionSettleGating:
         # an htmx verb -- the warning must name hx-trigger routing it
         # away from submit, not the "no verb or boost" reason that
         # belongs to the sibling no-verb/no-boost test instead.
-        for _ in range(25):
-            if any("routes its htmx verb away from submit" in w for w in warnings):
-                break
-            page.evaluate("() => true")
-            time.sleep(0.02)
         # NOTE: the disinherit-form case above also legitimately warns
         # with the "carries no htmx verb or boost" text -- once its own
         # boost is cut off by hx-disinherit it genuinely has neither a
         # verb nor a boost, so that text is correct FOR IT. Only the
         # trigger case is asserted here: it is the one that DOES carry
         # a verb (hx-post) and must not be described as verb/boost-less.
-        trigger_reason_warnings = [
-            w for w in warnings if "routes its htmx verb away from submit" in w
-        ]
+        trigger_reason_warnings = _warned(page, warnings, "routes its htmx verb away from submit")
         assert len(trigger_reason_warnings) == 1, (
             f"expected the trigger-override case to warn with its own "
             f"reason, got: {warnings}"
@@ -2770,11 +2779,19 @@ class TestHelpOverlayContainment:
 # block above for why this needed its own ledger.
 
 
+def _open_for_a_hint(page: "Page", server: ServerHandle, path: str) -> None:
+    """A hint takes itself away after three seconds of the page's time
+    (NOOP_HINT_MS), which on a busy machine were over before a test had looked
+    at it. Here none pass."""
+    _open(page, server, path)
+    stop_clock(page)
+
+
 class TestNoopKeyHints:
     def test_o_on_user_scope_shows_scope_hint_dest_unchanged(
         self, noop_page: "Page", noop_server: ServerHandle
     ) -> None:
-        _open(noop_page, noop_server, f"/record/{REC_USER}")
+        _open_for_a_hint(noop_page, noop_server, f"/record/{REC_USER}")
         before = noop_page.text_content(f"#action-bar-{REC_USER}")
         noop_page.keyboard.press("o")
         hint = noop_page.wait_for_selector("[data-noop-hint-active]")
@@ -2790,13 +2807,12 @@ class TestNoopKeyHints:
         noop_page.wait_for_selector("#proposal-bar")
         assert noop_page.query_selector('[data-key-action="cycle_destination"]') is None
         noop_page.keyboard.press("o")
-        time.sleep(0.3)
         assert noop_page.query_selector("[data-noop-hint-active]") is None
 
     def test_b_on_briefless_record_shows_brief_hint(
         self, noop_page: "Page", noop_server: ServerHandle
     ) -> None:
-        _open(noop_page, noop_server, f"/record/{REC_NOOP_MULTI}")
+        _open_for_a_hint(noop_page, noop_server, f"/record/{REC_NOOP_MULTI}")
         assert noop_page.query_selector("details.episode-brief") is None
         noop_page.keyboard.press("b")
         hint = noop_page.wait_for_selector("[data-noop-hint-active]")
@@ -2805,7 +2821,7 @@ class TestNoopKeyHints:
     def test_hint_clears_on_next_keypress(
         self, noop_page: "Page", noop_server: ServerHandle
     ) -> None:
-        _open(noop_page, noop_server, f"/record/{REC_NOOP_MULTI}")
+        _open_for_a_hint(noop_page, noop_server, f"/record/{REC_NOOP_MULTI}")
         noop_page.keyboard.press("b")
         noop_page.wait_for_selector("[data-noop-hint-active]")
         noop_page.keyboard.press("w")  # any unrelated key
@@ -2821,7 +2837,7 @@ class TestNoopKeyHints:
         episode brief at all. Reproduced with a short viewport scrolled
         to the bottom: the inserted hint's `getBoundingClientRect().top`
         landed negative. Positive control first."""
-        _open(noop_page, noop_server, f"/record/{REC_NOOP_MULTI}")
+        _open_for_a_hint(noop_page, noop_server, f"/record/{REC_NOOP_MULTI}")
         noop_page.set_viewport_size({"width": 1280, "height": 300})
         noop_page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
         scroll_y_before = noop_page.evaluate("window.scrollY")
@@ -2844,7 +2860,7 @@ class TestNoopKeyHints:
         noop_page.keyboard.press("e")  # route -> arms the bar
         noop_page.wait_for_selector(f'#action-bar-{REC_NOOP_MULTI}[data-armed="true"]')
         noop_page.keyboard.press("o")  # armed branch: disarms, never dispatches
-        time.sleep(0.3)
+        noop_page.wait_for_selector(f'#action-bar-{REC_NOOP_MULTI}[data-armed="false"]')
         assert noop_page.query_selector("[data-noop-hint-active]") is None
 
 
@@ -3153,12 +3169,6 @@ class TestApplyingStripClientRendering:
         page2 = context2.new_page()
         try:
             _open(page2, server, "/")
-            # `_open`'s own wait_for_subscriber(1) is already satisfied by
-            # `page`'s still-open connection above, so it can return
-            # before page2's OWN /events stream is actually live — wait
-            # for the SECOND subscriber explicitly before pushing, or the
-            # frame below can race page2's EventSource connect.
-            server.wait_for_subscriber(2)
             server.push_applying("worker", "kick", "start")
             expect(_applying_strip(page2)).to_be_visible()
             server.push_applying("worker", "kick", "done")
@@ -3230,7 +3240,7 @@ class TestApplyingStripClientRendering:
         expect(strip).to_be_visible()
         expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("failed")
         _arm_reload_sentinel(page)
-        server.push_refresh("front")
+        _push_refresh(page, server, "front")
         _assert_deferred(page)
         expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("failed")
 
@@ -3244,7 +3254,7 @@ class TestApplyingStripClientRendering:
         expect(strip).to_be_visible()
         expect(page.locator("#self-learn-ui-applying-badge")).to_have_text("failed")
         _arm_reload_sentinel(page)
-        server.push_refresh("front")
+        _push_refresh(page, server, "front")
         _assert_deferred(page)
         server.push_applying("worker", "kick", "done")
         expect(strip).to_be_hidden()
@@ -3305,7 +3315,7 @@ class TestApplyingStripClientRendering:
 
         # (ii) it still defers a broadcast refresh while masked.
         _arm_reload_sentinel(page)
-        server.push_refresh("front")
+        _push_refresh(page, server, "front")
         _assert_deferred(page)
 
         # (iii) the failure survived, unmasked by the live work's own done.
@@ -3383,8 +3393,7 @@ class TestApplyingStripServerPublish:
         self, page: "Page", server: ServerHandle
     ) -> None:
         _open(page, server, f"/record/{REC_PROP}")
-        _start_frame_recorder(page)
-        server.wait_for_subscriber(2)
+        _start_frame_recorder(page, server)
         resp = page.request.post(
             f"{server.base_url}/record/{REC_BRIEF}/action/confirm",
             form={"verb": "route", "kind": "detail"},
@@ -3401,8 +3410,7 @@ class TestApplyingStripServerPublish:
         self, page: "Page", server: ServerHandle
     ) -> None:
         _open(page, server, f"/record/{REC_PROP}")
-        _start_frame_recorder(page)
-        server.wait_for_subscriber(2)
+        _start_frame_recorder(page, server)
         resp = page.request.post(
             f"{server.base_url}/bucket/skill/s/retire-bulk",
             form={"ids": REC_BRIEF, "covered_by": "skill-md:s"},
@@ -3418,8 +3426,7 @@ class TestApplyingStripServerPublish:
     ) -> None:
         """The path F5 showed was unreachable before §5.6's fix."""
         _open(page, server, f"/record/{REC_PROP}")
-        _start_frame_recorder(page)
-        server.wait_for_subscriber(2)
+        _start_frame_recorder(page, server)
         server.runner.queue_result(RunResult(1, stderr="boom"))
         resp = page.request.post(
             f"{server.base_url}/bucket/skill/s/retire-bulk",
@@ -3459,6 +3466,7 @@ class TestNoteKeyOnAnArmedBar:
         _open(f2_page, f2_server, f"/record/{REC_F2_PLAIN}")
         f2_page.keyboard.press("e")
         f2_page.wait_for_selector(f'#action-bar-{REC_F2_PLAIN}[data-armed="true"]')
+        stop_clock(f2_page)  # the hint stands for three seconds of the page's time
         f2_page.keyboard.press("n")
         # The armed bar must SURVIVE — losing a half-made decision to the
         # key the UI itself offered is the defect. A no-op hint explains
@@ -3500,6 +3508,7 @@ class TestQuestionMarkSwallowedByTextInputShowsHint:
         _open(f2_page, f2_server, f"/record/{REC_F2_PLAIN}")
         note = f2_page.locator('.action-bar input[name="note"]')
         note.click()
+        stop_clock(f2_page)  # the hint stands for three seconds of the page's time
         f2_page.keyboard.press("?")
         # The character landed in the field exactly as typed — this
         # branch must NEVER preventDefault or otherwise steal it; that
