@@ -8,13 +8,13 @@
 {% block title %}Talking it over · You · self-learn{% endblock %}
 {% block page_kind %}you{% endblock %}
 {% block page_styles %}<link rel="stylesheet" href="/static/you.css"><link rel="stylesheet" href="/static/you-talk.css">{% endblock %}
-{% block extra_scripts %}<script defer src="/static/you-talk.js"></script>{% endblock %}
+{% block extra_scripts %}<script defer src="/static/you-talk.js"></script><script defer src="/static/you-talk-page.js"></script>{% endblock %}
 {% block content %}
-<div class="you-page talk-page"{% if v %} data-talk="{{ v.id }}"{% endif %}>
-<p class="talk-back"><a href="/you">Your page</a></p>
+<div class="you-page talk-page"{% if v %} data-talk="{{ v.id }}" data-about="{{ v.about.kind }}" data-ref="{{ v.about.ref or '' }}"{% endif %}>
+<p class="talk-back"><a href="{{ v.about.home if v else you_links.MODEL }}">Your page</a></p>
 {%- if not v %}
 {{ ui.page_header("Talking it over") }}
-{{ ui.state("error", gone, "/you", "Back to your page") }}
+{{ ui.state("error", gone, you_links.MODEL, "Back to your page") }}
 {%- if detail %}<details class="ws-ids"><summary>What went wrong, for an agent</summary><code>{{ detail }}</code></details>{% endif %}
 {%- else %}
 <div class="talk-head">
@@ -32,13 +32,13 @@
     {{ t.log(v) }}
     <div class="talk-compose" data-talk-form>
       <label for="talk-text" class="visually-hidden">Your message</label>
-      <textarea id="talk-text" name="words" rows="3" data-talk-key="talk-{{ v.id }}"
+      <textarea id="talk-text" name="words" rows="3"
         placeholder="{% if v.said %}Say more, push back, or ask it something.{% else %}What feels off, or what would you like to know?{% endif %}"></textarea>
       <div class="talk-compose-row">
         <button type="button" class="you-send" data-talk-send>Send</button>
         <span class="talk-hint">Ctrl+Enter sends. Enter starts a new line.</span>
       </div>
-      <p class="you-said" id="talk-said" role="status" aria-live="polite"></p>
+      <p class="you-said" id="talk-said" data-talk-line role="status" aria-live="polite"></p>
       <p class="talk-moved" data-draft-moved hidden><a href="#talk-draft">The draft changed. See it below.</a></p>
     </div>
   </div>
@@ -47,7 +47,7 @@
     {{ t.outcomes(v, waiting) }}
   </div>
 </div>
-<div class="visually-hidden" id="talk-announce" aria-live="polite"></div>
+<div class="visually-hidden" id="talk-announce" data-talk-announce aria-live="polite"></div>
 {%- endif %}
 </div>
 {% endblock %}

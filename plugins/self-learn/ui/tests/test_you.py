@@ -4,10 +4,13 @@ through, with a draft, is test_you_talk.py.)"""
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 
-from self_learn_ui import ledger, you_view
+from self_learn_ui import ledger, you_links, you_view
+from self_learn_ui.models import CliRead
 from self_learn_ui.runner import FakeRunner, RunResult
 
 import you_fixture
@@ -28,7 +31,7 @@ def world(tmp_path, monkeypatch):
 
 def test_page_reads_as_a_letter_and_starts_nothing(world):
     client, runner, ask, _ = world
-    page = client.get("/you")
+    page = client.get("/you/model")
     assert page.status_code == 200
     text = page.text
     nav = text.split('aria-label="Pages">')[1].split("</nav>")[0]
@@ -54,12 +57,46 @@ def test_page_reads_as_a_letter_and_starts_nothing(world):
     assert runner.calls == [] and ask.command_calls == []
 
 
+def test_the_page_has_its_own_address_and_every_act_on_it_works(world):
+    client, runner, _ask, state = world
+    state["model"]["argued"] = [{"id": "chal-0a1b2c3d", "kind": "entry", "was": "You sand everything twice.",
+                                 "now": "You sand once and oil.", "new": "um-a101"}]
+    page = client.get("/you/model")
+    assert page.status_code == 200 and "You build things carefully and alone" in page.text
+    # The first address shows the same page, but for the script that passes its old links on.
+    first = client.get("/you").text
+    assert first.count("/static/you-forward.js") == 1 and "you-forward" not in page.text
+    assert re.sub(r"<script defer src=\"/static/you-forward.js\".*?</script>", "", first, flags=re.S) == page.text
+    runner._default = RunResult(0, stdout=json.dumps({"discussion": "disc-0a1b2c3d", "message": "Done."}))
+    acts = sorted(set(re.findall(r'hx-post="([^"]+)"', page.text)))
+    assert {a.split("/")[2] for a in acts} == {"argued", "belief", "talk", "unsure"} and len(acts) > 10
+    for act in acts:
+        calls = len(runner.calls)
+        data = {"about": "all"} if act == "/you/talk/start" else {"words": "In my words"}
+        assert client.post(act, data=data, headers=HX).status_code == 200, act
+        assert len(runner.calls) == calls + 1, act
+
+
+def test_every_address_leads_to_its_part_of_the_page(world):
+    client, _runner, _ask, state = world
+    state["model"]["argued"] = [{"id": "chal-0a1b2c3d", "was": "You sand everything twice.", "now": "You sand once."}]
+    page = client.get("/you/model").text
+    assert you_links.conclusion("um-a101") == "/you/model/um-a101"
+    went = client.get("/you/model/um-a101", follow_redirects=False)
+    assert went.status_code == 302 and went.headers["location"] == "/you/model#belief-um-a101"
+    for name in you_links.PARTS:
+        there = client.get(you_links.part(name), follow_redirects=False).headers["location"]
+        anchor = there.removeprefix("/you/model#")
+        assert there != anchor and f'id="{anchor}"' in page, name
+    assert client.get("/you/model/anything-else", follow_redirects=False).status_code == 404
+
+
 def test_a_belief_brought_together_with_another_is_not_called_disbelieved(world):
     client, _runner, _ask, state = world
     joined = {**state["model"]["dropped"][0], "id": "um-d409", "title": "You like small patches.", "lapsed_at": "2026-12-10",
               "dropped_because": "Both say that you want changes small.", "joined": True, "went_into": {"id": "um-a101", "title": "You would rather a change be small"}}
     state["model"]["dropped"].insert(0, joined)
-    text = client.get("/you").text
+    text = client.get("/you/model").text
     mine, other = text.split('id="belief-um-d409"')[1].split('id="belief-um-d401"')
     assert "it brought this together with another belief. What came of that is “You would rather a change be small”." in mine and "Both say that you want changes small." in mine
     assert "It stopped believing this" not in mine and "It stopped believing this" in other
@@ -71,14 +108,14 @@ def test_what_beliefs_became_is_named_only_while_it_stands(world):
     state["model"]["dropped"].insert(0, {
         **state["model"]["dropped"][0], "id": "um-d409", "title": "You like small patches.", "lapsed_at": "2026-12-10",
         "dropped_because": "Both say that you want changes small.", "joined": True, "went_into": None})
-    mine, _other = client.get("/you").text.split('id="belief-um-d409"')[1].split('id="belief-um-d401"')
+    mine, _other = client.get("/you/model").text.split('id="belief-um-d409"')[1].split('id="belief-um-d401"')
     assert "It has dropped what came of that since." in mine and "Both say that you want changes small." in mine
     assert "What came of that is" not in mine and "It stopped believing this" not in mine
 
 
 def test_overview_points_at_every_part_and_doubts_keep_their_evidence_folded(world):
     client, *_ = world
-    text = client.get("/you").text
+    text = client.get("/you/model").text
     # Positive control first: the overview rendered, apart from the site's own nav.
     assert '<nav class="you-toc" aria-label="On this page">' in text
     overview = text.split('aria-label="On this page">')[1].split("</nav>")[0]
@@ -100,14 +137,14 @@ def test_overview_points_at_every_part_and_doubts_keep_their_evidence_folded(wor
 
 def test_a_settled_line_that_changed_is_shown_with_its_case_and_can_go_back(world):
     client, runner, _ask, state = world
-    assert "It changed something you had settled" not in client.get("/you").text
+    assert "It changed something you had settled" not in client.get("/you/model").text
     state["model"]["argued"] = [
         {"id": "chal-0a1b2c3d", "kind": "entry", "since": "2026-12-01", "was": "You sand everything twice.",
          "now": "You sand once and oil.", "new": "um-a101", "limits": None, "why": "Seven pieces since, one pass each.",
          "argument": "Since spring you stop after one pass.", "for_keeping": "They were all small pieces.",
          "moments": [{"id": "mo-1", "at": "2026-12-09T10:00:00Z", "quote": "one pass is plenty", "situation": "A shelf."}]},
         {"id": "not-an-id", "was": "Never shown."}]
-    text = client.get("/you").text
+    text = client.get("/you/model").text
     part = text.split('id="argued"')[1].split("</section>")[0]
     for words in ("You sand everything twice.", "You sand once and oil.", "Seven pieces since", "They were all small pieces.",
                   "one pass is plenty", "You still have the last word."):
@@ -125,7 +162,7 @@ def test_a_settled_line_that_changed_is_shown_with_its_case_and_can_go_back(worl
 def test_empty_and_unreadable(world, monkeypatch):
     client, *_ = world
     monkeypatch.setattr(ledger, "user_model", lambda home: {"state": "empty", "portrait": None})
-    empty = client.get("/you")
+    empty = client.get("/you/model")
     assert empty.status_code == 200
     assert "It hasn’t read your conversations yet. It will on its next nightly run" in empty.text
     assert "How well it knows you" not in empty.text
@@ -134,9 +171,9 @@ def test_empty_and_unreadable(world, monkeypatch):
         raise ledger.ReadFailed("no read named user-model")
 
     monkeypatch.setattr(ledger, "user_model", broken)
-    failed = client.get("/you")
+    failed = client.get("/you/model")
     assert failed.status_code == 503
-    assert 'role="alert"' in failed.text and '<a href="/you">Try again</a>' in failed.text
+    assert 'role="alert"' in failed.text and '<a href="/you/model">Try again</a>' in failed.text
     assert "no read named user-model" in failed.text
 
 
@@ -155,7 +192,7 @@ def test_empty_and_unreadable(world, monkeypatch):
 def test_any_shape_degrades_and_never_fails(world, monkeypatch, data):
     client, *_ = world
     monkeypatch.setattr(ledger, "user_model", lambda home: data)
-    page = client.get("/you")
+    page = client.get("/you/model")
     assert page.status_code == 200, page.text[-400:]
     if isinstance(data, dict) and data.get("future_field"):
         assert "Kept without an id" in page.text and "A newer belief" in page.text
@@ -173,7 +210,7 @@ def test_every_string_is_escaped(world):
     first["moments"][0]["quote"] = "<b>bold</b> & \"quoted\""
     state["model"]["portrait"]["paragraphs"] = [nasty]
     state["model"]["talk"][0]["answer"] = nasty
-    text = client.get("/you").text
+    text = client.get("/you/model").text
     assert nasty not in text and "<b>bold</b>" not in text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in text
     assert "&lt;b&gt;bold&lt;/b&gt; &amp; &#34;quoted&#34;" in text
@@ -315,3 +352,22 @@ def test_the_real_runner_runs_one_command_and_relays_its_answer(tmp_path, mode):
         assert view["result"]["message"] == "It has not read any conversations yet."
     kind = "talk" if mode == "stream" else "command"
     assert events[-1]["ev"] == "end" and all(e["type"] == kind for e in events)
+
+
+def test_the_findings_read_is_asked_for_by_view(tmp_path, monkeypatch):
+    example = json.loads((Path(__file__).resolve().parents[4] / "docs/specs/self-learn/fixtures/user-findings.json").read_text())
+    asked = []
+
+    def read(home, name, args=None):
+        asked.append((name, args))
+        return CliRead(data=example.get(args["view"]))
+
+    monkeypatch.setattr(ledger, "_read", read)
+    assert ledger.user_findings(tmp_path)["open"]["id"] == "find-7c1e0a42"
+    ledger.user_findings(tmp_path, open_id="find-22bb33cc")
+    assert ledger.user_findings(tmp_path, view="earlier", before="x")["rows"][0]["state"] == "settled"
+    assert asked == [("user-findings", {"view": "page"}), ("user-findings", {"view": "page", "open": "find-22bb33cc"}),
+                     ("user-findings", {"view": "earlier", "before": "x"})]
+    monkeypatch.setattr(ledger, "_read", lambda *a, **k: CliRead(data={"findings": []}))
+    with pytest.raises(ledger.ReadFailed):
+        ledger.user_findings(tmp_path)

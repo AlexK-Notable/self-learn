@@ -7,7 +7,7 @@
 {% block title %}You · self-learn{% endblock %}
 {% block page_kind %}you{% endblock %}
 {% block page_styles %}<link rel="stylesheet" href="/static/you.css">{% endblock %}
-{% block extra_scripts %}<script defer src="/static/you.js"></script>{% endblock %}
+{% block extra_scripts %}<script defer src="/static/you.js"></script>{% if front %}{% include "partials/you_forward.html" %}{% endif %}{% endblock %}
 {% block content %}
 {% macro talk_item(t) -%}
 <li>
@@ -20,7 +20,7 @@
 {{ ui.page_header("You", "The agents that look after your lessons overnight make some decisions for you. They decide the way they think you would, from what is on this page. Where it has you wrong, say so.") }}
 
 {% if read_error %}
-{{ ui.state("error", "It could not read what it believes about you just now.", "/you") }}
+{{ ui.state("error", "It could not read what it believes about you just now.", you_links.MODEL) }}
 <details class="ws-ids"><summary>What went wrong, for an agent</summary><code>{{ read_error }}</code></details>
 {% else %}
 <div class="you-grid">
@@ -62,7 +62,7 @@
     <h2>Your conversations</h2>
     <ul class="talk-recent-list">
       {%- for c in view.talks[:4] %}
-      <li class="talk-recent-{{ c.state }}"><a href="/you/talk/{{ c.id }}">
+      <li class="talk-recent-{{ c.state }}"><a href="{{ you_links.conversation(c.id) }}">
         <span class="talk-recent-about">{{ c.text | truncate(90, true, "…", 0) }}</span>
         <span class="talk-recent-state">{{ c.state_words }}{% if c.when %} · {{ c.when }}{% endif %}</span></a></li>
       {%- endfor %}
