@@ -6552,6 +6552,8 @@ from and the times it did not hold.
     rows. Hidden sources move together just behind the perspective they
     became, in their prior relative order. An older reader that follows
     replacements before reading the chosen order sees the same sequence.
+    Undo compares only the rows and marks saved with the draft and explains
+    when a later move prevents restoring the earlier order.
   - Self-learn checks the answer against the fixed sequence. If the person
     moves a perspective between that check and the write, the latest choice
     wins in the fixed positions and self-learn keeps the rest of the answer.
