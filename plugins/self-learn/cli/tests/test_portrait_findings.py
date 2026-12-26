@@ -651,6 +651,59 @@ def test_off_hides_stored_findings(world):
     assert answer["state"] == "off" and answer["open"] is None and not answer["findings"]
 
 
+@pytest.mark.parametrize("filled", [["unknown"], "unknown", None, {"{count:a}": 3}])
+def test_a_version_whose_slots_cannot_be_read_is_passed_over(world, filled):
+    home, *_ = world
+    good, bad = finished(home), finished(home, version=2)
+    write(home, good, {**bad, "filled": filled})
+    opened = findings.page(home)["open"]
+    assert opened["version"] == 1 and findings.changes(findings.stock(home), findings.book(home).findings[F]) == ([], [])
+
+
+def _slice(e, **change):
+    e["slices"][0].update(change)
+
+
+@pytest.mark.parametrize("damage", [
+    lambda e: _slice(e, n=999), lambda e: _slice(e, key="against"), lambda e: e["slices"].reverse(), lambda e: e["slices"].pop(),
+    lambda e: e.update(kind="one_side"), lambda e: _slice(e, examples=True), lambda e: _slice(e, quotes=[]), lambda e: e.pop("slices")],
+    ids=["a count", "a side", "the order", "one missing", "another kind", "examples of all", "no quotes", "no slices"])
+def test_a_version_whose_pie_is_not_what_its_sets_hold_is_passed_over(world, damage):
+    home, entry, *_ = world
+    entry.update(moments=IDS[:2], against=IDS[2:])
+    good, bad = finished(home, **pie_offer()), json.loads(json.dumps(finished(home, **{**pie_offer(), "version": 2})))
+    damage(bad["shown"]["exhibits"][0])
+    write(home, good, bad)
+    opened = findings.page(home)["open"]
+    assert opened["version"] == 1 and [s["n"] for s in opened["exhibits"][0]["slices"]] == [2, len(IDS) - 2]
+
+
+@pytest.mark.parametrize("damage", [
+    lambda e: e.update(of=999), lambda e: e.update(words="All 999 moments speak for this. None speaks against it.")], ids=["the number", "the words"])
+def test_a_version_whose_one_side_is_not_what_its_set_holds_is_passed_over(world, damage):
+    home, entry, *_ = world
+    entry.update(against=[], moments=IDS)
+    spec = offer()
+    more = dict(sets={k: spec["sets"][k] for k in ("a", "d")}, exhibits=[dict(kind="one_side", of=A, sets=["a"])])
+    good, bad = finished(home, **more), json.loads(json.dumps(finished(home, **more, version=2)))
+    damage(bad["shown"]["exhibits"][0])
+    write(home, good, bad)
+    assert findings.page(home)["open"]["version"] == 1
+
+
+@pytest.mark.parametrize("damage", [
+    lambda r: r.pop("exhibits"), lambda r: r.update(exhibits=[]), lambda r: r.update(exhibits=["pie"]), lambda r: r["exhibits"].append(r["exhibits"][0]),
+    lambda r: r["exhibits"][0].update(sets=["nothing"]), lambda r: r["exhibits"][0].update(sets=[]), lambda r: r["exhibits"][0].pop("kind"),
+    lambda r: r["text"].pop("headline"), lambda r: r["text"].update(lead=None), lambda r: r["text"].update(consequence=" "),
+    lambda r: r["text"].update(settle=3)])
+def test_a_version_that_cannot_be_renewed_is_passed_over(world, damage):
+    home, *_ = world
+    bad = json.loads(json.dumps(finished(home, version=2)))
+    damage(bad)
+    write(home, finished(home), bad)
+    assert findings.page(home)["open"]["version"] == 1
+
+
 def test_highest_sound_version_wins(world):
     home, *_ = world
     damaged = finished(home, version=3)

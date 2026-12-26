@@ -362,6 +362,10 @@ def _has_new_row(stock: Stock, members: set[tuple[str, str]], old: dict) -> bool
     return False
 
 
+#: The slots for what is stored with a conclusion beside its title, and where it stands there.
+_STORED = {"reason": "because", "limits": "limits"}
+
+
 def changes(stock: Stock, row: dict) -> tuple[list[str], list[str]]:
     """Lost or altered facts take precedence over additions. A new winner
     alone waits for a recheck. Undo may restore content at a higher revision."""
@@ -393,6 +397,11 @@ def changes(stock: Stock, row: dict) -> tuple[list[str], list[str]]:
     for key, rank in row["ranks"].items():
         if rank["values"] != _rank(stock, rank)["values"]:
             added.append(key)
+    for slot, words in (row.get("filled") or {}).items():
+        kind, _, i = slot[1:-1].partition(":")
+        # The mark of a conclusion lets capitals pass. What is printed as a quotation may not differ in one.
+        if kind in _STORED and i in stock.entries and words != f"“{stock.entries[i].get(_STORED[kind])}”":
+            added.append(i)
     lost = set(gone)
     return list(dict.fromkeys(gone)), [i for i in dict.fromkeys(added) if i not in lost]
 
@@ -442,7 +451,7 @@ def _share(row: dict, key: str) -> str:
     return f"all {total}" if n == len(ids) else f"{_number(n) if n else 'none'} of the {total}"
 
 
-_SLOT = re.compile(r"\{(count|first|last|share|rank|title|quote):([\w-]+)\}")
+_SLOT = re.compile(r"\{(count|first|last|share|rank|title|reason|limits|quote):([\w-]+)\}")
 
 
 def _fill(row: dict, text: str, *, pending: bool = False) -> str:
@@ -450,6 +459,9 @@ def _fill(row: dict, text: str, *, pending: bool = False) -> str:
         slot, key = match.groups()
         if slot == "title":
             words = row["rests_on"][key]["title"]
+        elif slot in _STORED:
+            words = row["_facts"]["stored"][key][slot]
+            _check(words, f"{key} has no {slot} stored.")
         elif slot == "quote":
             words = row["_facts"]["quotes"][key]["text"]
         elif slot == "rank":
@@ -463,7 +475,7 @@ def _fill(row: dict, text: str, *, pending: bool = False) -> str:
             days = row["_facts"]["days"][key]
             _check(days and days[0], "A date needs dated rows.")
             words = moments.day_words(days[0 if slot == "first" else -1])
-        if slot in ("title", "quote"):
+        if slot in ("title", "reason", "limits", "quote"):
             words = f"“{words}”"
         _check(not voice.ID.search(words), "A slot would show an id.")
         row["filled"][match[0]] = words
@@ -509,7 +521,14 @@ _PREDICTIONS = {
 }
 
 
+def names_sets(exhibit: object) -> bool:
+    """Whether *exhibit* names its sets in a list. A string would name one by each of its letters."""
+    sets = exhibit.get("sets") if isinstance(exhibit, dict) else None
+    return isinstance(sets, list) and bool(sets) and all(isinstance(k, str) for k in sets)
+
+
 def _exhibit(row: dict, exhibit: dict, *, pending: bool) -> dict:
+    _check(names_sets(exhibit), "An exhibit needs a list of sets.")
     kind = exhibit["kind"]
     specs = [row["sets"][k] for k in exhibit["sets"]]
     predictions = row["_facts"]["predictions"]
@@ -663,7 +682,7 @@ def _resolve(stock: Stock, offer: dict) -> dict:
     ids.update(r["subject"] for r in ranks.values())
     ids.update(of for spec in sets.values() if (of := _base(spec).get("of")))
     for text in row["text"].values():
-        ids.update(key for slot, key in _SLOT.findall(text or "") if slot == "title")
+        ids.update(key for slot, key in _SLOT.findall(text or "") if slot in ("title", "reason", "limits"))
     if q := offer.get("question"):
         matches = [u for u in stock.questions if u["key"] == q["key"] and u["text"] == q["text"]]
         _check(len(matches) == 1, "That question has changed.")
@@ -689,7 +708,8 @@ def _resolve(stock: Stock, offer: dict) -> dict:
         _check(spec["kind"] == "moments" and not spec["rule"].get("chosen"), "Judge a complete side.")
         _check(all(n["id"] in spec["marks"] for n in reading.get("named", [])), "Unknown named row.")
         _check(not re.search('[{}"“”]', reading["text"]) and not voice.ID.search(reading["text"]), "Invalid reading.")
-    row["_facts"] = dict(_facts(stock, sets), all_predictions=list(stock.predictions))
+    row["_facts"] = dict(_facts(stock, sets), all_predictions=list(stock.predictions),
+                         stored={i: {slot: stock.entries[i].get(k) for slot, k in _STORED.items()} for i in ids})
     row["shown"] = _shown(row, pending=True)
     _check(len(rows_for_check(stock, row)) <= MAX_CHECK, "More than 40,000 characters to check.")
     del row["shown"]
@@ -708,11 +728,42 @@ def _marks(value: object) -> bool:
     return isinstance(value, dict) and all(isinstance(mark, str) for mark in value.values())
 
 
+def _as_defined(row: dict) -> bool:
+    """Whether each stored exhibit shows what the row's own frozen sets hold: the
+    same kinds in the same order, and for moments the sides and how many there
+    are. Nothing is looked up as it is today: a finding shows what was checked."""
+    shown = row["shown"]["exhibits"]
+    if not isinstance(row["exhibits"], list) or not row["exhibits"] or len(row["exhibits"]) != len(shown):
+        return False
+    for given, e in zip(row["exhibits"], shown, strict=True):
+        if e["kind"] != given["kind"] or not names_sets(given):
+            return False
+        specs = [row["sets"][k] for k in given["sets"]]
+        if e["kind"] == "cases" or specs[0]["kind"] == "predictions":
+            whole = {i for s in specs for i in s["marks"]}
+            if e["kind"] == "cases" and (e["of"] != len(whole) or len(e["cases"]) != len(given.get("ids", specs[0]["ids"]))):
+                return False
+            if e["kind"] == "pie" and (sorted(s["key"] for s in e["slices"]) != sorted(_PREDICTIONS) or sum(s["n"] for s in e["slices"]) != len(whole)):
+                return False
+            continue
+        held = [(_base(s)["side"], len(s["marks"]), len(s["ids"])) for s in specs]
+        if e["kind"] == "pie":
+            if len(held) != 2 or [(s["key"], s["n"], len(s["quotes"])) for s in e["slices"]] != held:
+                return False
+            if any(s["examples"] is not (len(s["quotes"]) < s["n"]) for s in e["slices"]):
+                return False
+        else:
+            (_side, n, quotes), = held
+            if (e["of"], len(e["quotes"]), e["examples"]) != (n, quotes, quotes < n) or re.findall(r"\d+", e["words"]) != [str(n)] * (n > 1):
+                return False
+    return True
+
+
 def _sound(row: dict) -> bool:
     """Reject unsupported rows before choosing the highest version. The
     digest can be valid even if a newer writer knows more rules than we do."""
     try:
-        if not all(isinstance(row[k], dict) for k in ("rests_on", "sets", "ranks", "text", "readings")):
+        if not all(isinstance(row[k], dict) for k in ("rests_on", "sets", "ranks", "text", "readings")) or not _marks(row["filled"]):
             return False
         for spec in row["sets"].values():
             if (spec["kind"] not in KINDS or not isinstance(spec["rule"], dict) or not _marks(spec["marks"])
@@ -730,6 +781,10 @@ def _sound(row: dict) -> bool:
             if (not isinstance(rank["values"], dict) or rank["subject"] not in rank["values"]
                     or not all(type(n) is int and n >= 0 for n in rank["values"].values())):
                 return False
+        text = row["text"]
+        if not all(isinstance(text[k], str) and text[k].strip() for k in ("headline", "consequence", "lead")) or not isinstance(
+                text.get("settle"), (str, type(None))):
+            return False
         q = row.get("question")
         if q is not None and not all(isinstance(q[k], str) and q[k] for k in ("key", "text")):
             return False
@@ -742,9 +797,15 @@ def _sound(row: dict) -> bool:
                 and all(isinstance(shown[k], str) for k in ("headline", "consequence", "lead"))
                 and isinstance(shown["exhibits"], list) and isinstance(row["issue"], str)
                 and all(isinstance(e, dict) and e.get("kind") in ("pie", "one_side", "cases") for e in shown["exhibits"])
+                and _as_defined(row)
                 and row["inputs"] == _digest([row["sets"], row["ranks"], row["rests_on"], row.get("question")]))
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
+
+
+def readable(row: dict) -> bool:
+    """Whether the page would open *row* once it is stored: the reader's own check, on what it would read back."""
+    return _sound(json.loads(_json(row)))
 
 
 # ------------------------------------------------------- lifetime and places
@@ -782,6 +843,8 @@ def _what_changed(fresh: Stock, row: dict, gone: list[str], added: list[str]) ->
     elif added:
         if any(k in row["ranks"] for k in added):
             what = "The comparison has changed"
+        elif any(i in row["rests_on"] for i in added):
+            what = "What is stored with a conclusion is worded differently"
         elif any(i in fresh.decisions and i in basis.get("decisions", {})
                  for i in added for basis in row["rests_on"].values()):
             what = "A decision made from this conclusion has a new result"
