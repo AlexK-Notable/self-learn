@@ -25,10 +25,10 @@ def aside(save: Callable[[], None]) -> None:
     without its end: the page is worth more."""
     try:
         asyncio.get_running_loop().run_in_executor(None, save)
-    except RuntimeError:  # the loop is closing, or its threads are gone
+    except Exception:  # noqa: BLE001 -- the loop is closing, its threads are gone, or there can be no more
         try:
             threading.Thread(target=save).start()
-        except RuntimeError:
+        except Exception:  # noqa: BLE001 -- as above
             pass
 
 
@@ -45,6 +45,8 @@ class ChatUsage:
         #: What broke a turn that nothing was raised for, and how the last one ended.
         self._broke: BaseException | None = None
         self._ended = "ok"
+        #: A turn is going on; the chat was closed in the middle of one.
+        self._active = self._cut = False
 
     @staticmethod
     def refused(home: Path | str, model: str, env: Mapping[str, str], text: str) -> None:
@@ -80,12 +82,14 @@ class ChatUsage:
         nobody listens any more."""
         call = self._turn = self._next(text)
         self._broke = raised = None
+        self._active = True
         try:
             yield call
         except BaseException as exc:
             raised = exc
             raise
         finally:
+            self._active = False
             try:
                 self._finish(call, raised)
             except Exception:  # noqa: BLE001 -- see the module
@@ -93,8 +97,8 @@ class ChatUsage:
 
     def _finish(self, call: record.Call, raised: BaseException | None) -> None:
         result: Any = call.result
-        if result is None:
-            stopped = raised or self._broke or asyncio.CancelledError()
+        if self._cut or result is None:  # what a stream says after it was cut off is not how the turn ended
+            stopped = asyncio.CancelledError() if self._cut else raised or self._broke or asyncio.CancelledError()
             self._ended = "failed" if isinstance(stopped, Exception) else "stopped"
             aside(lambda: call.finish(raised=stopped))
             return
@@ -107,7 +111,7 @@ class ChatUsage:
         """Save the row of *call*, before anything of it is sent."""
         try:
             await asyncio.to_thread(call.launch, self._model, self._env, resumes=resumes, bounds=self._bounds)
-        except RuntimeError:  # no thread to be had
+        except Exception:  # noqa: BLE001 -- no thread to be had
             pass
 
     def heard(self, message: object) -> None:
@@ -118,12 +122,20 @@ class ChatUsage:
         self._broke = exc
 
     def close(self) -> None:
+        """The chat is over. Nothing here keeps its session from being ended."""
         run = self._run
         if run is None or run.ended_at is not None:
             return
-        run.ended_at = datetime.now(timezone.utc)
-        if self._ended == "stopped":
-            run.raised = "CancelledError"
-        else:
-            run.status = self._ended
-        aside(lambda: record.run_row(run))
+        try:
+            result = self._turn.result if self._active and self._turn is not None else None
+            if result is not None:  # its answer was there; only the page had not read to the end
+                self._ended = "failed" if result.is_error else "ok"
+            self._cut = self._active and result is None
+            run.ended_at = datetime.now(timezone.utc)
+            if self._cut or self._ended == "stopped":
+                run.raised = "CancelledError"
+            else:
+                run.status = self._ended
+            aside(lambda: record.run_row(run))
+        except Exception:  # noqa: BLE001 -- see the module
+            pass

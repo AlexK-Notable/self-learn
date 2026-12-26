@@ -6,6 +6,8 @@ import contextlib
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from contextlib import closing
@@ -524,3 +526,120 @@ def test_a_row_whose_call_never_comes_is_given_up_in_the_end(home):
         keep_waiting(home, f"{time.time_ns() - age_days * 86400 * 10**9:020d}-{n:08x}.json", [call_row(run)])
     db.save(home, [])
     assert len(waiting(home)) == 1 and rows(home, "gaps", "reason") == [("refused-row",)]
+
+
+# ------------------------------------------------------ after the recheck
+
+
+def test_a_call_whose_run_still_waits_is_kept(home, monkeypatch):
+    db.save(home, [run_row(started_by="agent")])
+    with writer_busy(home):
+        outer = usage.run("mine", home=home, started_by="host")
+        run = outer.__enter__()
+    with usage.run("titles", home=home) as inner:
+        drive(monkeypatch, spec_of(home, "titles.lesson"), reply(), result(total_cost_usd=0.5))
+    outer.__exit__(None, None, None)
+    assert rows(home, "calls", "run_id, ending, reported_usd") == [(inner.id, "answered", 0.5)]
+    assert ("titles", run.id) in rows(home, "runs", "job, parent_run_id")
+    assert waiting(home) == [] and rows(home, "gaps") == [] and db._lost == {}
+
+
+def ruined(home):
+    """The database damaged where a save only finds out while it writes."""
+    db.save(home, [run_row()])
+    db.path(home).write_bytes(b"this is no database at all" * 400)
+
+
+@pytest.mark.parametrize("soon", [True, False])
+def test_a_save_never_looks_into_what_is_wrong_with_the_file(home, monkeypatch, soon):
+    ruined(home)
+    monkeypatch.setattr(db, "_damaged", lambda *_a: pytest.fail("checked the database"))
+    before = db.path(home).read_bytes()
+    db.save(home, [run_row()], soon=soon)
+    assert len(waiting(home)) == 1 and db.path(home).read_bytes() == before
+
+
+def test_any_error_of_the_database_leaves_a_fast_row_waiting(home):
+    db.save(home, [run_row()])
+    run = run_row()
+    db.save(home, [run, call_row(run, cost_known="complete")], soon=True)  # a rule of the tables, not a missing run
+    assert len(waiting(home)) == 1 and db._lost == {}
+
+
+def test_the_doctor_finds_the_damage_and_the_daily_maintenance_mends_it(home):
+    ruined(home)
+    late = run_row()
+    db.save(home, [late])
+    assert any(v == "WARN" and "is damaged" in d and "1 files of rows wait" in d for v, _n, d in report.doctor_rows(home))
+    assert db.snapshot(home)
+    assert rows(home, "runs", "id") == [(late[1]["id"],)] and rows(home, "gaps", "reason") == [("damaged-file",)]
+    assert waiting(home) == [] and len(list(db.folder(home).glob("usage.damaged-*.sqlite3"))) == 1
+
+
+def test_the_status_adds_what_waits(home, capsys):
+    db.save(home, [run_row()])
+    for n in range(250):
+        keep_waiting(home, stamped(n), [run_row()])
+    assert cli.main(["usage", "status"]) == 0
+    assert len(rows(home, "runs")) == 251 and waiting(home) == []
+
+
+def test_the_status_says_how_many_wait_and_since_when(home, capsys):
+    db.save(home, [run_row()])
+    lonely = call_row(run_row())  # its run never came
+    for days in (3, 1):
+        keep_waiting(home, f"{time.time_ns() - days * 86400 * 10**9:020d}-{days:08x}.json", [lonely])
+    assert cli.main(["usage", "status"]) == 0
+    assert "2 files of rows wait" in (err := capsys.readouterr().err) and "3 days" in err
+    assert cli.main(["usage", "status", "--json"]) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert found["waiting"] == 2 and found["waiting_since"][:10] == db.stamp(db.datetime.now(db.timezone.utc) - db.timedelta(days=3))[:10]
+
+
+def test_the_daily_copy_holds_what_waited(home):
+    db.save(home, [run_row()])
+    keep_waiting(home, stamped(1), [run_row()])
+    db.snapshot(home)
+    with closing(sqlite3.connect(db.folder(home) / "usage.snapshot.sqlite3")) as copy:
+        assert copy.execute("SELECT count(*) FROM runs").fetchone() == (2,)
+    assert waiting(home) == []
+
+
+def test_a_busy_older_copy_stays_as_it_is(home, monkeypatch):
+    db.save(home, [run_row()])
+    db.snapshot(home)
+    copy = db.folder(home) / "usage.snapshot.sqlite3"
+    before = copy.read_bytes()
+    db.save(home, [run_row()])
+    monkeypatch.setattr(db, "COPY_SECS", 1.0)
+    with closing(sqlite3.connect(copy, isolation_level=None)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        began = time.monotonic()
+        with pytest.raises(Exception):
+            db.snapshot(home)
+        assert time.monotonic() - began < 3
+    assert copy.read_bytes() == before and list(db.folder(home).glob("usage.snapshot.before-*")) == []
+
+
+WITHOUT_THE_SDK = """
+import os
+import sys
+from pathlib import Path
+sys.modules["claude_agent_sdk"] = None
+from self_learn import invocation, provider, usage
+if "NOBODY_CAN_TELL" in os.environ:
+    provider.resolve = None
+home = Path(sys.argv[1])
+spec = invocation.SessionSpec(surface="ask", prompt="p", cwd=home, timeout=1, ledger_home=home, model="opus", usage=usage.Tag("ask.answer"),
+                              containment=invocation.containment_for("ask", allowed_tools="", read_roots=(str(home),)), log=lambda _l: None)
+print(invocation.text_session(spec).failure)
+"""
+
+
+@pytest.mark.parametrize("env, who", [({}, "plan"), ({"ANTHROPIC_API_KEY": "x"}, "api-key"), ({"SELF_LEARN_PROVIDER": "bedrock"}, "bedrock"),
+                                      ({"NOBODY_CAN_TELL": "1"}, "unknown")])
+def test_a_refusal_is_recorded_where_the_sdk_cannot_be_loaded(home, env, who):
+    done = subprocess.run([sys.executable, "-c", WITHOUT_THE_SDK, str(home)], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                          env={**os.environ, **env}, timeout=60)
+    assert done.stdout == "unavailable\n", done.stderr
+    assert refusals(home) == [("ask.answer", who, "not-started")]

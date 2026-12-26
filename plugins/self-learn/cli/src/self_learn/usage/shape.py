@@ -161,7 +161,7 @@ def _like(pattern: str) -> Rule:
     return lambda v: isinstance(v, str) and shape.fullmatch(v) is not None
 
 
-def _whole(v: Any) -> bool:
+def count(v: Any) -> bool:
     return type(v) is int and 0 <= v < 2**53
 
 
@@ -191,37 +191,37 @@ RULES: dict[str, dict[str, Rule]] = {
         "id": _ID, "job": _one_of(*JOBS), "own_id": _like(r"(?:run-)?[0-9a-f]{8,32}"), "parent_run_id": _ID,
         "started_by": _one_of(*STARTERS), "work_date": _DAY, "started_at": _TIME, "ended_at": _TIME,
         "ending": _one_of(*ENDINGS), "job_status": lambda v: isinstance(v, str) and (v in STATUSES or bool(_EXIT.fullmatch(v))),
-        "pid": _whole, "import_id": _whole,
+        "pid": count, "import_id": count,
     },
     "calls": {
         "id": _ID, "run_id": _ID, "job": _one_of(*JOBS), "step": _one_of(*STEPS), "kind": _one_of("session", "embedding"),
-        "request_id": _ID, "attempt": lambda v: _whole(v) and v >= 1, "model_asked": _MODEL, "payer": _one_of(*PAYERS),
+        "request_id": _ID, "attempt": lambda v: count(v) and v >= 1, "model_asked": _MODEL, "payer": _one_of(*PAYERS),
         "key_source": _one_of("none", "ANTHROPIC_API_KEY", "apiKeyHelper", "managed-key", "user", "project", "org",
                               "temporary", "oauth"),
-        "started_at": _TIME, "ended_at": _TIME, "duration_ms": _whole, "api_ms": _whole, "ending": _one_of(*ENDINGS),
+        "started_at": _TIME, "ended_at": _TIME, "duration_ms": count, "api_ms": count, "ending": _one_of(*ENDINGS),
         "failure": _one_of("exit", "timeout", "not-found", "os-error", "unavailable", "http", "network"),
         "failure_class": _one_of("transient", "safeguard", "environment", "content", "unclassified"),
         "result_subtype": _one_of("success", "error_max_turns", "error_max_budget_usd", "error_during_execution",
                                   "error_max_structured_output_retries"),
-        "http_status": lambda v: _whole(v) and 100 <= v < 600, "usable": _FLAG,
+        "http_status": lambda v: count(v) and 100 <= v < 600, "usable": _FLAG,
         "claude_session_id": _SESSION, "resumed": _FLAG, "goes_on_with": _SESSION,
         "session_total_usd": _number, "reported_usd": _number, "cost_known": _KNOWN, "tokens_known": _KNOWN,
-        "usage_from": _one_of("result", "messages", "response", "journal", "none"), "turns": _whole,
-        "tool_calls": _whole, "tool_denials": _whole, "items": _whole, "prompt_chars": _whole,
-        "covers": lambda v: _whole(v) and v >= 1, "import_id": _whole,
+        "usage_from": _one_of("result", "messages", "response", "journal", "none"), "turns": count,
+        "tool_calls": count, "tool_denials": count, "items": count, "prompt_chars": count,
+        "covers": lambda v: count(v) and v >= 1, "import_id": count,
     },
     "call_models": {
-        "call_id": _ID, "slot": _whole, "model": _MODEL, "role": _one_of("answer", "side", "unknown"),
+        "call_id": _ID, "slot": count, "model": _MODEL, "role": _one_of("answer", "side", "unknown"),
         **dict.fromkeys(("input_tokens", "cache_write_5m", "cache_write_1h", "cache_write_other", "cache_read",
-                         "output_tokens", "web_searches"), _whole),
+                         "output_tokens", "web_searches"), count),
         "reported_usd": _number, "estimated_usd": _number, "price_list": _DAY,
     },
     "limit_checks": {
         "id": _ID, "run_id": _ID, "limit_name": _one_of(*LIMITS), "step": _one_of(*STEPS), "call_id": _ID,
         "item_id": _like(r"(?:[a-z]{2,8}-)?[0-9a-f]{4,32}"), "at": _TIME, "period_start": _TIME, "period_end": _TIME,
         "value": _number, "value_from": _one_of("config", "env", "override", "default", "fixed"),
-        "used_before": _number, "used_after": _number, "filled": _FLAG, "reached": _FLAG, "left_undone": _whole,
-        "left_unit": _one_of(*UNITS), "left_as": _one_of("waits", "dropped", "shortened"), "import_id": _whole,
+        "used_before": _number, "used_after": _number, "filled": _FLAG, "reached": _FLAG, "left_undone": count,
+        "left_unit": _one_of(*UNITS), "left_as": _one_of("waits", "dropped", "shortened"), "import_id": count,
     },
     "plan_windows": {
         "id": _ID, "call_id": _ID, "at": _TIME,
@@ -230,16 +230,16 @@ RULES: dict[str, dict[str, Rule]] = {
     },
     "period_totals": {
         "id": _ID, "job": _one_of(*JOBS), "step": _one_of(*STEPS), "payer": _one_of(*PAYERS), "period_start": _TIME,
-        "period_end": _TIME, "reported_usd": _number, "estimated_usd": _number, "input_tokens": _whole,
-        "covers": _whole, "import_id": _whole,
+        "period_end": _TIME, "reported_usd": _number, "estimated_usd": _number, "input_tokens": count,
+        "covers": count, "import_id": count,
     },
     "imports": {
-        "id": _whole, "source": _one_of(*SOURCES), "imported_at": _TIME, "before": _TIME, "rows_read": _whole,
-        "rows_added": _whole, "rows_left": _whole, "left_because": _one_of(*LEFT),
+        "id": count, "source": _one_of(*SOURCES), "imported_at": _TIME, "before": _TIME, "rows_read": count,
+        "rows_added": count, "rows_left": count, "left_because": _one_of(*LEFT),
     },
-    "imported_sessions": {"claude_session_id": _SESSION, "import_id": _whole},
+    "imported_sessions": {"claude_session_id": _SESSION, "import_id": count},
     #: Not a table: what a job says afterwards of an answer it was given.
-    "usable": {"request_id": _ID, "attempt": _whole, "usable": _FLAG},
+    "usable": {"request_id": _ID, "attempt": count, "usable": _FLAG},
 }
 #: Counted here, so a waiting file may hold such a row too.
 RULES["refused_values"] = {"column_name": _one_of(*(f"{t}.{c}" for t, columns in RULES.items() for c in columns)), "last_at": _TIME}

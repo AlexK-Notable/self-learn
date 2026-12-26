@@ -288,6 +288,7 @@ def test_a_damaged_file_is_kept_aside_and_a_new_one_is_begun(home, capsys):
     db.save(home, [run_row()])
     db.path(home).write_bytes(b"this is no database at all" * 400)
     db.save(home, [run_row()])
+    db.snapshot(home)
     assert len(rows(home, "runs")) == 1 and rows(home, "gaps", "reason") == [("damaged-file",)]
     aside, = db.folder(home).glob("usage.damaged-*.sqlite3")
     assert aside.read_bytes().startswith(b"this is no database")
@@ -391,15 +392,26 @@ def test_the_daily_copy_is_whole_even_while_a_save_is_half_done(home):
     assert list(db.folder(home).glob("*.part")) == []
 
 
-def test_a_copy_that_fails_leaves_yesterdays(home):
+def test_a_copy_that_fails_leaves_yesterdays(home, monkeypatch):
     db.save(home, [run_row()])
     db.snapshot(home)
     copy = db.folder(home) / "usage.snapshot.sqlite3"
     before = copy.read_bytes()
     db.path(home).write_bytes(b"this is no database at all" * 400)
-    with pytest.raises(sqlite3.DatabaseError):
+    monkeypatch.setattr(db, "_set_aside", lambda _home: (_ for _ in ()).throw(PermissionError("no")))
+    with pytest.raises(PermissionError):
         db.snapshot(home)
     assert copy.read_bytes() == before
+
+
+def test_the_copy_of_a_file_that_was_damaged_since_is_kept(home):
+    db.save(home, [run_row(), run_row()])
+    db.snapshot(home)
+    db.path(home).write_bytes(b"this is no database at all" * 400)
+    db.snapshot(home)
+    kept, = db.folder(home).glob("usage.snapshot.before-*.sqlite3")
+    with closing(sqlite3.connect(kept)) as base:
+        assert base.execute("SELECT count(*) FROM runs").fetchone() == (2,)
 
 
 # ------------------------------------------------------------- the status

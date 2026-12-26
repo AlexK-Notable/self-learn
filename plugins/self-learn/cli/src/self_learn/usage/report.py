@@ -1,5 +1,6 @@
 """``self-learn usage status`` and ``doctor usage``: whether the usage
-database is being filled, and what is missing from it. Reads only."""
+database is being filled, and what is missing from it. The first also adds
+what waits to be added; ``doctor`` only reads."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ def status(home: Path) -> dict[str, Any]:
     copy = place / "usage.snapshot.sqlite3"
     out: dict[str, Any] = {
         "path": str(db.path(home)), "state": "none", "version": None, "waiting": len(waiting),
+        "waiting_since": db.stamp(datetime.fromtimestamp(int(waiting[0][:20]) / 1e9, timezone.utc)) if waiting else None,
         "copied_at": db.stamp(datetime.fromtimestamp(copy.stat().st_mtime, timezone.utc)) if copy.exists() else None,
     }
     out["vanished"] = not db.path(home).exists() and (place / "began").exists()
@@ -37,7 +39,7 @@ def status(home: Path) -> dict[str, Any]:
     try:
         with closing(db.read_only(home)) as base:
             out["version"] = base.execute("PRAGMA user_version").fetchone()[0]
-            out["since"] = base.execute("SELECT min(applied_at) FROM schema_history").fetchone()[0]
+            out["since"] = db.began_at(base)
             out["rows"] = {t: base.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in _TABLES}
             out["jobs"] = {job: {"runs": runs, "calls": calls, "last": last} for job, runs, calls, last in base.execute(
                 "SELECT job, count(*), (SELECT count(*) FROM calls c WHERE c.job = r.job), max(started_at) "
@@ -84,22 +86,32 @@ def _not_recorded(home: Path, base: sqlite3.Connection, since: str) -> dict[str,
     return dict(gone)
 
 
+def _waits(found: dict[str, Any]) -> str:
+    since = datetime.fromisoformat(found["waiting_since"].replace("Z", "+00:00"))
+    hours = max(0, int((datetime.now(timezone.utc) - since).total_seconds() // 3600))
+    age = f"{hours // 24} days" if hours >= 48 else f"{hours} hours" if hours else "less than an hour"
+    return f"{found['waiting']} files of rows wait to be added, the oldest for {age}"
+
+
 def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
     """``(verdict, name, detail)`` rows, as the other ``doctor`` verbs give."""
     found = status(home)
     if found["state"] == "none" and found["vanished"]:
         return [("WARN", "usage", "the usage database is gone, though there was one; the daily copy is in the same folder")]
     if found["state"] == "none" and found["waiting"]:
-        return [("OK", "usage", f"{found['waiting']} files of rows wait for the database to be made")]
+        return [("OK", "usage", _waits(found) + "; the database is made when they are")]
     if found["state"] == "none":
         return [("OK", "usage", "nothing has been recorded yet")]
+    if db.damaged(home):
+        more = f"; {_waits(found)}" if found["waiting"] else ""
+        return [("WARN", "usage", f"the usage database is damaged: the daily maintenance keeps it under another name and begins a new one{more}")]
     if found["state"] == "unreadable":
         return [("WARN", "usage", f"the usage database cannot be read ({found['error']})")]
     rows = [("OK", "usage", f"{found['rows']['runs']} runs and {found['rows']['calls']} calls since {found['since'][:10]}")]
     if found["version"] > schema.VERSION:
         rows.append(("WARN", "usage", "the file is of a newer version than this self-learn: new rows wait beside it"))
     if found["waiting"]:
-        rows.append(("WARN", "usage", f"{found['waiting']} files of rows wait to be added; the next save adds them"))
+        rows.append(("WARN", "usage", _waits(found) + "; the end of any run adds them, once their run is there"))
     for job, times in found["not_recorded"].items():
         rows.append(("WARN", "usage", f"the job {job} ran {times} times in the last week without leaving a row"))
     if found["unnamed"]:
@@ -112,6 +124,7 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
 
 
 def render(home: Path, *, as_json: bool) -> int:
+    db.drain(home)
     found = status(home)
     if as_json:
         print(json.dumps(found, indent=2, sort_keys=True))
@@ -144,14 +157,15 @@ def bring_in(home: Path, *, copies: bool, really: bool, as_json: bool) -> int:
     except Exception as exc:  # noqa: BLE001 -- a message or a trace could name a file or quote a row
         print(f"usage import: it could not be finished ({type(exc).__name__}), so nothing was added", file=sys.stderr)
         return 1
-    months = done.pop("months", [])
+    months, at_work = done.pop("months", []), done.pop("at_work", False)
     if as_json:
-        print(json.dumps({"dry_run": not really, "sources": done, "months_left_out": months}, indent=2))
+        print(json.dumps({"dry_run": not really, "sources": done, "months_left_out": months, "occasions_at_work": at_work}, indent=2))
         return 0
     print(f"{'source':<22}{'read':>7}{'added':>7}  left out")
     for source, row in done.items():
         print(f"{source:<22}{row['read']:>7}{row['added']:>7}  {', '.join(f'{n} {why}' for why, n in row['left'].items())}")
     if months:
-        print("Embeddings of these months are left out, because what some requests used is not known: " + ", ".join(months))
+        why = "the job that looks for occasions is going on" if at_work else "what some requests used is not known"
+        print(f"Embeddings of these months are left out, because {why}: " + ", ".join(months))
     print("Nothing was saved: this was a dry run." if not really else "Saved.")
     return 0

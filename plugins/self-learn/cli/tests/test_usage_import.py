@@ -14,10 +14,11 @@ import pytest
 from support import make_home
 
 from self_learn import cli
+from self_learn.occasions import job
 from self_learn.primitives import names
 from test_usage_db import call_row, run_row
 from test_usage_trouble import keep_waiting, stamped
-from self_learn.usage import db, imports, shape
+from self_learn.usage import db, imports, report, shape
 
 #: Two days before the database begins, at noon.
 THEN = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=2)
@@ -429,3 +430,146 @@ def test_no_words_of_a_journal_reach_the_database(home):
     with closing(sqlite3.connect(db.path(home))) as base:
         assert not any("tired" in line for line in base.iterdump())
     assert rows(home, "period_totals", "count(*)")[0][0] > 0 and rows(home, "refused_values", "count(*)")[0][0] > 0
+
+
+# ------------------------------------------------------ after the recheck
+
+
+def talk(minutes, name="distil-a-1", **more):
+    return {"at": at(minutes), "name": name, "model": "opus", "ok": True, "cost_usd": 0.3, "duration_secs": 1.0, **more}
+
+
+def read(minutes, **usage):
+    return {"at": at(minutes), "job": "reader", "model": "sonnet", "route": "api", "ok": True, "cost_usd": 0.02, "duration_secs": 9.0,
+            "usage": {"input_tokens": 1000, "output_tokens": 100, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, **usage}}
+
+
+def test_one_row_that_cannot_be_converted_costs_only_itself(home):
+    write(home, "portrait/journal.jsonl", talk(1), talk(2, "distil-a-\u00b2"), talk(3, "distil-a-3"))
+    done = imports.from_journals(home)
+    assert done["portrait.journal"] == {"read": 3, "added": 2, "left": {"unreadable": 1}}
+
+
+@pytest.mark.parametrize("usage", [{"input_tokens": 10**400}, {"cache_read_input_tokens": -5}, {"output_tokens": 2**60}])
+def test_a_count_no_column_can_hold_is_neither_priced_nor_called_complete(home, usage):
+    write(home, "occasions/runs.jsonl", {"at": at(0), "finished_at": at(10), "by_hand": True, "status": "ok"})
+    write(home, "occasions/journal.jsonl", read(1), read(2, **usage), read(3))
+    done = imports.from_journals(home)
+    assert done["occasions.journal"]["added"] == 3
+    assert rows(home, "call_totals", "tokens_known, estimated_usd IS NULL", "started_at") == [("complete", 0), ("partial", 1), ("complete", 0)]
+
+
+GARBAGE = {"at": [], "ts": {"x": 1}, "id": {"\ud800": []}, "name": 5, "model": [[]], "attempt": "\u00b2", "outcome": {}, "cost_usd": True,
+           "duration_secs": "\u221e", "models": {"answered": {"x": 1}}, "usage": [1], "route": [], "job": {}, "status": [], "run": 1e308,
+           "run_id": {}, "decided": [], "session": [[]], "finished_at": -1e308, "started_at": True, "result": [], "ok": "\u00b2"}
+
+
+@pytest.mark.parametrize("dated", [False, True])
+def test_garbage_between_good_rows_is_left_out_everywhere(home, dated):
+    bad = {**GARBAGE, "at": at(2), "ts": at(2)} if dated else GARBAGE
+    good = {
+        "serve.journal.jsonl": lambda n: finished("titles", n, n + 0.5), "miner/journal.jsonl": lambda n: {"ts": at(n), "status": "ok"},
+        "steward/journal.jsonl": lambda n: {"ts": at(n), "run_id": f"run-1a1b1c1{n}", "status": "finished", "decided": 1},
+        "overseer.journal": lambda n: {"at": at(n), "run": f"run-1a1b1c1{n}", "status": "applied"},
+        "lesson-titles/journal.jsonl": title, "portrait/journal.jsonl": talk, "occasions/journal.jsonl": read,
+        "summaries/journal.jsonl": lambda n: {"at": at(n), "outcome": "saved", "cost_usd": 0.1, "model": "haiku"}}
+    for name, row in good.items():
+        write(home, name, row(1), bad, row(3))
+    done = imports.from_journals(home)
+    for source in ("serve.journal", "miner.journal", "steward.journal", "overseer.journal", "titles.journal", "portrait.journal",
+                   "occasions.journal", "summaries.journal"):
+        assert done[source]["read"] == 3 and done[source]["added"] >= 2, (source, done[source])
+        assert done[source]["added"] + sum(done[source]["left"].values()) == 3, (source, done[source])
+
+
+def test_a_row_the_tables_refuse_is_left_out_too(home, monkeypatch):
+    write(home, "lesson-titles/journal.jsonl", title(1), title(2, cost=0.02), title(3))
+    write(home, "serve.journal.jsonl", finished("titles", 0, 10))
+    real = imports.shape.fitting
+    monkeypatch.setattr(db.shape, "fitting", lambda table, row: ({**real(table, row)[0], "started_at": None}, [])
+                        if row.get("reported_usd") == 0.02 else real(table, row))
+    assert imports.from_journals(home)["titles.journal"] == {"read": 3, "added": 2, "left": {"unreadable": 1}}
+    assert rows(home, "imports", "rows_added, rows_left", "id")[shape.SOURCES.index("titles.journal")] == (2, 1)
+    assert rows(home, "calls", "reported_usd") == [(0.01,)] * 2
+
+
+@pytest.mark.parametrize("same_id", [True, False])
+def test_a_cost_between_two_runs_belongs_to_neither(home, same_id):
+    ids = ("run-1a1b1c1d", "run-1a1b1c1d" if same_id else "run-2a2b2c2d")
+    ends = (10, 20)
+    write(home, "steward/journal.jsonl", *(
+        row for ident, start, end in zip(ids, (0, 10 + 1 / 60), ends) for row in (
+            {"ts": at(start), "run_id": ident, "status": "attempt-start"}, {"ts": at(end), "run_id": ident, "status": "finished", "decided": 1})))
+    where = {"transcript": {"path": "sessions/steward/run-1a1b1c1d/x.jsonl"}} if same_id else {}
+    log(home, "steward", "a", 10, cost_usd=0.4, session_id=SIDS[1], **where)
+    log(home, "steward", "b", 15, cost_usd=0.1, session_id=SIDS[2], **where)
+    imports.from_journals(home)
+    assert rows(home, "calls", "reported_usd") == [(0.1,)] and rows(home, "period_totals", "reported_usd") == [(0.4,)]
+
+
+def test_an_attempt_that_never_ended_still_makes_the_id_ambiguous(home):
+    write(home, "steward/journal.jsonl", {"ts": at(0), "run_id": "run-1a1b1c1d", "status": "attempt-start"},
+          {"ts": at(10), "run_id": "run-1a1b1c1d", "status": "attempt-start"},
+          {"ts": at(20), "run_id": "run-1a1b1c1d", "status": "finished", "decided": 1})
+    log(home, "steward", "a", 15, cost_usd=0.4, session_id=SIDS[1], transcript={"path": "sessions/steward/run-1a1b1c1d/x.jsonl"})
+    imports.from_journals(home)
+    assert rows(home, "calls", "id") == [] and rows(home, "period_totals", "reported_usd") == [(0.4,)]
+
+
+def test_the_embeddings_of_a_month_are_not_told_while_the_job_is_at_it(home, capsys):
+    spent(home, 180)  # 80 of them booked by a search that is going on
+    with job._alone(home):
+        assert cli.main(["usage", "import", "--dry-run", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["occasions_at_work"] is True
+        assert cli.main(["usage", "import"]) == 0
+    said = capsys.readouterr().out
+    assert f"{datetime.now(timezone.utc):%Y-%m}" in said and "going on" in said and rows(home, "period_totals", "id") == []
+
+
+def test_the_occasions_job_that_is_over_holds_nothing_up(home):
+    spent(home, 100)
+    with job._alone(home):
+        pass
+    assert imports.from_journals(home)["months"] == [] and rows(home, "period_totals", "input_tokens") == [(100,)]
+
+
+@pytest.mark.parametrize("made", [True, False])
+def test_a_dry_run_counts_what_the_import_then_does(tmp_path, monkeypatch, made):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    home = make_home(tmp_path)
+    if made:
+        db.save(home, [])
+    write(home, "lesson-titles/journal.jsonl", title(-5), title(5))
+    spent(home, 140)
+    keep_waiting(home, stamped(1), [run_row(started_at=db.stamp(THEN))])
+    run = run_row(job="occasions", started_at=db.stamp())
+    keep_waiting(home, stamped(2), [run, *embedded(run, 40, tokens_known="complete")])
+    keep_waiting(home, stamped(3), "{half")
+    told = imports.from_journals(home, really=False)
+    assert told["titles.journal"] == {"read": 2, "added": 1, "left": {"after": 1}} and told["occasions.embedding"]["added"] == 1
+    assert imports.from_journals(home) == told
+
+
+def test_the_status_speaks_of_the_same_beginning_as_the_import(home):
+    db.save(home, [run_row(started_at=db.stamp(THEN))])
+    assert report.status(home)["since"] == db.stamp(THEN)
+
+
+def test_a_dry_run_gives_up_on_a_file_that_stays_busy(home, monkeypatch):
+    monkeypatch.setattr(db, "COPY_SECS", 0.4)
+    said = []
+
+    def attempt():
+        try:
+            said.append(imports.from_journals(home, really=False))
+        except Exception as exc:  # noqa: BLE001
+            said.append(exc)
+
+    with closing(sqlite3.connect(db.path(home), isolation_level=None)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        beside = threading.Thread(target=attempt, daemon=True)
+        beside.start()
+        beside.join(5)
+        in_time = not beside.is_alive()
+    beside.join(20)
+    assert in_time and isinstance(said[0], Exception)

@@ -15,7 +15,7 @@ from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 from self_learn.primitives import locks
 from self_learn.sdksession.fake import FakeSdkClient
 from self_learn.usage import db, limits, record
-from self_learn_ui import ask_runner
+from self_learn_ui import ask_runner, chat_usage
 from self_learn_ui.engine import sdk
 from self_learn_ui.engine.base import PaneContext
 
@@ -265,3 +265,77 @@ def test_a_turn_is_told_which_of_those_at_once_it_is(home):
         return runner._turn_env()
 
     assert asyncio.run(go()) == {"A": "b", "SELF_LEARN_HOME": str(home), limits.AT_ONCE_ENV: "2"}
+
+
+@pytest.mark.parametrize("when", ["launch", "close"])
+def test_a_page_whose_threads_fail_in_any_way_still_answers_and_closes(home, monkeypatch, when):
+    def fails(*_a, **_k):
+        raise OSError("no more processes")
+
+    client = Client(home, answer(0.25))
+    client.query = FakeSdkClient(pid=None).query  # type: ignore[method-assign]
+    got = []
+
+    async def script(engine, context):
+        with monkeypatch.context() as m:
+            if when == "launch":
+                m.setattr(asyncio, "to_thread", fails)
+            got.extend(await heard(engine.start(context)))
+            m.setattr(asyncio.BaseEventLoop, "run_in_executor", fails)
+            m.setattr(chat_usage.threading.Thread, "start", fails)
+            await engine.close()
+
+    chat(home, monkeypatch, client, script)
+    assert got[-1].cost_usd == 0.25 and client.disconnect_calls == 1
+
+
+def test_closing_goes_on_whatever_the_record_does(home, monkeypatch):
+    monkeypatch.setattr(chat_usage, "aside", lambda _save: 1 / 0)
+    client = Client(home, answer(0.25))
+    client.query = FakeSdkClient(pid=None).query  # type: ignore[method-assign]
+
+    async def script(engine, context):
+        await heard(engine.start(context))
+        await engine.close()
+
+    chat(home, monkeypatch, client, script)
+    assert client.disconnect_calls == 1
+
+
+def test_a_launch_that_is_cancelled_is_cancelled(home, monkeypatch):
+    async def stopped(*_a, **_k):
+        raise asyncio.CancelledError
+
+    async def script(engine, context):
+        monkeypatch.setattr(asyncio, "to_thread", stopped)
+        with pytest.raises(asyncio.CancelledError):
+            await heard(engine.start(context))
+
+    chat(home, monkeypatch, Client(home), script)
+
+
+@pytest.mark.parametrize("then", [[], [RuntimeError("the pipe is closed")], answer(0.25)[1:]])
+def test_a_chat_closed_by_force_in_the_middle_was_interrupted(home, monkeypatch, then):
+    class Held(Client):
+        async def receive_response(self):
+            yield answer(0.25)[0]
+            await released.wait()
+            for message in then:
+                if isinstance(message, BaseException):
+                    raise message
+                yield message
+
+    released = asyncio.Event()
+
+    async def script(engine, context):
+        reading = asyncio.create_task(heard(engine.start(context)))
+        while not client.seen:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0)
+        await engine.close()
+        released.set()
+        await reading
+
+    client = Held(home)
+    chat(home, monkeypatch, client, script)
+    assert rows(home, "runs", "ending") == rows(home, "calls", "ending") == [("interrupted",)]

@@ -6,12 +6,14 @@ backups reach and a cache wipe does not, in a folder git ignores as a whole.
 
 :func:`save` never raises. On a call's own path it makes one short attempt
 (``soon``) and does nothing that can take long. A row that cannot be saved
-waits in a file of its own beside the database and is added by a later save, in
-this process or another, by the same rules as any row; one that cannot even
-wait is counted, and the count becomes a row of ``gaps``. Nothing here goes
-through a link. The live file may be copied in the middle of a save, so it is
-not what a restore should use: that is ``usage.snapshot.sqlite3``, which
-:func:`snapshot` writes whole and checked once a day.
+waits in a file of its own beside the database and is added later, by the end
+of any run, :func:`drain`, the daily copy or the import, by the same rules as
+any row; one that cannot even wait is counted, and the count becomes a row of
+``gaps``. No save asks whether the file is damaged: the daily copy does, and
+begins a new one. Nothing here goes through a link. The live file may be copied
+in the middle of a save, so it is not what a restore should use: that is
+``usage.snapshot.sqlite3``, which :func:`snapshot` writes whole and checked
+once a day.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -39,8 +41,8 @@ from ..primitives import fsops, locks
 from . import schema, shape
 from .context import JOBS, SHARED, STARTERS, STEPS
 
-__all__ = ["DEADLINE_SECS", "began_at", "filling", "flush", "folder", "path", "read_only", "save", "snapshot", "stamp",
-           "takes_part", "waiting"]
+__all__ = ["DEADLINE_SECS", "began_at", "damaged", "drain", "filling", "flush", "folder", "path", "read_only", "save", "snapshot",
+           "stamp", "takes_part", "waiting"]
 
 #: The longest one save may hold up what called it, and the longest one on
 #: the path of a call may, which does not wait for anybody.
@@ -54,6 +56,8 @@ _LARGEST = 8 * 2**20
 #: How long a row waits for the one it belongs to.
 _PATIENCE = timedelta(days=7)
 _CORRUPT = (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+#: What the tables, or SQLite's binding, say of a row that they do not take.
+_REFUSED = (OverflowError, sqlite3.IntegrityError, sqlite3.DataError, sqlite3.ProgrammingError, sqlite3.InterfaceError, KeyError)
 _WAITING = re.compile(r"\d{20}-[0-9a-f]{8}\.json")
 
 Row = tuple[str, dict[str, Any]]
@@ -345,16 +349,23 @@ def _open(home: Path, clock: _Clock, *, lost: str, soon: bool = False) -> sqlite
         raise
 
 
-def _damaged(exc: sqlite3.Error, file: Path) -> bool:
-    """Whether *file* itself is broken, asked of the file once more: a disk
-    error, a lock or a missing permission is none of that."""
-    if (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF not in _CORRUPT:
-        return False
+def _code(exc: BaseException) -> int:
+    return (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF
+
+
+def _damaged(home: Path, clock: _Clock) -> bool:
+    """Whether the file itself is broken, asked of the file: a disk error, a
+    lock, a missing permission or too little time is none of that."""
     try:
-        with closing(sqlite3.connect(file, timeout=1)) as db:
+        with closing(read_only(home, clock)) as db:
             return db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",)
-    except sqlite3.DatabaseError as again:
-        return (getattr(again, "sqlite_errorcode", None) or 0) & 0xFF in _CORRUPT
+    except sqlite3.DatabaseError as exc:
+        return _code(exc) in _CORRUPT
+
+
+def damaged(home: Path | str) -> bool:
+    """For ``doctor usage``. It reads the whole file, within a deadline."""
+    return _damaged(Path(home), _Clock(COPY_SECS))
 
 
 def _set_aside(home: Path) -> None:
@@ -454,6 +465,11 @@ def _read(file: Path) -> bytes:
         return stream.read(_LARGEST + 1)
 
 
+def _of_nothing(exc: BaseException) -> bool:
+    """Whether a row was refused because the run or call it is about is not there."""
+    return getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
+
+
 def _take(db: sqlite3.Connection, place: Path, name: str, clock: _Clock) -> bool:
     """Add one waiting file. False: it has to wait longer."""
     try:
@@ -466,9 +482,8 @@ def _take(db: sqlite3.Connection, place: Path, name: str, clock: _Clock) -> bool
                 raise _Unmet
     except OSError:
         return False
-    except (_Unmet, _Unusable, OverflowError, sqlite3.IntegrityError, sqlite3.DataError, sqlite3.ProgrammingError,
-            sqlite3.InterfaceError, KeyError) as exc:
-        missing = isinstance(exc, _Unmet) or getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
+    except (_Unmet, _Unusable, *_REFUSED) as exc:
+        missing = isinstance(exc, _Unmet) or _of_nothing(exc)
         since = time.time() - int(name[:20]) / 1e9
         if missing and since < _PATIENCE.total_seconds():
             return False
@@ -529,37 +544,25 @@ def _settle(db: sqlite3.Connection, home: Path) -> None:
 def _save(home: Path, rows: list[Row], clock: _Clock, *, soon: bool) -> list[Row]:
     """Save *rows*; the ones that have to wait for their call come back."""
     _make_folder(home)
-    with _alone(home, clock, soon=soon):
-        for again in (False, True):
-            try:
-                with closing(_open(home, clock, lost="damaged-file" if again else "missing-file", soon=soon)) as db:
-                    if not soon:
-                        try:
-                            _take_up(db, home, _Clock(clock.left() / 2))  # the rest is for the rows in hand
-                        except _Later:
-                            pass
-                    with _guard:
-                        gone = _lost.pop(home, None)
-                    try:
-                        with _whole(db, clock):
-                            if gone:
-                                _gap(db, "not-saved", **gone)
-                            unmet = _apply(db, rows)
-                            if not soon:
-                                _settle(db, home)
-                    except BaseException:
-                        if gone:
-                            with _guard:
-                                _lost.setdefault(home, gone)
-                        raise
-                    return unmet
-            except sqlite3.DatabaseError as exc:
-                if soon and _damaged(exc, path(home)):
-                    raise _Later("the file is damaged") from None
-                if again or not _damaged(exc, path(home)):
-                    raise
-                _set_aside(home)
-    raise AssertionError("not reached")
+    with _alone(home, clock, soon=soon), closing(_open(home, clock, lost="missing-file", soon=soon)) as db:
+        if not soon:
+            with suppress(_Later):
+                _take_up(db, home, _Clock(clock.left() / 2))  # the rest is for the rows in hand
+        with _guard:
+            gone = _lost.pop(home, None)
+        try:
+            with _whole(db, clock):
+                if gone:
+                    _gap(db, "not-saved", **gone)
+                unmet = _apply(db, rows)
+                if not soon:
+                    _settle(db, home)
+        except BaseException:
+            if gone:
+                with _guard:
+                    _lost.setdefault(home, gone)
+            raise
+        return unmet
 
 
 @functools.lru_cache(maxsize=16)
@@ -620,7 +623,10 @@ def _due(home: Path) -> list[Row]:
 def _keep(home: Path, rows: list[Row], clock: _Clock, *, soon: bool) -> None:
     try:
         _wait(home, _save(home, rows, clock, soon=soon))
-    except sqlite3.IntegrityError:
+    except sqlite3.IntegrityError as exc:
+        if soon or _of_nothing(exc):  # its run may be waiting itself; what never fits is found out when it is taken up
+            _wait(home, rows)
+            return
         # No later save would do better: something here broke a rule of the tables.
         _count_lost(home, rows)
         _say("a row did not fit the tables and was left out")
@@ -629,6 +635,14 @@ def _keep(home: Path, rows: list[Row], clock: _Clock, *, soon: bool) -> None:
         _say("a link stands where the record should be; nothing is written through it")
     except (_Later, OSError, sqlite3.Error):
         _wait(home, rows)
+
+
+def drain(home: Path | str) -> None:
+    """Add all that waits and can be added. Never raises."""
+    left = len(waiting(home)) + 1
+    while 0 < (now := len(waiting(home))) < left:
+        left = now
+        save(home, [])
 
 
 def flush(*, secs: float | None = None) -> None:
@@ -668,46 +682,69 @@ def began_at(db: sqlite3.Connection) -> str:
                       "WHERE import_id IS NULL UNION ALL SELECT min(started_at) FROM calls WHERE import_id IS NULL)").fetchone()[0]
 
 
+def _copy_all(home: Path, aside: Path) -> None:
+    """The file and what waits beside it, copied for a dry run."""
+    _make_folder(aside)
+    place = folder(aside) / "waiting"
+    place.mkdir()
+    for name in waiting(home):  # first: what is added meanwhile is in both, and counts once
+        with suppress(OSError, _Unusable):
+            (place / name).write_bytes(_read(folder(home) / "waiting" / name))
+    if path(home).exists():
+        _no_link(folder(home), path(home))
+        clock = _Clock(COPY_SECS)
+        with closing(read_only(home, clock)) as source:
+            _copy(source, path(aside), clock, version=_version(source))
+
+
 @contextmanager
-def filling(home: Path | str, *, really: bool = True) -> Iterator[tuple[sqlite3.Connection, Callable[[Iterable[Row]], None]]]:
-    """One long transaction for an import: the connection, and what adds rows
-    to it. All that waited is added first. Raises, unlike :func:`save`.
-    *really* False: it is done to a copy elsewhere, and nothing is changed or
-    made in the ledger."""
+def filling(home: Path | str, *, really: bool = True) -> Iterator[tuple[sqlite3.Connection, Callable[[Iterable[Row]], bool], Path]]:
+    """One long transaction for an import: the connection, what adds rows to
+    it, and where the database lies. All that waited is added first. Raises,
+    unlike :func:`save`. *really* False: it is done to a copy elsewhere, and
+    nothing is changed or made in the ledger."""
     home, clock = Path(home).absolute(), _Clock(120)
 
-    def add_to(db: sqlite3.Connection) -> Callable[[Iterable[Row]], None]:
-        def add(rows: Iterable[Row]) -> None:
-            for table, row in rows:
-                kept, refused = shape.fitting(table, row)
-                _apply(db, [(table, kept), *(("refused_values", {"column_name": n, "last_at": stamp()}) for n in refused)])
+    @contextmanager
+    def filled(where: Path) -> Iterator[tuple[sqlite3.Connection, Callable[[Iterable[Row]], bool], Path]]:
+        with closing(_open(where, clock, lost="missing-file")) as db:
+            _take_up(db, where, clock, most=sys.maxsize)
 
-        return add
+            def add(rows: Iterable[Row]) -> bool:
+                """All of *rows*, or none and False where the tables refuse one."""
+                db.execute("SAVEPOINT these")
+                try:
+                    for table, row in rows:
+                        kept, refused = shape.fitting(table, row)
+                        _apply(db, [(table, kept), *(("refused_values", {"column_name": n, "last_at": stamp()}) for n in refused)])
+                except _REFUSED:
+                    db.execute("ROLLBACK TO these")
+                    return False
+                finally:
+                    db.execute("RELEASE these")
+                return True
+
+            with _whole(db, clock):
+                yield db, add, where
 
     if not really:
         with tempfile.TemporaryDirectory(prefix="self-learn-usage-") as scratch:
-            aside = Path(scratch)
-            _make_folder(aside)
-            if path(home).exists():
-                _no_link(folder(home), path(home))
-                with closing(read_only(home)) as source, closing(sqlite3.connect(path(aside))) as copy:
-                    source.backup(copy)
-            with closing(_open(aside, clock, lost="missing-file")) as db, _whole(db, clock):
-                yield db, add_to(db)
+            _copy_all(home, Path(scratch))
+            with filled(Path(scratch)) as all_:
+                yield all_
         return
     _make_folder(home)
-    with _alone(home, clock), closing(_open(home, clock, lost="missing-file")) as db:
-        _take_up(db, home, clock, most=sys.maxsize)
-        with _whole(db, clock):
-            yield db, add_to(db)
+    with _alone(home, clock), filled(home) as all_:
+        yield all_
 
 
 def snapshot(home: Path | str) -> bool:
-    """The day's closed and checked copy, for the backups. False when there is
-    no database yet. Raises when it could not be made: the one from before
-    then stays. When a history was lost since, that one is also kept."""
+    """The day's closed and checked copy, for the backups, with all that
+    waited. False when there is no database yet. Raises when it could not be
+    made: the one from before then stays. When a history was lost since, that
+    one is also kept. A file found damaged is set aside for a new one."""
     home = Path(home).absolute()
-    if not path(home).exists():
+    if not path(home).exists() and not waiting(home):
         return False
     clock = _Clock(COPY_SECS)
     target = folder(home) / "usage.snapshot.sqlite3"
@@ -715,9 +752,21 @@ def snapshot(home: Path | str) -> bool:
     _make_folder(home)
     with _alone(home, clock):
         try:
-            with closing(_connect(path(home), clock)) as db:
-                _copy(db, part, clock, version=schema.VERSION)
-            if target.exists() and _says_more(target, part):
+            for again in (False, True):
+                try:
+                    if again or waiting(home):
+                        with suppress(_Later, sqlite3.OperationalError):  # busy, say: then the copy is without them
+                            some = _Clock(clock.left() / 2)
+                            with closing(_open(home, some, lost="damaged-file" if again else "missing-file")) as db:
+                                _take_up(db, home, some, most=sys.maxsize)
+                    with closing(_connect(path(home), clock)) as db:
+                        _copy(db, part, clock, version=schema.VERSION)
+                    break
+                except sqlite3.DatabaseError as exc:
+                    if again or isinstance(exc, sqlite3.OperationalError) or not _damaged(home, clock):
+                        raise
+                    _set_aside(home)
+            if target.exists() and _says_more(target, part, clock):
                 os.replace(target, target.with_name(f"usage.snapshot.before-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}.sqlite3"))
             os.replace(part, target)
         finally:
@@ -725,22 +774,33 @@ def snapshot(home: Path | str) -> bool:
     return True
 
 
-def _says_more(old: Path, new: Path) -> bool:
+def _says_more(old: Path, new: Path, clock: _Clock) -> bool:
     """Whether *old* holds a history that *new* does not: rows are never
-    removed, so fewer of them, or a loss noted since, means another file."""
+    removed, so fewer of them, or a loss noted since, means another file.
+    Raises when *old* is busy for too long to tell."""
     def told(file: Path) -> tuple[int, int, set[str]]:
-        with closing(sqlite3.connect(file)) as db:
+        with closing(_only_read(file, clock)) as db:
             runs, calls = db.execute("SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM calls)").fetchone()
             return runs, calls, {i for i, in db.execute("SELECT id FROM gaps WHERE reason IN ('missing-file', 'damaged-file')")}
 
     try:
         before = told(old)
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        if _code(exc) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT):
+            raise _Later("the copy from before is in use") from None
         return True
     now = told(new)
     return before[0] > now[0] or before[1] > now[1] or bool(now[2] - before[2])
 
 
-def read_only(home: Path | str) -> sqlite3.Connection:
-    """The database for reading. Raises ``sqlite3.OperationalError`` when there is none."""
-    return sqlite3.connect(path(home).absolute().as_uri() + "?mode=ro", uri=True, timeout=1)
+def _only_read(file: Path, clock: _Clock | None) -> sqlite3.Connection:
+    db = sqlite3.connect(file.absolute().as_uri() + "?mode=ro", uri=True, timeout=1 if clock is None else min(1, clock.left()))
+    if clock is not None:
+        db.set_progress_handler(clock.over, 20_000)
+    return db
+
+
+def read_only(home: Path | str, clock: _Clock | None = None) -> sqlite3.Connection:
+    """The database for reading, until *clock* is over. Raises
+    ``sqlite3.OperationalError`` when there is none."""
+    return _only_read(path(home), clock)

@@ -79,18 +79,27 @@ def payer(env: Mapping[str, str], provider: str = "anthropic") -> str:
 
 def payer_of(spec: Any) -> str:
     """Who would be billed for a session that has not been started."""
-    from ..invocation_sdk import backend
-    from ..provider import ProviderRefused
+    from ..provider import ProviderRefused, resolve
 
     try:
+        try:
+            from ..invocation_sdk import backend
+        except ImportError:  # the Agent SDK is not there, which may be why it was not started
+            from ..occasions import billing
+
+            env = {**dict(spec.extra_env), **billing.child_env(spec.settings_home, spec.billing_token)}
+            return payer({**os.environ, **env}, resolve(spec.settings_home, spec.surface).provider)
         return payer({**os.environ, **backend.CliSessionPolicy(spec).env()})
     except ProviderRefused:  # only Bedrock is ever refused
         return "bedrock"
+    except Exception:  # noqa: BLE001 -- the refusal counts, whoever would have paid
+        return "unknown"
 
 
 def _int(source: Mapping[str, Any], name: str) -> int | None:
+    """A count, if a column can hold it."""
     value = source.get(name)
-    return value if type(value) is int and value >= 0 else None
+    return value if shape.count(value) else None
 
 
 def _dollars(value: object) -> float | None:

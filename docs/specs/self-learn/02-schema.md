@@ -7585,13 +7585,14 @@ spending records that guard real money (§§3a.17–18) stay as they are. The ta
   that was `not-started`, with who would have paid. A run and its calls are of one ledger. A run is saved at its start and its end, also one that found nothing to do. A dry
   run or preview that calls a model is recorded like any other, so it does write here.
 - **Never in the way.** On a call's path a save is one short attempt that waits for nobody, makes no file and starts no
-  process. Where that does not work, the row goes to a file in `.usage/waiting/`, and the end of any run adds it; such a save
-  waits two seconds at most. No save raises, and a recorder that breaks leaves the call, its retries and its closing alone. While
+  process. Where that does not work, whatever the database says, the row goes to a file in `.usage/waiting/`; so does a call whose
+  run still waits itself. The end of any run adds what waits, in two seconds at most, and so do `usage status`, the daily copy and the
+  import. No save raises, and a recorder that breaks leaves the call, its retries and its closing alone. While
   the process holds the ledger's lock, rows are kept until it is released. A waiting file is held to the same rules as any row. One
   that can never be added is kept as `.unusable`, one whose call or run is missing waits up to seven days, and neither stops the
   others. What cannot even wait is counted, and the count becomes a row of `gaps`. Nothing is written or read through a
-  link. A file that is damaged by SQLite's own check is
-  kept as `usage.damaged-<time>.sqlite3` and a new one is begun; a file that vanished is noted, by the marker `began` beside
+  link. No save asks whether the file is damaged: its rows wait. `doctor usage` says so, and the daily maintenance keeps a file that
+  fails SQLite's own check as `usage.damaged-<time>.sqlite3` and begins a new one; a file that vanished is noted, by the marker `began` beside
   it. A file of a newer version is left alone, and the rows wait.
 - **Never any words.** Each column takes only a number, a time, an id in the shape its maker gives it, a model's name or a
   word from a list; a model's name is an alias or has the exact form of a provider's id. Anything else is left out and counted under the column's name in `refused_values`. No prompt, answer,
@@ -7604,16 +7605,23 @@ spending records that guard real money (§§3a.17–18) stay as they are. The ta
 - **A new version** of the tables is a new entry at the end of `schema.VERSIONS`. The file is copied to
   `usage.before-v<N>.sqlite3` first, and each version is applied whole or not at all.
 
-**Commands.** `usage status [--json]` and `doctor usage` read only: rows by job, since when, the daily copy, and what is
-missing: lost or waiting rows, values left out, calls of no known step or payer, and jobs the background service ran in the last week
+**Known limits, not built for.** A hard link, or a linked journal, that points into another ledger; a `waiting` folder that can be
+read but not written, or not listed; a deadline that runs out between setting a bad waiting file aside and noting the gap; two
+copies `usage.snapshot.before-<time>` of one second; the lock file Windows keeps beside each lock. Such trouble shows as waiting files
+that do not grow fewer, or as a row of `gaps`; `doctor usage` reports both.
+
+**Commands.** `usage status [--json]` and `doctor usage` say what is there: rows by job, since when, the daily copy, and what is
+missing. The first adds what waits before it counts, the second only reads. What is missing is: lost rows, waiting rows with their
+number and the age of the oldest, values left out, calls of no known step or payer, and jobs the background service ran in the last week
 that left no row. `usage import [--dry-run] [--json]` brings in, once, what the older journals say of the time before the
 database began. Do it after the services run the new code, with the background service idle. Such rows carry `import_id`.
-A dry run is done to a copy elsewhere and changes nothing on disk.
+A dry run is done to a copy elsewhere, waiting rows included, so that it counts what the import would, and changes nothing on disk.
 The run a call belongs to is found by the run's id, among several nights with one id by time, or by time alone; a cost no
-known run holds, or that could be of two, goes to `period_totals`. A row of an unexpected shape or with a status this code does not
-know is left out and counted by its source. What ended in the second in which recording began is left out where the journal
-keeps whole seconds. A month of embeddings in which a request brought no count, or is still booked, is left out and
-named; requests of earlier time that never brought a count are in the month's tally at their upper bound, which the
+known run holds, or that could be of two, also by time alone, goes to `period_totals`. A row of an unexpected shape, with a status this code does not
+know, that cannot be converted for whatever reason or that the tables refuse is left out and counted by its source. A token count that no column can
+hold is not known: the call is neither priced nor called complete. What ended in the second in which recording began is left out where the journal
+keeps whole seconds. A month of embeddings in which a request brought no count, or is still booked, or that the occasions job is adding to while the import
+runs, is left out and named, with the reason; requests of earlier time that never brought a count are in the month's tally at their upper bound, which the
 tally does not tell apart.
 A mined session's own time is not known, so its row has its run's times. `usage import --session-copies` is a step of its own, after the journals: the
 token counts of steward, worker and overseer sessions that no journal gives a cost for, from the kept copies of their transcripts.

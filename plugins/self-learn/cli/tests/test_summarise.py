@@ -28,6 +28,7 @@ from self_learn.invocation.fake import Exits, FakeBackend, Streams, Text
 from self_learn.overseer import run as overseer_run
 from support import git, make_home
 from test_recover_or_refuse import _plant_stop
+from test_usage_record import every as usage_rows
 
 TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 BILLING_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
@@ -182,6 +183,8 @@ def test_a_setup_that_would_bill_money_is_refused_before_any_call(monkeypatch, h
     assert events[-1]["ev"] == "error" and events[-1]["code"] == "money"
     assert "subscription" in err
     assert _saved_files(home) == []
+    who = "api-key" if var == "ANTHROPIC_API_KEY" else "bedrock"
+    assert usage_rows(home, "calls", "step, payer, ending") == [("summaries.write", who, "not-started")]
 
 
 def test_the_report_goes_out_redacted_and_an_answer_with_a_secret_is_not_saved(monkeypatch, home):
