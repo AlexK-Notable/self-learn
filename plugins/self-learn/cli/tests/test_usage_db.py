@@ -463,3 +463,17 @@ def test_the_daily_maintenance_makes_the_copy_and_survives_its_failure(home, tmp
     assert maintenance.run(home, tmp_path / "cache").status in ("idle", "ran")
     err = capsys.readouterr().err
     assert "could not copy the usage database" in err and "private" not in err
+
+
+def test_the_daily_maintenance_looks_for_missing_estimates_before_the_copy_and_survives_that_too(home, tmp_path, monkeypatch, capsys):
+    from self_learn.usage import imports
+
+    db.save(home, [run_row()])
+    seen = []
+    monkeypatch.setattr(imports, "estimate_again", lambda where: seen.append((where, (db.folder(home) / "usage.snapshot.sqlite3").exists())))
+    maintenance.run(home, tmp_path / "cache")
+    assert seen == [(home, False)] and (db.folder(home) / "usage.snapshot.sqlite3").exists()
+    monkeypatch.setattr(imports, "estimate_again", lambda _home: (_ for _ in ()).throw(sqlite3.OperationalError("private words")))
+    assert maintenance.run(home, tmp_path / "cache").status in ("idle", "ran")
+    err = capsys.readouterr().err
+    assert "could not look for missing estimates" in err and "private" not in err

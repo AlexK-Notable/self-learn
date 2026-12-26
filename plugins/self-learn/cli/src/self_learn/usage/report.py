@@ -9,7 +9,7 @@ import sqlite3
 import sys
 import time
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -124,7 +124,11 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
 
 
 def render(home: Path, *, as_json: bool) -> int:
+    from . import imports
+
     db.drain(home)
+    with suppress(Exception):  # the day's upkeep does it too, and says when it cannot
+        imports.estimate_again(home)
     found = status(home)
     if as_json:
         print(json.dumps(found, indent=2, sort_keys=True))

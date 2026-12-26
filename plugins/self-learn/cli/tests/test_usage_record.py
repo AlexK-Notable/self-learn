@@ -112,6 +112,41 @@ def test_a_session_is_saved_with_what_each_model_used(home, monkeypatch):
     assert one(home, "call_totals", "reported_usd, estimated_usd") == (0.5, pytest.approx(want))
 
 
+def test_a_part_saved_before_its_model_had_a_price_gets_its_estimate_later(home, monkeypatch):
+    old, known = "claude-opus-5-5", billing._EARLIER
+    used = {"inputTokens": 10, "outputTokens": 50, "cacheReadInputTokens": 100, "cacheCreationInputTokens": 40}
+    monkeypatch.setattr(billing, "_EARLIER", {})
+    with usage.run("ask", home=home, started_by="agent"):
+        drive(monkeypatch, spec_of(home), INIT, reply(model=old), result(model_usage={
+            old: used, "claude-haiku-5-5": {"inputTokens": 5, "outputTokens": 6}, "claude-sonnet-3": {"inputTokens": 5, "outputTokens": 6},
+            "claude-sonnet-5-5": {"inputTokens": 5}, "claude-fable-5-1": {"inputTokens": 5, "outputTokens": 6}}))
+    before = {m: rest for m, *rest in every(home, "calls JOIN call_models ON call_id = id", "model, estimated_usd, price_list")}
+    assert before[old] == [None, None] and before["claude-haiku-5-5"][0] is not None
+    monkeypatch.setattr(billing, "_EARLIER", known)
+    monkeypatch.setattr(billing, "PRICES_OF", "2027-01-01")
+    assert record.estimate_again(home) == 1
+    after = {m: rest for m, *rest in every(home, "calls JOIN call_models ON call_id = id", "model, estimated_usd, price_list")}
+    want = billing.estimate(old, {"input_tokens": 10, "output_tokens": 50, "cache_read_input_tokens": 100,
+                                  "cache_creation_input_tokens": 40})
+    assert after.pop(old) == [pytest.approx(want), "2027-01-01"]
+    del before[old]
+    assert after == before  # one that was there stays; no price, or a count that is missing, is still no estimate
+    assert after["claude-fable-5-1"] == [None, None]
+    assert record.estimate_again(home) == 0
+
+
+def test_no_database_is_made_to_look_for_estimates_in(home):
+    assert record.estimate_again(home) == 0 and not db.path(home).exists()
+
+
+def test_with_no_estimate_to_give_the_database_is_only_read(home, monkeypatch):
+    with usage.run("ask", home=home, started_by="agent"):
+        drive(monkeypatch, spec_of(home), INIT, reply(), result())
+    db.save(home, [])
+    monkeypatch.setattr(db, "filling", lambda *_a, **_k: pytest.fail("it waited for its turn to write"))
+    assert record.estimate_again(home) == 0
+
+
 def test_the_row_is_there_before_anything_is_sent(home, monkeypatch):
     seen = []
 

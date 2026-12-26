@@ -41,7 +41,7 @@ _API_JOBS = ("reader", "checker")
 #: USD per million tokens: input, 5-minute cache write, 1-hour cache write,
 #: cache read, output. The one price table; from
 #: https://platform.claude.com/docs/en/about-claude/pricing, read on the day below.
-PRICES_OF = "2026-12-24"
+PRICES_OF = "2026-12-26"
 _PRICES = {
     "sonnet": (2.0, 2.5, 4.0, 0.10, 10.0),
     "opus": (4.0, 5.0, 8.0, 0.20, 20.0),
@@ -51,6 +51,15 @@ _PRICES = {
 _CURRENT = {"claude-sonnet-5-6": "sonnet", "claude-opus-5-6": "opus", "claude-fable-5-2": "fable",
             "claude-haiku-5-5": "haiku"}
 _IDS = {family: name for name, family in _CURRENT.items()}
+#: The models before these, at what the same page lists for them. Only for an
+#: estimate of what a call made on one would have cost: the key never pays
+#: for one (`_no_price`).
+_EARLIER = {
+    "claude-sonnet-5": (2.0, 2.5, 4.0, 0.20, 10.0),
+    "claude-sonnet-5-5": (2.0, 2.5, 4.0, 0.10, 10.0),
+    "claude-opus-5-5": (4.0, 5.0, 8.0, 0.20, 20.0),
+    "claude-fable-5-1": (10.0, 12.5, 20.0, 0.25, 50.0),
+}
 #: Haiku 5.5 costs five times as much once a prompt is over 100,000 tokens.
 _LONG_PROMPT = {"haiku": (100_000, 5)}
 
@@ -147,8 +156,12 @@ def child_env(home: Path | str, token: Token | None = None) -> dict[str, str]:
 # ---------------------------------------------------------------- the prices
 
 
+def _bare(model: str) -> str:
+    return re.sub(r"\[[^\]]*\]$|-\d{8}$", "", model.strip().lower())
+
+
 def _family(model: str) -> str | None:
-    name = re.sub(r"\[[^\]]*\]$|-\d{8}$", "", model.strip().lower())
+    name = _bare(model)
     return name if name in _PRICES else _CURRENT.get(name)
 
 
@@ -198,9 +211,11 @@ def _tokens(usage: Mapping[str, Any]) -> tuple[int, ...]:
 
 
 def estimate(model: str, usage: Mapping[str, Any]) -> float:
-    """Dollars for one call's usage, as the API reports it."""
+    """Dollars for one call's usage, as the API reports it. Also for a model
+    from before the current ones."""
     tokens = _tokens(usage)
-    return sum(n * rate for n, rate in zip(tokens, _rates(model, sum(tokens[:4])))) / 1_000_000
+    rates = (_EARLIER.get(_bare(model)) if _family(model) is None else None) or _rates(model, sum(tokens[:4]))
+    return sum(n * rate for n, rate in zip(tokens, rates)) / 1_000_000
 
 
 # ---------------------------------------------------------------- the record

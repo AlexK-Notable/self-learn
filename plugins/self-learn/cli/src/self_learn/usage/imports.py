@@ -29,7 +29,7 @@ import stat
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from itertools import accumulate
 from pathlib import Path
@@ -40,7 +40,7 @@ from ..primitives import chrono, locks, names
 from . import db, record, shape
 from .context import STEPS
 
-__all__ = ["AlreadyDone", "NotYet", "from_journals", "from_session_copies"]
+__all__ = ["AlreadyDone", "NotYet", "estimate_again", "from_journals", "from_session_copies"]
 
 _ENDINGS = {job_days.RAN: "ok", job_days.FAILED: "failed", job_days.UNFINISHED: "partial", job_days.HELD: "held",
             job_days.SKIPPED: "idle"}
@@ -146,6 +146,8 @@ class _Import:
         #: The runs by their job and their own id: one id can be of several nights.
         self.by_id: dict[tuple[str, str], list[tuple[job_days._Run, str]]] = {}
         self.sessions: dict[str, int] = {}
+        #: Of each total, the sessions in it that have an estimate for every model.
+        self.priced: Counter[str] = Counter()
 
     # ------------------------------------------------------- the sources
 
@@ -283,8 +285,9 @@ class _Import:
             if cost is None and not tokens:
                 self.left[source]["nothing-known"] += 1
                 return
-            self.total(source, job, step, payer, end.astimezone().replace(hour=0, minute=0, second=0, microsecond=0),
-                       timedelta(days=1), cost, (tokens or {}).get("input_tokens"), sum(guesses) if guesses else None)
+            total = self.total(source, job, step, payer, end.astimezone().replace(hour=0, minute=0, second=0, microsecond=0),
+                               timedelta(days=1), cost, (tokens or {}).get("input_tokens"), sum(guesses) if guesses else None)
+            self.priced[total] += bool(models) and len(guesses) == len(models)
             return
         ident = _ident("call", source, key)
         row = {
@@ -308,8 +311,8 @@ class _Import:
         self.added[source] += 1
 
     def total(self, source: str, job: str, step: str, payer: str, start: datetime, length: timedelta, usd: float | None,
-              tokens: int | None, estimate: float | None = None, *, calls: int | None = 1, end: datetime | None = None) -> None:
-        """Add to what is known only as a sum."""
+              tokens: int | None, estimate: float | None = None, *, calls: int | None = 1, end: datetime | None = None) -> str:
+        """Add to what is known only as a sum. The total's id."""
         here = self.totals.setdefault((source, job, step, payer, start), {
             "id": _ident("total", source, job, step, payer, start), "job": job, "step": step, "payer": payer,
             "period_start": db.stamp(start), "period_end": db.stamp(end or start + length), "reported_usd": None,
@@ -319,6 +322,7 @@ class _Import:
                 here[name] = (here[name] or 0) + more
         here["covers"] = None if calls is None or here["covers"] is None else here["covers"] + calls
         self.added[source] += 1
+        return here["id"]
 
     # ------------------------------------------------------------ the end
 
@@ -345,7 +349,9 @@ class _Import:
                 self.added[source] -= 1
                 self.left[source]["unreadable"] += 1
         whole([("imported_sessions", {"claude_session_id": s, "import_id": n}) for s, n in self.sessions.items()])
-        whole([("period_totals", row) for row in self.totals.values()])
+        # A sum of some of its sessions is not the total's estimate: one that is short has none.
+        whole([("period_totals", row if self.priced.get(row["id"], row["covers"]) == row["covers"] else {**row, "estimated_usd": None})
+               for row in self.totals.values()])
         return say()
 
 
@@ -707,22 +713,22 @@ def _copied(files: Iterable[Path]) -> tuple[dict[str, tuple[str, dict[str, Any]]
     return messages, times
 
 
-def from_session_copies(home: Path, *, really: bool = True) -> dict[str, Any]:
-    """The tokens of the steward's, worker's and overseer's kept sessions that
-    are not in the database yet. After :func:`from_journals`, whose runs they
-    belong to. No cost is known here, only an estimate from the tokens."""
-    source = "session-copies"
-    with db.filling(home, really=really) as (base, _add, _where):
-        _once(base, (source,))
-        if not base.execute("SELECT 1 FROM imports").fetchone():
-            raise NotYet
-        got = _Import(home, _began(base), (source,))
-        known = {s for s, in base.execute("SELECT claude_session_id FROM calls WHERE claude_session_id IS NOT NULL "
-                                          "UNION SELECT claude_session_id FROM imported_sessions")}
-        for job, own, ident, start, end in base.execute("SELECT job, own_id, id, started_at, ended_at FROM runs ORDER BY started_at"):
-            run = job_days._Run(job_days.RAN, chrono.to_dt(start), chrono.to_dt(end), id=own)
-            got.runs.setdefault(job, []).append((run, ident))
-            got.by_id.setdefault((job, own), []).append((run, ident))
+_COPIES = "session-copies"
+
+
+def _for_copies(base: Any, home: Path) -> _Import:
+    """What the copies are held against: when recording began, and the runs."""
+    got = _Import(home, _began(base), (_COPIES,))
+    for job, own, ident, start, end in base.execute("SELECT job, own_id, id, started_at, ended_at FROM runs ORDER BY started_at"):
+        run = job_days._Run(job_days.RAN, chrono.to_dt(start), chrono.to_dt(end), id=own)
+        got.runs.setdefault(job, []).append((run, ident))
+        got.by_id.setdefault((job, own), []).append((run, ident))
+    return got
+
+
+def _read_copies(got: _Import, known: set[str]) -> None:
+    """Every kept session that is not among *known*, as a call or in a total."""
+    source = _COPIES
     got.overseers(got.good(source, got.lines(source, "overseer.journal"), _of_review, job_days._overseer_runs))
     got.read.clear()
     got.left[source].clear()
@@ -755,6 +761,56 @@ def from_session_copies(home: Path, *, really: bool = True) -> dict[str, Any]:
                 got.call(source, step, end, start=min(times), job=job, key=file.stem, cost=None, models=models,
                          own_id=file.parent.name, secs=(end - min(times)).total_seconds(),
                          tokens={"input_tokens": sum(c["input_tokens"] or 0 for c in sums.values())}, session=_session(file.stem))
+
+
+def from_session_copies(home: Path, *, really: bool = True) -> dict[str, Any]:
+    """The tokens of the steward's, worker's and overseer's kept sessions that
+    are not in the database yet. After :func:`from_journals`, whose runs they
+    belong to. No cost is known here, only an estimate from the tokens."""
+    with db.filling(home, really=really) as (base, _add, _where):
+        _once(base, (_COPIES,))
+        if not base.execute("SELECT 1 FROM imports").fetchone():
+            raise NotYet
+        got = _for_copies(base, home)
+        known = {s for s, in base.execute("SELECT claude_session_id FROM calls WHERE claude_session_id IS NOT NULL "
+                                          "UNION SELECT claude_session_id FROM imported_sessions")}
+    _read_copies(got, known)
     with db.filling(home, really=really) as (base, add, _where):
-        _once(base, (source,))
+        _once(base, (_COPIES,))
         return got.finish(add)
+
+
+def _totals_again(home: Path) -> int:
+    """The kept sessions that no run could be found for are in the database
+    only as a total for their day, without what each model used. A total
+    saved before its models had a price is read again from the copies and
+    given its estimate, when the copies still say all of what it was made of:
+    the same number of sessions and of tokens, every one with an estimate."""
+    number = shape.SOURCES.index(_COPIES) + 1
+    with closing(db.read_only(home)) as base:
+        open_ = {ident: (covers, tokens) for ident, covers, tokens in base.execute(
+            "SELECT id, covers, input_tokens FROM period_totals WHERE import_id = ? AND estimated_usd IS NULL AND covers > 0", (number,))}
+        if not open_:
+            return 0
+        got = _for_copies(base, home)
+        known = {s for s, in base.execute("SELECT claude_session_id FROM calls WHERE claude_session_id IS NOT NULL UNION "
+                                          "SELECT claude_session_id FROM imported_sessions WHERE import_id <> ?", (number,))}
+    _read_copies(got, known)
+    found = [(row["estimated_usd"], row["id"], number) for row in got.totals.values()
+             if open_.get(row["id"]) == (row["covers"], row["input_tokens"]) and got.priced[row["id"]] == row["covers"]]
+    if not found:
+        return 0
+    with db.filling(home) as (base, _add, _where):
+        return sum(base.execute("UPDATE period_totals SET estimated_usd = ? WHERE id = ? AND import_id = ? AND estimated_usd IS NULL",
+                                row).rowcount for row in found)
+
+
+def estimate_again(home: Path | str) -> int:
+    """Give what was saved with its tokens and without an estimate the one
+    the price list knows by now (S-292): each model's part of a call, and the
+    totals of the kept sessions. An estimate that is there is never changed,
+    and no database is made. How many were given."""
+    home = Path(home)
+    if not db.path(home).exists():
+        return 0
+    return record.estimate_again(home) + _totals_again(home)
