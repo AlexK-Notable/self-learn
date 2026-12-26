@@ -6900,9 +6900,9 @@ from and the times it did not hold.
     before checking the chosen order. A won case that
     replaces the new words writes another principle. Earlier answers stay as recorded.
   - **Putting back the old wording** follows successive replacements to the one
-    in the order. The old wording comes immediately after it in both the displayed
-    order and the order the person chose. A dropped successor stays hidden but
-    keeps its place in case the person puts it back too.
+    in the order. If it still stands, the old wording comes immediately after it.
+    If it was dropped, the old wording takes its place. Both rules apply to the
+    displayed order and to the order the person chose.
 - **Agents' view** (`portrait/view.py`): the steward's `user_model` block and
   the overseer's `how-they-decide.md`. Their own words first, then the
   principles in order, then the beliefs, each with its limits, its evidence and

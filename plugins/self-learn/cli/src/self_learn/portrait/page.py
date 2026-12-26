@@ -488,9 +488,12 @@ def _restore_place(containers: dict[str, list[dict]], doc: dict, entry: dict) ->
         if line is None:
             return
         if successor in order:
-            for places in (order, doc.get("order_kept") or []):
-                if successor in places and entry["id"] not in places:
-                    places.insert(places.index(successor) + 1, entry["id"])
+            if line["status"] != "CURRENT":
+                challenge.swap(containers, doc, successor, entry["id"])
+            else:
+                for places in (order, doc.get("order_kept") or []):
+                    if successor in places and entry["id"] not in places:
+                        places.insert(places.index(successor) + 1, entry["id"])
             return
         successor = user_model.went_into(line)
 

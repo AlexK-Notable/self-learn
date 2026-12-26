@@ -171,25 +171,12 @@ def test_put_back_keeps_their_order_among_several(home, ordered, monkeypatch, dr
         page.answer(home, new, verdict="not-me")
     page.restore(home, p)
     expected = ordered if drop else [new, p, q, r]
-    assert [e["id"] for e in page.data(home)["principles"]] == expected
-    doc = view.portrait(home)
-    assert doc["order"] == doc["order_kept"] == [new, p, q, r]
+    check_order(home, expected)
     wrong = [q, p, r] if drop else [new, q, p, r]
     prompts = model(monkeypatch, rethink(order=wrong), rethink(order=expected))
     distil.distil(home)
     assert "they chose this order" in prompts[1]
-    assert view.portrait(home)["order"] == expected
-    assert view.portrait(home)["order_kept"] == [new, p, q, r]
-
-
-def test_putting_both_wordings_back_keeps_both_places(home, ordered):  # noqa: F811
-    p, q, r = ordered
-    new = page.answer(home, p, words=MINE)["entry"]
-    page.answer(home, new, verdict="not-me")
-    page.restore(home, p)
-    assert [e["id"] for e in page.data(home)["principles"]] == ordered
-    page.restore(home, new)
-    check_order(home, [new, p, q, r])
+    check_order(home, expected)
 
 
 def test_undo_of_the_first_chosen_order_leaves_none_chosen(home, monkeypatch):  # noqa: F811
