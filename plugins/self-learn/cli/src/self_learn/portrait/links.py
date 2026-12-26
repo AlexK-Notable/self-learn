@@ -323,20 +323,23 @@ def for_page(home: Path, containers: dict[str, list[dict]], order: list[str]) ->
     asleep = [(c, _asleep(row, c, state)) for row, about in state.asleep for c in about]
     placing: dict[str, int] = {"placed": 0, "loosely": 0, "alone": 0, "waiting": 0, "could_not": 0}
     for c in state.conclusions:
-        given_up = failed.get(c, 0) >= TRIES
+        given_up = c in state.due and failed.get(c, 0) >= TRIES
         notes = [n for i, n in asleep if i == c] + [_lost(t, entries, not given_up) for t in state.lost.get(c, [])]
+        alone = c not in held and c in state.alone and state.due.get(c) != 1
+        if alone and (given_up or not notes):
+            notes.append(Told("alone", f"Self-learn found no perspective that this belongs under. {state.alone[c]}"))
+        if given_up:
+            notes.insert(0, Told("could_not", "Self-learn tried on three nights and could not place this one. You can still choose a "
+                                 "perspective for it yourself."))
         if c not in held:
-            if given_up and state.due.get(c, 2) < 2:
-                notes.insert(0, Told("could_not", "Self-learn tried on three nights and could not place this one. You can still choose a "
-                                     "perspective for it yourself."))
-            elif not notes and c in state.alone and state.due.get(c) != 1:
-                notes = [Told("alone", f"Self-learn found no perspective that this belongs under. {state.alone[c]}")]
-            elif not notes:
+            if not notes:
                 taken = [r for (i, _p), r in state.decided.items() if i == c and r["how"] == "none"]
                 notes = [Told("taken_off", f"You took this off {_name(max(taken, key=lambda r: r['n'])['under_reads'])}. "
                               "Self-learn will look for another perspective.") if taken
                          else Told("reworded", "This was reworded since self-learn last looked for a perspective. Self-learn will look again.")
                          if c in state.due and state.due[c] == 1
+                         else Told("waiting", "Self-learn looked for a perspective for this one and has no usable answer yet. Self-learn "
+                                   "will try again.") if failed.get(c)
                          else Told("waiting", "Self-learn has not looked for a perspective for this one yet.")]
             held[c] = notes[0].reason if notes[0].reason in ("alone", "could_not") else "waiting"
             unplaced.append({"id": c, "reason": notes[0].reason, "text": notes[0].text, "under": notes[0].under})
@@ -538,11 +541,25 @@ def nights_failed(home: Path, state: State) -> dict[str, int]:
     return {c: found[key] for c, e in state.conclusions.items() if (key := _words(e)) in found}
 
 
-def _count_failures(home: Path, state: State, failed: list[str]) -> None:
-    """One more night for each of *failed*. What was refused twice in a night is
-    asked about no more in it, so none is counted twice."""
-    before, words = _failures(home), {c: _words(e) for c, e in state.conclusions.items()}
-    _store(home, "link-tries.json", {w: before.get(w, 0) + (c in failed) for c, w in words.items() if w in before or c in failed})
+def _count_failures(home: Path, state: State, failed: list[str]) -> int:
+    """One more night for each of *failed*; how many of them had their last. What
+    was refused twice in a night is asked about no more in it, so none is counted
+    twice. The others keep theirs, also a line that does not stand just now."""
+    found = _failures(home)
+    now_ = {w: found.get(w, 0) + 1 for w in (_words(state.conclusions[c]) for c in failed)}
+    _store(home, "link-tries.json", {**found, **now_})
+    return sum(n >= TRIES for n in now_.values())
+
+
+def _unusable(n: int, over: int) -> str:
+    """What to say of *n* conclusions left without a usable answer, *over* of
+    them for the last time."""
+    text = f"The answers about where {n} conclusion{'' if n == 1 else 's'} belong{'s' if n == 1 else ''} could not be used."
+    if n > over:
+        text += f" The next night tries {n - over} of these again." if over else " The next night tries again."
+    if over:
+        text += f" {over} failed on three nights, so self-learn leaves {'that one' if over == 1 else 'those'} until the words change."
+    return text
 
 
 def _waiting(home: Path, state: State) -> list[str]:
@@ -555,9 +572,9 @@ def _waiting(home: Path, state: State) -> list[str]:
 
 def refresh(home: Path, *, at: float | None = None, say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
     """One night's sorting: the conclusions whose turn it is, asked about in one
-    call, and once more about those the answer was no good for. ``stopped`` says
-    that no model could be asked (no login, no quota), which counts against no
-    conclusion. A failed call never raises here."""
+    call, and once more about those the answer was no good for. ``problem`` says
+    what was left without a usable answer; ``stopped``, that no model could be
+    asked (no login, no quota), which counts against no conclusion. A failed call never raises here."""
     at = time.time() if at is None else at
     done: dict[str, Any] = {"calls": 0, "sorted": 0, "left": 0, "problem": None, "stopped": False}
     state = now(home, user_model.show(home)["containers"])
@@ -588,7 +605,8 @@ def refresh(home: Path, *, at: float | None = None, say: Callable[[str], Any] = 
         done.update(problem=str(exc), stopped=True)
     else:
         if done["calls"] and ask:
-            _count_failures(home, state, ask)
+            unusable = _unusable(len(ask), _count_failures(home, state, ask))
+            done["problem"] = f"{done['problem'].rstrip('.')}. {unusable}" if done["problem"] else unusable
     done["left"] = len(_waiting(home, state))
     if done["sorted"]:
         say(f"looked for the perspective of {done['sorted']} conclusions; {done['left']} still wait")

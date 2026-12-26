@@ -359,7 +359,10 @@ def test_what_cannot_be_placed_is_left_alone_and_holds_up_nobody(home, monkeypat
     bad, good = add(home, title="You sew", held_since="2026-01-01"), add(home, title="You bind", held_since="2026-01-02")
     prompts = sorter(monkeypatch, lambda c: None if c == bad else goes(c))
     links.refresh(home, at=1e9)
-    assert page.data(home)["placing"]["waiting"] == 2 and moments.jsonl(challenge.path(home)) == []  # no row, and still told
+    data = page.data(home)
+    assert data["placing"]["waiting"] == 2 and moments.jsonl(challenge.path(home)) == []  # no row, and still told
+    texts = {u["id"]: u["text"] for u in data["unplaced"]}
+    assert "has not looked" in texts[good] and "has not looked" not in texts[bad] and "will try again" in texts[bad]
     links.refresh(home, at=2e9)
     assert asked(prompts[-1]) == [good]  # what was never tried comes first
     for n in (3, 4):
@@ -373,6 +376,40 @@ def test_what_cannot_be_placed_is_left_alone_and_holds_up_nobody(home, monkeypat
     edit(home, bad, title="You sew by hand")
     links.refresh(home, at=6e9)
     assert asked(prompts[-1]) == [bad] and shown(home)[1]["You sew by hand"] == "waiting"
+
+
+@pytest.mark.parametrize("before", ["alone", "a stretch", "a tie of theirs"])
+def test_giving_up_is_said_beside_what_is_left(home, monkeypatch, before):  # noqa: F811
+    p, c = principle(home, P), add(home, title=C)
+    if before == "a tie of theirs":
+        page.place(home, c, p)
+    else:
+        store(home, night(home, c, alone="Nothing fits.") if before == "alone" else night(home, c, (p, "stretch")))
+        principle(home, Q)
+    was = shown(home)
+    sorter(monkeypatch, lambda c: None)
+    nights = [links.refresh(home, at=n * 1e9) for n in range(1, 5)]
+    assert [n["calls"] for n in nights] == [2, 2, 2, 0] and [n["left"] for n in nights] == [1, 1, 0, 0]
+    ties, loose, told = shown(home)
+    assert ties == was[0]  # what counted still counts
+    assert (loose, told) == (({C: "could_not"}, [(C, "alone")]) if before == "alone" else ({}, [(C, "could_not")]))
+    assert all(n["problem"] and "could not be used" in n["problem"] and voice.faults("it", n["problem"]) == [] for n in nights[:3])
+    assert "again" in nights[0]["problem"] and "again" not in nights[2]["problem"] and nights[3]["problem"] is None
+
+
+def test_a_line_that_is_away_keeps_its_count(home, monkeypatch):  # noqa: F811
+    principle(home, P)
+    c, d = add(home, title=C), add(home, title="You sew")
+    sorter(monkeypatch, lambda i: None if i == c else goes(i))
+    for n in (1, 2, 3):
+        links.refresh(home, at=n * 1e9)
+    page.answer(home, c, verdict="not-me")
+    edit(home, d, title="You sew by hand")
+    sorter(monkeypatch, lambda i: None)
+    links.refresh(home, at=4e9)
+    page.restore(home, c)
+    assert sorted(links._failures(home).values()) == [1, 3] and shown(home)[1][C] == "could_not"
+    assert links._waiting(home, links.now(home, user_model.show(home)["containers"])) == [d]
 
 
 def test_the_page_says_what_could_not_be_placed_when_nothing_ever_was(home, monkeypatch):  # noqa: F811
@@ -396,7 +433,7 @@ def test_an_answer_that_failed_whole_counts_once_and_no_login_counts_for_nobody(
     assert (done["calls"], done["stopped"], done["problem"]) == (1, True, "no answer") and links._failures(home) == {}
     refuse(False)
     done = links.refresh(home, at=2e9)
-    assert (done["calls"], done["stopped"], done["problem"]) == (2, False, "no answer")
+    assert (done["calls"], done["stopped"]) == (2, False) and done["problem"].startswith("no answer. The answers about ")
     assert list(links._failures(home).values()) == [1]
 
 

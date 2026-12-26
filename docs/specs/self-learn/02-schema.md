@@ -7130,7 +7130,9 @@ prediction's or the rethink's.
     at most 200 characters, one that a file can hold, and fit for the person to read (`voice.faults`, which looks for secrets too). Good answers are kept, in one commit a call, and under the ledger lock only where
     both entries still read as they did and the person has not decided about the pair meanwhile.
   - *What fails.* A conclusion without a usable answer counts one failure a night (`link-tries.json` in the cache). After three
-    it is left alone, and the page says `could_not`, until its own text changes; a new principle does not start the count again.
+    it is left alone, and the page says `could_not` as long as it would have its turn, also beside a tie that is left (as a notice) or an earlier
+    `alone` (as the reason, with that one as a notice), until its own text changes. A new principle does not start the count again, nor does a drop and a
+    put-back. The night's result says how many answers could not be used, and how many of those for the last time.
     Without a login or quota nothing is counted against any. When any earlier step of that night found neither, also one that went on without
     (the predictions, a hearing, the look right after the rethink), the sorting is not begun.
 - **What the person can do.** `user-model place <conclusion> --under <principle> [--how supports | limits] [--instead-of <principle>]
