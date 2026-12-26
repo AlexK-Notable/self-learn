@@ -134,7 +134,7 @@ Each of "changes" is one of these:
 That you also wanted the shelf cleared was for that day." Or: "Self-learn believed you would take any quick fix late
 at night. What you wanted was the short wait, not the patch, and the conclusion now says so."
 {distil.CHANGE_RULES}
-{distil.APART}
+{distil.TOGETHER}
 {voice.TO_THEM} This goes for every "why", the questions, and every title, reason and limit."""
 
 

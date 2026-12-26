@@ -29,7 +29,7 @@ TITLE_MAX = 160
 #: How many beliefs the rethink aims for. An aim it is told, never a limit: no
 #: code takes a line away because there are many.
 BELIEFS = 50
-#: A reason for a drop.
+#: A reason for a drop, or for one line in place of several.
 WHY_MAX = 500
 
 _WHAT = """\
@@ -90,7 +90,7 @@ DOCTRINE = _WHAT + HOW + """\
 
 On how many lines there are:
 - Agents read the whole model before each decision, so a line that says what another says costs attention
-  and adds nothing. You are told how many stand, which rest on little and which share their evidence.
+  and adds nothing. You are told how many stand and which rest on little.
 - When something new shows what a standing line says already, it is "evidence" for that line. Write a new
   line only for what no line says yet.
 - That nothing has gone by a line does not make it wrong: guesses and decisions touch only a small part of
@@ -120,10 +120,10 @@ at least one moment; a principle on at least three, from more than one conversat
 {TITLE_MAX} characters, and every "why" at most {WHY_MAX}. {fit.PHRASE_RULES}
  Each value is a single line. Never use the words "ruled", "ratified", "stated" or
 "contradicted"."""
-#: Both sessions are told this.
-APART = """\
-Do not bring lines together for now, whatever is said elsewhere here: a new line "replaces" one line at most, and lines
-that say the same stay side by side."""
+#: Both sessions are told this, and nothing else pushes for it (02-schema.md §3a.14, "Several into one").
+TOGETHER = """\
+Bringing lines together is not asked for; where two lines plainly say the same thing, one new line that "replaces" both is
+fine, with a "why" that tells the person why they belong together."""
 
 
 def _ask() -> str:
@@ -136,7 +136,7 @@ Answer with one JSON object and nothing else:
  "portrait_from": ["for each paragraph, the mo-... whose words show it best, or null"],
  "unsure": [{{"text": "...", "beliefs": ["um-... or key"], "moments": ["mo-..."]}}]}}
 {CHANGE_RULES}
-{APART}
+{TOGETHER}
 {voice.TO_THEM} This goes for titles, reasons, limits, every "why", the portrait and the unsure texts. The first sentence of each paragraph of the portrait also stands alone, as its heading."""
 
 
@@ -281,6 +281,19 @@ def _adds(entry: dict, change: dict, known: dict[str, dict]) -> dict[str, list[s
             for key in ("moments", "against")}
 
 
+def _opposing(change: dict, lines: Iterable[dict], known: dict[str, dict]) -> list[str]:
+    """What speaks against the new line of *change* when it "replaces" several,
+    of which *lines* are here: the moments it names and all that spoke against
+    any of them. The rethink is told how many those are and not which, so an
+    answer does not settle one by the way: none of these speaks for the new line
+    too, and only the evidence check (`fit.py`), which reads each against the new
+    words, moves it. Empty when *change* puts one line in other words: that may
+    have answered them."""
+    if len(_ids(change, "replaces")) < 2:
+        return []
+    return list(dict.fromkeys([*(m for m in _ids(change, "against") if m in known), *(m for e in lines for m in e.get("against") or [])]))
+
+
 def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known: dict[str, dict],
                    hold: Iterable[str]) -> tuple[list[str], set[str], set[str]]:
     """What is wrong with *changes*, in words the model can act on; the entries
@@ -310,8 +323,10 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
                 wrong += voice.faults(f"{what}: {key}", text)
             wrong += fit.faults(what, change)
             off = user_model.barred(containers, texts["title"]) & set(_ids(change, "moments"))
-            good = [known[m] for m in _ids(change, "moments") if m in known and m not in off]
+            against = set(_opposing(change, [entries[i] for i in _ids(change, "replaces") if i in entries], known)) & set(_ids(change, "moments"))
+            good = [known[m] for m in _ids(change, "moments") if m in known and m not in off | against]
             note = f" ({', '.join(sorted(off))} said nothing about this line and cannot support it)" if off else ""
+            note += f" (against it or a line it replaces, so no support for it: {', '.join(sorted(against))})" if against else ""
             if not good:
                 wrong.append(f"{what}: rests on no moment{note}")
             elif change["do"] == "principle" and (len(good) < 3 or len({moments.session_of(m) for m in good}) < 2):
@@ -321,14 +336,14 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
             bad = [i for i in _ids(change, "yields_to") if i not in entries and i not in keys]
             bad += [i for i in _ids(change, "replaces") if i not in entries]
             gone |= set(_ids(change, "replaces"))
+            if len(_ids(change, "replaces")) > 1:
+                wrong += _why_faults(what, change)
         elif change.get("do") in ("evidence", "drop"):
             target = str(change.get("id"))
             bad = [] if target in entries else [target]
             if change["do"] == "drop":
                 gone.add(target)
-                if not _text(change, "why", WHY_MAX):
-                    wrong.append(f"{what}: say why")
-                wrong += voice.faults(f"{what}: why", _text(change, "why", 4000))
+                wrong += _why_faults(what, change)
             elif target in apart:
                 wrong.append(f"{target}: the person wrote it, or is changing it now; it stays as it is, evidence included")
         else:
@@ -339,6 +354,12 @@ def _change_faults(changes: list[dict], containers: dict[str, list[dict]], known
     if gone & own:
         wrong.append(f"{', '.join(sorted(gone & own))}: the person wrote or confirmed it, or is changing it now; it stays as it is")
     return wrong, gone, keys
+
+
+def _why_faults(what: str, change: dict) -> list[str]:
+    """What is wrong with the reason why lines end."""
+    why = _text(change, "why", 4000)
+    return voice.faults(f"{what}: why", why) if why else [f"{what}: say why"]
 
 
 def check(proposed: dict, containers: dict[str, list[dict]], known: dict[str, dict],
@@ -457,18 +478,19 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
                 continue
         off = user_model.barred(containers, title)
         ending = [touchable[old] for old in replaced if old in touchable]
-        mine = [m for m in _ids(change, "moments") if m in known and m not in off]
+        against = _opposing(change, ending, known)
+        mine = [m for m in _ids(change, "moments") if m in known and m not in {*off, *against}]
         if len(mine) < len(_ids(change, "moments")) or off & set(_ids(change, "against")):
-            refuse(f"{change['key']}: some of its moments were found to say nothing about this line")
-        mine += [m for m in dict.fromkeys(m for e in ending for m in e.get("moments") or []) if m in known and m not in {*mine, *off}]
+            refuse(f"{change['key']}: some of its moments were found to say nothing about this line, or speak against it or a line it replaces")
+        mine += [m for m in dict.fromkeys(m for e in ending for m in e.get("moments") or []) if m in known and m not in {*mine, *off, *against}]
         if not mine:
-            continue  # what it rested on was taken off since it was checked
+            continue  # nothing speaks for it: what it rested on was taken off since it was checked, or speaks against another of the lines
         entry = user_model.fresh_entry(
             containers, "F" if change["do"] == "principle" else "D", title=title,
             because=_text(change, "because", 2000), limits=_text(change, "limits", 1000) or None,
             about=change["about"], ref=f"moment:{mine[0]}", moments=mine,
             acted_on=fit.phrase(change, "acted_on"), acted_against=fit.phrase(change, "acted_against"),
-            against=[m for m in _ids(change, "against") if m in known],
+            against=against or [m for m in _ids(change, "against") if m in known],
             held_since=min(str(known[m]["at"]) for m in mine)[:10])
         made[change["key"]] = entry
         touched.add(entry["id"])
@@ -478,6 +500,8 @@ def _make(containers: dict[str, list[dict]], changes: list[dict], known: dict[st
             entry["rewrote"] = replaced[0]  # a principle is more than the belief it grew out of, and stays without it
         for old in ending:
             user_model.lapsed(touchable.pop(old["id"]), f"consolidated-into:{entry['id']}")
+            if len(replaced) > 1 and (why := _text(change, "why", WHY_MAX)):
+                old["joined_because"] = why
             did.append({"id": old["id"], "did": "replaced", "by": entry["id"]})
 
     for change in changes:
