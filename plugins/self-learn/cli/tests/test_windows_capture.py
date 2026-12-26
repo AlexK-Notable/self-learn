@@ -382,7 +382,7 @@ user-model learn: --chunks --json --no-distil
 user-model refresh-words: --json
 user-model tell: --json --words
 user-model answer: --json --verdict --words
-user-model restore: --json
+user-model restore: --json --undo-reword
 user-model place: --how --instead-of --json --under --words
 user-model take-off: --json --under
 user-model ask: --about --json --question

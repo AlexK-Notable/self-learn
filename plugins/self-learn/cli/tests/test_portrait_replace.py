@@ -11,7 +11,7 @@ import json
 import pytest
 
 from self_learn import user_model
-from self_learn.portrait import distil, fit, foresight, misses, moments, page, view
+from self_learn.portrait import distil, fit, foresight, misses, moments, page, places, view
 from test_portrait import ACTS, home, model, seed  # noqa: F401  (home is a fixture)
 from test_portrait_fit import add, held
 from test_portrait_links import edit, principle
@@ -215,7 +215,10 @@ def test_a_place_they_chose_passes_to_what_takes_the_line_over(home, chosen, end
     write(home, change, order=right)
     new = became(home, old[0])["id"]
     want = [new if i == "new" else i for i in right]
-    assert view.portrait(home)["order"] == view.portrait(home)["order_kept"] == want
+    stored = [p, q, r]
+    stored.insert(stored.index(old[0]), new)
+    assert places.ids(view.portrait(home)["order"]) == places.ids(view.portrait(home)["order"], fixed=True) == stored
+    assert [e["id"] for e in page.data(home)["principles"]] == want
     assert "THE ORDER THEY CHOSE for these principles, which stays: " + ", ".join(want) + "\n" in distil._prompt(home, *state(home), None) + "\n"
     assert "they chose this order" in faults(home, order=want[::-1])  # and so the next night
 
@@ -226,7 +229,7 @@ def test_a_replacement_that_is_not_made_leaves_the_chosen_order(home, chosen):  
     assert not faults(home, change, order=["new", q])
     page.answer(home, r, verdict="right")  # between the check and the write
     write(home, change, order=["new", q])
-    assert view.portrait(home)["order"] == view.portrait(home)["order_kept"] == [p, q, r]
+    assert places.ids(view.portrait(home)["order"]) == places.ids(view.portrait(home)["order"], fixed=True) == [p, q, r]
 
 
 def test_a_chosen_order_that_lost_a_line_before_finds_it_again(home, chosen):  # noqa: F811
@@ -238,13 +241,13 @@ def test_a_chosen_order_that_lost_a_line_before_finds_it_again(home, chosen):  #
     assert f"{new}, {q}, {r}" in distil._prompt(home, *state(home), None).split("THE ORDER THEY CHOSE")[1].split("\n")[0]
     assert "they chose this order" in faults(home, order=[q, new, r])
     write(home, order=[new, q, r])
-    assert view.portrait(home)["order_kept"] == [new, q, r]
+    assert places.ids(view.portrait(home)["order"], fixed=True) == [new, p, q, r]
 
 
 def test_a_dropped_principle_keeps_its_place_for_when_it_is_put_back(home, chosen):  # noqa: F811
     p, q, r, _ids = chosen
     write(home, {"do": "drop", "id": p, "why": "You never do."}, order=[q, r])
-    assert view.portrait(home)["order_kept"] == [p, q, r]
+    assert places.ids(view.portrait(home)["order"], fixed=True) == [p, q, r]
 
 
 # ------------------------------------------------- 6: what the old line gave way to
@@ -533,8 +536,8 @@ def test_a_principle_that_stays_costs_nothing_else_and_keeps_its_place(home, cho
         page.answer(home, q, verdict="right")
     done = write(home, *changes, order=["s", "t", r])
     new = became(home, p)["id"]
-    assert view.portrait(home)["order"] == [new, q, r] and held(home, q)["status"] == "CURRENT"
-    assert view.portrait(home).get("order_kept", []) == ([new, q, r] if pinned else [])
+    assert places.ids(view.portrait(home)["order"]) == [new, p, q, r] and held(home, q)["status"] == "CURRENT"
+    assert places.ids(view.portrait(home)["order"], fixed=True) == ([new, p, q, r] if pinned else [])
     assert ids[4] in held(home, r)["moments"] and len(done["left_out"]) == 1 and q in done["left_out"][0]
 
 
@@ -547,7 +550,7 @@ def test_a_principle_that_stays_does_not_pass_the_one_chosen_before_it(home, cho
     t = instead(q, key="t", title="You inquire", do="principle", moments=ids)
     assert not faults(home, t, order=[loose, p, "t", r])
     write(home, t, order=[loose, p, "t", r])
-    assert view.portrait(home)["order"] == [loose, p, q, r]
+    assert places.ids(view.portrait(home)["order"]) == [loose, p, q, r]
 
 
 def test_a_principle_that_stays_keeps_the_chosen_order_among_others(home, chosen):  # noqa: F811
@@ -559,8 +562,8 @@ def test_a_principle_that_stays_keeps_the_chosen_order_among_others(home, chosen
     s, t = (instead(old, key=key, title=title, do="principle", moments=ids) for old, key, title in ((p, "s", "You sketch"), (q, "t", "You inquire")))
     assert not faults(home, s, t, order=["s", "t", r, loose])
     write(home, s, t, order=["s", "t", r, loose])
-    new, order = became(home, q)["id"], view.portrait(home)["order"]
-    assert [i for i in order if i != loose] == [p, new, r] and set(order) == {p, new, r, loose}
+    new, order = became(home, q)["id"], places.ids(view.portrait(home)["order"])
+    assert [i for i in order if i != loose] == [p, new, q, r] and set(order) == {p, new, q, r, loose}
 
 
 @COUNTS

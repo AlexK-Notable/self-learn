@@ -29,7 +29,7 @@ from typing import Any
 from .. import user_model
 from ..primitives import chrono, fsops
 from ..scan import scan as secret_scan
-from . import fit, moments, view, voice
+from . import fit, moments, places, view, voice
 from .call import CallFailed, answer, as_json, cache_dir
 
 ID_RE = re.compile(r"^chal-[0-9a-f]{8}$")
@@ -366,7 +366,6 @@ def settle(home: Path, containers: dict[str, list[dict]], doc: dict, heard: list
         if new is None:
             user_model.lapsed(old, row["why"])
             row["r"] = old["r"]
-            doc["order"] = [i for i in doc["order"] if i != old["id"]]
             continue
         entry = user_model.fresh_entry(
             containers, "F" if target["container"] == "F" else "D", **new, about=old.get("about") or "person",
@@ -376,7 +375,7 @@ def settle(home: Path, containers: dict[str, list[dict]], doc: dict, heard: list
         if target["kind"] == "not them":
             old["changed_condition"] = f"consolidated-into:{entry['id']}"
             if target["container"] == "F":
-                doc["order"] = [*doc["order"], entry["id"]]
+                doc["order"] = places.place(doc.get("order", []), replace={old["id"]: [entry["id"]]}, extra=[entry["id"]])
         else:
             user_model.lapsed(old, f"consolidated-into:{entry['id']}")
             swap(containers, doc, old["id"], entry["id"])
@@ -387,9 +386,13 @@ def settle(home: Path, containers: dict[str, list[dict]], doc: dict, heard: list
 def swap(containers: dict[str, list[dict]], doc: dict, old: str, new: str) -> None:
     """Give *new* the place *old* had: in the order, and wherever an entry
     gives way to it, also one that was dropped and may be put back."""
-    for key in ("order", "order_kept"):
-        if old in (doc.get(key) or []):
-            doc[key] = list(dict.fromkeys(new if i == old else i for i in doc[key]))
+    if doc.get("order"):
+        doc["order"] = places.place(doc["order"], replace={old: [new]})
+    redirect(containers, old, new)
+
+
+def redirect(containers: dict[str, list[dict]], old: str, new: str) -> None:
+    """Return incoming links even when both wordings keep a place."""
     for entries in containers.values():
         for e in entries:
             if old in (e.get("yields_to") or []):
