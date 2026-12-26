@@ -6734,7 +6734,8 @@ from and the times it did not hold.
   belongs to ("mo-... neither"), the run names the entry, and it goes there without
   another call as soon as another moment speaks for the entry. The
   three-moments rule for a principle is not applied here. An entry in an open draft
-  waits, for its phrases too, until the draft is applied or let go (§3a.15).
+  waits, for its phrases too, until the draft is applied or let go (§3a.15). What was paid for it and how
+  often it failed are kept meanwhile, so a draft costs no call and gives no new tries.
 - **Speaking to the person** *(S-264, second part, `portrait/voice.py`)*. What
   the agents read says "they"; the page says "you".
   - *A moment's* `told` is its `situation` said to the person. The reader writes

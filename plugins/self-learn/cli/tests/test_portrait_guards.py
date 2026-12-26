@@ -706,8 +706,9 @@ def test_the_evidence_check_leaves_a_line_in_a_draft_alone(home, monkeypatch, op
     assert done["taken_off"] == 1 and done["left"] == {"conclusions": 0, "moments": 0} and done["problem"] is None
     (disc,) = [d["id"] for d in page.data(home)["discussions"]]
     discuss.clear(home, disc)  # they let the draft go, and its turn comes
-    model(monkeypatch, {"conclusions": both[:1]}, fits=False)
+    again = model(monkeypatch, *([{"conclusions": both[:1]}] if opened == "before" else []), fits=False)
     assert fit.refresh(home, only={line})["taken_off"] == 1 and held(home, line)["moments"] == [a]
+    assert len(prompts + again) == (2 if opened == "before" else 1)  # what was paid for is used
 
 
 def test_a_line_in_a_draft_waits_for_its_phrases_too(home, monkeypatch):  # noqa: F811
@@ -729,3 +730,149 @@ def test_two_cases_of_one_night_never_share_an_id(confirmed, monkeypatch):  # no
     heard = challenge.hear(home, {"cases": [case(entry, ids), case(LINEN, ids, None)]}, user_model.show(home)["containers"],
                            moments.load(home).moments, "x")
     assert [r["id"] for r in heard] == ["chal-" + "a" * 8, "chal-" + "b" * 8]
+
+
+# ------------------------------------------- what a draft may not cost: calls and tries
+
+
+def paid(home, monkeypatch, *replies, opened=None):  # noqa: F811
+    """The evidence check of one line answers *replies* in turn, and their draft of it opens during call *opened*."""
+    a, b = seed(home, 2)
+    line, prompts = add(home, a, b, title="You tape", **ACTS), []
+    shapes = {"good": {"acting": [a], "neither": [b]}, "partly": {"acting": [a]}, "the rest": {"neither": [b]}, "bad": {"acting": "x"}}
+    left = [{"conclusions": [{"id": line, **shapes[r]}] if r != "empty" else []} for r in replies]
+
+    def answered(*_a, prompt, **_kw):
+        prompts.append(prompt)
+        if len(prompts) == opened:
+            draft(home, line, days=30)
+        return json.dumps(left.pop(0))
+
+    monkeypatch.setattr(fit, "answer", answered)
+    return line, a, prompts
+
+
+def let_go(home):  # noqa: F811
+    for d in page.data(home)["discussions"]:
+        discuss.clear(home, d["id"])
+
+
+def tries(home):  # noqa: F811
+    return list(fit._tries(home).values())
+
+
+@pytest.mark.parametrize("opened", [None, 1, 2], ids=["no draft", "a draft at the first call", "a draft at the last"])
+@pytest.mark.parametrize("calls", [None, 4, 1], ids=["by hand", "a night", "a short night"])
+@pytest.mark.parametrize("replies", [["good"], ["partly", "the rest"], ["bad", "good"], ["empty", "good"]], ids="-".join)
+def test_a_draft_that_opens_meanwhile_costs_no_call(home, monkeypatch, replies, calls, opened):  # noqa: F811
+    line, acting, prompts = paid(home, monkeypatch, *replies, opened=min(opened, len(replies)) if opened else None)
+    before = held(home, line)
+    for _ in range(3):  # the full run, which also cleans up
+        fit.refresh(home, calls=calls)
+        if discuss.on_the_table(home):
+            assert {**held(home, line), "moments": 0, "judged": 0} == {**before, "moments": 0, "judged": 0}
+            fit.refresh(home, calls=0)
+            let_go(home)
+    assert len(prompts) == len(replies) and held(home, line)["moments"] == [acting] and tries(home) == []
+    assert not list(fit._answers(home).glob("*"))
+
+
+@pytest.mark.parametrize("opened", [1, 2])
+def test_a_failure_counts_though_a_draft_opened_meanwhile(home, monkeypatch, opened):  # noqa: F811
+    line, _acting, prompts = paid(home, monkeypatch, "bad", "bad", opened=opened)
+    fit.refresh(home, calls=2)
+    fit.refresh(home, calls=0)
+    let_go(home)
+    fit.refresh(home, calls=2 - len(prompts))
+    assert len(prompts) == 2 and tries(home) == [1] and held(home, line)["status"] == "CURRENT"
+
+
+def test_a_failure_by_hand_takes_two_calls_across_a_draft(home, monkeypatch):  # noqa: F811
+    _line, _acting, prompts = paid(home, monkeypatch, *["bad"] * 4, opened=1)
+    fit.refresh(home)
+    assert len(prompts) == 1
+    let_go(home)
+    fit.refresh(home)
+    assert len(prompts) == 2 and tries(home) == [1]
+    fit.refresh(home)  # and the next one asks twice, as ever
+    assert len(prompts) == 4 and tries(home) == [2]
+
+
+def test_an_answer_whose_saving_was_cut_short_outlasts_a_draft(home, monkeypatch):  # noqa: F811
+    line, acting, prompts = paid(home, monkeypatch, "good")
+
+    def killed(*_a, **_kw):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(user_model, "revise", killed)
+        with pytest.raises(KeyboardInterrupt):
+            fit.refresh(home)
+    draft(home, line, days=1)
+    assert fit.refresh(home, calls=0)["left"] == {"conclusions": 0, "moments": 0, "lines": 0, "situations": 0, "predictions": 0, "retellings": 0}
+    assert held(home, line)["moments"] != [acting]
+    let_go(home)
+    assert fit.refresh(home, calls=0)["taken_off"] == 1 and held(home, line)["moments"] == [acting] and len(prompts) == 1
+
+
+def test_a_draft_gives_no_new_tries(home, monkeypatch):  # noqa: F811
+    line, _acting, prompts = paid(home, monkeypatch, *["bad"] * 8)
+    for _ in range(3):
+        done = fit.refresh(home)
+    assert done["given_up"] == 1 and len(prompts) == 6
+    draft(home, line, days=1)
+    fit.refresh(home, calls=0)
+    assert tries(home) == [3]
+    let_go(home)
+    assert fit.refresh(home)["given_up"] == 1 and len(prompts) == 6
+
+
+def test_a_half_finished_try_outlasts_a_draft(home, monkeypatch):  # noqa: F811
+    line, acting, prompts = paid(home, monkeypatch, "bad", "good")
+    fit.refresh(home, calls=1)
+    draft(home, line, days=1)
+    fit.refresh(home, calls=0)
+    let_go(home)
+    fit.refresh(home, calls=1)
+    assert held(home, line)["moments"] == [acting] and len(prompts) == 2 and "COULD NOT ALL BE USED" in prompts[1]
+
+
+@pytest.mark.parametrize("when", ["opened", "let go"])
+def test_a_draft_that_moves_as_a_run_ends_loses_nothing(home, monkeypatch, when):  # noqa: F811
+    """The run has just seen that there is nothing for it to do, and has yet to clean up."""
+    line, _acting, prompts = paid(home, monkeypatch, *["bad"] * 8)
+    for _ in range(3):
+        fit.refresh(home)
+    if when == "let go":
+        draft(home, line, days=1)
+    look = fit._next
+
+    def then(*args):
+        found = look(*args)
+        if found is None:
+            draft(home, line, days=1) if when == "opened" else let_go(home)
+        return found
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fit, "_next", then)
+        fit.refresh(home, calls=0)
+    let_go(home)
+    assert tries(home) == [3] and fit.refresh(home)["given_up"] == 1 and len(prompts) == 6
+
+
+def test_a_paid_answer_survives_a_draft_let_go_as_a_run_ends(home, monkeypatch):  # noqa: F811
+    line, acting, prompts = paid(home, monkeypatch, "good", opened=1)
+    look = fit._next
+
+    def then(*args):
+        found = look(*args)
+        if found is None:
+            let_go(home)
+        return found
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fit, "_next", then)
+        fit.refresh(home)
+    assert held(home, line)["moments"] != [acting]
+    fit.refresh(home, calls=0)
+    assert held(home, line)["moments"] == [acting] and len(prompts) == 1
