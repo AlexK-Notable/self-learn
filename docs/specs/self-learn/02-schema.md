@@ -6733,7 +6733,8 @@ from and the times it did not hold.
   moment for an entry is never taken away: `unfit_kept` holds it with the side it
   belongs to ("mo-... neither"), the run names the entry, and it goes there without
   another call as soon as another moment speaks for the entry. The
-  three-moments rule for a principle is not applied here.
+  three-moments rule for a principle is not applied here. An entry in an open draft
+  waits, for its phrases too, until the draft is applied or let go (§3a.15).
 - **Speaking to the person** *(S-264, second part, `portrait/voice.py`)*. What
   the agents read says "they"; the page says "you".
   - *A moment's* `told` is its `situation` said to the person. The reader writes
@@ -6949,8 +6950,8 @@ and the paragraphs they settled, stands against ordinary changes, but not for
 ever. The distiller may make a case against one (`portrait/challenge.py`), at
 most three a night, whichever session makes them. A hearing is counted before it is sent (`hearings.json` in the cache), so one that
 fails is spent too. The kept order and the answered questions are not open to
-this. An open draft's lines are also protected while its 14-day hold lasts
-(§3a.15), and from a case made for a missed prediction as long as the draft is open.
+this. The entries an open draft would change are also protected for as long as it is open, and
+the paragraphs it would change for the 14 days of its hold (§3a.15).
 
 - **The bar, checked in code:** at least five moments holding their own typed
   words, all from after the day they settled it, from three conversations on

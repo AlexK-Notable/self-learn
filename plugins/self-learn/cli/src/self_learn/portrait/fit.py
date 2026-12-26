@@ -335,12 +335,12 @@ class _Stock:
         self._held = {
             "conclusions": {e["id"]: e for e in _standing(self._containers)},
             "moments": self.known, "predictions": {str(r.get("moment")): r for r in foresight.rows(home)}}
-        self._changing = discuss.on_the_table(home)  # the person's own draft of a line comes before any rewording of it
+        self.changing = discuss.on_the_table(home)  # no job changes a line the person has in an open draft, its evidence included
 
     def due(self, step: _Step, ids: Iterable[str] | None = None) -> dict[str, dict]:
         """What *step* still has to do, of *ids* when given, oldest first."""
         found = {i: x for i, x in self._held[step.holds].items() if (ids is None or i in ids) and step.due(x, self.known)
-                 and not (step.name == "reword" and i in self._changing)}
+                 and not (step.holds == "conclusions" and i in self.changing)}
         return dict(sorted(found.items(), key=lambda kv: _since(kv[1])))
 
     def turned_down(self, entry: dict, title: str | None) -> list[str]:
@@ -480,7 +480,7 @@ def refresh(home: Path, *, only: set[str] | None = None, calls: int | None = Non
     done["left"] = {
         "conclusions": len(waiting["phrases"]),
         "moments": sum(len(_unseen(e, stock.known)) for e in _standing(user_model.show(home)["containers"], only)
-                       if all(e["id"] not in left[name] or e["id"] in waiting[name] for name in ("phrases", "fit"))),
+                       if e["id"] not in stock.changing and all(e["id"] not in left[name] or e["id"] in waiting[name] for name in ("phrases", "fit"))),
         **{key: len(waiting[name]) for key, name in (("lines", "reword"), ("situations", "told"), ("predictions", "sort"),
                                                      ("retellings", "retell")) if name in waiting}}
     if after and (after["tried"] or any(done["left"].values())):

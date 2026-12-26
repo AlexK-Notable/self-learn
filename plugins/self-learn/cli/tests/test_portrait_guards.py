@@ -14,11 +14,11 @@ import pytest
 
 from self_learn import cli, execution_evidence, gitops, intents, steward, user_model
 from self_learn.overseer import run as overseer_run
-from self_learn.portrait import challenge, discuss, distil, job, moments, page, view
+from self_learn.portrait import challenge, discuss, distil, fit, job, moments, page, view
 from support import commit_all
-from test_portrait import home, model, seed  # noqa: F401  (home is a fixture)
+from test_portrait import ACTS, home, model, seed  # noqa: F401  (home is a fixture)
 from test_portrait_challenge import NEW, case, confirmed, later, night  # noqa: F401  (confirmed is a fixture)
-from test_portrait_fit import add, held
+from test_portrait_fit import add, fits, held
 from test_portrait_misses_guards import draft
 
 OVERTAKEN = "settled another way since this page was loaded"
@@ -599,3 +599,38 @@ def test_the_job_says_what_a_night_left_out(beside, monkeypatch):
     said = []
     done = job.run(home, guesses=0, distilling=True, say=said.append)
     assert done["status"] == "ok" and [f"left out, {x}" for x in done["distilled"]["left_out"]] == [x for x in said if "left out" in x] != []
+
+
+@pytest.mark.parametrize("opened", ["before", "while it is looked at"])
+def test_the_evidence_check_leaves_a_line_in_a_draft_alone(home, monkeypatch, opened):  # noqa: F811
+    a, b = seed(home, 2)
+    line, other = add(home, a, b, title="You tape", **ACTS), add(home, a, b, title="You sew", **ACTS)
+    before, real = held(home, line), fit.answer
+    if opened == "before":
+        draft(home, line, days=30)
+
+    def looking(*args, **kw):
+        if opened != "before" and not list(discuss.folder(home).glob("*")):
+            draft(home, line, days=30)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(fit, "answer", looking)
+    both = [fits(i, acting=[a], neither=[b]) for i in (line, other)]
+    prompts = model(monkeypatch, {"conclusions": both if opened != "before" else both[1:]}, fits=False)
+    done = fit.refresh(home, only={line, other})
+    assert (line in prompts[0]) == (opened != "before") and len(prompts) == 1
+    assert held(home, line) == before and held(home, other)["moments"] == [a]
+    assert done["taken_off"] == 1 and done["left"] == {"conclusions": 0, "moments": 0} and done["problem"] is None
+    (disc,) = [d["id"] for d in page.data(home)["discussions"]]
+    discuss.clear(home, disc)  # they let the draft go, and its turn comes
+    model(monkeypatch, {"conclusions": both[:1]}, fits=False)
+    assert fit.refresh(home, only={line})["taken_off"] == 1 and held(home, line)["moments"] == [a]
+
+
+def test_a_line_in_a_draft_waits_for_its_phrases_too(home, monkeypatch):  # noqa: F811
+    line = add(home, *seed(home, 2), title="You tape")
+    draft(home, line, days=30)
+    before = held(home, line)
+    prompts = model(monkeypatch)
+    done = fit.refresh(home, only={line})
+    assert prompts == [] and done["calls"] == 0 and done["left"] == {"conclusions": 0, "moments": 0} and held(home, line) == before
