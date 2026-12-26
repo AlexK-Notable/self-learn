@@ -32,7 +32,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Literal
 
-from .. import attribution, settings, user_model
+from .. import attribution, settings, usage, user_model
 from ..primitives import chrono, fsops, locks
 from ..scan import scan as secret_scan
 from . import findings, moments, voice
@@ -1645,6 +1645,7 @@ def _describe(done: dict[str, Any]) -> str:
 
 
 @attribution.as_job("distiller")
+@usage.as_run("user-model")
 def run(home: Path, *, kind: Literal["night", "hand"], dry: bool = False, check_only: Path | None = None,
         say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
     """Check what changed, and write when that is due. *kind* is ``night``, for

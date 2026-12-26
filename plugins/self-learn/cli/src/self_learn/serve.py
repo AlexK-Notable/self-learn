@@ -80,7 +80,7 @@ from typing import Any, Callable, cast
 
 from . import (
     attribution, cache_gc, cases, gitops, intents, lesson_title_job, maintenance, miner, notices, overseer,
-    premise_sweep, settings, steward, steward_inputs, worker,
+    premise_sweep, settings, steward, steward_inputs, usage, worker,
 )
 from . import hosts as hosts_mod
 from .overseer import notify as overseer_notify
@@ -1969,14 +1969,16 @@ def run_one_job(
     actor = _JOB_ACTORS.get(job.name)
     with _RunningHeartbeat(cache_dir, pid=beat_pid, job=job.name, tick_secs=tick_secs) as heartbeat, (
         attribution.job(actor) if actor is not None else contextlib.nullcontext()
-    ):
+    ), usage.run(job.name, started_by="host") as here:
         # L6: counted while it runs, so the re-exec on new code can never
         # replace this process in the middle of a job.
         _jobs_in_flight += 1
         try:
             result = job.run()
+            here.result(result)
             record = JobRecord(job.name, job.surface, True, started, time.time(), result=result)
         except Exception as exc:  # noqa: BLE001 — a crashed job must not crash the daemon
+            here.raised = type(exc).__name__
             record = JobRecord(job.name, job.surface, False, started, time.time(), error=f"{exc}")
             _log_job_crash(home, cache_dir, job.name, exc)
         finally:

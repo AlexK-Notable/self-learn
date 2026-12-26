@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import ask as ask_mod
-from .. import intents, user_model
+from .. import intents, usage, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
 from . import fit, foresight, misses, moments, page, places, view, voice
@@ -804,6 +804,7 @@ class _Reply:
 _CHANGED = "The question has changed. You can no longer answer it here."
 
 
+@usage.as_run("talk")
 def say(home: Path, disc: str, text: str, *, send: Callable[[dict], None] | None = None) -> dict:
     """One turn: their words, the reply, and the draft if it moved. Their
     words are kept even when no reply comes, so nothing has to be retyped."""
@@ -1018,6 +1019,7 @@ def _situations(home: Path, draft: dict, text: str) -> tuple[str, dict[str, str]
     return "\n".join(lines), days
 
 
+@usage.as_run("talk")
 def outcomes(home: Path, disc: str) -> dict:
     """Predict what the latest draft would change. Run beside the talk; when
     the draft moves meanwhile, the result stays with the draft it was for."""

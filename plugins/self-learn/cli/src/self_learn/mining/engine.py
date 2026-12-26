@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Container, Mapping, Sequence
 
-from .. import invocation, job_days, lesson_writing, provenance, refs, settings, worker
+from .. import invocation, job_days, lesson_writing, provenance, refs, settings, usage, worker
 from ..invocation import failure_class
 from ..primitives import fsops
 from ..records import Record
@@ -452,6 +452,7 @@ def session_spec(
         mcp_toolset=plan.toolset,
         sidecar_key=f"{run_id}-{k}",
         skip_orphan_sweep=k != 0 or not sweep,
+        usage=usage.Tag("mine.read-session", items=1),
     )
 
 
@@ -549,7 +550,7 @@ def _one_call(
             costs.append(float(info["cost_usd"]))
         if info["ok"] or info["failure_class"] != "transient" or attempt == 2:
             break
-        spec = dataclasses.replace(spec, skip_orphan_sweep=True)
+        spec = usage.again(dataclasses.replace(spec, skip_orphan_sweep=True))
     rec.ok = bool(getattr(outcome, "ok", False))
     rec.stdout = str(getattr(outcome, "stdout", "") or "") if rec.ok else ""
     rec.failure = getattr(outcome, "failure", None)
@@ -625,7 +626,7 @@ def call_sessions(
                         stopped = True
                         break
                 plan = queue.pop(0)
-                running[pool.submit(_guarded_call, plan, k, make_spec, call)] = (plan, k)
+                running[pool.submit(usage.carry(_guarded_call), plan, k, make_spec, call)] = (plan, k)
                 k += 1
             if stopped:
                 for plan in queue:

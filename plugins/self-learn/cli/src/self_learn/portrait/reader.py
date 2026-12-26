@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from .. import usage
 from ..primitives import chrono, fsops
 from ..scan import scan as secret_scan
 from . import moments, voice, words
@@ -168,7 +169,7 @@ def _read_chunks(home: Path, todo: list[list[words.Turn]], done: dict[str, Any],
     tries = _cached_map(tries_path)
     stamp = f"{int(time.time()):x}"
     with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
-        futures = [pool.submit(read_chunk, home, chunk, f"read-{stamp}-{n}") for n, chunk in enumerate(todo)]
+        futures = [pool.submit(usage.carry(read_chunk), home, chunk, f"read-{stamp}-{n}") for n, chunk in enumerate(todo)]
         for chunk, future in zip(todo, futures, strict=True):
             key = chunk[0].uuid
             skipped = False

@@ -14,7 +14,7 @@ from functools import cache
 from pathlib import Path
 from uuid import uuid4
 
-from .. import settings
+from .. import settings, usage
 from ..compilers import _body_sections
 from ..index import fts5, gemini, protocol, registry, rrf
 from ..mining import tools
@@ -240,11 +240,12 @@ def _embed(home, store, now, provider, inputs, query, result):
     stats = getattr(provider, "stats", {})
     before = stats.get("prompt_tokens", 0)
     try:
-        if isinstance(provider, gemini.GeminiEmbedder):
-            vectors = provider.embed_batch(texts, query=query, before_attempt=reserve)
-        else:
-            reserve()
-            vectors = protocol.embed_query(provider, texts) if query else provider.embed(texts)
+        with usage.step("occasions.embed"):
+            if isinstance(provider, gemini.GeminiEmbedder):
+                vectors = provider.embed_batch(texts, query=query, before_attempt=reserve)
+            else:
+                reserve()
+                vectors = protocol.embed_query(provider, texts) if query else provider.embed(texts)
         if len(vectors) != len(texts) or any(
             len(v) != provider.dim or not all(map(math.isfinite, v)) for v in vectors
         ):

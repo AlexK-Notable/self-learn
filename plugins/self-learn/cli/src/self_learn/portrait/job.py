@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, ContextManager
 
-from .. import attribution, intents, miner, settings, user_model
+from .. import attribution, intents, miner, settings, usage, user_model
 from ..primitives import fsops, locks
 from . import discuss, findings_write, fit, foresight, framing, links, misses, moments, reader, view
 from .call import CallFailed, cache_dir
@@ -108,6 +108,7 @@ def _calls_left(done: dict[str, Any]) -> int:
 
 
 @attribution.as_job("distiller")
+@usage.as_run("user-model")
 def refresh_words(home: Path, *, say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:
     """Bring everything stored up to date at once, by hand, also what the
     nights gave up on. Each batch is saved as it comes, so a run cut short is
@@ -129,6 +130,7 @@ def refresh_words(home: Path, *, say: Callable[[str], Any] = lambda _line: None)
 
 
 @attribution.as_job("distiller")
+@usage.as_run("user-model")
 def run(home: Path, *, now: float | None = None, chunks: int | None = CHUNKS_A_NIGHT,
         guesses: int = GUESSES_A_NIGHT, distilling: bool | None = None, nightly: bool = False,
         say: Callable[[str], Any] = lambda _line: None) -> dict[str, Any]:

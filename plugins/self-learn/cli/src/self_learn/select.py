@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import domain, gitops
+from . import domain, gitops, usage
 from .compilers import _reference_block, entry_line, loaded_text_problem
 from .hosts import HostsError, ancestors_of, capture_host_path, load_hosts
 from .index import fts5
@@ -434,7 +434,8 @@ def _semantic(home: Path, texts: dict[str, str], query: str, provider=FROM_ENV, 
         if provider.model_id != model:
             return {}, threshold, "embedding model differs from the index"
         queries = [query] + ([query + "\nTask context:\n" + context] if context else [])
-        query_vectors = embed_documents(provider, queries, interactive=True, query=True)
+        with usage.run("select", alone=False), usage.step("select.embed-task"):
+            query_vectors = embed_documents(provider, queries, interactive=True, query=True)
         def similarities(vector):
             return {rid: cosine(vector, v) for rid, v in vectors.items()
                     if len(v) == len(vector) and all(math.isfinite(x) for x in v)}

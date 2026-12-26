@@ -10,6 +10,7 @@ import argparse
 import json
 import sys
 
+from .. import usage
 from ..ledger import discover_buckets, resolve_home
 from . import hybrid
 from .related import Relatedness, group_for_steward
@@ -71,6 +72,7 @@ def dispatch(args) -> int:
         index.close()
 
 
+@usage.as_run("index")
 def _build(home, args) -> int:
     index = LessonIndex.open(home)
     try:

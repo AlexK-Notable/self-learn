@@ -36,7 +36,7 @@ from typing import Any, cast
 from ruamel.yaml import YAML, YAMLError
 
 from ..portrait import view as portrait_view
-from .. import always_loaded, attribution, batch, cases, conditions, config, execution_evidence, gitops, intents, invocation, model_failures, provider, scan, settings, skill_writer, statements, user_model, verbs, worker
+from .. import always_loaded, attribution, batch, cases, conditions, config, execution_evidence, gitops, intents, invocation, model_failures, provider, scan, settings, skill_writer, statements, usage, user_model, verbs, worker
 from .. import effects as effects_mod
 from .. import prompt_platform
 from .. import hosts as hosts_mod
@@ -1378,6 +1378,8 @@ def _invoke(
             # The caller's one reading of the setting: what is asked for is
             # what the journal and the report name.
             model=model,
+            usage=usage.Tag({"phase-a": "overseer.first-look", "phase-s": "overseer.find-skills",
+                             "phase-b": "overseer.second-look"}.get(label, label)),
         )
     )
     outcome = invocation.write_session(spec)
@@ -1395,7 +1397,7 @@ def _invoke(
             **job_days.models(model, outcome),
             **({"session": record} if record is not None else {})})
         model_failures.backoff()
-        outcome = invocation.write_session(spec)
+        outcome = invocation.write_session(usage.again(spec))
         record = _session_record(outcome, label)
         if record is not None and sessions is not None:
             sessions.append(record)
@@ -7674,6 +7676,7 @@ def _execute_manifest(
 
 
 @attribution.as_job("overseer")
+@usage.as_run("overseer")
 def run(
     home: Path | str | None = None, *, dry_run: bool = False,
     no_push: bool | None = None, manual: bool = False,

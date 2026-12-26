@@ -9,7 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-from .. import ask, attention_packet, gitops, invocation, job_days, settings
+from .. import ask, attention_packet, gitops, invocation, job_days, settings, usage
 from ..primitives import chrono, locks, names
 
 #: How the prompt of every session started here begins, so that neither the
@@ -48,6 +48,23 @@ def _journal(home: Path, row: dict) -> None:
         stream.write(json.dumps(row) + "\n")
 
 
+_TALKS = {"talk": "talk.question", "discuss": "talk.reply", "outcomes": "talk.outcomes"}
+
+
+def tag_for(name: str) -> usage.Tag:
+    """The step that a call's *name* begins with. The names are the callers'
+    own; the journal's rows are told apart by them too."""
+    first, _, rest = name.partition("-")
+    if first == "findings":
+        step = f"user-model.findings-{rest.partition('-')[0]}"
+    elif first in _TALKS:
+        step = "talk.fix" if name.endswith("-fix") else _TALKS[first]
+    else:
+        step = f"user-model.{first}"
+    last = name.rpartition("-")[2]
+    return usage.Tag(step if step in usage.STEPS else first, int(last) if first == "distil" and last.isdigit() else 1)
+
+
 def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, timeout: float,
            on_event: Callable[[dict], None] | None = None) -> str:
     """The model's answer to *prompt*. *task* is the ``models.*`` setting
@@ -71,6 +88,7 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
             log=lambda _line: None, ledger_home=home, doctrine=doctrine, max_turns=1,
             extra_env=invocation.NO_AUTO_MEMORY_ENV, model=chosen, transcript_group="portrait",
             sidecar_key="portrait-" + name, skip_orphan_sweep=True, on_event=on_event,
+            usage=tag_for(name),
         )
         refused = ask.spec_billing(spec)
         if refused is not None:

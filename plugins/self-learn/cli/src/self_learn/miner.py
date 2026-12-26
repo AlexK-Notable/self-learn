@@ -54,7 +54,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
-from . import attribution, gitops, intents, invocation, job_days, occasions, provenance, provider, refs, sentinel, settings, steward_prompt, telemetry, worker
+from . import attribution, gitops, intents, invocation, job_days, occasions, provenance, provider, refs, sentinel, settings, steward_prompt, telemetry, usage, worker
 from .primitives import chrono, fsops, locks, procs
 from . import transcript_lines
 from . import reconcile as reconcile_mod
@@ -1187,6 +1187,7 @@ def _invoke_reader(home: Path, prompt: str) -> Path | None:
         log=log,
         timeout_display=timeout_secs,
         doctrine=None,
+        usage=usage.Tag("mine.read-digest"),
     )
     outcome = invocation.write_session(spec)
     # U-corrob: `after` is taken here -- before the early return below
@@ -3054,6 +3055,9 @@ def maybe_kick(home: Path | str, *, no_push: bool = False) -> str:
 
 # ------------------------------------------------------------------ run
 
+#: Who started a run, for the triggers nobody typed or clicked.
+_STARTED_BY = {"serve": "host", "timer": "timer", "kick": "chain"}
+
 
 def run(
     home: Path | str,
@@ -3071,11 +3075,14 @@ def run(
     ``(*args, **kwargs)`` wrapper would hide ``no_push`` from ``run``'s own
     signature -- the parameter that makes the push policy data, not
     ambience (BLOCKER D, ``test_round3_fixes.TestNoPushSurvivesSpawns``)."""
-    with attribution.job("miner"):
-        return _run_job(
+    started_by = _STARTED_BY.get(trigger) or usage.by_hand()
+    with attribution.job("miner"), usage.run("mine", started_by=started_by) as here:
+        result = _run_job(
             home, trigger=trigger, since=since, no_push=no_push,
             engine=engine, preview=preview, sessions=sessions,
         )
+        here.result(result)
+        return result
 
 
 def _run_job(
@@ -3378,6 +3385,7 @@ def _task_spec_maker(home: Path, run_id: str, stage: Path) -> Callable[..., invo
             mcp_toolset=toolset,
             sidecar_key=f"{run_id}-tasks-{k}",
             skip_orphan_sweep=True,
+            usage=usage.Tag("mine.check-tasks"),
         )
 
     return make
@@ -4310,6 +4318,7 @@ def file_reviewed_run(home: Path | str, run_id: str, *, file_cap: int | None = N
         lock_fh.close()
 
 
+@usage.as_run("mine")
 def backfill_tasks(
     home: Path | str,
     days: int,

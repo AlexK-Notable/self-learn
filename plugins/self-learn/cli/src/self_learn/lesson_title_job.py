@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import ask, attention_packet, gitops, intents, invocation, job_days, ledger_ops, report_titles, settings
+from . import ask, attention_packet, gitops, intents, invocation, job_days, ledger_ops, report_titles, settings, usage
 from .lesson_titles import Rejection, model_title, source_digest, source_fields
 from .primitives import chrono, fsops, locks, names
 from .records import Record, RecordError
@@ -201,6 +201,7 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
         log=lambda _line: None, ledger_home=home, doctrine=report_titles.DOCTRINE if report else DOCTRINE, max_turns=1,
         extra_env=invocation.NO_AUTO_MEMORY_ENV, model=model, transcript_group="lesson-titles",
         sidecar_key=sidecar, skip_orphan_sweep=True,
+        usage=usage.Tag("titles.report" if report else "titles.lesson", items=1),
     )
     reason = ask.spec_billing(spec)
     if reason is not None:
@@ -239,7 +240,7 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
             label = "invalid-title"
             last_rule = checked.rule
             if attempt == 1:
-                spec = replace(spec, prompt=f"{prompt}\nCorrection: {checked.feedback}\n{task}")
+                spec = usage.again(replace(spec, prompt=f"{prompt}\nCorrection: {checked.feedback}\n{task}"))
         except Exception as exc:
             label = "failed"
             return None, f"Title call failed ({type(exc).__name__})."
@@ -277,6 +278,7 @@ def backfill(home: Path, *, limit: int = 0, automatic: bool = False, reports: bo
         return _pass(home, folder, limit=limit, automatic=automatic, reports=reports, now=time.time() if now is None else now)
 
 
+@usage.as_run("titles")
 def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: bool, now: float) -> dict[str, Any]:
     candidates, damaged = _inventory(home, automatic=automatic, reports=reports)
     model = _model(home) if candidates else ""

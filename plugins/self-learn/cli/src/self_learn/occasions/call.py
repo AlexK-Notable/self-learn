@@ -16,6 +16,7 @@ from .. import ask, attention_packet, brief_file, gitops, invocation, settings
 from ..invocation import failure_class
 from ..portrait.call import CallFailed, model
 from ..primitives import chrono, fsops, locks
+from ..usage import tag
 from . import billing
 from .store import cache_dir
 
@@ -70,6 +71,7 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
         doctrine=None if shared else doctrine, append_system_prompt_file=shared,
         extra_env=invocation.NO_AUTO_MEMORY_ENV, model=chosen, transcript_group="occasions",
         sidecar_key=sidecar, skip_orphan_sweep=True, exclude_dynamic_sections=True,
+        usage=tag({"reader": "occasions.read", "checker": "occasions.check", "search": "occasions.search"}[job]),
     )
     started, now = time.monotonic(), datetime.now(timezone.utc)
     ok, sent, cost, usage, estimate = False, False, None, None, None

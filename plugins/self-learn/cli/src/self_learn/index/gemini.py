@@ -54,6 +54,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Sequence
 
+from .. import usage
+
 _log = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "gemini-embedding-2"
@@ -260,7 +262,7 @@ class GeminiEmbedder:
             with ThreadPoolExecutor(max_workers=self._max_workers) as pool:
                 # pool.map preserves submission order.
                 results = list(
-                    pool.map(lambda c: self._embed_requests(c, profile=profile), chunks)
+                    pool.map(usage.carry(lambda c: self._embed_requests(c, profile=profile)), chunks)
                 )
         flat = [vec for chunk in results for vec in chunk]
         if len(flat) != len(items):

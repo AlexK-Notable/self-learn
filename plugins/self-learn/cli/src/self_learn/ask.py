@@ -70,7 +70,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Any, TextIO
 
-from . import attention, attention_packet, invocation, model_failures, settings, workspace
+from . import attention, attention_packet, invocation, model_failures, settings, usage, workspace
 from .invocation import failure_class
 from .invocation.contract import McpTool, McpToolset, ToolReply
 from .ledger import resolve_home
@@ -1225,6 +1225,7 @@ def run_ask(home: Path, item_id: str, message: str, *, stream: bool = False,
     return _run_ask(home, item_id, message, stream=stream, out=out_, err=err_)
 
 
+@usage.as_run("ask")
 def _run_ask(home: Path, item_id: str, message: str, *, stream: bool, out: TextIO,
              err: TextIO) -> tuple[int, _Emitter]:
     # One deadline for the whole turn, every attempt included, counted from
@@ -1287,7 +1288,7 @@ def _run_ask(home: Path, item_id: str, message: str, *, stream: bool, out: TextI
         containment=containment, log=log_lines.append, label="", doctrine=ASK_DOCTRINE,
         ledger_home=home, extra_env=invocation.NO_AUTO_MEMORY_ENV, transcript_group=item_id,
         mcp_toolset=toolset, sidecar_key=sidecar_key, skip_orphan_sweep=True,
-        on_event=emitter.on_event,
+        on_event=emitter.on_event, usage=usage.Tag("ask.answer", items=1),
     )
     if os.name == "nt":
         base_spec = dataclasses.replace(base_spec, doctrine=windows_doctrine())
@@ -1372,9 +1373,9 @@ def _run_ask(home: Path, item_id: str, message: str, *, stream: bool, out: TextI
             if (resumed and _resume_failed(outcome)
                     and deadline - _clock() >= MIN_ATTEMPT_SECS):
                 emitter.reset_text()
-                spec = dataclasses.replace(
+                spec = usage.again(dataclasses.replace(
                     base_spec, prompt=_first_prompt(item_id, packet_md, message, earlier),
-                    resume_session_id=None)
+                    resume_session_id=None))
                 resumed, reinjected, session_id = False, True, None
                 emitter.event({"ev": "start", "item": item_id, "turn": turn, "session": None,
                                "resumed": False, "reinjected": True, "model": model})
@@ -1383,6 +1384,7 @@ def _run_ask(home: Path, item_id: str, message: str, *, stream: bool, out: TextI
                     and deadline - _clock()
                     >= model_failures.TRANSIENT_BACKOFF_SECS + MIN_ATTEMPT_SECS):
                 model_failures.backoff()
+                spec = usage.again(spec)
                 emitter.reset_text()
                 # The page starts the bubble again (gate r1 NIT 7).
                 emitter.event({"ev": "start", "item": item_id, "turn": turn,
@@ -1511,6 +1513,7 @@ def check_login(home: Path, *, out: TextIO | None = None, err: TextIO | None = N
     return _check_login(home, out=out_, err=err_)
 
 
+@usage.as_run("login")
 def _check_login(home: Path, *, out: TextIO, err: TextIO) -> int:
     folder = attention.cache_dir(home) / "workspace" / "check-login"
     folder.mkdir(parents=True, exist_ok=True)
@@ -1523,7 +1526,7 @@ def _check_login(home: Path, *, out: TextIO, err: TextIO) -> int:
         surface="ask", prompt="Reply with OK.", cwd=folder, timeout=min(_resolve_timeout(home), 120.0),
         containment=containment, log=log_lines.append, ledger_home=home, max_turns=1,
         extra_env=invocation.NO_AUTO_MEMORY_ENV, transcript_group="check-login",
-        sidecar_key="check-login", skip_orphan_sweep=True,
+        sidecar_key="check-login", skip_orphan_sweep=True, usage=usage.Tag("login.check"),
     )
     reason = spec_billing(spec)
     if reason is not None:

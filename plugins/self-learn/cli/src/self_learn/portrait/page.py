@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .. import intents, settings, statements, user_model
+from .. import intents, settings, statements, usage, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
 from . import challenge, decided, fit, foresight, links, misses, moments, outcomes, places, view, voice
@@ -653,6 +653,7 @@ def _talk_path(home: Path) -> Path:
     return home / "user-talk.jsonl"
 
 
+@usage.as_run("talk")
 def ask(home: Path, question: str, about: str | None = None) -> str:
     """Answer a question of theirs from the model and its evidence."""
     question = _words(question)

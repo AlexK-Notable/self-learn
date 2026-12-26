@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .. import refs
+from .. import refs, usage
 from ..mining import tools
 from ..mining.check import _shown_match
 from ..portrait.call import CallFailed
@@ -203,7 +203,8 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
         out: list[Any] = []
         while True:
             try:
-                return [*out, ask(task)]
+                with usage.trying(len(out) + 1):
+                    return [*out, ask(task)]
             except CallFailed as exc:
                 out.append(exc)
                 if exc.environment:
@@ -218,7 +219,7 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
         while True:
             try:
                 while not halt.is_set() and len(running) < width and (task := next(left, last)) is not last:
-                    running[pool.submit(tries, task)] = task
+                    running[pool.submit(usage.carry(tries), task)] = task
             except Exception as exc:  # noqa: BLE001 -- raised below
                 error = error or exc
                 halt.set()

@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .. import miner, provenance, refs, statements, user_model
+from .. import miner, provenance, refs, statements, usage, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
 from . import moments, view, words
@@ -83,7 +83,7 @@ def side_by_side(call: Callable[[int, dict], Any], items: list[dict]) -> list[An
             return exc
 
     with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
-        return list(pool.map(one, enumerate(items, 1)))
+        return list(pool.map(usage.carry(one), enumerate(items, 1)))
 
 
 def failed(exc: CallFailed, why: str) -> str:

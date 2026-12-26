@@ -49,6 +49,7 @@ from . import (
     steward_inputs,
     steward_prompt,
     telemetry,
+    usage,
     user_model,
     verbs,
     worker,
@@ -4020,6 +4021,7 @@ def _session_spec(
             home, placement=_placement_reader(home),
             denied_roots=containment.read_denied,
         ),
+        usage=usage.Tag("steward.decide", items=lessons),
     )
 
 
@@ -4057,6 +4059,7 @@ def _repair_spec(spec: invocation.SessionSpec, error: str) -> invocation.Session
             + error
         ),
         label=f"{spec.label}-repair",
+        usage=usage.Tag("steward.repair", items=spec.usage.items if spec.usage else None),
     )
 
 
@@ -7471,6 +7474,7 @@ def cases_since_overseer(home: Path | str) -> int:
 
 
 @attribution.as_job("steward")
+@usage.as_run("steward")
 def run(home: Path | str, *, dry_run: bool = False, select_new: bool = True) -> RunResult:
     """One steward run, then one push of what it committed (doc 13 §5,
     H-5). Every write inside the run is ``no_push=True``, so before this
@@ -8038,7 +8042,7 @@ def _drive_run(
                 shutil.rmtree(stage, ignore_errors=True)
                 stage.mkdir(parents=True, exist_ok=True)
                 model_failures.backoff()
-                outcome = invocation.write_session(spec)
+                outcome = invocation.write_session(usage.again(spec))
                 outcomes.append(outcome)
                 result.calls += 1
             duration = float(time.monotonic() - started)
@@ -8216,7 +8220,7 @@ def _drive_run(
                         "status": "transient-retry", "packet": packet_index,
                         "call": "repair", **repair_retry})
                     model_failures.backoff()
-                    repair = invocation.write_session(_repair_spec(spec, repair_message))
+                    repair = invocation.write_session(usage.again(_repair_spec(spec, repair_message)))
                     outcomes.append(repair)
                     result.calls += 1
                 if not repair.ok:

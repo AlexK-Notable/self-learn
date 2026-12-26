@@ -59,7 +59,7 @@ from typing import Any, cast
 
 from . import _package_data
 from . import prompt_platform
-from . import attribution, cache_gc, domain, intents, invocation, ledger_ops, model_failures, provider, sentinel, settings, telemetry
+from . import attribution, cache_gc, domain, intents, invocation, ledger_ops, model_failures, provider, sentinel, settings, telemetry, usage
 from .primitives import chrono, fsops, locks, names, procs, truncate
 from .compilers import BEGIN_MARKER, END_MARKER
 from .corroborate import MISMATCH, NO_EVIDENCE, RunEvidence
@@ -4131,6 +4131,7 @@ def _invoke_claude(
         log=log,
         label=label,
         doctrine=None,
+        usage=usage.tag("worker.repair" if label == "repair " else "worker.draft"),
     )
     outcome = invocation.write_session(spec)
     if outcomes is not None:
@@ -4154,8 +4155,11 @@ def run(
     hide ``no_push`` from ``run``'s own signature -- the parameter that makes
     the push policy data, not ambience (BLOCKER D,
     ``test_round3_fixes.TestNoPushSurvivesSpawns``)."""
-    with attribution.job("worker"):
-        return _run_job(home, coalesce=coalesce, no_push=no_push, manage_window=manage_window)
+    # Only `_spawn_window` asks for *coalesce*: a kick or an earlier run led to it.
+    with attribution.job("worker"), usage.run("worker", started_by="chain" if coalesce else None) as here:
+        result = _run_job(home, coalesce=coalesce, no_push=no_push, manage_window=manage_window)
+        here.result(result)
+        return result
 
 
 def _run_job(
@@ -4297,20 +4301,21 @@ def _run_job(
                 model = provider.model_for("worker", home=home)
                 outcomes: list[invocation.Outcome] = []
                 for attempt in range(2):
-                    _invoke_claude(
-                        prompt, invoke_timeout_secs(home), home, label="",
-                        containment=invocation.containment_for(
-                            "worker",
-                            allowed_tools=ALLOWED_TOOLS,
-                            disallowed_tools=DISALLOWED_TOOLS,
-                            home=home,
-                            stage_dir=stage_dir(),
-                            stage_on=stage_on,
-                            enforce=_enforce_scope(),
-                        ),
-                        charter_denials=charter_denials,
-                        evidence=evidence, outcomes=outcomes, model=model,
-                    )  # S2
+                    with usage.trying(attempt + 1, len(batch)):
+                        _invoke_claude(
+                            prompt, invoke_timeout_secs(home), home, label="",
+                            containment=invocation.containment_for(
+                                "worker",
+                                allowed_tools=ALLOWED_TOOLS,
+                                disallowed_tools=DISALLOWED_TOOLS,
+                                home=home,
+                                stage_dir=stage_dir(),
+                                stage_on=stage_on,
+                                enforce=_enforce_scope(),
+                            ),
+                            charter_denials=charter_denials,
+                            evidence=evidence, outcomes=outcomes, model=model,
+                        )  # S2
                     if attempt or not outcomes or not model_failures.should_retry(outcomes[-1]):
                         break
                     if staged_paths() if stage_on else _written_since(home, snap0):
@@ -4453,23 +4458,24 @@ def _run_job(
                             }
                         else:
                             snap1 = _proposal_snapshot(home)
-                        _invoke_claude(
-                            repair_prompt,
-                            repair_timeout_secs(home),
-                            home,
-                            label="repair ",
-                            model=model,
-                            containment=invocation.containment_for(
-                                "worker-repair",
-                                allowed_tools=ALLOWED_TOOLS,
-                                disallowed_tools=DISALLOWED_TOOLS,
-                                write_exact=tuple(
-                                    str(p) for p in repair_eligible_paths
+                        with usage.trying(1, len(repair_eligible_paths)):
+                            _invoke_claude(
+                                repair_prompt,
+                                repair_timeout_secs(home),
+                                home,
+                                label="repair ",
+                                model=model,
+                                containment=invocation.containment_for(
+                                    "worker-repair",
+                                    allowed_tools=ALLOWED_TOOLS,
+                                    disallowed_tools=DISALLOWED_TOOLS,
+                                    write_exact=tuple(
+                                        str(p) for p in repair_eligible_paths
+                                    ),
+                                    enforce=_enforce_scope(),
                                 ),
-                                enforce=_enforce_scope(),
-                            ),
-                            charter_denials=charter_denials,
-                        )
+                                charter_denials=charter_denials,
+                            )
                         # G8: re-assert again after the LAST invocation.
                         if not sentinel.heartbeat():
                             hold = sentinel.hold()
