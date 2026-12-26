@@ -17,7 +17,7 @@ from typing import Any
 from .. import intents, settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import challenge, decided, foresight, links, misses, moments, outcomes, view, voice
+from . import challenge, decided, fit, foresight, links, misses, moments, outcomes, view, voice
 from .call import answer as model_answer
 from .call import cache_dir
 from .distil import NOT_THEM, TITLE_MAX
@@ -287,22 +287,23 @@ def _words(text: str) -> str:
     return text
 
 
-def _own_entry(containers: dict[str, list[dict]], text: str, statement: str, because: str) -> dict:
+def _own_entry(containers: dict[str, list[dict]], text: str, statement: str, because: str, *,
+               container: str = "A", **fields: Any) -> dict:
     title = user_model.one_line(text)
     full = title
     if len(title) > TITLE_MAX:
         title = title[:TITLE_MAX - 3].rsplit(" ", 1)[0] + "..."
         because = f"{because} In full: {full}"
-    return user_model.fresh_entry(containers, "A", title=title, because=because, source="own-words",
-                                  ref=statement, recorded_by="human")
+    return user_model.fresh_entry(containers, container, title=title, because=because, source="own-words",
+                                  ref=statement, recorded_by="human", **fields)
 
 
-def _questions_settled(home: Path, containers: dict[str, list[dict]], confirmed: str | None = None) -> dict[Path, str]:
-    """The portrait without the questions that their word on a line just
-    settled, to go into the same commit; nothing when there are none."""
-    doc = view.portrait(home)
+def _questions_settled(home: Path, containers: dict[str, list[dict]], confirmed: str | None = None, *,
+                       reordered: dict | None = None) -> dict[Path, str]:
+    """Save the changed order and any questions still open together."""
+    doc = view.portrait(home) if reordered is None else reordered
     stay = misses.still_asked(doc.get("unsure") or [], containers, confirmed)
-    if stay == (doc.get("unsure") or []):
+    if reordered is None and stay == (doc.get("unsure") or []):
         return {}
     return {view.portrait_path(home): json.dumps({**doc, "unsure": stay}, ensure_ascii=False, indent=1) + "\n"}
 
@@ -350,18 +351,46 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
     files: dict[Path, str] = {}
     if words is not None:
         text = _words(words)
-        _letter, old = _entry(user_model.show(home)["containers"], entry_id)
+        letter, old = _entry(user_model.show(home)["containers"], entry_id)
+        if letter == "F" and old["status"] != "CURRENT":
+            raise PageError(_OVERTAKEN)
         statement = _say(home, text, old)
 
         def replace(containers: dict[str, list[dict]]) -> dict:
-            _l, entry = _entry(containers, entry_id)
-            new = _own_entry(containers, text, statement, f"You wrote this in place of: {entry['title'].rstrip('.')}.")
-            for key in ("about", "moments"):  # what led to it still stands behind their version
-                if entry.get(key):
-                    new[key] = entry[key]
+            current, entry = _entry(containers, entry_id)
+            because = f"You wrote this in place of: {entry['title'].rstrip('.')}."
+            doc = None
+            if current == "F":
+                if entry["status"] != "CURRENT" or entry["r"] != old["r"] or entry["title"] != old["title"]:
+                    raise PageError(_OVERTAKEN)
+                doc = view.portrait(home)
+                # Include the places supplied by file order when no rethink has named them yet.
+                doc["order"] = [e["id"] for e in view.in_order(containers["F"], doc.get("order") or [])]
+                known = moments.load(home).moments
+                # Pass both sides through fresh_entry so exclusions for the new title apply.
+                mine = list(dict.fromkeys(m for m in entry.get("moments") or [] if m in known))
+                against = list(dict.fromkeys(m for m in entry.get("against") or [] if m in known and m not in mine))
+                new = _own_entry(containers, text, statement, because, container="F", about=entry.get("about"),
+                                 limits=entry.get("limits"), yields_to=entry.get("yields_to"),
+                                 moments=mine, against=against)
+                # Their words stand on their own. Release the last support kept
+                # only because the old reading needed one, without undoing its verdict.
+                if user_model.reads_the_same(entry["title"], new["title"]):
+                    for m, side in fit._kept_unfit(entry).items():  # noqa: SLF001
+                        if m in new["moments"] and side in ("against", "neither"):
+                            new["moments"].remove(m)
+                            if side == "against":
+                                new["against"].append(m)
+                            new.setdefault("judged", []).append(m)
+                challenge.swap(containers, doc, entry_id, new["id"])
+            else:
+                new = _own_entry(containers, text, statement, because)
+                for key in ("about", "moments"):
+                    if entry.get(key):
+                        new[key] = entry[key]
             if entry["status"] == "CURRENT":
                 user_model.lapsed(entry, f"consolidated-into:{new['id']}")
-            files.update(_questions_settled(home, containers))
+            files.update(_questions_settled(home, containers, reordered=doc))
             return new
 
         made = user_model.revise(home, replace, by="human", message=f"self-learn: user-model {entry_id} reworded", also=lambda _e: files)
@@ -447,6 +476,28 @@ def _case(home: Path, case_id: str, *, fair: bool) -> dict:
             "message": said}
 
 
+def _restore_place(containers: dict[str, list[dict]], doc: dict, entry: dict) -> None:
+    """Follow a principle's replacements to its place, even if the last one
+    was dropped. When both stand, put the old words beside the new."""
+    order = doc.get("order") or []
+    seen = {entry["id"]}
+    successor = user_model.went_into(entry)
+    while successor and successor not in seen:
+        seen.add(successor)
+        _, line = user_model._find(containers, successor)  # noqa: SLF001
+        if line is None:
+            return
+        if successor in order:
+            if line["status"] != "CURRENT":
+                challenge.swap(containers, doc, successor, entry["id"])
+            else:
+                for places in (order, doc.get("order_kept") or []):
+                    if successor in places and entry["id"] not in places:
+                        places.insert(places.index(successor) + 1, entry["id"])
+            return
+        successor = user_model.went_into(line)
+
+
 def restore(home: Path, entry_id: str, *, receipt: _Receipt = _none) -> dict:
     """Put back an entry that was dropped, in the place it had. What it had
     become ends only if a job wrote that in place of this one and no other went
@@ -481,6 +532,8 @@ def restore(home: Path, entry_id: str, *, receipt: _Receipt = _none) -> dict:
                     raise PageError("That line still stands, in the same words, and says more than this one did. Put that one in other "
                                     "words first, and then put this one back.")
                 beside.append(now["title"].rstrip(" ."))
+            if letter == "F" and entry_id not in (doc.get("order") or []):
+                _restore_place(containers, doc, entry)
             entry.pop("joined_because", None)
             entry.update(r=int(entry["r"]) + 1, status="CURRENT", confirmed_at=chrono.now_iso()[:10])
             if "provisional" in entry:  # they vouch for it, from today

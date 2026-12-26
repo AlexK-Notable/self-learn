@@ -263,7 +263,7 @@ def _theirs(containers: dict[str, list[dict]], hold: Iterable[str]) -> set[str]:
     """The lines no job may change by itself."""
     held = set(hold)
     return {e["id"] for letter, entries in containers.items() for e in entries
-            if e["status"] == "CURRENT" and (letter in "AE" or user_model.vouched(e) or e["id"] in held)}
+            if e["status"] == "CURRENT" and (user_model.own_words(letter, e) or user_model.vouched(e) or e["id"] in held)}
 
 
 class _Sheet:
@@ -352,6 +352,8 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
 
     now = user_model.became(containers)
 
+    words = {e["id"] for c, lines in containers.items() for e in lines if user_model.own_words(c, e)}
+
     def in_full(i: str) -> str:
         e = entries[i]
         fared = f"{record(guessed_by.get(i, []))} {outcomes.record(used.get(i, []))}".strip()
@@ -363,7 +365,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
                 if into and why else f"    no longer held: {_clip(e.get('changed_condition'), 300)}")
         elif i in theirs:
             lines.append("    this line is theirs or in a draft of theirs: it stays as it is" + (
-                "" if i in hold or i in {x["id"] for c in "AE" for x in containers[c]} else ", but you may add evidence to it"))
+                "" if i in hold or i in words else ", but you may add evidence to it"))
         lines += [f"    {label}{f', the latest {BEHIND} of {n}' if (n := len(e.get(key) or [])) > BEHIND else ''}: "
                   + ", ".join(sides[f"{i} {key}"])
                   for key, label in (("moments", "for it"), ("against", "against it")) if sides[f"{i} {key}"]]

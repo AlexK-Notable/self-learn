@@ -3161,7 +3161,7 @@ updated_by: human           # human | steward | overseer | agent
 | `## B. System readings the user has seen` | `system-reading, provisional: false`; ≥1 `stmt-…` each | nobody directly — an entry moves here when a presentation record names it in `entries` (§3a.2) | steward, overseer, human, agent |
 | `## C. System readings, provisional` | `system-reading, provisional: true`; ≥1 `stmt-…` each | steward; overseer, including a consolidation of two or more entries into one, with a `basis` citing the lapsed entries and their statements | steward, overseer, human, agent |
 | `## D. Observed regularities` | system readings whose reference is telemetry or receipts rather than one episode; `provisional` as above; ≥1 `stmt-…` where the regularity is about a preference, else the telemetry refs alone | overseer | overseer, human, agent |
-| `## F. How the user decides` *(S-253)* | principles distilled from the evidence, `provisional` until seen | the distiller (§3a.14) | human or agent; overseer, distiller |
+| `## F. How the user decides` *(S-253)* | distilled principles, `provisional` until seen, and principles the person reworded (`own-words`) | the distiller or the person rewording a standing principle on their page (§3a.14) | human or agent, overseer, distiller (a job needs a won case to change the person's words, §3a.16) |
 | `## E. Declared conditions` | facts about the environment no probe observes (§3a.5) | human or agent; steward or overseer with an own-words reference | human or agent; steward or overseer, when the feed starts observing the key |
 
 One entry, and the same entry after its condition clears:
@@ -6624,8 +6624,8 @@ from and the times it did not hold.
     one commit; the portrait, and what the distiller last learned from and when, stay as they were. A good answer is
     written whatever is wrong with the others, and what was wrong goes back once, for the misses still open only.
   - *What is the person's:* entries they wrote, confirmed or put back, and every entry that an open draft of theirs would
-    change, however old the draft, are not changed or argued against; evidence may be added to a confirmed one that is in
-    no draft. No title may read like one they turned down or replaced, capitals and the full stop aside.
+    change, however old the draft, are protected. Evidence may be added to a confirmed reading outside a draft, never to
+    the person's own words. An open draft also prevents a case (§3a.16). No title may read like one they turned down or replaced, capitals and the full stop aside.
   - *The words.* `text`, and every title, reason, limit, drop reason, question, case and hearing's reason a session writes, is checked
     by one function (`voice.faults`) before it is stored: no "they" or "them", no id, no word that is never used, self-learn not called
     "it", nothing that looks like a secret. The distiller's new entries, portrait and questions pass the same check.
@@ -6653,10 +6653,11 @@ from and the times it did not hold.
   more), beliefs (container D), evidence for or against an entry, and drops; it
   orders the principles and writes the portrait and what is unsure. Code checks
   the proposal and returns it with the faults, twice at most, before applying it
-  in one commit with actor `distiller`. Containers A and E are out of its reach.
-  Every entry the person wrote on their page, confirmed or put back
-  (`user_model.vouched`) stands against ordinary changes: a job may add
-  evidence to it, and move it only by winning a case (§3a.16).
+  in one commit with actor `distiller`. Neither this job nor the session about a miss
+  may add evidence to A, E or an `own-words` principle in F (`user_model.own_words`).
+  A confirmed reading may still gain evidence. A job can drop or replace an entry the
+  person wrote on their page, confirmed or put back (`user_model.vouched`) only by
+  winning a case (§3a.16).
 - **How many entries** *(S-272)*. The distiller is told how many principles and
   beliefs are current and the aim (six to twelve, and about 50, `distil.BELIEFS`); which beliefs rest on fewer
   than three moments; which no prediction or decision has gone by, counting those that went by an
@@ -6730,12 +6731,17 @@ from and the times it did not hold.
   returned. An entry that says something else starts afresh. A moment the
   answer leaves out or puts in two lists stays unjudged, and so does everything in
   a reply that names an entry twice or holds a list that cannot be read. The last
-  moment for an entry is never taken away: `unfit_kept` holds it with the side it
+  supporting moment for a reading stays until another takes its place. `unfit_kept` holds it with the side it
   belongs to ("mo-... neither"), the run names the entry, and it goes there without
   another call as soon as another moment speaks for the entry. The
   three-moments rule for a principle is not applied here. An entry in an open draft
   waits, for its phrases too, until the draft is applied or let go (§3a.15). What was paid for it and how
   often it failed are kept meanwhile, so a draft costs no call and gives no new tries.
+  A principle the person reworded stands on their word alone. The check may move or
+  remove inherited moments, even the last support, but cannot attach any new ones.
+  When the title still reads the same, a last moment previously kept as `unfit_kept`
+  goes straight to the opposing side or comes off, as already judged. Different
+  wording gets a fresh check.
 - **Speaking to the person** *(S-264, second part, `portrait/voice.py`)*. What
   the agents read says "they"; the page says "you".
   - *A moment's* `told` is its `situation` said to the person. The reader writes
@@ -6877,9 +6883,26 @@ from and the times it did not hold.
     gets none of it.
 - **The person's acts** (`user-model answer | tell | restore`) write at once,
   with no model call, and refuse an agent's shell. Their words become a
-  statement (ref `page:you#<8 hex>`) and an entry in container A that replaces
-  the one they answered. An entry they say is not them lapses and is shown to
-  the distiller so it is not inferred again.
+  statement (ref `page:you#<8 hex>`) and an entry in container A when they tell
+  something new or reword a conclusion. An entry they say is not them lapses
+  and is shown to the distiller so it is not inferred again.
+  - **Rewording a principle** *(S-278)* replaces it in F, in the person's
+    own words, held from today. Under the ledger lock the same revision and title must
+    still stand. The title edit keeps the exception (`limits`), the subject and what the
+    principle gives way to. The known moments for and against it follow on their respective
+    sides, excluding those taken off a line that reads like the new title. The old entry
+    ends in favour of the new one. The person's placements follow that single successor
+    (§3a.19). The new principle takes the old one's place in the displayed order, in any
+    order the person chose and wherever another entry gave way to it. The order and the
+    questions still open are saved in one version of the portrait with the entry change.
+    A rethink already under way puts any standing principle missing from its answer
+    just after its nearest surviving predecessor, or first if none remains,
+    before checking the chosen order. A won case that
+    replaces the new words writes another principle. Earlier answers stay as recorded.
+  - **Putting back the old wording** follows successive replacements to the one
+    in the order. If it still stands, the old wording comes immediately after it.
+    If it was dropped, the old wording takes its place. Both rules apply to the
+    displayed order and to the order the person chose.
 - **Agents' view** (`portrait/view.py`): the steward's `user_model` block and
   the overseer's `how-they-decide.md`. Their own words first, then the
   principles in order, then the beliefs, each with its limits, its evidence and
@@ -6938,8 +6961,10 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   remains open and can still be applied if it fits. The You page's read
   always lists discussions with an open draft, alongside up to 12 others.
 - **Undo** takes back the last applied draft of a conversation and nothing
-  settled or rewritten since. Once a line it made has been changed again, there
-  is nothing to undo.
+  settled or rewritten since. The old order follows later replacements. In a
+  later order a restored principle takes the place of the draft's wording, also
+  in the order the person chose. Once a line the draft made has been changed
+  again, there is nothing to undo.
 - **A line that replaces another** keeps what it gave way to and, unless the
   draft names its own moments, the moments behind it. No job may bring back a
   title the person replaced.

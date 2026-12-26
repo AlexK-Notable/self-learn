@@ -179,8 +179,8 @@ def _to_judge(entry: dict, known: dict[str, dict]) -> str:
 
 def _keep_sides(entry: dict, item: dict, stock: _Stock, done: dict[str, Any]) -> list[str]:
     """Move each judged moment of *entry* to the side it shows, or off it. The
-    last one that speaks for the entry stays until another does, and the run
-    says so."""
+    last one that speaks for a reading stays until another does. A principle
+    in the person's own words needs no such support."""
     known = stock.known
     odd = [side for side in _SIDES if item.get(side) is not None and not (
         isinstance(item[side], list) and all(isinstance(m, str) for m in item[side]))]
@@ -199,7 +199,7 @@ def _keep_sides(entry: dict, item: dict, stock: _Stock, done: dict[str, Any]) ->
                     if sides.get(m) == side or (m not in sides and m in before[side])] for side in before}
     mine = [m for m in before["acting"] if m in known]
     last = None
-    if mine and not any(m in known for m in after["acting"]):
+    if mine and entry["id"] not in stock.own_principles and not any(m in known for m in after["acting"]):
         last = max(mine, key=lambda m: str(known[m]["at"]))
         after["acting"].append(last)
         after["against"] = [m for m in after["against"] if m != last]
@@ -333,6 +333,7 @@ class _Stock:
 
         self.known = moments.load(home).moments
         self._containers = containers or user_model.show(home)["containers"]
+        self.own_principles = {e["id"] for e in self._containers["F"] if user_model.own_words("F", e)}
         self._held = {
             "conclusions": {e["id"]: e for e in _standing(self._containers)},
             "moments": self.known, "predictions": {str(r.get("moment")): r for r in foresight.rows(home)}}
