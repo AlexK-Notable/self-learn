@@ -454,35 +454,41 @@ def _share(row: dict, key: str) -> str:
 _SLOT = re.compile(r"\{(count|first|last|share|rank|title|reason|limits|quote):([\w-]+)\}")
 
 
-def _fill(row: dict, text: str, *, pending: bool = False) -> str:
+def _fill(row: dict, text: str, where: str, *, pending: bool = False) -> str:
+    """*text* with its slots filled in. *where* it stands is in every refusal:
+    what comes before the colon tells one that a repair left from a new one."""
+    facts = row["_facts"]
+    known = {"title": row["rests_on"], "quote": facts["quotes"], "rank": row["ranks"], "share": row["readings"],
+             **{slot: facts["stored"] for slot in _STORED}}
+
     def value(match: re.Match) -> str:
         slot, key = match.groups()
+        _check(key in known.get(slot, row["sets"]), f"Unknown {slot} in the {where}: {key}.")
         if slot == "title":
             words = row["rests_on"][key]["title"]
         elif slot in _STORED:
             words = row["_facts"]["stored"][key][slot]
-            _check(words, f"{key} has no {slot} stored.")
+            _check(words, f"A conclusion in the {where} has no {slot} stored: {key}.")
         elif slot == "quote":
             words = row["_facts"]["quotes"][key]["text"]
         elif slot == "rank":
             words = _rank_words(row["ranks"][key])
         elif slot == "share":
-            _check(key in row["readings"], "Unknown reading.")
             words = match[0] if pending else _share(row, key)
         elif slot == "count":
             words = str(len(row["sets"][key]["marks"]))
         else:
             days = row["_facts"]["days"][key]
-            _check(days and days[0], "A date needs dated rows.")
+            _check(days and days[0], f"A date in the {where} needs dated rows.")
             words = moments.day_words(days[0 if slot == "first" else -1])
         if slot in ("title", "reason", "limits", "quote"):
             words = f"“{words}”"
-        _check(not voice.ID.search(words), "A slot would show an id.")
+        _check(not voice.ID.search(words), f"A slot in the {where} would show an id.")
         row["filled"][match[0]] = words
         return words
 
     rest = _SLOT.sub("", text)
-    _check(not re.search('[{}"“”]', rest) and not voice.ID.search(rest), "Use slots for facts and quotations.")
+    _check(not re.search('[{}"“”]', rest) and not voice.ID.search(rest), f"Use slots for facts and quotations in the {where}.")
     # Consume a redundant full stop only at a slot boundary. Never edit
     # punctuation inside the stored quotation itself.
     parts = []
@@ -500,9 +506,10 @@ def _reading(row: dict, exhibit: dict, *, pending: bool) -> dict | None:
     key = exhibit.get("reading")
     if not key:
         return None
+    _check(key in row["readings"], f"Unknown reading in an exhibit: {key}.")
     r = row["readings"][key]
     _check(r["set"] in exhibit["sets"], "The reading needs its own set.")
-    text = _fill(row, r["text"], pending=pending)
+    text = _fill(row, r["text"], "reading", pending=pending)
     if pending:
         return None
     share = _share(row, key)
@@ -530,6 +537,8 @@ def names_sets(exhibit: object) -> bool:
 def _exhibit(row: dict, exhibit: dict, *, pending: bool) -> dict:
     _check(names_sets(exhibit), "An exhibit needs a list of sets.")
     kind = exhibit["kind"]
+    for k in exhibit["sets"]:
+        _check(k in row["sets"], f"Unknown set in an exhibit: {k}.")
     specs = [row["sets"][k] for k in exhibit["sets"]]
     predictions = row["_facts"]["predictions"]
     if kind == "cases":
@@ -562,6 +571,7 @@ def _exhibit(row: dict, exhibit: dict, *, pending: bool) -> dict:
         reading = None
     else:
         of = exhibit["of"]
+        _check(of in row["rests_on"], f"Unknown conclusion in an exhibit: {of}.")
         basis = row["rests_on"][of]
         name, note = basis["title"], None
         _check(not voice.ID.search(name), "A title would show an id.")
@@ -596,10 +606,10 @@ def _shown(row: dict, *, pending: bool) -> dict:
     shown = {k: row[k] for k in ("id", "version", "at")}
     for key in ("headline", "consequence", "lead"):
         _check(row["text"][key].strip(), f"Missing {key}.")
-        shown[key] = _fill(row, row["text"][key], pending=pending)
+        shown[key] = _fill(row, row["text"][key], key, pending=pending)
     question = row.get("question")
     settle = question["text"] if question else row["text"].get("settle")
-    shown["settle"] = {"text": _fill(row, settle, pending=pending)} if settle else None
+    shown["settle"] = {"text": _fill(row, settle, "settle", pending=pending)} if settle else None
     shown["exhibits"] = [_exhibit(row, e, pending=pending) for e in row["exhibits"]]
     return shown
 
@@ -681,8 +691,11 @@ def _resolve(stock: Stock, offer: dict) -> dict:
     ids = set(offer.get("rests_on") or [])
     ids.update(r["subject"] for r in ranks.values())
     ids.update(of for spec in sets.values() if (of := _base(spec).get("of")))
-    for text in row["text"].values():
-        ids.update(key for slot, key in _SLOT.findall(text or "") if slot in ("title", "reason", "limits"))
+    for part, text in row["text"].items():
+        for slot, key in _SLOT.findall(text or ""):
+            if slot in ("title", "reason", "limits"):
+                _check(key in stock.entries and key not in stock.held, f"A conclusion is missing or held for the {slot} in the {part}: {key}.")
+                ids.add(key)
     if q := offer.get("question"):
         matches = [u for u in stock.questions if u["key"] == q["key"] and u["text"] == q["text"]]
         _check(len(matches) == 1, "That question has changed.")
@@ -704,6 +717,7 @@ def _resolve(stock: Stock, offer: dict) -> dict:
         if history.closed(old) in ("settled", "put_away") and ids == old["rests_on"].keys():
             _check(_has_new_row(stock, members, old), "Already settled or put away without new rows.")
     for reading in row["readings"].values():
+        _check(reading["set"] in sets, f"Unknown set for a reading: {reading['set']}.")
         spec = sets[reading["set"]]
         _check(spec["kind"] == "moments" and not spec["rule"].get("chosen"), "Judge a complete side.")
         _check(all(n["id"] in spec["marks"] for n in reading.get("named", [])), "Unknown named row.")

@@ -468,14 +468,14 @@ def _elsewhere(home: Path | str, env: Mapping[str, str]) -> str | None:
     """Why these calls would not go straight to Anthropic."""
     from .. import ask, provider
 
-    clouds = {**env, _CHILD_KEY: "", "ANTHROPIC_AUTH_TOKEN": ""}  # whose key it is comes later
-    if (ask.billing_route(clouds, provider=provider.resolve(home, "ask").provider)
-            or env.get("CLAUDE_CODE_USE_FOUNDRY", "").strip().lower() not in ask._FALSE_VALUES):  # noqa: SLF001
+    no_key = {**env, _CHILD_KEY: "", "ANTHROPIC_AUTH_TOKEN": ""}  # whose key it is comes later
+    payer = ask.payer(no_key, provider.resolve(home, "ask").provider)
+    if payer and payer.kind == "cloud":
         return ("Finding when lessons applied cannot use Amazon Bedrock, Google Vertex AI or Microsoft Foundry, and "
                 "one of them is switched on.")
     if env.get("ANTHROPIC_BASE_URL"):
         return "Finding when lessons applied needs a direct connection to Anthropic, and ANTHROPIC_BASE_URL is set."
-    if re.search(r"(?im)^\s*(x-api-key|authorization)\s*:", env.get("ANTHROPIC_CUSTOM_HEADERS", "")):
+    if payer:
         return ("ANTHROPIC_CUSTOM_HEADERS signs every call in with a key or token of its own, so these calls would not "
                 "be paid for as set. Take that line out of it.")
     return None

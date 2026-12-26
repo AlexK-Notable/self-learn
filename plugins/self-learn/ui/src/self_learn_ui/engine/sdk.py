@@ -97,7 +97,7 @@ from self_learn.sdksession import teardown as sdk_teardown
 from .. import uilog
 from ..proposals import PROPOSAL_SERVER_NAME, PROPOSAL_TOOL_NAME, PROPOSAL_TOOL_QUALIFIED_NAME
 from ..store import CacheSdkSessionStore
-from .base import BlockStart, FileChanged, PaneContext, PaneEngine, PaneEvent, Result, TextDelta, ToolUse
+from .base import BlockStart, ChatRefused, FileChanged, PaneContext, PaneEngine, PaneEvent, Result, TextDelta, ToolUse
 from .charter import build_can_use_tool
 
 __all__ = [
@@ -240,16 +240,20 @@ class SdkPaneEngine(PaneEngine):
 
     # -- PaneEngine ---------------------------------------------------
 
+    def refusal(self, ctx: PaneContext) -> str | None:
+        """The rule of the inbox's Ask (C8): it runs on the subscription or not
+        at all, over the environment :meth:`_build_options` gives it."""
+        from self_learn import ask
+        from self_learn.occasions import billing
+
+        refused = ask.env_billing(ctx.self_learn_home, billing.child_env(ctx.self_learn_home))
+        return refused and (f"The chat was not started: {refused}. Nothing was sent; "
+                            "the chat runs only on your Claude subscription.")
+
     async def start(self, ctx: PaneContext) -> AsyncIterator[PaneEvent]:
         options = self._build_options(ctx)
-        # The rule of the inbox's Ask (C8), so that the page can say the plan
-        # pays: with a key in the environment, or another provider, it refuses.
-        from self_learn import ask
-
-        if refused := ask.env_billing(ctx.self_learn_home, options.env):
-            yield Result(status="error", cost_usd=None, error=(
-                f"The chat was not started: {refused}. Nothing was sent; the chat runs only on your Claude subscription."))
-            return
+        if refused := self.refusal(ctx):  # whoever starts it, it is asked here too
+            raise ChatRefused(refused)
         client = ClaudeSDKClient(options=options)
         await client.connect()
         self._client = client

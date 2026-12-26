@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from self_learn_ui.engine import BlockStart, FileChanged, PaneContext, Result, TextDelta, ToolUse
+from self_learn_ui.engine.base import ChatRefused
 from self_learn_ui.engine.sdk import SdkPaneEngine
 
 FAKE_CLI = Path(__file__).parent / "fixtures" / "fake_claude.py"
@@ -542,13 +543,14 @@ async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypat
         engine = SdkPaneEngine(model="claude-sonnet-5", max_turns=5, max_budget_usd=1.0, cli_path=shim,
                                canon_read_roots_fn=lambda: [])
         try:
-            ended = (await _drain(engine.start(_ctx(tmp_path, "happy_path"))))[-1]
+            await _drain(engine.start(_ctx(tmp_path, "happy_path")))
+        except ChatRefused as exc:
+            assert not seen.exists() and engine.refusal(_ctx(tmp_path, "happy_path")) == str(exc)
+            assert str(exc).startswith("The chat was not started: ") and "Nothing was sent" in str(exc)
+            assert ours not in str(exc) and theirs not in str(exc)
+            return []
         finally:
             await engine.close()
-        if not seen.exists():
-            assert ended.error.startswith("The chat was not started: ") and "Nothing was sent" in ended.error
-            assert ours not in ended.error and theirs not in ended.error
-            return []
         return [json.loads(line) for line in seen.read_text().splitlines()]
 
     monkeypatch.delenv(billing.KEY_ENV, raising=False)
@@ -556,10 +558,14 @@ async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypat
     assert await launched() == []
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     assert await launched() == [["none", "none"]] * 2
-    for name, value in (("ANTHROPIC_AUTH_TOKEN", theirs), ("CLAUDE_CODE_USE_BEDROCK", "1"), ("SELF_LEARN_PROVIDER", "bedrock")):
+    for name, value in (("ANTHROPIC_AUTH_TOKEN", theirs), ("CLAUDE_CODE_USE_BEDROCK", "1"), ("SELF_LEARN_PROVIDER", "bedrock"),
+                        ("CLAUDE_CODE_USE_FOUNDRY", "1"), ("ANTHROPIC_CUSTOM_HEADERS", f"x-api-key: {theirs}")):
         with monkeypatch.context() as billed:
             billed.setenv(name, value)
             assert await launched() == [], name
+    with monkeypatch.context() as plain:
+        plain.setenv("ANTHROPIC_CUSTOM_HEADERS", "X-Team: reading")
+        assert await launched() == [["none", "none"]] * 2
     monkeypatch.setenv("ANTHROPIC_API_KEY", theirs)
     (home / "config.yaml").write_text("occasions:\n  route: api\n")
     assert await launched() == [["none", "none"]] * 2

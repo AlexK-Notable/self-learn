@@ -68,7 +68,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import IO, Any, TextIO
+from typing import IO, Any, NamedTuple, TextIO
 
 from . import attention, attention_packet, invocation, model_failures, settings, workspace
 from .invocation import failure_class
@@ -85,6 +85,7 @@ __all__ = [
     "build_toolset",
     "check_login",
     "env_billing",
+    "payer",
     "read_roots",
     "run_ask",
     "spec_billing",
@@ -232,7 +233,16 @@ _backend: Any = None
 _FALSE_VALUES = frozenset({"", "0", "false", "no", "off"})
 
 
-_CLOUDS = {"CLAUDE_CODE_USE_BEDROCK": "Amazon Bedrock", "CLAUDE_CODE_USE_VERTEX": "Google Vertex AI"}
+_CLOUDS = {"CLAUDE_CODE_USE_BEDROCK": "Amazon Bedrock", "CLAUDE_CODE_USE_VERTEX": "Google Vertex AI",
+           "CLAUDE_CODE_USE_FOUNDRY": "Microsoft Foundry"}
+
+
+class Payer(NamedTuple):
+    """What a session would be paid by when it is not the person's subscription."""
+
+    kind: str    #: "key", "header" or "cloud"
+    name: str    #: the variable that holds the key or header, never its value, or the cloud
+    reason: str  #: why, for a refusal
 
 
 def billing_route(env: Mapping[str, str], *, provider: str = "anthropic") -> str | None:
@@ -241,43 +251,54 @@ def billing_route(env: Mapping[str, str], *, provider: str = "anthropic") -> str
     money, naming what would bill. *env* is the session's FINAL
     environment (:func:`spec_billing` builds it); *provider* is the
     resolved provider, ``anthropic`` when the caller has none."""
-    billed = _billed(env, provider)
-    return billed[1] if billed else None
+    found = payer(env, provider)
+    return found.reason if found else None
 
 
-def _billed(env: Mapping[str, str], provider: str) -> tuple[str, str] | None:
-    """What would bill, as the name of the variable that holds a key or as the
-    cloud, and :func:`billing_route`'s reason."""
+def payer(env: Mapping[str, str], provider: str) -> Payer | None:
+    """The one decision of what pays for a session started with *env*, or
+    ``None`` for the person's subscription (S-290). Ask, the chat, the settings
+    page and the nightly reader (`occasions.billing`) all go by it."""
     if provider != "anthropic":
-        return "Amazon Bedrock" if provider == "bedrock" else provider, (
-            f"the model provider is {provider}, which bills an account, not your Claude subscription")
+        return Payer("cloud", "Amazon Bedrock" if provider == "bedrock" else provider,
+                     f"the model provider is {provider}, which bills an account, not your Claude subscription")
     for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         if str(env.get(key) or "").strip():
-            return key, f"{key} is set, and Claude Code bills that key before it uses your subscription login"
+            return Payer("key", key, f"{key} is set, and Claude Code bills that key before it uses your subscription login")
     for key, who in _CLOUDS.items():
         if str(env.get(key) or "").strip().lower() not in _FALSE_VALUES:
-            return who, f"{key} is set, so Claude Code would bill {who}"
+            return Payer("cloud", who, f"{key} is set, so Claude Code would bill {who}")
+    if re.search(r"(?im)^\s*(x-api-key|authorization)\s*:", str(env.get("ANTHROPIC_CUSTOM_HEADERS") or "")):
+        return Payer("header", "ANTHROPIC_CUSTOM_HEADERS",
+                     "ANTHROPIC_CUSTOM_HEADERS holds a key or token that every call is signed in with, in place of your subscription login")
     return None
 
 
-def who_pays(home: Path | str) -> str | None:
-    """Who pays for a session self-learn starts from this process, in one
-    sentence for the settings page, by the rule of :func:`billing_route` (S-290).
-    ``None`` when the provider cannot be read. It names a variable, never its value."""
+def who_pays(home: Path | str, *, web_ui: bool = False) -> str | None:
+    """Who pays for a session started from this process, in one sentence for the
+    settings page, by :func:`payer` (S-290). It speaks of self-learn's jobs, for
+    the service that runs them; with *web_ui*, for a page that got no answer from
+    the service, of the web UI alone. ``None`` when the provider cannot be read."""
     from . import provider as provider_mod
     from .occasions import billing
 
     try:
         provider = provider_mod.resolve(home, "ask").provider
-        billed = _billed({**os.environ, **billing.child_env(home)}, provider)
+        found = payer({**os.environ, **billing.child_env(home)}, provider)
     except Exception:  # noqa: BLE001 -- nothing is said rather than something wrong
         return None
-    if billed is None:
-        return "Self-learn's calls to Claude use your Claude plan, except where a setting is marked as costing real money."
-    if billed[0].startswith("ANTHROPIC_"):
-        return (f"{billed[0]} is set in self-learn's environment and would be charged for every call self-learn makes to "
-                "Claude, in place of your Claude plan.")
-    return f"Every call self-learn makes to Claude is paid for through {billed[0]}."
+    start = "The background service could not be asked, so this is about the web UI only: " if web_ui else ""
+    who, whose = ("it", "its") if web_ui else ("self-learn", "self-learn's")
+    if found is None:
+        said = (f"{whose} calls to Claude use your Claude plan"
+                + ("." if web_ui else ", except where a setting is marked as costing real money."))
+    elif found.kind == "cloud":
+        said = f"every call {who} makes to Claude is paid for through {found.name}."
+    else:
+        said = (f"{found.name} " + (f"is set in {whose} environment and" if found.kind == "key" else
+                                    f"in {whose} environment holds a key or token that")
+                + f" would be charged for every call {who} makes to Claude, in place of your Claude plan.")
+    return start + said if web_ui else said[0].upper() + said[1:]
 
 
 def spec_billing(spec: invocation.SessionSpec) -> str | None:

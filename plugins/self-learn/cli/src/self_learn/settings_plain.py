@@ -136,8 +136,7 @@ _TABLE: dict[str, Plain] = {
         "higher number self-learn catches up sooner after a busy day."),
     "miner.max_run_usd": _p("nightly", "Most one night's reading may use",
         "Self-learn opens no more sessions once the night's reading for lessons has used this much, counted at API "
-        "prices, and reads the remaining ones the next night. On your Claude plan you are not charged this amount; on "
-        "an API key or Amazon Bedrock the money is real.",
+        "prices, and reads the remaining ones the next night. The top of the settings page says who pays.",
         cost="may"),
     "miner.parallel": _p("nightly", "Sessions read at once",
         "Self-learn reads this many of last night's sessions at the same time, eight at most. With a lower number the "
@@ -283,14 +282,16 @@ _TABLE: dict[str, Plain] = {
     # ------------------------------------------------------------ findings
     "user_model.findings_calls_per_night": _p("findings", "Calls for findings in one night",
         "Self-learn writes the findings at the top of the You page, checks every sentence against what you said and "
-        "did, and corrects the sentences that fail. Self-learn makes at most this many calls for that in one night, "
-        "and writing new findings takes at least three. With more calls self-learn can correct a finding more times "
-        "before giving up on it, so fewer are dropped; the findings already on the page stay either way."),
+        "did, and corrects the sentences that fail. Self-learn makes at most this many calls for that in one night. "
+        "How many a night needs varies, but self-learn starts writing only with three calls free, and goes on with a "
+        "waiting finding only with two. With more calls self-learn can correct a finding more times before giving up "
+        "on it, so fewer are dropped; the findings already on the page stay either way."),
     "user_model.findings_calls_by_hand": _p("findings", "Calls for findings you ask for",
         "When you start the findings yourself from a terminal, trial runs included, self-learn makes at most this "
-        "many calls in 20 hours to write, check and correct them, and writing takes at least three. Self-learn then "
-        "stops and tells you, and the findings already on the You page stay. With more calls you can start them more "
-        "often, and fewer new findings are dropped."),
+        "many calls in 20 hours to write, check and correct them. How many a run needs varies, but self-learn starts "
+        "writing only with three calls free, and goes on with a waiting finding only with two. At the limit "
+        "self-learn stops and tells you, and the findings already on the You page stay. With more calls you can start "
+        "them more often, and fewer new findings are dropped."),
     "user_model.findings_runs_per_week": _p("findings", "Times new findings are written in a week",
         "Self-learn writes new findings for the You page at most this many times in seven days, on a night or when "
         "you ask. On the other nights self-learn only checks the findings already on the page, when something behind "
@@ -369,13 +370,13 @@ _TABLE: dict[str, Plain] = {
         "the agent can look further before it answers."),
     "pane.max_budget_usd": _p("asked", "Most one chat beside a lesson may use",
         "Self-learn ends a chat beside a lesson or a group of lessons once the chat has used this much, counted at "
-        "API prices. You are not charged this amount, because the chat uses your Claude plan. You can still read what "
-        "was said and start a new chat."),
+        "API prices. The top of the settings page says who pays. You can still read what was said and start a new "
+        "chat."),
     # --------------------------------------------------------------- turns
     "sdk.max_budget_usd": _p("turns", "Most one model call may use",
         "Self-learn stops any single call, for whatever job, once the call has used this much, counted at API prices, "
-        "and the job goes on as if the call had failed. Empty means no limit. On your Claude plan you are not charged "
-        "this amount; on an API key or Amazon Bedrock the money is real.",
+        "and the job goes on as if the call had failed. Empty means no limit. The top of the settings page says who "
+        "pays.",
         cost="may"),
     "steward.turns_per_lesson": _p("turns", "Nightly review steps per lesson",
         "In the nightly review self-learn may take this many steps, such as reading a session or a rules file, for "

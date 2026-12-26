@@ -498,12 +498,13 @@ class _Course:
 def _kind(part: str, why: str) -> tuple[str, str]:
     """Which slip that code found this is, by its part and its kind: none of the
     figures, names and words that come from the text, or a repair that breaks
-    the same thing under another name would pass for one that got further. Of an
-    error only the refusals of `findings` are told apart, which are whole
-    sentences of its own; whatever Python says holds what it was given."""
+    the same thing under another name would pass for one that got further. The
+    refusals of `findings` are sentences of its own that say where and what, with
+    any name behind a colon; whatever else Python says holds what it was given."""
     lead, colon, rest = why.partition(": ")
     if lead in ("Cannot resolve this finding", "cannot be put together"):
-        why = rest if re.fullmatch(r"[A-Z][a-z]+[a-z0-9, ]*\.", rest) else lead
+        said = rest.partition(": ")[0].rstrip(".")
+        why = said if re.fullmatch(r"[A-Z][a-z]*[a-z0-9, ]*", said) else lead
     elif colon and lead.startswith("names an event"):
         why = lead
     else:

@@ -18,7 +18,7 @@ from starlette.testclient import TestClient
 
 from self_learn_ui import pane
 from self_learn_ui.app import create_app
-from self_learn_ui.engine.base import BlockStart, FakeEngine, FileChanged, Result, TextDelta
+from self_learn_ui.engine.base import BlockStart, FakeEngine, FileChanged, PaneEngine, Result, TextDelta
 from self_learn_ui.env import load_env
 from self_learn_ui.runner import FakeRunner, RunResult
 
@@ -462,7 +462,7 @@ class TestPostIterateSummaryRoute:
 # --------------------------------------------------------------- cap hit / r
 
 
-class _RaisingEngine:
+class _RaisingEngine(PaneEngine):
     """A minimal PaneEngine-shaped double whose start() raises before
     yielding — 09 §5's "pane engine start fails" row, exercised at the
     route level (mirrors test_pane.py's identical-purpose double)."""
@@ -798,7 +798,7 @@ class TestPaneSecurity:
 # ------------------------------------------------- Y-15 non-blocking start
 
 
-class _GatedRouteEngine:
+class _GatedRouteEngine(PaneEngine):
     """PaneEngine-shaped double whose start() blocks on an asyncio.Event —
     proves at the ROUTE level that the start POST returns while the first
     turn is still running (Y-15). The gate is set via the client's portal

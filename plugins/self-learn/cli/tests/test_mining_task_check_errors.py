@@ -129,13 +129,13 @@ def test_a_second_run_of_a_night_checks_only_what_is_left_of_it(tmp_path, monkey
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("SELF_LEARN_OVERRIDE_MINER_TASKS_CHECKED_PER_NIGHT", "2")
     monkeypatch.setattr(miner, "transcripts_root", lambda home: tmp_path)
-    path, clock, taken = mt.store_path(miner.miner_dir()), [NOW], []
+    path, clock, taken, on_disk = mt.store_path(miner.miner_dir()), [NOW], [], []
     mt.Store(path, {k: item(k) for k in (f"s{n}#L4" for n in range(1, 8))}).save()
     monkeypatch.setattr(mt, "_now", lambda: clock[0])
 
     def check(batch, **kw):
-        taken.append(keys := {i["key"] for i in batch})
-        assert keys <= mt.Store.load(path).tonight(clock[0])  # counted before the call, which may not come back
+        taken.append({i["key"] for i in batch})
+        on_disk.append(mt.Store.load(path).tonight(clock[0]))  # looked at below: what is raised in here is caught
         for i in batch if checked else ():
             i["status"] = "skipped"
         return mt.CheckOutcome(decided=len(batch)) if checked else mt.CheckOutcome(failure="no answer")
@@ -149,3 +149,4 @@ def test_a_second_run_of_a_night_checks_only_what_is_left_of_it(tmp_path, monkey
     monkeypatch.setenv("SELF_LEARN_OVERRIDE_MINER_TASKS_CHECKED_PER_NIGHT", "3")
     assert (run(1), run(1)) == ([2, 1], [2, 1]) and not taken[0] & taken[1]  # one more is allowed, and that is another one
     assert run(22) == [2, 1, 3]  # the next night has all of its own
+    assert on_disk == [taken[0], taken[0] | taken[1], taken[2]]  # counted before the call, which may not come back

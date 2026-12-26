@@ -229,6 +229,11 @@ def test_billing_route_names_each_route_and_passes_a_subscription():
     assert ask.billing_route({"ANTHROPIC_API_KEY": "  "}) is None
     assert ask.billing_route({"CLAUDE_CODE_USE_BEDROCK": "0"}) is None
     assert "ANTHROPIC_API_KEY" in ask.billing_route({"ANTHROPIC_API_KEY": "x"})
+    assert "Microsoft Foundry" in ask.billing_route({"CLAUDE_CODE_USE_FOUNDRY": "1"})
+    for header in ("x-api-key: placeholder-other", "Accept: a\nAUTHORIZATION : placeholder-other"):
+        why = ask.billing_route({"ANTHROPIC_CUSTOM_HEADERS": header})
+        assert "ANTHROPIC_CUSTOM_HEADERS" in why and "other" not in why
+    assert ask.billing_route({"ANTHROPIC_CUSTOM_HEADERS": "X-Team: reading", "CLAUDE_CODE_USE_FOUNDRY": "0"}) is None
     assert "bedrock" in ask.billing_route({}, provider="bedrock")
 
 

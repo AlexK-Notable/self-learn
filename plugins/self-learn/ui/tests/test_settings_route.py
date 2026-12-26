@@ -762,29 +762,64 @@ def test_only_what_can_cost_real_money_is_marked(tmp_path: Path) -> None:
                     "user_model-findings_calls_per_night": (False, False), "miner-max_run_usd": (False, True)}
 
 
-PLAN = "Self-learn's calls to Claude use your Claude plan, except where a setting is marked as costing real money."
-KEY = "{} is set in self-learn's environment and would be charged for every call self-learn makes to Claude, in place of your Claude plan."
-CLOUD = "Every call self-learn makes to Claude is paid for through {}."
+#: What a session is started with, and the end of the sentence for it: who, their calls, their environment.
+PAYS = [
+    ({}, {}, "{0} calls to Claude use your Claude plan"),
+    ({}, {"ANTHROPIC_API_KEY": "placeholder-theirs"},
+     "ANTHROPIC_API_KEY is set in {2} environment and would be charged for every call {1} makes to Claude, in place of your Claude plan."),
+    ({}, {"ANTHROPIC_AUTH_TOKEN": "placeholder-theirs"},
+     "ANTHROPIC_AUTH_TOKEN is set in {2} environment and would be charged for every call {1} makes to Claude, in place of your Claude plan."),
+    ({}, {"ANTHROPIC_CUSTOM_HEADERS": "x-api-key: placeholder-theirs"},
+     "ANTHROPIC_CUSTOM_HEADERS in {2} environment holds a key or token that would be charged for every call {1} makes to Claude, "
+     "in place of your Claude plan."),
+    ({}, {"ANTHROPIC_CUSTOM_HEADERS": "X-Team: reading"}, "{0} calls to Claude use your Claude plan"),
+    ({"occasions": ("route", "api")}, {"ANTHROPIC_API_KEY": "placeholder-theirs"}, "{0} calls to Claude use your Claude plan"),  # taken out then
+    ({"provider": ("name", "bedrock")}, {}, " call {1} makes to Claude is paid for through Amazon Bedrock."),
+    ({}, {"CLAUDE_CODE_USE_BEDROCK": "1"}, " call {1} makes to Claude is paid for through Amazon Bedrock."),
+    ({}, {"CLAUDE_CODE_USE_VERTEX": "1"}, " call {1} makes to Claude is paid for through Google Vertex AI."),
+    ({}, {"CLAUDE_CODE_USE_FOUNDRY": "1"}, " call {1} makes to Claude is paid for through Microsoft Foundry."),
+]
+ALONE = "groups. The background service could not be asked, so this is about the web UI only: "
+_PAY_NAMES = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_USE_BEDROCK",
+              "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 
 
-@pytest.mark.parametrize("config, env, says", [
-    ({}, {}, PLAN),
-    ({}, {"ANTHROPIC_API_KEY": "placeholder-theirs"}, KEY.format("ANTHROPIC_API_KEY")),
-    ({}, {"ANTHROPIC_AUTH_TOKEN": "placeholder-theirs"}, KEY.format("ANTHROPIC_AUTH_TOKEN")),
-    ({"occasions": ("route", "api")}, {"ANTHROPIC_API_KEY": "placeholder-theirs"}, PLAN),  # taken out of every session then
-    ({"provider": ("name", "bedrock")}, {}, CLOUD.format("Amazon Bedrock")),
-    ({}, {"CLAUDE_CODE_USE_BEDROCK": "1"}, CLOUD.format("Amazon Bedrock")),
-    ({}, {"CLAUDE_CODE_USE_VERTEX": "1"}, CLOUD.format("Google Vertex AI"))])
-def test_the_top_of_the_page_says_who_pays_now(tmp_path: Path, monkeypatch, config, env, says) -> None:
-    """By the rule of the inbox's Ask, over what a session would start with (S-290)."""
+@pytest.mark.parametrize("config, env, says", PAYS)
+@pytest.mark.parametrize("asked", ["the service", "the web UI"])
+def test_the_top_of_the_page_says_who_pays_and_who_was_asked(tmp_path: Path, monkeypatch, config, env, says, asked) -> None:
+    """The service answers with what its own environment gives, whatever the web UI's holds. Without
+    an answer the page says so, and speaks of the web UI alone, whatever the service's holds (S-290)."""
+    from self_learn import cli, reads_wire
+
     sb = make_env(tmp_path)
     for section, (key, value) in config.items():
         _write_config(sb.ledger, section, key, value)
+    other = {"ANTHROPIC_API_KEY": "placeholder-other"} if "plan" in says and "charged" not in says else {}
+
+    def rows(environment):
+        with monkeypatch.context() as process:
+            for name in _PAY_NAMES:
+                process.delenv(name, raising=False)
+            for name, value in environment.items():
+                process.setenv(name, value)
+            return cli.config_rows(sb.ledger)
     client, _ = make_client(sb)
-    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
+    service, ui = (env, other) if asked == "the service" else (other, env)
+    answer = reads_wire.Answer(data=json.loads(json.dumps(rows(service))))
+    for name in _PAY_NAMES:
         monkeypatch.delenv(name, raising=False)
-    for name, value in env.items():
+    for name, value in ui.items():
         monkeypatch.setenv(name, value)
+    if asked == "the service":
+        monkeypatch.delenv("SELF_LEARN_UI_CLI_BIN")
+        monkeypatch.setattr(reads_wire, "ask", lambda *_a, **_k: answer)
     text = client.get("/settings").text
     top = html.unescape(text.split('class="astra-deck">')[1].split("</p>")[0])
-    assert top.endswith("groups. " + says) and "placeholder-theirs" not in text
+    assert "placeholder" not in text.replace('placeholder="', "")
+    if asked == "the service":
+        assert says.format("Self-learn's", "self-learn", "self-learn's") in top.split("groups. ")[1] and "web UI" not in top
+    else:
+        assert ALONE + says.format("its", "it", "its").replace(" call it makes to Claude is", "every call it makes to Claude is") in top
+        assert top.count(".") == 2 and "Self-learn's" not in top
+        row = _row_html(text, "setting-row-provider-name")
+        assert ALONE.removeprefix("groups. ") in html.unescape(row)  # the same there

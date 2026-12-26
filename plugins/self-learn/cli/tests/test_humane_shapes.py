@@ -74,19 +74,19 @@ def test_the_limits_on_model_use_keep_the_values_they_had():
 
 
 def test_every_setting_that_can_cost_real_money_says_so():
-    """One that is a sum of dollars and carries no mark says why they are not charged. Only
-    what refuses every way to be charged may: the others go through whatever provider is set."""
+    """A sum of dollars that carries no mark says what it is counted in, and that the top of the
+    page says who pays. No text promises by itself that nobody is charged."""
     words = {s.name: settings_plain.plain_for(s.name) for s in settings.REGISTRY}
     marked = {name for name, w in words.items() if w.cost}
     assert {"occasions.api_monthly_usd", "occasions.embed_monthly_usd", "occasions.route", "sdk.max_budget_usd",
             "provider.name"} <= marked
     assert {name for name in words if name.endswith("_usd") and name not in marked} == {"pane.max_budget_usd"}
-    assert "You are not charged this amount" in words["pane.max_budget_usd"].plain
+    for name in ("pane.max_budget_usd", "miner.max_run_usd", "sdk.max_budget_usd"):
+        assert "counted at API prices" in words[name].plain and "The top of the settings page says who pays" in words[name].plain
+    assert not [name for name, w in words.items() if "not charged" in w.plain]
     for name, w in words.items():
-        if "not charged" in w.plain and name in marked:
-            assert "On your Claude plan you are not charged" in w.plain and "Amazon Bedrock the money is real" in w.plain, name
         if name in marked:
-            assert any(told in w.plain for told in ("API key", "charge", "money")), name
+            assert any(told in w.plain for told in ("API key", "charge", "money", "who pays")), name
 
 
 def test_the_import_check_refuses_a_registry_entry_without_words(monkeypatch):

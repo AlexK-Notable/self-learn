@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from self_learn import ask
 from self_learn.settings import ATTENTION_CLASS_VALUES
 from self_learn.settings_plain import GROUPS
 
@@ -23,7 +24,15 @@ from .models import CliRead
 
 
 def read_settings(home: Path) -> CliRead:
-    return ledger.settings(home)
+    """The rows. When the background service gave no answer, they say who pays
+    for a process of this server's own environment, and not for the jobs: the
+    provider's row then says that, and speaks of the web UI alone (S-290)."""
+    read = ledger.settings(home)
+    if read.from_service or not isinstance(read.data, list):
+        return read
+    return CliRead(data=[{**row, "now": ask.who_pays(home, web_ui=True)}
+                         if isinstance(row, dict) and row.get("name") == "provider.name" else row for row in read.data], error=read.error)
+
 
 #: The group a row with no (or an unknown) ``group`` falls into, so a
 #: partial read or an older CLI never makes a setting disappear.
@@ -88,9 +97,8 @@ _COST_WORDS = {"yes": "Costs real money", "may": "Can cost real money"}
 
 
 def paid_by(rows: list[dict[str, Any]]) -> str:
-    """Who pays for the calls to Claude, in the CLI's own words: the state of
-    the provider's row, worked out where the read was answered, which is the
-    service that runs the jobs. Empty when the row does not say."""
+    """Who pays for the calls to Claude: the state of the provider's row, which
+    says whose calls it is about. Empty when the row does not say."""
     return next((str(row.get("now") or "") for row in rows if row.get("name") == "provider.name"), "")
 
 

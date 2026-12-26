@@ -1353,9 +1353,30 @@ def test_a_slot_that_is_broken_under_a_new_name_each_time_is_the_same_slip(world
     assert (done["kept"], done["refused"]) == (0, 1) and world.sessions.kinds.count("repair") == 2
 
 
+@pytest.mark.parametrize("first, second", [
+    (("headline", "You skip {count:missingSet}."), ("lead", "You said {quote:missingQuote}.")),   # another field and another kind
+    (("lead", "You said {quote:missingQuote}."), ("lead", "You skip {count:missingSet}.")),        # the same field
+    (("headline", "You skip {count:missingA}."), ("lead", "You skip {count:missingB}.")),          # the same kind
+    (("headline", "You hold {title:um-ffffffff}."), ("lead", "You hold {title:um-eeeeeeee}.")),
+    (("headline", "You {skip} it."), ("lead", "You {skip} it.")),
+    (("lead", "You skip {count:missingSet}."), ("exhibits", [*offer()["exhibits"], {"kind": "pie", "of": A, "sets": ["a", "missingSet"]}]))])
+def test_another_broken_slot_is_another_slip(world, first, second):
+    """Each round mends one thing, and finds the next one broken. No check can read the text until both are whole."""
+    def broken(*faults):
+        given = offer(lead=f"One a. {LAST}")
+        for field, value in faults:
+            (given if field == "exhibits" else given["text"])[field] = value
+        return given
+    world.write(broken(first, second) if first[0] != second[0] else broken(first))
+    texts = [broken(second), broken()]
+    world.sessions.does["repair"] = lambda prompt: {"findings": [{"n": 1, **texts[world.sessions.kinds.count("repair") - 1]}]}
+    assert world.night()["kept"] == 1 and world.sessions.kinds.count("repair") == 2
+
+
 @pytest.mark.parametrize("one, other", [
     ("Cannot resolve this finding: 'missingA'", "Cannot resolve this finding: 'missing.B'"),
-    ("cannot be put together: 'Missing one.'", "cannot be put together: Invalid isoformat string: 'x'"),
+    ("Cannot resolve this finding: Unknown count in the lead: missingA.", "Cannot resolve this finding: Unknown count in the lead: b."),
+    ("cannot be put together: 'Missing one.'", "cannot be put together: 'Missing two: x.'"),
     ("counts reading r, which did not hold and is left out", "counts reading other_1, which did not hold and is left out"),
     ("names an event that its moment does not show: a flood", "names an event that its moment does not show: a fire"),
     ("is 950 characters long as printed; at most 900", "is 1000 characters long as printed; at most 900")])

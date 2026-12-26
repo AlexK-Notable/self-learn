@@ -7446,7 +7446,8 @@ never sorted under a type, and a missed prediction is told as a single case with
      That count decides wherever a check read the mended text, also when code finds a slip in it beside: one that is too long,
      say, is still checked. A text that cannot be put together, or that holds something no author may write, gets no check, so
      nothing is counted: such a round has helped unless its slip is of a kind that an earlier text of the finding had in the same
-     part. The kind holds nothing of the text: the same slot broken under another name is the same slip. The answers about the whole are reasons to mend, and are not counted.
+     part. The kind says which field broke and which lookup failed, and holds nothing of the text: the same slot broken under another
+     name is the same slip, and a broken quote after a broken count is another. The answers about the whole are reasons to mend, and are not counted.
      When that is over and its headline, consequence or lead still fails, it is refused or, when it stood, withdrawn; a repair
      whose text code refuses says nothing against one that stands. One that repeats a closed finding or is not worth reading
      ends at once.

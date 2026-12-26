@@ -31,7 +31,7 @@ place this is decided.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -582,6 +582,8 @@ class CliRead:
 
     data: Any | None
     error: str | None = None
+    #: The background service answered, with what its own environment gives.
+    from_service: bool = field(default=False, compare=False)
 
     @property
     def ok(self) -> bool:

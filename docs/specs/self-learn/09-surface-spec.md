@@ -1230,10 +1230,17 @@ returns, row for row; it computes no value and keeps no copy of the registry.
   ("Costs real money"), `may` ("Can cost real money": it depends on another
   setting, which the text names) or empty, and the mark stands beside the source
   chip. Who pays for the rest the page says once, under its heading: the
-  person's Claude plan; an API key or token in self-learn's environment, by the
-  name of its variable; or Amazon Bedrock (or Google Vertex AI). It is the `now` of
-  the row `provider.name`, by the rule of the inbox's Ask (`ask.who_pays`), worked
-  out by the process that answers the read, so by the host service when it runs. A sum in dollars says in its text when it is charged and when not.
+  person's Claude plan; an API key or token, by the name of the variable that
+  holds it (`ANTHROPIC_CUSTOM_HEADERS` too, when a line of it signs in); or the
+  cloud (Amazon Bedrock, Google Vertex AI, Microsoft Foundry). One function
+  decides that, `ask.payer`, for Ask, the chat, this sentence and the nightly
+  reader. The sentence is the `now` of the row `provider.name` and says whose
+  environment was looked at. When the host service answered the read, it is about
+  self-learn's own jobs. When it gave no answer, the web UI looks at its own
+  environment, and the sentence says that the service could not be asked and that
+  it is about the web UI only. No text of a row promises that nothing is charged:
+  a limit in dollars says that it is counted at API prices and that the top of the
+  page says who pays.
 - **Where a value comes from** stands under the text, in words (Default, Set in
   config.yaml, Set in the environment, Set for this terminal only; any other source is shown as the
   CLI wrote it), and the key in small faint type for checking against the command
@@ -1973,9 +1980,12 @@ pattern; no client-side markdown dependency).
   same excerpt rule as the worker prompt pin, 08 §7) — rides in the
   first user message, never in the system prompt.
 - **Only on the subscription** (S-290): the rule of the inbox's Ask (C8,
-  `ask.env_billing`) is asked before a chat starts. With an API key or token in
-  the environment it would start with, or another provider than Anthropic, the
-  chat ends at once with the reason and nothing is sent.
+  `ask.env_billing`) is asked before a chat starts (`PaneEngine.refusal`). With
+  an API key or token in the environment it would start with, or another provider
+  than Anthropic, the chat is not started and the page shows the reason. That is
+  no turn and no end: nothing is written into a saved conversation, none is put
+  away, and one that was to be resumed can be resumed as before; Retry then
+  resumes it.
 - **Caching is opportunistic economics, never a dependency** (carried;
   5-minute default TTL). The byte-stable prefix maximizes whatever
   caching the auth path provides; the design budget assumes zero cache

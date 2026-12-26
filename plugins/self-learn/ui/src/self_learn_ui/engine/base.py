@@ -139,8 +139,17 @@ class PaneContext:
     resume_session_id: str | None = None
 
 
+class ChatRefused(Exception):
+    """The chat may not be started. Nothing was sent, and no session began or ended."""
+
+
 class PaneEngine(ABC):
     """The seam. See module docstring for the exact pinned shape."""
+
+    def refusal(self, ctx: PaneContext) -> str | None:
+        """Why no session may be opened for *ctx* now, or ``None``. Asked
+        before anything of the chat is saved (S-290)."""
+        return None
 
     @abstractmethod
     def start(self, ctx: PaneContext) -> AsyncIterator[PaneEvent]:
