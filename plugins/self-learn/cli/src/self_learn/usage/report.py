@@ -25,12 +25,13 @@ _TABLES = ("runs", "calls", "call_models", "limit_checks", "plan_windows", "peri
 def status(home: Path) -> dict[str, Any]:
     """What is in the file. ``state``: ``none``, ``ok`` or ``unreadable``."""
     place = db.folder(home)
-    waiting = sorted((place / "waiting").glob("*.json"))
+    waiting = db.waiting(home)
     copy = place / "usage.snapshot.sqlite3"
     out: dict[str, Any] = {
         "path": str(db.path(home)), "state": "none", "version": None, "waiting": len(waiting),
         "copied_at": db.stamp(datetime.fromtimestamp(copy.stat().st_mtime, timezone.utc)) if copy.exists() else None,
     }
+    out["vanished"] = not db.path(home).exists() and (place / "began").exists()
     if not db.path(home).exists():
         return out
     try:
@@ -86,6 +87,10 @@ def _not_recorded(home: Path, base: sqlite3.Connection, since: str) -> dict[str,
 def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
     """``(verdict, name, detail)`` rows, as the other ``doctor`` verbs give."""
     found = status(home)
+    if found["state"] == "none" and found["vanished"]:
+        return [("WARN", "usage", "the usage database is gone, though there was one; the daily copy is in the same folder")]
+    if found["state"] == "none" and found["waiting"]:
+        return [("OK", "usage", f"{found['waiting']} files of rows wait for the database to be made")]
     if found["state"] == "none":
         return [("OK", "usage", "nothing has been recorded yet")]
     if found["state"] == "unreadable":
@@ -130,14 +135,23 @@ def bring_in(home: Path, *, copies: bool, really: bool, as_json: bool) -> int:
         return 1
     try:
         done = (imports.from_session_copies if copies else imports.from_journals)(home, really=really)
+    except imports.NotYet:
+        print("usage import: bring in the journals first; the session copies are held against them", file=sys.stderr)
+        return 1
     except imports.AlreadyDone:
         print("usage import: this was brought in before, so nothing was changed", file=sys.stderr)
         return 1
+    except Exception as exc:  # noqa: BLE001 -- a message or a trace could name a file or quote a row
+        print(f"usage import: it could not be finished ({type(exc).__name__}), so nothing was added", file=sys.stderr)
+        return 1
+    months = done.pop("months", [])
     if as_json:
-        print(json.dumps({"dry_run": not really, "sources": done}, indent=2))
+        print(json.dumps({"dry_run": not really, "sources": done, "months_left_out": months}, indent=2))
         return 0
     print(f"{'source':<22}{'read':>7}{'added':>7}  left out")
     for source, row in done.items():
         print(f"{source:<22}{row['read']:>7}{row['added']:>7}  {', '.join(f'{n} {why}' for why, n in row['left'].items())}")
+    if months:
+        print("Embeddings of these months are left out, because what some requests used is not known: " + ", ".join(months))
     print("Nothing was saved: this was a dry run." if not really else "Saved.")
     return 0

@@ -1405,7 +1405,7 @@ def _build_parser() -> argparse.ArgumentParser:
     usage_sub = usage_p.add_subparsers(dest="usage_command", metavar="<verb>")
     usage_status = usage_sub.add_parser(
         "status", help="how much is recorded for each job, since when, and what is missing")
-    usage_import = usage_sub.add_parser("import", help="bring in, once, what the older journals say of the time before")
+    usage_import = usage_sub.add_parser("import", allow_abbrev=False, help="bring in, once, what the older journals say of the time before")
     usage_import.add_argument("--session-copies", action="store_true", help="instead of the journals, the token counts in "
                               "the kept copies of the steward's, worker's and overseer's sessions; after the journals")
     usage_import.add_argument("--dry-run", action="store_true", help="count what would be added, and add nothing")
@@ -6049,7 +6049,8 @@ def _main(argv: list[str] | None = None) -> int:
     # `skill script run` (S-261): a helper script is run in the middle of an
     # agent's work, and must not start a mining run beside it.
     if (args.command not in ("mine", "init", "serve", "attention", "ask", "summarise", "select", "read", "provenance", "title", "user-model", "occasions", "usage")
-            and getattr(args, "script_command", None) != "run"):
+            and getattr(args, "script_command", None) != "run"
+            and getattr(args, "doctor_command", None) != "usage"):
         try:
             # no_push is passed EXPLICITLY (BLOCKER D): this tick runs
             # before dispatch for every command, so `reject --no-push` used

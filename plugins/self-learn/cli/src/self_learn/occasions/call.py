@@ -109,7 +109,7 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
         ok = True
     except Exception as exc:
         if not asked:  # a session that was asked for says itself how it went
-            usage_record.refused(home, spec.usage, spec.model, lambda: "api-key" if route == "api" else usage_record.payer_of(spec))
+            usage_record.refused(spec, who="api-key" if route == "api" else None)
         # Transport exceptions may contain credentials or request text.
         failed = exc if isinstance(exc, CallFailed) else CallFailed("Could not run the model session.", environment=True)
         failed.sent, failed.usage, failed.cost_usd = sent, usage, estimate if cost is None else cost

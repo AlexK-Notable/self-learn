@@ -8202,7 +8202,8 @@ def _drive_run(
                     _update_manifest(home, run_id, reason=f"packet {packet_index} repair allowance", update=lambda current: current["packets"][packet_index - 1].update(repair_remaining=0))
                 repair_started = time.monotonic()
                 fsops.atomic_write(shared_brief, prompt.shared, fsync=True)
-                repair = invocation.write_session(_repair_spec(spec, repair_message))
+                repair_spec = _repair_spec(spec, repair_message)
+                repair = invocation.write_session(repair_spec)
                 outcomes.append(repair)
                 result.calls += 1
                 # 2026-09-27 (fail-state audit finding 4): one retry of
@@ -8220,7 +8221,7 @@ def _drive_run(
                         "status": "transient-retry", "packet": packet_index,
                         "call": "repair", **repair_retry})
                     model_failures.backoff()
-                    repair = invocation.write_session(usage.again(_repair_spec(spec, repair_message)))
+                    repair = invocation.write_session(usage.again(repair_spec))
                     outcomes.append(repair)
                     result.calls += 1
                 if not repair.ok:

@@ -5,14 +5,16 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import subprocess
+import time
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
+from self_learn.primitives import locks
 from self_learn.sdksession.fake import FakeSdkClient
-from self_learn.usage import db
+from self_learn.usage import db, record
 from self_learn_ui.engine import sdk
 from self_learn_ui.engine.base import PaneContext
 
@@ -31,6 +33,7 @@ def home(tmp_path, monkeypatch):
 
 
 def rows(home, table, columns):
+    db.save(home, [])  # as the end of any run does: what a call left waiting is added
     with closing(db.read_only(home)) as base:
         return base.execute(f"SELECT {columns} FROM {table} ORDER BY rowid").fetchall()
 
@@ -110,6 +113,82 @@ def test_a_page_that_goes_away_in_the_middle_ends_the_turn(home, monkeypatch):
     client = Client(home, answer(0.25)[:1], hang=True)
     chat(home, monkeypatch, client, script)
     assert rows(home, "calls", "ending, tokens_known") == [("interrupted", "partial")]
+
+
+def test_a_turn_after_one_that_lost_its_answer_does_not_pay_for_it(home, monkeypatch):
+    async def script(engine, context):
+        await heard(engine.start(context))
+        await heard(engine.send("and then?"))
+        await heard(engine.send("and now?"))
+        await engine.close()
+
+    chat(home, monkeypatch, Client(home, answer(0.25)[:1], answer(3.0), answer(3.5)), script)
+    assert rows(home, "calls", "ending, resumed, session_total_usd, reported_usd, claude_session_id") == [
+        ("interrupted", 0, None, None, SID), ("answered", 1, 3.0, None, SID), ("answered", 1, 3.5, 0.5, SID)]
+
+
+@pytest.mark.parametrize("last, ending", [([RuntimeError("gone")], "failed"), ([], "interrupted"), (answer(0.25), "ok")])
+def test_a_chat_ends_as_its_last_turn_did(home, monkeypatch, last, ending):
+    async def script(engine, context):
+        await heard(engine.start(context))
+        await engine.close()
+
+    chat(home, monkeypatch, Client(home, last), script)
+    assert rows(home, "runs", "ending") == [(ending,)]
+
+
+def test_a_chat_does_not_wait_for_a_busy_record(home, monkeypatch):
+    db.save(home, [])
+    lock = db.folder(home) / "usage.lock"
+    took = []
+
+    async def script(engine, context):
+        began = time.monotonic()
+        await heard(engine.start(context))
+        took.append(time.monotonic() - began)
+        await engine.close()
+
+    client = Client(home, answer(0.25))
+    client.query = FakeSdkClient(pid=None).query  # type: ignore[method-assign]
+    with locks.open_lock(lock, purpose="private") as fh, locks.acquire(fh.fileno(), path=lock, wait=0):
+        chat(home, monkeypatch, client, script)
+    assert took[0] < 0.4 and rows(home, "calls", "ending") == [("answered",)]
+
+
+@pytest.mark.parametrize("broken", ["Call", "run_row"])
+def test_a_broken_record_leaves_the_chat_and_its_closing_alone(home, monkeypatch, broken):
+    def fails(*_a, **_k):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(record, broken, fails)
+    client = Client(home, answer(0.25))
+    client.query = FakeSdkClient(pid=None).query  # type: ignore[method-assign]
+    got = []
+
+    async def script(engine, context):
+        got.extend(await heard(engine.start(context)))
+        await engine.close()
+
+    chat(home, monkeypatch, client, script)
+    assert got[-1].cost_usd == 0.25 and client.disconnect_calls == 1
+
+
+def test_a_chat_whose_threads_are_gone_is_still_answered_and_closed(home, monkeypatch):
+    def gone(*_a, **_k):
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(asyncio, "to_thread", gone)
+    monkeypatch.setattr(asyncio.BaseEventLoop, "run_in_executor", gone)
+    client = Client(home, answer(0.25))
+    client.query = FakeSdkClient(pid=None).query  # type: ignore[method-assign]
+    got = []
+
+    async def script(engine, context):
+        got.extend(await heard(engine.start(context)))
+        await engine.close()
+
+    chat(home, monkeypatch, client, script)
+    assert got[-1].cost_usd == 0.25 and client.disconnect_calls == 1
 
 
 def test_a_chat_goes_on_when_nothing_can_be_recorded(home, monkeypatch):

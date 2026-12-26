@@ -2872,6 +2872,9 @@ def _reexec(argv: list[str], env: dict[str, str]) -> None:
 
         _serve_windows.relaunch(env)
         return
+    from .usage import db as usage_db
+
+    usage_db.flush()  # what this process kept back would go with it: exec skips the end of a process
     os.execve(sys.executable, argv, env)
 
 

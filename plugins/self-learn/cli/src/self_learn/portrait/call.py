@@ -98,7 +98,7 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
         )
         refused = ask.spec_billing(spec)
         if refused is not None:
-            usage_record.refused(home, spec.usage, chosen, lambda: usage_record.payer_of(spec))
+            usage_record.refused(spec)
             raise CallFailed(f"It runs only on a Claude subscription: {refused}", environment=True)
         lifecycle.sweep_orphan("ask", "portrait-" + name, spec.log)
     except OSError as exc:

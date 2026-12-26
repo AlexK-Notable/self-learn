@@ -1,8 +1,8 @@
 """The rows of runs and calls, made from what the jobs and Claude Code say.
 
-A call's row is saved before anything is sent and once more when it is over.
-Everything here is caught: a mistake in the record costs a row, never the
-work it is about.
+A call's row is saved before anything is sent and once more when it is over,
+each time in one short attempt that waits for nobody. Everything here is
+caught: a mistake in the record costs a row, never the work it is about.
 """
 
 from __future__ import annotations
@@ -14,12 +14,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, ParamSpec
+from typing import Any, ParamSpec, cast
 
 from . import db, shape
-from .context import STEPS, Run, Tag, by_hand, current, current_step, fits, new_request
+from .context import STEPS, Run, Tag, by_hand, current, current_step, fits, new_request, same_ledger
 
-__all__ = ["Call", "embedding", "payer", "payer_of", "refused", "run_row", "usable"]
+__all__ = ["Call", "call", "embedding", "nothing", "payer", "payer_of", "refused", "run_row", "usable"]
 
 _P = ParamSpec("_P")
 _COUNTS = ("input_tokens", "cache_write_5m", "cache_write_1h", "cache_write_other", "cache_read", "output_tokens")
@@ -36,14 +36,6 @@ def _never_fails(fn: Callable[_P, None]) -> Callable[_P, None]:
     return inner
 
 
-def _home(run: Run | None) -> Path:
-    if run is not None and run.home is not None:
-        return run.home
-    from ..ledger import resolve_home
-
-    return resolve_home()
-
-
 def _of(run: Run) -> dict[str, Any]:
     over = run.ended_at is not None
     return {
@@ -57,7 +49,7 @@ def _of(run: Run) -> dict[str, Any]:
 def run_row(run: Run) -> None:
     """Save *run* as it stands. One without a ledger is nobody's."""
     if run.home is not None:
-        db.save(run.home, [("runs", _of(run))])
+        db.save(run.home, [("runs", _of(run))], soon=run.ended_at is None)
 
 
 def payer(env: Mapping[str, str]) -> str:
@@ -148,7 +140,9 @@ class Call:
     model_asked: str | None = None
     payer: str = "unknown"
     prompt_chars: int | None = None
-    #: The session it goes on with, and that session's total before it.
+    #: It goes on with an earlier turn: of which session, and that session's
+    #: total before it, each where it is known for certain.
+    continues: bool = False
     resumes: str | None = None
     total_before: float | None = None
     sent: bool = False
@@ -171,6 +165,8 @@ class Call:
         tag, here = tag or Tag("unknown"), current()
         if tag.step not in STEPS:
             tag = replace(tag, step="unknown")
+        if here is not None and not same_ledger(here.home, Path(home)):
+            here = None
         if here is not None and fits(tag.step, here.job):
             return cls(tag, Path(home), here, **more)
         own = Run(STEPS[tag.step].job, here.started_by if here else by_hand(), home=Path(home),
@@ -183,14 +179,17 @@ class Call:
     def launch(self, model: str | None, env: Mapping[str, str], *, resumes: str | None = None) -> None:
         """All is ready and nothing is sent. *env*: what the session's
         environment adds to this process's."""
-        self.model_asked, self.payer = model, payer({**os.environ, **env})
+        self.model_asked = model
+        try:
+            self.payer = payer({**os.environ, **env})
+        except Exception:  # noqa: BLE001 -- the call counts, whoever pays
+            self.payer = "unknown"
         self.begin(resumes=resumes)
 
     @_never_fails
     def begin(self, *, resumes: str | None = None) -> None:
-        self.resumes = self.session_id = resumes
-        if resumes is not None and self.total_before is None:
-            self.total_before = _total_of(self.home, resumes)
+        if resumes is not None:
+            self.continues, self.resumes, self.session_id = True, resumes, resumes
         self.started_at, self._began = datetime.now(timezone.utc), time.monotonic()
         self._save()
 
@@ -202,16 +201,25 @@ class Call:
         if kind == "SystemMessage" and message.subtype == "init":
             self._heard_start(message.data)
         elif kind == "AssistantMessage":
+            self._noted(message.session_id)
             self._heard_reply(message.model, message.message_id, message.usage,
                               sum(type(block).__name__ == "ToolUseBlock" for block in message.content))
         elif kind == "RateLimitEvent":
             self._heard_window(message.rate_limit_info)
         elif kind == "ResultMessage":
             self.result = message
+            self._noted(message.session_id)
             self.over()
+
+    def _noted(self, session: Any) -> None:
+        """The session's id as soon as anything names it: a turn that never
+        ends still has one."""
+        if isinstance(session, str) and session:
+            self.session_id = session
 
     def _heard_start(self, data: Any) -> None:
         """Claude Code's first message."""
+        self._noted(data.get("session_id") if isinstance(data, Mapping) else None)
         source = data.get("apiKeySource") if isinstance(data, Mapping) else None
         self.key_source = "managed-key" if source == "/login managed key" else source if isinstance(source, str) else None
 
@@ -236,6 +244,7 @@ class Call:
             "status": info.status, "used_fraction": info.utilization, "resets_at": when(info.resets_at),
             "overage_status": info.overage_status})
 
+    @_never_fails
     def over(self) -> None:
         """The answer is there, or never comes: what follows is clearing up."""
         self._over = self._over or time.monotonic()
@@ -298,13 +307,13 @@ class Call:
             return {**row, "tokens_known": "partial" if models else "none", "usage_from": "messages" if models else "none"}, models
         row["usage_from"], row["session_total_usd"] = "result", total
         if total is not None:
-            own = total if self.resumes is None else None if self.total_before is None else round(total - self.total_before, 9)
+            own = total if not self.continues else None if self.total_before is None else round(total - self.total_before, 9)
             if own is not None and own >= 0:  # less than before is another count: this call's part is not known
                 row["reported_usd"], row["cost_known"] = own, "complete"
-        if self.resumes is None and isinstance(split, Mapping) and split:
-            models = [self._split(name, used, usage if len(split) == 1 else None) for name, used in split.items()
-                      if isinstance(used, Mapping)]
-            whole = all(m["input_tokens"] is not None and m["output_tokens"] is not None for m in models)
+        if not self.continues and isinstance(split, Mapping) and split:
+            models = [self._split(name, used if isinstance(used, Mapping) else {}, usage if len(split) == 1 else None)
+                      for name, used in split.items()]
+            whole = all(m[n] is not None for m in models for n in ("input_tokens", "output_tokens", "cache_read", "cache_write_other"))
             return {**row, "tokens_known": "complete" if whole else "partial"}, models
         if isinstance(usage, Mapping) and self.answered_by:
             # The running split of a resumed session counts its earlier turns
@@ -351,7 +360,7 @@ class Call:
             "id": self.id, "run_id": self.run.id, "job": self.run.job, "step": self.tag.step, "kind": self.kind,
             "request_id": self.tag.request, "attempt": self.tag.attempt, "model_asked": self.model_asked, "payer": self.payer,
             "key_source": self.key_source, "started_at": db.stamp(self.started_at), "claude_session_id": self.session_id,
-            "resumed": self.resumes is not None, "items": self.tag.items, "prompt_chars": self.prompt_chars, "covers": 1,
+            "resumed": self.continues, "goes_on_with": self.resumes, "items": self.tag.items, "prompt_chars": self.prompt_chars, "covers": 1,
             "cost_known": "none", "tokens_known": "none", "usage_from": "none",
         }
         if end is not None:
@@ -365,40 +374,64 @@ class Call:
             ("runs", _of(self.run)), ("calls", row),
             *(("call_models", {"call_id": self.id, "slot": n, **m}) for n, m in enumerate(models or ())),
             *(("plan_windows", w) for w in (self.windows if end is not None else ())),
-        ])
+        ], soon=True)
 
 
-def _total_of(home: Path, session: str) -> float | None:
-    """What a session's last recorded turn gave as its running total."""
-    import sqlite3
-    from contextlib import closing
+class _Nothing:
+    """In place of a :class:`Call` that could not be made: takes every word
+    and does nothing."""
 
+    result = session_id = None
+
+    def __getattr__(self, _name: str) -> Callable[..., None]:
+        return lambda *_a, **_k: None
+
+
+def nothing() -> Call:
+    return cast(Call, _Nothing())
+
+
+def call(tag: Tag | None, home: Path | str, **more: Any) -> Call:
+    """:meth:`Call.of` for the hooks: whatever goes wrong with the record,
+    they get something they can talk to."""
     try:
-        with closing(db.read_only(home)) as base:
-            row = base.execute("SELECT session_total_usd FROM calls WHERE claude_session_id = ? AND ending IS NOT 'not-started' "
-                               "ORDER BY started_at DESC LIMIT 1", (session,)).fetchone()
-    except sqlite3.Error:
-        return None
-    return row[0] if row else None
+        return Call.of(tag, home, **more)
+    except Exception as exc:  # noqa: BLE001 -- see the module
+        db._say(f"a call could not be recorded ({type(exc).__name__})")  # noqa: SLF001
+        return nothing()
 
 
 @_never_fails
-def refused(home: Path | str, tag: Tag | None, model: str | None, who: Callable[[], str]) -> None:
-    """A call that was turned down before anything was sent."""
-    call = Call.of(tag, home, model_asked=model, payer=who())
-    call._save({"ending": "not-started", "failure": "unavailable", "failure_class": "environment"})  # noqa: SLF001
+def refused(spec: Any, *, model: str | None = None, who: str | None = None) -> None:
+    """The session of *spec* was turned down before anything was sent. *who*
+    would have paid, where that is not what its environment says."""
+    here = Call.of(spec.usage, spec.settings_home, model_asked=model or spec.model, payer=who or payer_of(spec),
+                   prompt_chars=len(spec.prompt))
+    here._save({"ending": "not-started", "failure": "unavailable", "failure_class": "environment"})  # noqa: SLF001
 
 
 @_never_fails
 def usable(home: Path | str, tag: Tag | None, could: bool) -> None:
     """Whether the job could use the answer to the call with *tag*."""
     if tag is not None:
-        db.save(home, [("usable", {"request_id": tag.request, "attempt": tag.attempt, "usable": could})])
+        db.save(home, [("usable", {"request_id": tag.request, "attempt": tag.attempt, "usable": could})], soon=True)
 
 
 def embedding(model: str, request: str, attempt: int, texts: int, chars: int) -> Call:
     """One embedding request about to be sent, for the step it is made in."""
-    call = Call.of(Tag(current_step() or "unknown", attempt, texts, request), _home(current()), kind="embedding",
-                   model_asked=model, payer="gemini", prompt_chars=chars, sent=True)
-    call.begin()
-    return call
+    try:
+        name, home = current_step()
+        here = current()
+        if home is None and here is not None:
+            home = here.home
+        if home is None:
+            from ..ledger import resolve_home
+
+            home = resolve_home()
+        one = Call.of(Tag(name or "unknown", attempt, texts, request), home, kind="embedding",
+                      model_asked=model, payer="gemini", prompt_chars=chars, sent=True)
+    except Exception as exc:  # noqa: BLE001 -- see the module
+        db._say(f"a call could not be recorded ({type(exc).__name__})")  # noqa: SLF001
+        return nothing()
+    one.begin()
+    return one

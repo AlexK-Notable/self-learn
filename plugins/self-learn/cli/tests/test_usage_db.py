@@ -223,9 +223,10 @@ def test_a_waiting_file_that_makes_no_sense_is_noted_and_does_not_block(home):
     db.save(home, [run_row()])
     place = db.folder(home) / "waiting"
     place.mkdir(exist_ok=True)
-    (place / "1.json").write_text("{half", encoding="utf-8")
-    (place / "2.json").write_text(json.dumps({"version": 1, "rows": [call_row(run_row())]}), encoding="utf-8")
-    (place / "3.json").write_text(json.dumps({"version": 1, "rows": [run_row()]}), encoding="utf-8")
+    names = [f"{time.time_ns() - 10**9 + n:020d}-{n:08x}.json" for n in range(3)]
+    (place / names[0]).write_text("{half", encoding="utf-8")
+    (place / names[1]).write_text(json.dumps({"version": 1, "rows": [("nothing", {"id": 1})]}), encoding="utf-8")
+    (place / names[2]).write_text(json.dumps({"version": 1, "rows": [run_row()]}), encoding="utf-8")
     db.save(home, [run_row()])
     assert waiting(home) == [] and len(list(place.glob("*.unusable"))) == 2
     assert len(rows(home, "runs")) == 3 and rows(home, "gaps", "reason") == [("refused-row",)] * 2
@@ -235,7 +236,7 @@ def test_what_can_be_kept_nowhere_is_counted(home, monkeypatch, capsys):
     db.save(home, [run_row()])
     full = OSError(28, "No space left on device")
     with monkeypatch.context() as m:
-        m.setattr(db, "_save", lambda *_a: (_ for _ in ()).throw(sqlite3.OperationalError("database or disk is full")))
+        m.setattr(db, "_save", lambda *_a, **_k: (_ for _ in ()).throw(sqlite3.OperationalError("database or disk is full")))
         m.setattr(db.fsops, "private_write", lambda *_a, **_k: (_ for _ in ()).throw(full))
         run = run_row()
         db.save(home, [run])
@@ -267,8 +268,7 @@ def test_while_the_ledger_is_locked_here_rows_are_kept_for_the_next_save(home):
 
 
 def test_the_last_rows_kept_back_are_saved_when_the_process_ends(home):
-    with gitops.commit_lock(home):
-        db.save(home, [run_row()])
+    db._held.append((home, [run_row()]))
     db._last_chance()
     assert len(rows(home, "runs")) == 1
 

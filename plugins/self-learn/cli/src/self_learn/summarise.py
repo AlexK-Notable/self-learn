@@ -69,6 +69,7 @@ from typing import IO, Any, TextIO
 from . import ask, attention, attention_packet, gitops, intents, invocation, settings, usage, workspace
 from .ledger import resolve_home
 from .primitives import chrono, fsops, locks
+from .usage import record as usage_record
 
 __all__ = [
     "KINDS",
@@ -632,6 +633,7 @@ def _run(home: Path, target: str, *, again: bool, stream: bool, out: TextIO, err
     )
     reason = ask.spec_billing(spec)
     if reason is not None:
+        usage_record.refused(spec)
         return _fail(emitter, err, "money",
                      f"not summarised: {reason}. Nothing was sent; summaries run only on your "
                      "Claude subscription", EXIT_MONEY)

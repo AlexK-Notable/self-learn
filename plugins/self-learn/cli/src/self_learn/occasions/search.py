@@ -240,7 +240,7 @@ def _embed(home, store, now, provider, inputs, query, result):
     stats = getattr(provider, "stats", {})
     before = stats.get("prompt_tokens", 0)
     try:
-        with usage.step("occasions.embed"):
+        with usage.step("occasions.embed", home=home):
             if isinstance(provider, gemini.GeminiEmbedder):
                 vectors = provider.embed_batch(texts, query=query, before_attempt=reserve)
             else:

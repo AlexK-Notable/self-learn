@@ -79,7 +79,7 @@ class World:
 
     def files(self):
         return {p.relative_to(self.home): p.read_bytes() for p in self.home.rglob("*")
-                if p.is_file() and not {".git", ".usage"} & set(p.relative_to(self.home).parts)}  # what it cost is recorded
+                if p.is_file() and ".git" not in p.relative_to(self.home).parts and self.home / ".usage" not in p.parents}  # what it cost is recorded
 
 
 def one_call(monkeypatch):

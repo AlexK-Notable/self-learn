@@ -10,6 +10,7 @@ import `claude_agent_sdk` (the client and message types), `..invocation`
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import threading
@@ -1209,8 +1210,9 @@ async def _drive(spec: SessionSpec, call: usage_record.Call | None = None) -> Sd
                 spec, result_message, last_assistant_text, templates, events
             )
     finally:
-        if call is not None:
-            call.over()
+        with contextlib.suppress(Exception):  # the client is closed whatever the record does
+            if call is not None:
+                call.over()
         child_pid = child_pid_holder[-1]
         await lifecycle.run_kill_ladder(client, child_pid, spec.log)
         if spec.sidecar_key is None:
@@ -1300,7 +1302,7 @@ class SdkBackend:
         return self._run(spec)
 
     def _run(self, spec: SessionSpec) -> Outcome:
-        call = usage_record.Call.of(spec.usage, spec.settings_home, model_asked=spec.model, prompt_chars=len(spec.prompt))
+        call = usage_record.call(spec.usage, spec.settings_home, model_asked=spec.model, prompt_chars=len(spec.prompt))
         try:
             outcome = run_sync(lambda: _drive(spec, call))
         except BaseException as exc:

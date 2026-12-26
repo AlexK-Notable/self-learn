@@ -449,7 +449,7 @@ class LessonIndex:
             have = self.vectors.current_ids(model, hashes)
             need = [d for d in docs if d.id not in have and d.text.strip()]
             try:
-                with usage.step("index.embed-lessons"):
+                with usage.step("index.embed-lessons", home=self.home):
                     vecs = provider.embed([d.text for d in need]) if need else []
                 if len(vecs) != len(need):
                     raise RuntimeError(f"provider returned {len(vecs)} vectors for {len(need)} texts")

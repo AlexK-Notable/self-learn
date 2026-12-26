@@ -129,7 +129,7 @@ def flag_rules(index: LessonIndex, stretches: Sequence[Stretch], *, cwd: Path,
             mode, note = LEXICAL_ONLY, "routed rule vectors missing"
         else:
             try:
-                with usage.step("mine.embed-stretches"):
+                with usage.step("mine.embed-stretches", home=index.home):
                     embedded = embed_documents(provider, documents, interactive=True)
                 # Validate against stored dimensions before ranking ANY rule.
                 if any(len(v) != len(embedded[0]) for v in vectors.values()):

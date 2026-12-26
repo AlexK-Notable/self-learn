@@ -128,9 +128,10 @@ CREATE TABLE calls (
   http_status       INTEGER,
   {_flag('usable', needed=False)},       -- whether the job could use the answer. NULL: it did not say
   claude_session_id TEXT,
-  {_flag('resumed')} DEFAULT 0,
+  {_flag('resumed')} DEFAULT 0,          -- it went on with an earlier turn
+  goes_on_with      TEXT,                -- that turn's session. NULL: none, or its id is not known
   session_total_usd REAL,                -- the running total Claude Code gave, earlier turns of the session included
-  reported_usd      REAL,                -- this call's own part of it. NULL: not known
+  reported_usd      REAL,                -- this call's own part of it. NULL: not known, or not worked out yet
   cost_known        TEXT NOT NULL DEFAULT 'none' CHECK (cost_known IN ('complete', 'partial', 'none')),
   tokens_known      TEXT NOT NULL DEFAULT 'none' CHECK (tokens_known IN ('complete', 'partial', 'none')),
   usage_from        TEXT NOT NULL DEFAULT 'none'
@@ -246,11 +247,22 @@ CREATE TABLE gaps (
   {_time('first_at')},                   -- NULL: since when is not known
   {_time('last_at', needed=True)},
   {_time('noticed_at', needed=True)},
-  reason     TEXT NOT NULL CHECK (reason IN ('not-saved', 'refused-row', 'damaged-file', 'missing-file')),
+  reason     TEXT NOT NULL CHECK (reason IN ('not-saved', 'refused-row', 'damaged-file', 'missing-file', 'linked-file')),
   {_count('runs_lost')},                 -- NULL: how many is not known
   {_count('calls_lost')},
   {_count('other_lost')}
 ) STRICT;
+
+-- Waiting files that were added and may still lie there.
+CREATE TABLE taken_up (
+  name TEXT PRIMARY KEY
+) STRICT, WITHOUT ROWID;
+
+-- Sessions the import counted, also where only a total holds their cost.
+CREATE TABLE imported_sessions (
+  claude_session_id TEXT PRIMARY KEY,
+  import_id         INTEGER NOT NULL REFERENCES imports
+) STRICT, WITHOUT ROWID;
 
 -- Values left out because they were not of the shape their column takes.
 CREATE TABLE refused_values (
@@ -264,8 +276,8 @@ CREATE TABLE schema_history (
   {_time('applied_at', needed=True)}     -- version 1's: when this file began
 ) STRICT;
 
--- A call with its sums. A sum with a part missing is NULL, and known_usd and
--- known_estimate say what is known of it.
+-- A call with its sums. A sum with a part missing is NULL, and the known_
+-- column beside it says what is known of it.
 CREATE VIEW call_totals AS
   SELECT c.id, c.run_id, c.job, c.step, c.kind, c.request_id, c.attempt, c.payer, r.work_date, c.started_at,
          c.ending, c.usable, c.covers, c.import_id, c.cost_known, c.tokens_known,
@@ -274,13 +286,22 @@ CREATE VIEW call_totals AS
          CASE WHEN c.tokens_known = 'complete' AND count(m.estimated_usd) = count(m.call_id)
               THEN sum(m.estimated_usd) END AS estimated_usd,
          sum(m.estimated_usd) AS known_estimate,
-         sum(m.input_tokens) AS input_tokens,
-         sum(m.cache_read) AS cache_read,
-         sum(CASE WHEN coalesce(m.cache_write_5m, m.cache_write_1h, m.cache_write_other) IS NOT NULL
-             THEN ifnull(m.cache_write_5m, 0) + ifnull(m.cache_write_1h, 0) + ifnull(m.cache_write_other, 0) END)
-             AS cache_write,
-         sum(m.output_tokens) AS output_tokens
-  FROM calls c JOIN runs r ON r.id = c.run_id LEFT JOIN call_models m ON m.call_id = c.id
+         CASE WHEN c.tokens_known = 'complete' AND count(m.input_tokens) = count(m.call_id)
+              THEN sum(m.input_tokens) END AS input_tokens,
+         sum(m.input_tokens) AS known_input_tokens,
+         CASE WHEN c.tokens_known = 'complete' AND count(m.cache_read) = count(m.call_id)
+              THEN sum(m.cache_read) END AS cache_read,
+         sum(m.cache_read) AS known_cache_read,
+         CASE WHEN c.tokens_known = 'complete' AND count(m.written) = count(m.call_id)
+              THEN sum(m.written) END AS cache_write,
+         sum(m.written) AS known_cache_write,
+         CASE WHEN c.tokens_known = 'complete' AND count(m.output_tokens) = count(m.call_id)
+              THEN sum(m.output_tokens) END AS output_tokens,
+         sum(m.output_tokens) AS known_output_tokens
+  FROM calls c JOIN runs r ON r.id = c.run_id
+  LEFT JOIN (SELECT *, CASE WHEN coalesce(cache_write_5m, cache_write_1h, cache_write_other) IS NOT NULL
+                       THEN ifnull(cache_write_5m, 0) + ifnull(cache_write_1h, 0) + ifnull(cache_write_other, 0) END AS written
+             FROM call_models) m ON m.call_id = c.id
   GROUP BY c.id;
 """
 

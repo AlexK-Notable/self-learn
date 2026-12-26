@@ -50,9 +50,10 @@ def ids(result):
     return [x["id"] for x in result["lessons"]]
 
 
-def snapshot(root):
+def snapshot(root, *, but=None):
+    """Every file and folder under *root*, less what lies in the folder *but*."""
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "directory"
-            for p in root.rglob("*") if ".usage" not in p.parts}  # what a call cost is recorded
+            for p in root.rglob("*") if but is None or p != but and but not in p.parents}
 
 
 def test_current_text_rendered_floor_and_no_index_needed(home):
@@ -219,9 +220,11 @@ def test_semantic_selection_does_not_change_cache_or_ledger(home, tmp_path, monk
     fake = TopicProvider()
     monkeypatch.setitem(COSINE_THRESHOLDS, fake.model_id, .75)
     ix = LessonIndex.open(home); ix.build(fake); ix.close()
-    before = snapshot(tmp_path)
+    before = snapshot(tmp_path, but=home / ".usage")  # what a call used is recorded there
     assert select.select_lessons(home, "Docker container", provider=fake)["mode"] == "hybrid"
-    assert snapshot(tmp_path) == before
+    assert snapshot(tmp_path, but=home / ".usage") == before
+    (tmp_path / "cache" / ".usage").mkdir(parents=True)
+    assert snapshot(tmp_path, but=home / ".usage") != before
 
 
 def test_narrow_glob_scans_only_its_literal_prefix(tmp_path, monkeypatch):

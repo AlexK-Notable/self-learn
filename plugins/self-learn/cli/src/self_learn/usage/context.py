@@ -174,7 +174,8 @@ class Run:
 
 
 _RUN: ContextVar[Run | None] = ContextVar("self_learn_usage_run", default=None)
-_STEP: ContextVar[str | None] = ContextVar("self_learn_usage_step", default=None)
+#: The step of embedding requests, and the ledger whose texts they are.
+_STEP: ContextVar[tuple[str | None, Path | None]] = ContextVar("self_learn_usage_step", default=(None, None))
 #: The attempt, how many items it is given, and the request it is one of.
 _TRY: ContextVar[tuple[int, int | None, str | None]] = ContextVar("self_learn_usage_try", default=(1, None, None))
 
@@ -188,8 +189,13 @@ def current() -> Run | None:
     return _RUN.get()
 
 
-def current_step() -> str | None:
+def current_step() -> tuple[str | None, Path | None]:
     return _STEP.get()
+
+
+def same_ledger(one: Path | None, other: Path | None) -> bool:
+    """Whether both are of one ledger, as far as each is known."""
+    return one is None or other is None or os.path.abspath(one) == os.path.abspath(other)
 
 
 def tag(step: str) -> Tag:
@@ -222,10 +228,12 @@ def _record(here: Run) -> None:
 def run(job: str, *, home: Path | str | None = None, started_by: str | None = None, alone: bool = True,
         work_date: str | None = None) -> Iterator[Run]:
     """The run of *job* that everything inside belongs to. Inside a run of the
-    same job it is that run: the host opens one for each job it starts, and the
+    same job and ledger it is that run: the host opens one for each job it starts, and the
     job's own entry point then says who really asked for it. *alone* False:
     inside any other run it is a step of that one and opens none."""
     outer = _RUN.get()
+    if outer is not None and not same_ledger(outer.home, _path(home)):
+        outer = None  # a run belongs to one ledger, and so does the run it is part of
     if outer is not None and (outer.job == job or not alone):
         if outer.job == job and started_by is not None and outer.started_by == "host":
             outer.started_by = started_by
@@ -271,9 +279,10 @@ def as_run(job: str, *, alone: bool = True) -> Callable[[Callable[_P, _R]], Call
 
 
 @contextmanager
-def step(name: str) -> Iterator[None]:
-    """The step that embedding requests made inside belong to."""
-    token = _STEP.set(name)
+def step(name: str, *, home: Path | str | None = None) -> Iterator[None]:
+    """The step that embedding requests made inside belong to, and the
+    ledger whose texts they are."""
+    token = _STEP.set((name, _path(home)))
     try:
         yield
     finally:

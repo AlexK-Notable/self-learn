@@ -17,7 +17,7 @@ BASIC = {"init", "list", "show", "teach", "host"}
 LEDGER = set("""
 bucket canary case config confirm-held confirm-recurrence defer dismiss-suspect
 followup grant index link note notice occasions proposal provenance push read reclassify reconcile reconsider rehome
-reject reopen report rescope revise select sentinel statement status supersede telemetry title undefer user-model
+reject reopen report rescope revise select sentinel statement status supersede telemetry title undefer usage user-model
 """.split())
 CANON = set("batch import prune-memory recompile replace reroute retire route skill".split())
 JOBS = {"mine", "overseer", "steward", "worker"}
@@ -65,6 +65,7 @@ SUBFORMS = {
     "canary plant": {L},
     **dict.fromkeys(("case record", "case show", "case list", "case observe", "case receipt", "case index",
                      "case refreeze"), {L}),
+    **dict.fromkeys(("usage status", "usage import", "doctor usage"), {L}),
     **dict.fromkeys(("statement add", "statement list"), {L}),
     **dict.fromkeys(("grant add", "grant revoke", "grant list"), {L}),
     **dict.fromkeys(("user-model show", "user-model add", "user-model lapse", "user-model tell",
@@ -389,6 +390,10 @@ user-model place: --how --instead-of --json --under --words
 user-model take-off: --json --under
 user-model findings: --check-only --dry-run --json
 user-model put-away: --back --json
+usage:
+usage import: --dry-run --json --session-copies
+usage status: --json
+doctor usage:
 user-model ask: --about --json --question
 user-model discuss: --about --draft --json --ref --stream --words
 occasions:

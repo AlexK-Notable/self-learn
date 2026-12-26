@@ -92,7 +92,7 @@ def nearest_text(
             mode, note = LEXICAL_ONLY, "embedding model differs from the index"
         else:
             try:
-                with usage.step("index.embed-text"):
+                with usage.step("index.embed-text", home=index.home):
                     query = embed_documents(provider, [text], interactive=True)[0]
                 cosines = {i: cosine(query, v) for i, v in index.current_vectors().items()
                            if i not in exclude_ids}

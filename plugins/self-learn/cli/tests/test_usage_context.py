@@ -263,7 +263,7 @@ def _in_a_run(work):
 
     def look():
         with lock:
-            seen.append((usage.current(), usage.current_step(), threading.get_ident()))
+            seen.append((usage.current(), usage.current_step()[0], threading.get_ident()))
 
     with usage.run("mine", started_by="host") as run, usage.step("mine.embed-stretches"):
         work(look)

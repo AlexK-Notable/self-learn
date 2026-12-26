@@ -206,6 +206,7 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
     )
     reason = ask.spec_billing(spec)
     if reason is not None:
+        usage_record.refused(spec)
         return None, f"Subscription required. {reason}"
     if locks.held_here(gitops.commit_lock_path(home)):
         raise ledger_ops.LedgerOpsError("A title model call requires the ledger lock to be released.")

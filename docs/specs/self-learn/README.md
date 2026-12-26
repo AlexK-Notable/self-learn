@@ -98,7 +98,7 @@ passes the same compile+commit path this sentence's own paragraph names.
   - **In the ledger's folder, not the cache.** The other databases can be made again from other files; this one cannot.
   - **The row comes before the call.** A call that is killed or loses its answer still cost something, and stays visible.
   - **Unknown is not zero.** A cost or count nobody reported is NULL and says so, and no sum hides it.
-  - **It never decides.** Nothing asks the database whether a call may run, and trouble with it costs a row, never a job.
+  - **It never decides and never holds up.** Nothing asks the database whether a call may run. A call's row is one short attempt, and otherwise waits in a file for a later save.
   - **Dry runs count.** They call models too. Tests that a dry run leaves the ledger as it was therefore leave out `.usage`.
 
 - **2026-12-26 — S-287. The findings are mended until they are true, and a sentence that passed is not judged twice.** (cli: portrait/findings, portrait/findings_write; 02 §3a.20; tests/test_portrait_findings.py, test_portrait_findings_write.py, test_portrait_findings_guarantees.py.) The first run of S-285's writer on a real model, a dry one, stored nothing, for reasons that were not about truth. A sentence that had passed was failed the second time in the same words, one repair was too few while less and less was wrong, and the writer told stored text again in its own words. What the check counts as a fault is as it was, and nothing is stored without having passed.

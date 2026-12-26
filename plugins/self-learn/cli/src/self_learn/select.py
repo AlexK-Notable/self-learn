@@ -434,7 +434,7 @@ def _semantic(home: Path, texts: dict[str, str], query: str, provider=FROM_ENV, 
         if provider.model_id != model:
             return {}, threshold, "embedding model differs from the index"
         queries = [query] + ([query + "\nTask context:\n" + context] if context else [])
-        with usage.run("select", home=home, alone=False), usage.step("select.embed-task"):
+        with usage.run("select", home=home, alone=False), usage.step("select.embed-task", home=home):
             query_vectors = embed_documents(provider, queries, interactive=True, query=True)
         def similarities(vector):
             return {rid: cosine(vector, v) for rid, v in vectors.items()

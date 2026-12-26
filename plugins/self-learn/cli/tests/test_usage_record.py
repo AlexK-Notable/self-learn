@@ -39,12 +39,14 @@ def home(tmp_path, monkeypatch):
 
 
 def one(home, table, columns):
+    db.save(home, [])  # as the end of any run does: what a call left waiting is added
     with closing(db.read_only(home)) as base:
         row, = base.execute(f"SELECT {columns} FROM {table}").fetchall()
     return row
 
 
 def every(home, table, columns):
+    db.save(home, [])
     with closing(db.read_only(home)) as base:
         return base.execute(f"SELECT {columns} FROM {table} ORDER BY rowid").fetchall()
 
@@ -164,6 +166,7 @@ def test_only_its_own_part_of_a_resumed_sessions_total_is_charged_to_a_call(home
     drive(monkeypatch, spec_of(home, resume_session_id=SID), reply(), result(total_cost_usd=0.8))
     drive(monkeypatch, spec_of(home, resume_session_id=SID), reply())  # ends with no result
     drive(monkeypatch, spec_of(home, resume_session_id=SID), reply(), result(total_cost_usd=2.0))
+    db.save(home, [])  # what one turn cost is worked out from the one before it, off the path of the call
     assert every(home, "calls", "resumed, session_total_usd, reported_usd, cost_known, tokens_known") == [
         (0, 0.5, 0.5, "complete", "complete"), (1, 0.8, pytest.approx(0.3), "complete", "partial"),
         (1, None, None, "none", "partial"), (1, 2.0, None, "none", "partial")]
@@ -174,6 +177,7 @@ def test_a_total_after_a_turn_that_was_killed_is_not_charged_to_the_next(home, m
     killed = record.Call.of(usage.Tag("ask.answer"), home, sent=True)
     killed.launch("opus", {}, resumes=SID)  # and never heard of again
     drive(monkeypatch, spec_of(home, resume_session_id=SID), reply(), result(total_cost_usd=2.0))
+    db.save(home, [])
     assert every(home, "calls", "ending, session_total_usd, reported_usd") == [
         ("answered", 0.5, 0.5), (None, None, None), ("answered", 2.0, None)]
 
@@ -322,6 +326,5 @@ def test_a_job_made_up_for_after_midnight_counts_for_the_evening_before(home, mo
 
 
 def test_nothing_is_read_from_a_database_that_is_not_there(home):
-    assert record._total_of(home, SID) is None
     with pytest.raises(sqlite3.OperationalError):
         db.read_only(home)

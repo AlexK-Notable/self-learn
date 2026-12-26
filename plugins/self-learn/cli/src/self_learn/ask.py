@@ -75,6 +75,7 @@ from .invocation import failure_class
 from .invocation.contract import McpTool, McpToolset, ToolReply
 from .ledger import resolve_home
 from .primitives import chrono, fsops, locks, names, procs
+from .usage import record as usage_record
 
 __all__ = [
     "ASK_DOCTRINE",
@@ -1294,6 +1295,7 @@ def _run_ask(home: Path, item_id: str, message: str, *, stream: bool, out: TextI
         base_spec = dataclasses.replace(base_spec, doctrine=windows_doctrine())
     reason = spec_billing(base_spec)
     if reason is not None:
+        usage_record.refused(base_spec)
         return _fail(emitter, err, "money",
                      f"not asked: {reason}. Nothing was sent; the ask agent runs only on your "
                      "Claude subscription", EXIT_MONEY), emitter
@@ -1530,6 +1532,7 @@ def _check_login(home: Path, *, out: TextIO, err: TextIO) -> int:
     )
     reason = spec_billing(spec)
     if reason is not None:
+        usage_record.refused(spec)
         print(f"self-learn attention check-login: not checked: {reason}. Nothing was sent.",
               file=err)
         return EXIT_MONEY
