@@ -1505,7 +1505,7 @@ preview adds nothing.
 **Checked (two days later).** After the night's run, still under the miner's
 lock, `mining.tasks.night` takes the items whose quoted line is at least two
 days old (`SETTLE_DAYS`), so the sessions after them exist, and makes one
-check call over at most eight of them. The call is a `miner-session` surface
+check call over at most eight of them (`miner.tasks_checked_per_night`, S-290). The call is a `miner-session` surface
 call (own tools only, no writes; its prompt opens with the miner's own
 session openings, so the miner never reads it) with three read-only tools:
 `search_later_sessions` (the rest of the item's session after its line, and
@@ -1518,7 +1518,7 @@ item: `still-open` (file it, with a project from znote's list, a plain title
 and a one- or two-sentence `why`) or a skip: `done-later`,
 `already-tracked`, `written-down`, `set-aside`, `not-real-work`, `unsure`.
 Unsure is a skip. An answer that breaks a rule is ignored for that item; an
-item with no usable decision after three answers is skipped `unchecked`; a
+item with no usable decision after three answers (`miner.tasks_tries`) is skipped `unchecked`; a
 failed call counts against nobody. An item still not checked 30 days after it
 was found (the tracker down all that time) expires.
 

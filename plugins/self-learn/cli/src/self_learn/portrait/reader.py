@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from .. import settings
 from ..primitives import chrono, fsops
 from ..scan import scan as secret_scan
 from . import moments, voice, words
@@ -17,9 +18,6 @@ from .call import CallFailed, answer, as_json, cache_dir
 CHUNK_CHARS = 80_000
 TIMEOUT = 1200.0
 PARALLEL = 4
-#: A chunk the model cannot get through is passed over after this many
-#: tries, so one bad stretch never stops the reading for good.
-TRIES = 3
 #: Turns newer than this wait for the next run: the conversation is going on.
 SETTLE = timedelta(hours=1)
 
@@ -149,7 +147,7 @@ def read(home: Path, *, limit: int | None = None, say: Any = lambda _line: None)
         retry_path.parent.mkdir(parents=True, exist_ok=True)
         # Save the updated retry list before the ledger bookmark can move past a new gap.
         fsops.private_write(retry_path, json.dumps(retrying))
-    todo = waiting[:limit] if limit else waiting
+    todo = waiting if limit is None else waiting[:limit]
     done = {"chunks": 0, "left": len(waiting), "turns": 0, "skipped": 0, "moments": 0, "refused": 0, "problem": None}
     if todo:
         _read_chunks(home, todo, done, say, track_ids=bool(retrying))
@@ -166,6 +164,8 @@ def _read_chunks(home: Path, todo: list[list[words.Turn]], done: dict[str, Any],
     tries_path = _tries_path(home)
     tries_path.parent.mkdir(parents=True, exist_ok=True)
     tries = _cached_map(tries_path)
+    # A chunk the model cannot get through is passed over after this many, so one bad stretch never stops the reading for good.
+    most = settings.resolve_int(home, "user_model.tries")
     stamp = f"{int(time.time()):x}"
     with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
         futures = [pool.submit(read_chunk, home, chunk, f"read-{stamp}-{n}") for n, chunk in enumerate(todo)]
@@ -176,7 +176,7 @@ def _read_chunks(home: Path, todo: list[list[words.Turn]], done: dict[str, Any],
                 found, refused = future.result()
             except CallFailed as exc:
                 tries[key] = tries.get(key, 0) + (0 if exc.environment else 1)
-                if tries[key] < TRIES:
+                if tries[key] < most:
                     fsops.private_write(tries_path, json.dumps(tries))
                     done["problem"] = str(exc)
                     for other in futures:

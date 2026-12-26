@@ -82,6 +82,11 @@ _VALUE_WORDS = {
 }
 
 
+#: The mark on a row that is about real money, by the row's ``cost`` (S-290).
+#: A row that the Claude plan pays for carries none.
+_COST_WORDS = {"yes": "Costs real money", "may": "Can cost real money"}
+
+
 def value_words(row: dict[str, Any]) -> str:
     """A read-only value as a person reads it."""
     value = row.get("value")
@@ -120,6 +125,8 @@ def decorate(row: dict[str, Any]) -> dict[str, Any]:
     is_class = name.startswith(CLASS_PREFIX)
     if is_class and label.startswith("Inbox: "):
         label = label[len("Inbox: "):]
+    default = (_CLASS_WORDS.get(str(row.get("default")), str(row.get("default")))
+               if is_class else value_words({**row, "value": row.get("default")}))
     out.update(
         label=label,
         plain=plain,
@@ -131,8 +138,10 @@ def decorate(row: dict[str, Any]) -> dict[str, Any]:
         source_words=source_words(source),
         value_words=value_words(row),
         unit=unit_words(name),
-        default_words=_CLASS_WORDS.get(str(row.get("default")), str(row.get("default")))
-        if is_class else value_words({**row, "value": row.get("default")}),
+        default_words=default,
+        # What the pointer finds over the name and the value: the same sentences, with the default (S-290).
+        hover_words=f"{plain} Default {default}.".strip(),
+        cost_words=_COST_WORDS.get(str(row.get("cost") or ""), ""),
         class_words=_CLASS_WORDS.get(str(row.get("value")), str(row.get("value"))),
         group_title=_GROUP_TITLES.get(str(row.get("group")), _GROUP_TITLES[FALLBACK_GROUP]),
     )
@@ -140,7 +149,7 @@ def decorate(row: dict[str, Any]) -> dict[str, Any]:
     # sentence, the technical note and the group's heading. Lower-cased once
     # here; the page's script and the server filter below read the same string.
     out["find"] = " ".join(
-        [name, cli_label, label, plain, str(row.get("description") or ""), out["group_title"]]
+        [name, cli_label, label, plain, str(row.get("description") or ""), out["group_title"], out["cost_words"]]
     ).lower()
     return out
 

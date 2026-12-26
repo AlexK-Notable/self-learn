@@ -1209,18 +1209,30 @@ returns, row for row; it computes no value and keeps no copy of the registry.
 
 - **Grouped by what a person is trying to do.** The CLI's `group` field names one
   of `settings_plain.GROUPS`; the page shows the groups in that order, each under
-  its `title` and `intro`: What runs on its own, Limits on model use, Which model
-  does what, How it gets your attention, then the folded groups (what the
-  overnight read looks at, time limits, turn limits, Amazon Bedrock, everything
-  else). A group the CLI marks `folded` is a closed `<details>`; the others are
+  its `title` and `intro`: What runs on its own; then, since S-290, the limits on
+  model use, one group for each job that has them (How much self-learn reads for
+  lessons, Finding when lessons applied, What self-learn knows about you, The
+  findings on the You page, Deciding and drafting lessons, Answers and chats you
+  start); Which model does what, How it gets your attention, then the folded
+  groups (what the overnight read looks at, time limits, what one model call may
+  use, Amazon Bedrock, everything else). A group the CLI marks `folded` is a closed `<details>`; the others are
   open. A row with no or an unknown `group` goes in the last group, so a partial
   read never drops a setting. Within a group the page shows the switches a person
   reaches for first (the jobs' `enabled` switches, then skill writing and hook
   activation), then the registry's order.
 - **A row says what it is in words.** The row's `label` is its heading and its
-  `plain` is a sentence under it, on the page and not only in a hover title. Under
-  that: where the value comes from in words (Default, Set in config.yaml, Set in
-  the environment, Set for this terminal only; any other source is shown as the
+  `plain` stands under it, on the page and not only in a hover title. The hover
+  title of the name and of the value is the same text with the default after it
+  (S-290). For a limit on model use the text says what self-learn does for the
+  person with those calls, what is left undone at the limit and, where that is
+  not plain, what a higher number brings. It never describes the call alone.
+- **What can cost real money is marked** (S-290). The CLI's `cost` is `yes`
+  ("Costs real money"), `may` ("Can cost real money": it depends on another
+  setting, which the text names) or empty, and the mark stands beside the source
+  chip. The person's Claude plan pays for the rest, which the page says once,
+  under its heading. A sum in dollars that is not charged says so in its text.
+- **Where a value comes from** stands under the text, in words (Default, Set in
+  config.yaml, Set in the environment, Set for this terminal only; any other source is shown as the
   CLI wrote it), and the key in small faint type for checking against the command
   line. The registry's technical `description`, the built-in default and any fold
   `note` sit in the row's "Details" fold. A row from a CLI that sent no `label`
@@ -1961,9 +1973,11 @@ pattern; no client-side markdown dependency).
   5-minute default TTL). The byte-stable prefix maximizes whatever
   caching the auth path provides; the design budget assumes zero cache
   hits and stays acceptable.
-- **Caps**: budget `SELF_LEARN_PANE_BUDGET_USD` (default 1.00) →
-  `max_budget_usd`, turn cap `SELF_LEARN_PANE_MAX_TURNS` (default 15)
-  → `max_turns`, model `SELF_LEARN_PANE_MODEL` (default
+- **Caps**: budget `pane.max_budget_usd` (default 1.00) →
+  `max_budget_usd`, turn cap `pane.max_turns` (default 15)
+  → `max_turns` (settings since S-290, read when a chat opens; the names
+  `SELF_LEARN_PANE_BUDGET_USD` and `SELF_LEARN_PANE_MAX_TURNS` are their
+  environment rung), model `SELF_LEARN_PANE_MODEL` (default
   `sonnet`) with `fallback_model=haiku` — all
   three option fields **empirically confirmed present on 0.2.116**
   (§4.1 table; re-verify at build). Wrapper-side cap enforcement
@@ -2131,7 +2145,8 @@ subscription auth):
 `SELF_LEARN_UI_BROWSER` (launcher-only — consumed by
 `self-learn-ui-open`, never by the server; X-1, 2026-07-13) ·
 `SELF_LEARN_PANE_MODEL` · `SELF_LEARN_PANE_BUDGET_USD` ·
-`SELF_LEARN_PANE_MAX_TURNS` · `SELF_LEARN_PANE_ENGINE` (`sdk` |
+`SELF_LEARN_PANE_MAX_TURNS` (both read as settings since S-290, §4.2) ·
+`SELF_LEARN_PANE_ENGINE` (`sdk` |
 `cli`, default `sdk`; `cli` → exit "engine not built — 09 §4.1") ·
 `SELF_LEARN_UI_IDLE_EXIT_SECONDS` *(added 2026-07-18 — §11 Y-14:
 idle self-exit window, seconds; default `600` under the systemd

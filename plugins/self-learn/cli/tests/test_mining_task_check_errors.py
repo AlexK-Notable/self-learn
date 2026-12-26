@@ -91,3 +91,30 @@ def test_an_incomplete_sender_sweep_is_never_counted_against_the_item(tmp_path, 
     monkeypatch.setattr(tools, "search_later_sessions", incomplete)
     assert tools.dispatch("search_later_sessions", {"item": "T1", "words": "README"}).is_error
     assert tools.held == {"T1"} and tools.errors == set()
+
+
+def test_how_many_items_a_night_checks_and_how_often(tmp_path):
+    """Both are the person's numbers (S-290): one item a night, dropped after two checks without a decision."""
+    s = mt.Store(tmp_path / "t.json", {k: item(k) for k in ("s1#L4", "s2#L4")})
+    notes = []
+    for n in range(2):
+        rep = mt.night(s, tracker=FakeTracker(), root=tmp_path, make_spec=_spec_maker([]),
+                       call=lambda spec: FakeOutcome(ok=True, stdout=decisions()), run_id=f"r{n}", cap=5, now=NOW,
+                       per_night=1, tries=2)
+        notes.append(rep.skipped)
+    assert notes == [0, 1] and s.items["s2#L4"]["checks"] == 0
+    assert s.items["s1#L4"]["decision"]["note"] == "no usable decision in two checks"
+
+
+def test_the_nightly_step_goes_by_the_settings(tmp_path, monkeypatch):
+    from self_learn import miner
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    got = {}
+    monkeypatch.setattr(mt, "night", lambda store, **kw: got.update(kw) or mt.NightReport(dry_run=False))
+    miner._tasks_night(tmp_path, "r", miner.MineResult(status="ok"), tracker=FakeTracker())
+    assert (got["per_night"], got["tries"]) == (8, 3)
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_MINER_TASKS_CHECKED_PER_NIGHT", "2")
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_MINER_TASKS_TRIES", "5")
+    miner._tasks_night(tmp_path, "r", miner.MineResult(status="ok"), tracker=FakeTracker())
+    assert (got["per_night"], got["tries"]) == (2, 5)

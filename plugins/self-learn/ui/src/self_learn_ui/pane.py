@@ -68,6 +68,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from self_learn import settings
 from self_learn.worker import cache_dir, canon_blocks
 
 from . import ledger
@@ -1653,8 +1654,8 @@ def build_pane_manager(
         return SdkPaneEngine(
             model=env.pane_model,
             fallback_model=DEFAULT_FALLBACK_MODEL,
-            max_turns=env.pane_max_turns,
-            max_budget_usd=env.pane_budget_usd,
+            max_turns=settings.resolve_int(env.self_learn_home, "pane.max_turns"),
+            max_budget_usd=settings.resolve_float(env.self_learn_home, "pane.max_budget_usd"),
             sdk_session_store_root=cache_dir() / "panes" / SDK_SESSIONS_DIR,
         )
 

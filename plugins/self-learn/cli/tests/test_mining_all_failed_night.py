@@ -111,3 +111,14 @@ def test_a_stale_first_failure_does_not_count_as_tonights(home, root, backend, t
     again = run(home)
     assert again.status == "failed" and not (miner.miner_dir() / "miner.last-run").exists()
     assert "tried once more" in again.engine["reason"]
+
+
+def test_how_many_failed_runs_a_night_gets_is_a_setting(home, root, backend, tmp_path, monkeypatch):
+    sid = "s1nightn-0000"
+    write_session(root, sid, session_rows(sid, host(tmp_path)))
+    _failing(backend, [sid])
+    marker = miner.miner_dir() / "miner.last-run"
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_MINER_FAILED_RUNS_PER_NIGHT", "3")
+    assert "tried up to 2 more times tonight" in run(home).engine["reason"] and not marker.exists()
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_MINER_FAILED_RUNS_PER_NIGHT", "2")
+    assert "next night" in run(home).engine["reason"] and marker.exists()

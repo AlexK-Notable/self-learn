@@ -3419,6 +3419,8 @@ def _tasks_night(home: Path, run_id: str, result: MineResult, *, tracker: Any = 
             cap=store.remaining(settings.resolve_int(home, "miner.tasks_per_night")),
             log=log,
             skip_prefix=_own_folders_prefix(), sent=sent,
+            per_night=settings.resolve_int(home, "miner.tasks_checked_per_night"),
+            tries=settings.resolve_int(home, "miner.tasks_tries"),
         )
         mining_tasks.append_night(miner_dir(), run_id, rep)
     except Exception as exc:  # noqa: BLE001 -- the tasks step never fails the mining run
@@ -4004,7 +4006,7 @@ def _run_session_engine(
         _night_failures_clear()
     else:
         cause = "could not save the checked answers" if ok else "every model call failed"
-        summary["reason"] = _night_failed(run_id, cause)
+        summary["reason"] = _night_failed(home, run_id, cause)
     waiting = _waiting_counts(report)
     if gated or report.gate_held:
         result.status = "held-gate"
@@ -4057,12 +4059,11 @@ def _run_session_engine(
     return result
 
 
-#: review B MAJOR 2: a run that called sessions but saved nothing is retried once in
-#: the same night (after the serve loop's two-hour cooldown); the second
-#: such run counts as the night's run, so the mine waits for the next
+#: review B MAJOR 2: a run that called sessions but saved nothing is retried in
+#: the same night (after the serve loop's two-hour cooldown); the last of the
+#: ``miner.failed_runs_per_night`` counts as the night's run, so the mine waits for the next
 #: night's slot instead of paying for the same sessions every two hours.
 NIGHT_FAILURES_NAME = "night-failures.json"
-NIGHT_FAILED_RUNS = 2
 #: A first failure older than this belongs to an earlier night.
 NIGHT_FAILURE_WINDOW_SECS = 20 * 60 * 60
 
@@ -4076,8 +4077,8 @@ def _night_failures_clear() -> None:
         log(f"the all-failed night count was not cleared ({exc})")
 
 
-def _night_failed(run_id: str, cause: str) -> str:
-    """Count a run that saved no answers. The second in one night touches
+def _night_failed(home: Path, run_id: str, cause: str) -> str:
+    """Count a run that saved no answers. The last one a night may have touches
     ``miner.last-run`` (the night counts as run). Returns the run's reason,
     in plain words."""
     path = miner_dir() / NIGHT_FAILURES_NAME
@@ -4091,16 +4092,17 @@ def _night_failed(run_id: str, cause: str) -> str:
     if not isinstance(first, (int, float)) or not isinstance(count, int) or now - first > NIGHT_FAILURE_WINDOW_SECS:
         first, count = now, 0
     count += 1
-    if count >= NIGHT_FAILED_RUNS:
+    more = settings.resolve_int(home, "miner.failed_runs_per_night") - count
+    if more < 1:
         (miner_dir() / "miner.last-run").touch()
         _night_failures_clear()
-        reason = f"{cause}; after {count} failed runs tonight, the mine waits for the next night"
+        reason = f"{cause}; after {count} failed run{'' if count == 1 else 's'} tonight, the mine waits for the next night"
     else:
         try:
             fsops.private_write(path, json.dumps({"first_at": first, "count": count}) + "\n")
         except OSError as exc:
             log(f"run {run_id}: the all-failed night count was not saved ({exc})")
-        reason = (f"{cause}; the mine is tried once more tonight "
+        reason = (f"{cause}; the mine is tried {'once more' if more == 1 else f'up to {more} more times'} tonight "
                   "after the two-hour pause, then waits for the next night")
     log(f"run {run_id}: {reason}")
     return reason
@@ -4428,11 +4430,13 @@ def backfill_tasks(
         new_keys = [k for k in store.items if k not in before]
         store.save()
         cap = store.remaining(settings.resolve_int(home, "miner.tasks_per_night")) if file_cap is None else file_cap
+        per_call = settings.resolve_int(home, "miner.tasks_checked_per_night")
         try:
             rep = mining_tasks.night(
                 store, tracker=tracker, root=root,
                 make_spec=_task_spec_maker(home, run_id, stage), call=call, run_id=run_id, cap=cap,
-                max_batches=len(new_keys) // mining_tasks.CHECK_BATCH + 2, dry_run=dry_run, log=log,
+                max_batches=len(new_keys) // per_call + 2, per_night=per_call,
+                tries=settings.resolve_int(home, "miner.tasks_tries"), dry_run=dry_run, log=log,
                 skip_prefix=_own_folders_prefix(), sent=sent if slices else None,
             )
         except Exception as exc:  # noqa: BLE001 -- the report is still written

@@ -50,7 +50,7 @@ def _client(tmp_path):
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     env = EnvConfig(self_learn_home=home, ui_port=7357, ui_browser=None, pane_model="m",
-                    pane_budget_usd=1.0, pane_max_turns=5, pane_engine="sdk")
+                    pane_engine="sdk")
     app = create_app(env=env, token=TOKEN, runner=FakeRunner(), app_hub=hub, start_watcher=False)
     client = TestClient(app, base_url="http://127.0.0.1:7357")
     client.cookies.set("slu_token", TOKEN)
@@ -225,7 +225,7 @@ from self_learn_ui.app import create_app
 from self_learn_ui.ask_runner import FakeAskRunner
 from self_learn_ui.env import EnvConfig
 env = EnvConfig(self_learn_home=ledger, ui_port=7357, ui_browser=None, pane_model="m",
-                pane_budget_usd=1.0, pane_max_turns=5, pane_engine="sdk", ui_idle_exit_seconds=0)
+                pane_engine="sdk", ui_idle_exit_seconds=0)
 app = create_app(env=env, token="t", start_watcher=False)
 import shutil
 print(json.dumps({

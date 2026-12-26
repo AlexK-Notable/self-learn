@@ -5,8 +5,7 @@ The complete list, verbatim: ``SELF_LEARN_HOME`` (existing, 08) ·
 (launcher-only — consumed by ``self-learn-ui-open``, never read by the
 server itself; kept here anyway so this module stays the single source of
 the *complete* var list, per 10 §1) · ``SELF_LEARN_PANE_MODEL`` (default
-``sonnet``) · ``SELF_LEARN_PANE_BUDGET_USD`` (default ``1.00``) ·
-``SELF_LEARN_PANE_MAX_TURNS`` (default ``15``) · ``SELF_LEARN_PANE_ENGINE``
+``sonnet``) · ``SELF_LEARN_PANE_ENGINE``
 (``sdk`` | ``cli``, default ``sdk``; ``cli`` is the specced-not-built
 alternative, 09 §4.1 — selecting it is a hard exit with the pinned
 message, never a silent fallback) · ``SELF_LEARN_UI_IDLE_EXIT_SECONDS``
@@ -21,7 +20,9 @@ consumed by ``self-learn-ui-open`` to ensure the app window onto the
 named monitor, never read by the server itself; kept here so this
 module stays the single source of the *complete* var list, per 10 §1).
 
-Nothing else in v1; no config file (09 §4.4).
+Nothing else is parsed here (09 §4.4). ``SELF_LEARN_PANE_BUDGET_USD`` and
+``SELF_LEARN_PANE_MAX_TURNS`` belong to the settings ``pane.max_budget_usd``
+and ``pane.max_turns`` since S-290, and are read there.
 """
 
 from __future__ import annotations
@@ -38,8 +39,6 @@ ENGINE_NOT_BUILT_MESSAGE = "engine not built — see 09 §4.1"
 
 DEFAULT_UI_PORT = 7357
 DEFAULT_PANE_MODEL = "sonnet"
-DEFAULT_PANE_BUDGET_USD = 1.00
-DEFAULT_PANE_MAX_TURNS = 15
 DEFAULT_PANE_ENGINE = "sdk"
 #: Y-14 (09 §4.4): the default idle window — applied by
 #: :func:`self_learn_ui.idle.resolve_idle_window` ONLY under the
@@ -72,8 +71,6 @@ class EnvConfig:
     ui_port: int
     ui_browser: str | None
     pane_model: str
-    pane_budget_usd: float
-    pane_max_turns: int
     pane_engine: str
     #: ``None`` = unset (arming rule decides); an int = explicit
     #: (≤ 0 disables — pinned at the Y-14 spec gate, never an error).
@@ -88,13 +85,6 @@ def _parse_int(raw: str, name: str) -> int:
         return int(raw)
     except ValueError as exc:
         raise EnvError(f"{name}={raw!r} is not a valid integer") from exc
-
-
-def _parse_float(raw: str, name: str) -> float:
-    try:
-        return float(raw)
-    except ValueError as exc:
-        raise EnvError(f"{name}={raw!r} is not a valid number") from exc
 
 
 def load_env(environ: dict[str, str] | None = None) -> EnvConfig:
@@ -121,18 +111,6 @@ def load_env(environ: dict[str, str] | None = None) -> EnvConfig:
 
     pane_model = env.get("SELF_LEARN_PANE_MODEL") or DEFAULT_PANE_MODEL
 
-    budget_raw = env.get("SELF_LEARN_PANE_BUDGET_USD")
-    pane_budget_usd = (
-        _parse_float(budget_raw, "SELF_LEARN_PANE_BUDGET_USD")
-        if budget_raw
-        else DEFAULT_PANE_BUDGET_USD
-    )
-
-    turns_raw = env.get("SELF_LEARN_PANE_MAX_TURNS")
-    pane_max_turns = (
-        _parse_int(turns_raw, "SELF_LEARN_PANE_MAX_TURNS") if turns_raw else DEFAULT_PANE_MAX_TURNS
-    )
-
     idle_raw = env.get("SELF_LEARN_UI_IDLE_EXIT_SECONDS")
     ui_idle_exit_seconds = (
         _parse_int(idle_raw, "SELF_LEARN_UI_IDLE_EXIT_SECONDS") if idle_raw else None
@@ -151,8 +129,6 @@ def load_env(environ: dict[str, str] | None = None) -> EnvConfig:
         ui_port=ui_port,
         ui_browser=ui_browser,
         pane_model=pane_model,
-        pane_budget_usd=pane_budget_usd,
-        pane_max_turns=pane_max_turns,
         pane_engine=pane_engine,
         ui_idle_exit_seconds=ui_idle_exit_seconds,
         ui_monitor=ui_monitor,

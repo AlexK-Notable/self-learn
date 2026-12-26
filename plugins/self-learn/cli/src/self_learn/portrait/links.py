@@ -26,7 +26,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .. import intents, user_model
+from .. import intents, settings, user_model
 from ..primitives import chrono, fsops
 from . import challenge, moments, voice
 from .call import CallFailed, answer, as_json, cache_dir
@@ -306,7 +306,7 @@ def for_page(home: Path, containers: dict[str, list[dict]], order: list[str]) ->
     from . import view
 
     state = now(home, containers)
-    failed = nights_failed(home, state)
+    failed, most = nights_failed(home, state), tries(home)
     if not state.any and not failed:
         return {"perspectives": None, "unplaced": [], "tie_notices": [], "placing": None}
     entries = state.entries
@@ -327,13 +327,13 @@ def for_page(home: Path, containers: dict[str, list[dict]], order: list[str]) ->
     asleep = [(c, _asleep(row, c, state)) for row, about in state.asleep for c in about]
     placing: dict[str, int] = {"placed": 0, "loosely": 0, "alone": 0, "waiting": 0, "could_not": 0}
     for c in state.conclusions:
-        given_up = c in state.due and failed.get(c, 0) >= TRIES
+        given_up = c in state.due and failed.get(c, 0) >= most
         notes = [n for i, n in asleep if i == c] + [_lost(t, entries, not given_up) for t in state.lost.get(c, [])]
         alone = c not in held and c in state.alone and state.due.get(c) != 1
         if alone and (given_up or not notes):
             notes.append(Told("alone", f"Self-learn found no perspective that this belongs under. {state.alone[c]}"))
         if given_up:
-            notes.insert(0, Told("could_not", "Self-learn tried on three nights and could not place this one. You can still choose a "
+            notes.insert(0, Told("could_not", f"Self-learn tried on {moments.nights(most)} and could not place this one. You can still choose a "
                                  "perspective for it yourself."))
         if c not in held:
             if not notes:
@@ -361,11 +361,7 @@ def for_page(home: Path, containers: dict[str, list[dict]], order: list[str]) ->
 
 # ---------------------------------------------------------- the nightly sorting
 
-#: Conclusions in one call, and calls in a night: the second is for what the first answered badly.
-BATCH, A_NIGHT = 20, 2
 WHY_MAX = 200
-#: A conclusion that could not be placed on this many nights is left alone until it reads differently.
-TRIES = 3
 #: Less than the time between two nights, more than any run takes.
 NIGHT = 20 * 3600
 TIMEOUT = 900.0
@@ -498,6 +494,16 @@ def decision(state: State, conclusion: str, principle: str, how: str, why: str |
             "how": how, "why": why, "cancels": before}
 
 
+def tries(home: Path) -> int:
+    """A conclusion that could not be placed on this many nights is left alone until it reads differently."""
+    return settings.resolve_int(home, "user_model.tries")
+
+
+def _calls(home: Path) -> int:
+    """In a night. All after the first are for what was answered badly."""
+    return settings.resolve_int(home, "user_model.sorting_calls_per_night")
+
+
 def _still_so(row: dict, state: State) -> bool:
     """Whether what *row* was answered about is still there, in the same words,
     and the person has not decided about one of its pairs meanwhile."""
@@ -524,7 +530,7 @@ def _reserve(home: Path, at: float) -> bool:
     run is cut short, is spent all the same. False when there is none left."""
     found = _stored(home, "sortings.json")
     sent = [t for t in found if isinstance(t, (int, float)) and t > at - NIGHT] if isinstance(found, list) else []
-    if len(sent) >= A_NIGHT:
+    if len(sent) >= _calls(home):
         return False
     _store(home, "sortings.json", [*sent, at])
     return True
@@ -552,25 +558,25 @@ def _count_failures(home: Path, state: State, failed: list[str]) -> int:
     found = _failures(home)
     now_ = {w: found.get(w, 0) + 1 for w in (_words(state.conclusions[c]) for c in failed)}
     _store(home, "link-tries.json", {**found, **now_})
-    return sum(n >= TRIES for n in now_.values())
+    return sum(n >= tries(home) for n in now_.values())
 
 
-def _unusable(n: int, over: int) -> str:
+def _unusable(n: int, over: int, most: int) -> str:
     """What to say of *n* conclusions left without a usable answer, *over* of
     them for the last time."""
     text = f"The answers about where {n} conclusion{'' if n == 1 else 's'} belong{'s' if n == 1 else ''} could not be used."
     if n > over:
         text += f" The next night tries {n - over} of these again." if over else " The next night tries again."
     if over:
-        text += f" {over} failed on three nights, so self-learn leaves {'that one' if over == 1 else 'those'} until the words change."
+        text += f" {over} failed on {moments.nights(most)}, so self-learn leaves {'that one' if over == 1 else 'those'} until the words change."
     return text
 
 
 def _waiting(home: Path, state: State) -> list[str]:
     """What is to be sorted, in the order of its turn: first what was never
     tried, so that a few that always fail cannot hold up the rest."""
-    failed = nights_failed(home, state)
-    return sorted((c for c in state.due if failed.get(c, 0) < TRIES),
+    failed, most = nights_failed(home, state), tries(home)
+    return sorted((c for c in state.due if failed.get(c, 0) < most),
                   key=lambda c: (failed.get(c, 0), state.due[c], str(state.conclusions[c].get("held_since"))))
 
 
@@ -584,10 +590,10 @@ def refresh(home: Path, *, clock: Callable[[], float] | None = None, say: Callab
     stamp = f"{int(time.time()):x}"
     done: dict[str, Any] = {"calls": 0, "sorted": 0, "left": 0, "problem": None, "stopped": False}
     state = now(home, user_model.show(home)["containers"])
-    ask = _waiting(home, state)[:BATCH] if state.principles else []
+    ask = _waiting(home, state)[:settings.resolve_int(home, "user_model.sorted_per_night")] if state.principles else []
     wrong: dict[str, list[str]] = {}
     try:
-        while ask and done["calls"] < A_NIGHT and _reserve(home, clock()):
+        while ask and done["calls"] < _calls(home) and _reserve(home, clock()):
             done["calls"] += 1
             failed: str | None = None
             try:
@@ -611,7 +617,7 @@ def refresh(home: Path, *, clock: Callable[[], float] | None = None, say: Callab
         done.update(problem=str(exc), stopped=True)
     else:
         if done["calls"] and ask:
-            unusable = _unusable(len(ask), _count_failures(home, state, ask))
+            unusable = _unusable(len(ask), _count_failures(home, state, ask), tries(home))
             done["problem"] = f"{done['problem'].rstrip('.')}. {unusable}" if done["problem"] else unusable
     done["left"] = len(_waiting(home, state))
     if done["sorted"]:

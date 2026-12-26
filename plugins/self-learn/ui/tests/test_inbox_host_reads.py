@@ -372,7 +372,7 @@ def test_an_item_page_quoting_a_transcript_starts_no_command_with_a_real_listene
     monkeypatch.setattr(ledger, "_run_cli", spy_run_cli)
     hub = AppEventHub()
     env = EnvConfig(self_learn_home=sb.ledger, ui_port=7357, ui_browser=None, pane_model="m",
-                    pane_budget_usd=1.0, pane_max_turns=5, pane_engine="sdk")
+                    pane_engine="sdk")
     app = create_app(env=env, token=TOKEN, runner=FakeRunner(), app_hub=hub, start_watcher=False,
                      ask_runner=FakeAskRunner(publish=hub.publish_nowait))
     listener = reads.start(sb.ledger)

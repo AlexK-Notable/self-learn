@@ -247,8 +247,6 @@ def _start_server(ledger: Path, thread_name: str) -> Iterator[ServerHandle]:
         ui_port=port,
         ui_browser=None,
         pane_model="test-model",
-        pane_budget_usd=1.0,
-        pane_max_turns=5,
         pane_engine="sdk",
     )
     app = create_app(

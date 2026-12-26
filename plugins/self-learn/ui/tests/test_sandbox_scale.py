@@ -54,8 +54,8 @@ def public(home, verb, **args):
 
 def client(home):
     env = EnvConfig(self_learn_home=home, ui_port=7432, ui_browser=None,
-                    pane_model="sandbox-model", pane_budget_usd=1.0,
-                    pane_max_turns=5, pane_engine="sdk", ui_idle_exit_seconds=0)
+                    pane_model="sandbox-model",
+                    pane_engine="sdk", ui_idle_exit_seconds=0)
     app = create_app(env=env, token="sandbox-test-token", start_watcher=False)
     return TestClient(app, base_url="http://127.0.0.1:7432",
                       cookies={"slu_token": "sandbox-test-token"})

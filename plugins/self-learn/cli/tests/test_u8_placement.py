@@ -240,7 +240,7 @@ def test_the_lessons_of_one_edited_block_are_one_group(tmp_path, monkeypatch):
     assert [r for r in steward._premise_moved_inputs(home, exclude={A})
             if steward_inputs.intact_group(r)] == []
     # the group counts as one against the nightly cap
-    monkeypatch.setattr(steward_inputs, "PREMISE_MOVED_PER_RUN", 1)
+    monkeypatch.setattr(steward_inputs, "premise_changed_per_night", lambda _home: 1)
     assert sorted(row["record"] for row in _intact_rows(home)) == [A, B]
 
 
@@ -269,7 +269,7 @@ def test_the_nightly_cap_never_cuts_a_group_through_the_backfill_path(tmp_path, 
     _group_of_two_and_a_stranger(env, monkeypatch, tmp_path)
     moved = steward_inputs.INPUT_PREMISE_MOVED
 
-    monkeypatch.setattr(steward_inputs, "PREMISE_MOVED_PER_RUN", 1)
+    monkeypatch.setattr(steward_inputs, "premise_changed_per_night", lambda _home: 1)
     rows = steward._premise_inputs(home, exclude=set())
     # positive control: the group (both lessons) is in the offer ...
     assert [pair for pair in _kinds(rows) if pair[1] == moved] == [(A, moved), (B, moved)]

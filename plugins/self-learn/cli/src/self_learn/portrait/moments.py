@@ -143,6 +143,10 @@ def times(n: int) -> str:
     return {1: "once", 2: "twice"}.get(n, f"{_COUNT[n] if n < len(_COUNT) else n} times")
 
 
+def nights(n: int) -> str:
+    return f"{_COUNT[n] if n < len(_COUNT) else n} night{'' if n == 1 else 's'}"
+
+
 def strength(entry: dict, known: dict[str, dict], who: str = "you") -> str:
     """How much stands behind an entry, in a sentence, counted afresh each
     time from the evidence itself."""

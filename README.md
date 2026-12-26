@@ -230,8 +230,8 @@ confirmation dialogs.
 | `SELF_LEARN_UI_PORT` | `7357` | server bind port (127.0.0.1 only) |
 | `SELF_LEARN_UI_BROWSER` | *(auto)* | launcher-only — `self-learn-ui-open` tries this browser binary first, then `chromium`, then `google-chrome-stable`, then falls back to `xdg-open`. Never read by the server. |
 | `SELF_LEARN_PANE_MODEL` | `sonnet` | model for the adjudication (iterate) pane |
-| `SELF_LEARN_PANE_BUDGET_USD` | `1.00` | per-session cost cap for the pane |
-| `SELF_LEARN_PANE_MAX_TURNS` | `15` | per-session turn cap for the pane |
+| `SELF_LEARN_PANE_BUDGET_USD` | `1.00` | per-session cost cap for the pane; the setting `pane.max_budget_usd` comes first |
+| `SELF_LEARN_PANE_MAX_TURNS` | `15` | per-session turn cap for the pane; the setting `pane.max_turns` comes first |
 | `SELF_LEARN_PANE_ENGINE` | `sdk` | `sdk` is the only built engine; `cli` exits with "engine not built" — it is specced (09 §4.1) but not implemented in this milestone |
 
 ### Pane engine note

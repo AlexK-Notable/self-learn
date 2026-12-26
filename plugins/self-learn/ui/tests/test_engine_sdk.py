@@ -556,3 +556,26 @@ async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypat
         monkeypatch.setenv(name, value)
     assert (await launched(enter=False))[1] == ["none", "none"]  # the session's own options do it too
     assert await launched() == [["none", "none"]] * 2
+
+
+def test_a_chat_takes_its_limits_from_the_settings_when_it_opens(tmp_path: Path, monkeypatch) -> None:
+    """S-290. The environment names they had before they were settings still count, below ``config.yaml``."""
+    from types import SimpleNamespace
+
+    from self_learn_ui.env import load_env
+    from self_learn_ui.pane import build_pane_manager
+
+    home = _real_home(tmp_path)
+    hub = SimpleNamespace(publish=None, publish_nowait=None)
+    manager = build_pane_manager(env=load_env({"SELF_LEARN_HOME": str(home)}), runner=None, app_hub=hub, refresh_hub=hub)
+
+    def limits():
+        engine = manager._engine_factory()
+        return engine._max_turns, engine._max_budget_usd
+
+    assert limits() == (15, 1.0)
+    monkeypatch.setenv("SELF_LEARN_PANE_MAX_TURNS", "30")
+    monkeypatch.setenv("SELF_LEARN_PANE_BUDGET_USD", "2.50")
+    assert limits() == (30, 2.5)
+    (home / "config.yaml").write_text("pane:\n  max_turns: 7\n  max_budget_usd: 0.5\n")
+    assert limits() == (7, 0.5)

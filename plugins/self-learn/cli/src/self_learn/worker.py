@@ -1603,7 +1603,6 @@ class RunResult:
     stopped: list[str] = field(default_factory=list)
 
 
-_REFUSAL_LIMIT = 3
 _REFUSAL_PAUSE = 24 * 60 * 60
 
 
@@ -1627,9 +1626,9 @@ def _same_attempt(entry, row: dict, draft: str | None) -> bool:
     return row.get("body") == sha_anchor(entry.record.body) and row.get("draft") == draft
 
 
-def _last_repeated_refusal(entry, attempts: dict[str, dict]) -> float | None:
+def _last_repeated_refusal(entry, attempts: dict[str, dict], tries: int) -> float | None:
     row = attempts.get(entry.record.id)
-    if row and row["count"] >= _REFUSAL_LIMIT:
+    if row and row["count"] >= tries:
         state = _dest_state(entry.proposal_path)
         if state is not None and _same_attempt(entry, row, state[0]):
             return row["last"]
@@ -1639,6 +1638,7 @@ def _last_repeated_refusal(entry, attempts: dict[str, dict]) -> float | None:
 def _record_refusals(home: Path, batch: list, result: RunResult, unreadable: set[Path]) -> set[str]:
     """Only a per-record refusal counts. A failed transport gets its own retry."""
     rows = _recent_refusals(home)
+    tries = settings.resolve_int(home, "worker.tries_per_lesson")
     counted: set[str] = set()
     refused = set(result.invalid_deleted + result.not_installed)
     for entry in batch:
@@ -1655,8 +1655,8 @@ def _record_refusals(home: Path, batch: list, result: RunResult, unreadable: set
             rows[rid] = {"body": sha_anchor(entry.record.body), "draft": state[0],
                          "count": count, "last": time.time()}
             counted.add(rid)
-            if count == _REFUSAL_LIMIT:
-                log(f"run: {rid} refused {count} times — retry in 24 hours or when the input changes")
+            if count == tries:
+                log(f"run: {rid} refused {'once' if count == 1 else f'{count} times'} — retry in 24 hours or when the input changes")
         else:
             rows.pop(rid, None)
     path = cache_dir(home) / "worker.attempts.json"
@@ -1684,6 +1684,7 @@ def _enumerate(
     from .ledger_ops import _sort_key  # THE shared ordering
 
     attempts = _recent_refusals(home)
+    tries = settings.resolve_int(home, "worker.tries_per_lesson")
     now = time.time()
     needing = []
     total_pending = 0
@@ -1697,7 +1698,7 @@ def _enumerate(
             if not is_unanalyzed(entry):
                 continue
             created, rid = _sort_key(entry)
-            last = _last_repeated_refusal(entry, attempts)
+            last = _last_repeated_refusal(entry, attempts, tries)
             if last is not None and now - last < _REFUSAL_PAUSE:
                 continue
             # When nightly runs are more than a day apart the pause can
@@ -4011,6 +4012,7 @@ def fast_status(
     unanalyzed_total = 0
     oldest_all = 0
     attempts = _recent_refusals(home)
+    tries = settings.resolve_int(home, "worker.tries_per_lesson")
 
     for bucket in discover_buckets(home):
         paused = []
@@ -4029,7 +4031,7 @@ def fast_status(
             oldest = age if oldest is None else max(oldest, age)
             if is_unanalyzed(entry, now=now):
                 unanalyzed += 1
-                last = _last_repeated_refusal(entry, attempts)
+                last = _last_repeated_refusal(entry, attempts, tries)
                 if last is not None and now.timestamp() - last < _REFUSAL_PAUSE:
                     paused.append(record.id)
         if pending or unreadable:

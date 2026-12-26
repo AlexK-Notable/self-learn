@@ -262,7 +262,7 @@ def make_client(tmp_path, monkeypatch, reads: Reads, *, runner=None, ask=None, e
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     env = EnvConfig(self_learn_home=home, ui_port=7357, ui_browser=None, pane_model="m",
-                    pane_budget_usd=1.0, pane_max_turns=5, pane_engine="sdk")
+                    pane_engine="sdk")
     app = create_app(env=env, token=TOKEN, runner=runner, app_hub=hub, start_watcher=False,
                      ask_runner=ask)
     client = TestClient(app, base_url="http://127.0.0.1:7357")
@@ -960,7 +960,7 @@ def test_the_apps_idle_monitor_waits_for_an_ask_turn(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     env = EnvConfig(self_learn_home=home, ui_port=7357, ui_browser=None, pane_model="m",
-                    pane_budget_usd=1.0, pane_max_turns=5, pane_engine="sdk")
+                    pane_engine="sdk")
     app = create_app(env=env, token=TOKEN, runner=FakeRunner(), app_hub=hub, start_watcher=False,
                      ask_runner=ask, idle_exit_seconds=600, idle_exit_callback=lambda: None)
     with TestClient(app, base_url="http://127.0.0.1:7357") as client:

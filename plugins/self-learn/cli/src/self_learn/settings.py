@@ -127,7 +127,7 @@ import socket
 import sys
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, cast
 
@@ -387,6 +387,16 @@ def sizing_knob(
         description=description,
         validate=lambda v: v if cast("int | float", v) > 0 else None,
         validate_hint="must be > 0",
+    )
+
+
+def count_knob(name: str, *, default: int, description: str) -> Setting:
+    """A :func:`sizing_knob` for how many of something one night or week may
+    have, where none is a choice too: 0 is accepted and means none (S-290)."""
+    return replace(
+        sizing_knob(name, default=default, description=description),
+        validate=lambda v: v if cast(int, v) >= 0 else None,
+        validate_hint="must be >= 0",
     )
 
 
@@ -853,6 +863,11 @@ REGISTRY: tuple[Setting, ...] = (
         default=15,  # worker.BATCH_CAP; 857 s measured at 15 (worker.py, U-repair section 3.9)
         description="lessons the worker prepares in one model call",
     ),
+    sizing_knob(
+        "worker.tries_per_lesson",
+        default=3,
+        description="unusable suggestions in a row before the worker leaves a lesson for a day, or until it changes",
+    ),
     Setting(
         name="worker.repair",
         env_var="SELF_LEARN_REPAIR",
@@ -976,6 +991,11 @@ REGISTRY: tuple[Setting, ...] = (
             "once spent + 0.60 per call in flight reaches it; the sessions not started wait for the next run"
         ),
     ),
+    sizing_knob(
+        "miner.failed_runs_per_night",
+        default=2,
+        description="runs of the nightly read in which every call failed before the next night is waited for",
+    ),
     Setting(
         name="miner.enabled",
         env_var="SELF_LEARN_MINER",
@@ -1083,6 +1103,16 @@ REGISTRY: tuple[Setting, ...] = (
         default=5,
         description="most unfinished-work items filed in the znote tracker in one night (0 files none)",
         validate=lambda v: max(0, cast(int, v)),
+    ),
+    sizing_knob(
+        "miner.tasks_checked_per_night",
+        default=8,
+        description="unfinished-work items checked in the one checking call of a night, before any is filed",
+    ),
+    sizing_knob(
+        "miner.tasks_tries",
+        default=3,
+        description="checks without a usable decision before an unfinished-work item is dropped",
     ),
     # ------------------------------------------------------- refs (U1, 2026-09-26)
     Setting(
@@ -1223,6 +1253,7 @@ REGISTRY: tuple[Setting, ...] = (
         description="automatically title lessons and weekly reports",
         tier="C",
     ),
+    sizing_knob("titles.tries", default=3, description="failed tries at one title before it is left until the text changes"),
     # Occasions (S-263). Billing and unattended work belong to the user.
     Setting(
         "occasions.reader_enabled", None, "occasions", "reader_enabled", "bool", False,
@@ -1254,6 +1285,8 @@ REGISTRY: tuple[Setting, ...] = (
     ),
     sizing_knob("occasions.calls_per_night", default=12, description="reader calls per night, and at most as many again for the second look"),
     sizing_knob("occasions.pieces_per_call", default=40, description="pieces of work per reader call"),
+    sizing_knob("occasions.wait_days", default=7, description="days a piece of work may wait for the nightly reader before it is left unread"),
+    sizing_knob("occasions.checks_per_call", default=20, description="reported problems per call of the second look"),
     sizing_knob("occasions.search_calls", default=6, description="calls per weekly lesson search"),
     sizing_knob("occasions.parallel", default=4, description="simultaneous calls to find occasions (up to 8)"),
     sizing_knob("occasions.timeout_secs", default=900.0, description="seconds to wait for each answer"),
@@ -1267,6 +1300,24 @@ REGISTRY: tuple[Setting, ...] = (
         description="read new conversations each night and keep the model of the user current (S-253)",
         tier="C",
     ),
+    # S-290: how much the model of the user may ask of a model. Each was a
+    # constant in the module that spends it.
+    count_knob("user_model.stretches_per_night", default=4, description="stretches of conversation (about 80,000 characters each) read in one night (0 reads none)"),
+    count_knob("user_model.predictions_per_night", default=12, description="decisions predicted in one night, before anything is learned from them (0 predicts none)"),
+    count_knob("user_model.miss_calls_per_night", default=3, description="calls in one night about wrong predictions and reversed decisions, inside upkeep_calls_per_night (0 makes none)"),
+    sizing_knob("user_model.miss_tries", default=2, description="failed tries at one wrong prediction before it is left for six days"),
+    count_knob("user_model.upkeep_calls_per_night", default=4, description="calls in one night that check conclusions against their moments and rewrite sentences (0 makes none)"),
+    count_knob("user_model.cases_per_night", default=3, description="cases against settled conclusions judged in one night (0 judges none)"),
+    sizing_knob("user_model.rethink_after_moments", default=8, description="new moments after which the model is distilled again"),
+    sizing_knob("user_model.rethink_after_days", default=7, description="days after which fewer new moments are enough to distil again"),
+    sizing_knob("user_model.rethink_tries", default=3, description="versions with mistakes before a distillation is given up for the night"),
+    sizing_knob("user_model.sorted_per_night", default=20, description="conclusions sorted under perspectives in one night"),
+    count_knob("user_model.sorting_calls_per_night", default=2, description="calls in one night that sort conclusions under perspectives (0 makes none)"),
+    sizing_knob("user_model.tries", default=3, description="failed tries at one stretch, prediction, sentence or sorting before it is left alone"),
+    sizing_knob("user_model.findings_calls_per_night", default=20, description="calls in one night that write, check and mend the findings"),
+    sizing_knob("user_model.findings_calls_by_hand", default=20, description="calls in 20 hours for findings started by hand"),
+    count_knob("user_model.findings_runs_per_week", default=2, description="times in seven days that new findings are written (0 writes none)"),
+    sizing_knob("user_model.findings_tries", default=3, description="later nights on which a finding without a usable answer is tried again"),
     Setting(
         name="steward.enabled",
         env_var=None,
@@ -1321,6 +1372,21 @@ REGISTRY: tuple[Setting, ...] = (
             "how many placed lessons with no premises the steward is offered each "
             "night to write them (the backfill); 0 pauses it"
         ),
+        tier="C",
+        override_channel=False,
+    ),
+    # S-290: placed lessons whose premises moved, offered in one run. Tier C
+    # with no override rung, like the other three.
+    Setting(
+        name="premises.changed_per_night",
+        env_var=None,
+        config_section="premises",
+        config_key="changed_per_night",
+        kind="int",
+        default=10,
+        validate=lambda v: max(cast(int, v), 0),
+        validate_hint="must be >= 0",
+        description="how many placed lessons with a moved premise the steward is offered each night; 0 offers none",
         tier="C",
         override_channel=False,
     ),
@@ -2040,6 +2106,16 @@ REGISTRY: tuple[Setting, ...] = (
         default="fable",
         description="model id that works out how you decide, and answers your questions about it",
     ),
+)
+
+# S-290: what the person starts in the pages. The pane's two keep the
+# environment names they had before they were settings.
+REGISTRY += (
+    sizing_knob("ask.at_once", default=2, description="answers and summaries written at the same time by the web UI"),
+    sizing_knob("pane.max_turns", default=15, env_var="SELF_LEARN_PANE_MAX_TURNS",
+                description="most steps the agent of a lesson's chat takes to answer one message"),
+    sizing_knob("pane.max_budget_usd", default=1.0, env_var="SELF_LEARN_PANE_BUDGET_USD",
+                description="notional dollars one chat beside a lesson may use before it ends"),
 )
 
 # S-160: review count bounds. A different configured model is refused by the caller.
@@ -2926,6 +3002,7 @@ def setting_row(home: Path | str, setting: Setting) -> dict[str, object]:
         "group": plain.group,
         "label": plain.label,
         "plain": plain.plain,
+        "cost": plain.cost,
         "tier": setting.tier,
         "warn": _override_warn_text(setting) if source.startswith("override:") else None,
         # M-S (S-58, r5-m1(c)): the fold detail, named `note` outright
