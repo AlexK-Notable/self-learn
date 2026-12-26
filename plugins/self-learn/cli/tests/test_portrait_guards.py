@@ -7,18 +7,21 @@ carried out again after they said otherwise."""
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
-from self_learn import execution_evidence, steward, user_model
+from self_learn import cli, execution_evidence, gitops, intents, steward, user_model
 from self_learn.overseer import run as overseer_run
-from self_learn.portrait import challenge, discuss, distil, page
+from self_learn.portrait import challenge, discuss, distil, moments, page, view
 from support import commit_all
 from test_portrait import home, model, seed  # noqa: F401  (home is a fixture)
-from test_portrait_challenge import case, confirmed, later, night  # noqa: F401  (confirmed is a fixture)
+from test_portrait_challenge import NEW, case, confirmed, later, night  # noqa: F401  (confirmed is a fixture)
 from test_portrait_fit import add, held
 from test_portrait_misses_guards import draft
 
+OVERTAKEN = "settled another way since this page was loaded"
 #: The two ways an update can say that one conclusion goes into another.
 SPELLINGS = [lambda into: {"consolidated_into": into}, lambda into: {"changed_condition": f"consolidated-into:{into}"},
              lambda into: {"contrary": f" consolidated-into:{into}"}, lambda into: {"consolidated_into": f"{into} "},
@@ -130,7 +133,7 @@ def test_an_answer_to_a_case_counts_once(reopened, monkeypatch, killed):
             page.restore(home, chal)
     assert held(home, line)["status"] == "LAPSED"
     page.restore(home, line)  # and then they thought better of it
-    with pytest.raises(page.PageError, match="Reload the page"):
+    with pytest.raises(page.PageError, match=OVERTAKEN):
         page.restore(home, chal)
     assert held(home, line)["status"] == "CURRENT" and [r["answered"] for r in challenge.rows(home)] == ["put back"]
 
@@ -229,3 +232,249 @@ def test_an_ended_record_that_lacks_its_cause_does_not_stop_the_next_write(home,
     other = reading(home, "You bind")
     kept = held(home, mine)
     assert kept["status"] == "LAPSED" and field not in kept and held(home, other)["status"] == "CURRENT"
+
+
+# ------------------------------------------------------------ their answer to a case
+
+LINEN, WOOL, OLD = "You like linen.", "You like wool.", "You would rather fix the cause"
+KINDS = ["not them", "entry", "dropped entry", "paragraph", "dropped paragraph"]
+
+
+def won(home, entry, monkeypatch, kind, start=50, month="09"):  # noqa: F811
+    """A case of that *kind* that changed what they had settled: its id, as the page has it."""
+    if kind == "not them":
+        page.answer(home, entry, verdict="not-me")
+    if "paragraph" in kind:
+        user_model.revise(home, lambda _c: None, by="human", message="seed", also=lambda _n: {view.portrait_path(home): json.dumps(
+            {**view.portrait(home), "kept": [LINEN], "kept_at": {LINEN: "2026-02-01"}})})
+    about = case(LINEN if "paragraph" in kind else entry, later(home, 6, start, month=month),
+                 None if "dropped" in kind else WOOL if "paragraph" in kind else NEW)
+    model(monkeypatch, night(None if kind == "not them" else entry, about, portrait=view.portrait(home)["portrait"]),
+          {"verdict": "changes", "why": "You do, now."})
+    distil.distil(home)
+    return page.data(home)["argued"][0]["id"]
+
+
+def say(home, chal, fair):  # noqa: F811
+    return page.answer(home, chal, verdict="right") if fair else page.restore(home, chal)
+
+
+def stored(home):  # noqa: F811
+    return [f.read_text() if f.exists() else None for f in (home / "user-model.md", view.portrait_path(home), challenge.path(home))]
+
+
+def answers(home):  # noqa: F811
+    """Every answer row in the file, also one that belongs to no case."""
+    return [(r["id"], r["verdict"]) for r in moments.jsonl(challenge.path(home)) if r["op"] == "answered"]
+
+
+def stands(home):  # noqa: F811
+    return {e["title"] for e in held(home).values() if e["status"] == "CURRENT"} | set(view.portrait(home)["portrait"])
+
+
+def after(kind, fair):
+    """What stands of the thing a case was about, once they have answered it."""
+    if fair:
+        return set() if "dropped" in kind else {WOOL if kind == "paragraph" else NEW["title"]}
+    return set() if kind == "not them" else {LINEN if "paragraph" in kind else OLD}
+
+
+ABOUT = {LINEN, WOOL, OLD, NEW["title"]}
+
+
+def about(home, kind):  # noqa: F811
+    return stands(home) & ({LINEN, WOOL} if "paragraph" in kind else {OLD, NEW["title"]})
+
+
+@pytest.mark.parametrize("theirs", [True, False], ids=["the other page fair", "the other page back"])
+@pytest.mark.parametrize("fair", [True, False], ids=["fair", "back"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_two_pages_answer_at_once_and_the_first_counts(confirmed, monkeypatch, kind, fair, theirs):  # noqa: F811
+    """The other page's answer lands after this one has found the case and before it has the lock."""
+    home, entry = confirmed  # noqa: F811
+    chal, real, landed = won(home, entry, monkeypatch, kind), intents.ledger_write, []
+
+    @contextmanager
+    def late(where, **kw):
+        if not landed:
+            landed.append(None)
+            say(home, chal, theirs)
+            landed[0] = stored(home)
+        with real(where, **kw) as recovered:
+            yield recovered
+
+    monkeypatch.setattr(intents, "ledger_write", late)
+    with pytest.raises(page.PageError, match=OVERTAKEN):
+        say(home, chal, fair)
+    assert landed == [stored(home)]  # and so it did take the lock
+    assert answers(home) == [(chal, "fair" if theirs else "put back")] and about(home, kind) == after(kind, theirs)
+
+
+@pytest.mark.parametrize("fair", [True, False], ids=["fair", "back"])
+@pytest.mark.parametrize("written", [False, True], ids=["before it was whole", "after"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_answer_cut_short_is_made_whole_or_not_at_all(confirmed, monkeypatch, capsys, kind, written, fair):  # noqa: F811
+    home, entry = confirmed  # noqa: F811
+    chal = won(home, entry, monkeypatch, kind)
+
+    def killed(*_a, **_kw):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gitops, "stage_and_commit", killed) if written else patch.setattr(intents, "complete", killed)
+        with pytest.raises(KeyboardInterrupt):
+            say(home, chal, fair)
+    capsys.readouterr()
+    if written:
+        with pytest.raises(page.PageError, match=OVERTAKEN):
+            say(home, chal, fair)
+    else:
+        say(home, chal, fair)
+    assert "self-learn: recovered" in capsys.readouterr().err
+    assert answers(home) == [(chal, "fair" if fair else "put back")] and about(home, kind) == after(kind, fair)
+
+
+def test_each_case_has_its_own_answer(confirmed, monkeypatch):  # noqa: F811
+    home, entry = confirmed  # noqa: F811
+    first = won(home, entry, monkeypatch, "paragraph")
+    second = won(home, entry, monkeypatch, "entry", start=70, month="11")
+    lost = {**challenge.rows(home)[0], "id": "chal-00000001", "upheld": False}
+    lost.pop("answered")
+    moments.append(home, challenge.path(home), [lost], subject="seed")
+    before = stored(home)
+    for other in ("chal-00000001", "chal-00000002"):  # one that lost, and none at all
+        for fair in (True, False):
+            with pytest.raises(page.PageError, match=OVERTAKEN):
+                say(home, other, fair)
+    assert stored(home) == before
+    say(home, first, True)
+    assert about(home, "entry") == {NEW["title"]}  # nothing of the other's
+    say(home, second, False)
+    assert answers(home) == [(first, "fair"), (second, "put back")]
+    assert about(home, "paragraph") == {WOOL} and about(home, "entry") == {OLD}
+
+
+def rethought(home, text):  # noqa: F811
+    """An ordinary night, which may say an unsettled paragraph another way."""
+    doc = view.portrait(home)
+    doc["portrait"] = [text if p == WOOL else p for p in doc["portrait"]]
+    user_model.revise(home, lambda _c: None, by="distiller", message="seed", also=lambda _n: {view.portrait_path(home): json.dumps(doc)})
+
+
+def talked(home, *changes):  # noqa: F811
+    """They change paragraphs of the portrait in a conversation of their own."""
+    for was, now in changes:
+        disc = discuss.start(home, "all")["discussion"]
+        discuss._append(home, disc, {"op": "draft", "n": 1, "draft": {"portrait": [{"was": was, "now": now}]}}, subject="seed")
+        discuss.apply(home, disc, 1)
+
+
+def new_line(home):  # noqa: F811
+    return next(i for i, e in held(home).items() if e["title"] == NEW["title"])
+
+
+def ended_again(home, entry):  # noqa: F811
+    """Put back beside the case, and ended once more in the very words of the case."""
+    page.restore(home, entry)
+    user_model.lapse_entry(home, entry, changed_condition="You do, now.", by="human")
+
+
+#: What can settle each kind of case without an answer to it.
+OTHER_WAYS = {
+    "right on the new line": ("not them", lambda home, _e: page.answer(home, new_line(home), verdict="right")),
+    "right on what it became": ("entry", lambda home, _e: page.answer(home, new_line(home), verdict="right")),
+    "not me on what it became": ("entry", lambda home, _e: page.answer(home, new_line(home), verdict="not-me")),
+    "said their way": ("entry", lambda home, _e: page.answer(home, new_line(home), words="I patch toys only")),
+    "the old line put back": ("entry", lambda home, e: page.restore(home, e)),
+    "the dropped line put back": ("dropped entry", lambda home, e: page.restore(home, e)),
+    "put back and ended again": ("dropped entry", ended_again),
+    "said another way by a night": ("paragraph", lambda home, _e: rethought(home, "You like cotton.")),
+    "kept in a conversation": ("paragraph", lambda home, _e: talked(home, (WOOL, WOOL))),
+    "removed in a conversation": ("dropped paragraph", lambda home, _e: talked(home, (None, LINEN), (LINEN, None))),
+}
+
+
+@pytest.mark.parametrize("fair", [True, False], ids=["fair", "back"])
+@pytest.mark.parametrize("way", OTHER_WAYS)
+def test_a_case_settled_another_way_takes_no_answer(confirmed, monkeypatch, way, fair):  # noqa: F811
+    home, entry = confirmed  # noqa: F811
+    kind, act = OTHER_WAYS[way]
+    chal = won(home, entry, monkeypatch, kind)
+    act(home, entry)
+    before = stored(home)
+    assert page.data(home)["argued"] == []  # the page shows it no more
+    with pytest.raises(page.PageError, match=OVERTAKEN):
+        say(home, chal, fair)
+    assert stored(home) == before and answers(home) == []
+
+
+@pytest.mark.parametrize("fair", [True, False], ids=["fair", "back"])
+@pytest.mark.parametrize("old_rows", [True, False], ids=["rows of before", "rows of now"])
+@pytest.mark.parametrize("then", ["entry", "dropped entry"])
+def test_a_later_case_about_the_same_line_is_the_one_they_answer(confirmed, monkeypatch, then, old_rows, fair):  # noqa: F811
+    home, entry = confirmed  # noqa: F811
+    first = won(home, entry, monkeypatch, "dropped entry")
+    page.restore(home, entry)
+    second = won(home, entry, monkeypatch, then, start=70, month="11")
+    if old_rows:  # they did not say which version of the line they ended
+        path = challenge.path(home)
+        path.write_text("".join(json.dumps({k: v for k, v in r.items() if k != "r"}) + "\n" for r in moments.jsonl(path)))
+        commit_all(home, "seed: as it was once written")
+    before = stored(home)
+    assert [r["id"] for r in page.data(home)["argued"]] == [second] != [first]
+    with pytest.raises(page.PageError, match=OVERTAKEN):
+        say(home, first, fair)
+    assert stored(home) == before
+    say(home, second, fair)
+    assert answers(home) == [(second, "fair" if fair else "put back")] and about(home, then) == after(then, fair)
+
+
+@pytest.mark.parametrize("fair", [True, False], ids=["fair", "back"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_case_that_recovery_takes_back_takes_no_answer(confirmed, monkeypatch, kind, fair):  # noqa: F811
+    """The night was cut short with everything written and nothing sealed: the page showed a case that never was."""
+    home, entry = confirmed  # noqa: F811
+    real = intents.complete
+
+    def killed(intent):
+        if challenge.path(home).exists():
+            raise KeyboardInterrupt
+        real(intent)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(intents, "complete", killed)
+        with pytest.raises(KeyboardInterrupt):
+            won(home, entry, monkeypatch, kind)
+    (shown,) = page.data(home)["argued"]
+    with pytest.raises(page.PageError, match=OVERTAKEN):
+        say(home, shown["id"], fair)
+    assert not challenge.path(home).exists() and page.data(home)["argued"] == []
+    assert about(home, kind) == (set() if kind == "not them" else {LINEN if "paragraph" in kind else OLD})
+
+
+@pytest.mark.parametrize("said", [["--verdict", "not-me"], ["--words", "I patch toys only"], []], ids=["not me", "their words", "nothing"])
+def test_the_command_line_takes_only_right_for_a_case(reopened, monkeypatch, capsys, said):
+    home, chal, line = reopened  # noqa: F811
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    before = stored(home)
+    assert cli.main(["user-model", "answer", chal, *said]) == 1
+    assert f"restore {chal}" in capsys.readouterr().err and stored(home) == before
+    assert not list((home / "statements").rglob("*.yaml")) or "toys" not in "".join(p.read_text() for p in (home / "statements").rglob("*.yaml"))
+    assert cli.main(["user-model", "restore", chal]) == 0
+    assert held(home, line)["status"] == "LAPSED" and answers(home) == [(chal, "put back")]
+
+
+def test_a_new_case_never_takes_the_id_of_another(confirmed, monkeypatch):  # noqa: F811
+    home, entry = confirmed  # noqa: F811
+    drawn = [n * 8 for n in ("a", "a", "b", "a", "b", "c")]
+    monkeypatch.setattr(challenge, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=drawn.pop(0) + "0" * 24)))
+    first = won(home, entry, monkeypatch, "dropped paragraph")
+    second = won(home, entry, monkeypatch, "entry", start=70, month="11")
+    assert (first, second) == ("chal-" + "a" * 8, "chal-" + "b" * 8)
+    page.restore(home, second)
+    ids, containers = later(home, 6, 90, month="12"), user_model.show(home)["containers"]
+    model(monkeypatch, {"verdict": "stays", "why": "One busy month."})
+    drawn.append("d" * 8)
+    drawn[:0] = ["c" * 8]  # one of this run that is not in the ledger yet
+    (third,) = challenge.hear(home, {"cases": [case(entry, ids)]}, containers, moments.load(home).moments, "x", beside=[{"id": "chal-" + "c" * 8}])
+    assert third["id"] == "chal-" + "d" * 8

@@ -6965,13 +6965,18 @@ this. An open draft's lines are also protected while its 14-day hold lasts
   one. The page shows what they had, what it holds now, why, and the whole case
   until they answer: `user-model answer chal-... --verdict right` makes the new
   one theirs, `user-model restore chal-...` puts theirs back. Either restarts
-  the day the bar counts from. What the answer does and the answer itself are one commit, and a case
-  is answered once: a repeated or late answer is refused *(S-NEXT-model-guards)*.
+  the day the bar counts from. What the answer does and the answer itself are one commit. The page
+  lists a case, and an answer to it is taken, only while what it changed stands as it left it: the
+  line it ended is still ended by it, what it wrote still stands, the person has settled neither
+  since, and no later case was won about the same thing. The answer is held against that under the
+  lock; one that comes too late changes nothing and says so. `answer chal-...` takes
+  `--verdict right` and nothing else *(S-NEXT-model-guards)*.
 - **Lost:** the line stays, and the same case needs three quotes it did not
   have. The distiller is shown why it lost.
 - **File:** `user-challenges.jsonl`, append only: `{op: case, id: chal-<8 hex>,
   at, target, kind: entry | not them | paragraph, since, was, now, new,
-  moments, argument, for_keeping, upheld, why}` and `{op: answered, id, at,
+  moments, argument, for_keeping, upheld, why, r}` (`r`, on a won case about an entry, is the revision
+  it ended that entry at; older rows lack it) and `{op: answered, id, at,
   verdict: fair | put back}`. The `user-model` read lists the unanswered won
   ones as `argued`.
 - `user-model discuss start | say | outcomes | clear | apply | undo`; all but
