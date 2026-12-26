@@ -15,7 +15,7 @@
 {%- if not v %}
 {{ ui.page_header("Talking it over") }}
 {{ ui.state("error", gone, you_links.MODEL, "Back to your page") }}
-{%- if detail %}<details class="ws-ids"><summary>What went wrong, for an agent</summary><code>{{ detail }}</code></details>{% endif %}
+{%- if detail %}<p class="you-quiet">What went wrong, for an agent: <code>{{ detail }}</code></p>{% endif %}
 {%- else %}
 <div class="talk-head">
   {{ ui.page_header("Talking it over") }}
@@ -33,11 +33,12 @@
     <div class="talk-compose" data-talk-form>
       <label for="talk-text" class="visually-hidden">Your message</label>
       <textarea id="talk-text" name="words" rows="3"
-        placeholder="{% if v.said %}Say more, push back, or ask it something.{% else %}What feels off, or what would you like to know?{% endif %}"></textarea>
+        placeholder="{% if v.said %}Say more, push back, or ask self-learn something.{% else %}What feels off, or what would you like to know?{% endif %}"></textarea>
       <div class="talk-compose-row">
         <button type="button" class="you-send" data-talk-send>Send</button>
         <span class="talk-hint">Ctrl+Enter sends. Enter starts a new line.</span>
       </div>
+      <p class="talk-rule">{% if v.about.kind == "finding" %}What you say here is saved with this finding, and only pressing Apply changes what agents do.{% else %}Self-learn reads what you say here the next night and may change a conclusion because of it, unless a draft is waiting. Only a conversation about a finding waits until you press Apply.{% endif %}</p>
       <p class="you-said" id="talk-said" data-talk-line role="status" aria-live="polite"></p>
       <p class="talk-moved" data-draft-moved hidden><a href="#talk-draft">The draft changed. See it below.</a></p>
     </div>

@@ -1,0 +1,60 @@
+{% extends "you_model.html" %}
+{% import "partials/you_model.html" as m %}
+{% block page_name %}Predictions{% endblock %}
+{% macro row(name, text) %}<div><dt>{{ name }}</dt><dd>{{ text or "This was not written down." }}</dd></div>{% endmacro %}
+{% block page_body %}
+{%- set f = page.f %}
+<div class="model-head">
+  <h1>{% if f %}Self-learn predicted {{ "{:,}".format(f.total) }} of your choices{% else %}Self-learn has not predicted any of your choices yet{% endif %}</h1>
+  <p>When an agent gives you a choice, self-learn works out from its conclusions what you will choose, and then compares. Nothing is done on a prediction: it is a test of the conclusions.</p>
+  {{- m.lost("gone" if f and f.lost, "The prediction that link led to is no longer in this list. These are the predictions as they are now.") }}
+</div>
+{%- if f %}
+<div class="model-frame model-frame-pie">
+  <div class="one-pie">
+    {{ m.pie(f.pie, f.result) }}
+    {%- if f.parts %}{{ m.key(f.parts, f.result) }}{% endif %}
+    {{ m.notes(f.notes) }}
+  </div>
+  {%- if f.one %}
+  {%- set g = f.one %}
+  <section class="model-open" aria-labelledby="cases-h">
+    <p class="one-back"><a href="{{ f.back }}">{% if f.rows | length == 1 %}The one prediction{% else %}The {{ f.rows | length }} predictions{% endif %} with this result</a></p>
+    <div class="fit" data-fit="case"><h2 id="cases-h"><span class="pie-k pie-k-{{ g.verdict }}" aria-hidden="true"></span>{{ g.topic }}</h2>
+    <dl class="facts">
+      {%- if g.when %}<div><dt>When</dt><dd>{{ g.when }}</dd></div>{% endif %}
+      {{- row("What was going on", g.situation) }}
+      {{- row("Self-learn predicted", g.guessed) }}
+      {{- row("What you did", g.did) }}
+      {%- if g.quote %}<div><dt>You said</dt><dd class="facts-said">“{{ g.quote }}”</dd></div>{% endif %}
+      {%- if g.picked %}<div><dt>You picked</dt><dd class="facts-said">“{{ g.picked }}”</dd></div>{% endif %}
+      {{- row("How the two compare" if g.verdict == "same" else "What self-learn missed", g.why) }}
+      {%- if g.came_of %}<div><dt>What came of it</dt><dd>{{ g.came_of }}{% if g.asked and g.asked not in g.came_of %} Self-learn’s question: “{{ g.asked }}”{% endif %}</dd></div>{% endif %}
+      {%- if g["from"] %}<div data-link="{{ g.link or 'unknown' }}"><dt>{{ {"said": "Self-learn went by", "later": "Worked out afterwards"}.get(g.link, "Linked to") }}</dt><dd>
+        {%- if g.link == "later" %}Self-learn did not say what the prediction went by. Read again later, it had to do with:<br>{% endif %}
+        {%- for r in g["from"] %}{% if r.id and view.titles.get(r.id) %}<a href="{{ you_links.conclusion(r.id) }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</dd></div>{% endif %}
+    </dl></div>
+    {%- if g.moment %}
+    <div class="one-acts">{{ m.talk_button("guess", g.moment, "#guess-said", g.talking) }}</div>
+    {{ m.talk_rule() }}
+    {{ m.reply("guess-said") }}
+    {%- endif %}
+  </section>
+  {%- elif f.rows %}
+  <section class="model-open" aria-labelledby="cases-h">
+    <h2 id="cases-h"><span class="pie-k pie-k-{{ f.result }}" aria-hidden="true"></span>
+      {%- if f.rows | length < f.n %}The latest {{ f.rows | length }} of the {{ f.n }}{% elif f.n == 1 %}The one{% else %}The {{ f.n }}{% endif %} {{ (f.parts | selectattr("key", "equalto", f.result) | first).words }}</h2>
+    <div class="fit" data-fit="cases" data-fit-name="The predictions" data-fit-choose><ul class="said">
+      {%- for g in f.rows %}
+      <li class="said-row"{% if g.key == f.at %} data-here{% endif %} data-fit-whole><p class="said-when"><time>{{ g.when or "" }}</time></p>
+        <div class="said-words"><p class="did"><a href="{{ g.href }}">{{ g.topic }}</a></p>
+          <dl class="facts facts-short">{% if g.guessed %}<div><dt>Predicted</dt><dd>{{ g.guessed }}</dd></div>{% endif %}{% if g.did %}<div><dt>What you did</dt><dd>{{ g.did }}</dd></div>{% endif %}</dl></div></li>
+      {%- endfor %}
+    </ul></div>
+  </section>
+  {%- else %}
+  <p class="model-none">None of {{ "these predictions" if f.total > 1 else "this" }} can be shown just now.</p>
+  {%- endif %}
+</div>
+{%- endif %}
+{% endblock %}

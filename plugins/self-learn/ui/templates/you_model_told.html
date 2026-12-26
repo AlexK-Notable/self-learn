@@ -1,0 +1,17 @@
+{% extends "you_model.html" %}
+{% import "partials/you_model.html" as m %}
+{% block page_name %}What you told self-learn{% endblock %}
+{% block page_body %}
+<div class="model-head">
+  <h1>What you told self-learn</h1>
+  <p>{% if page.rows %}These are in your own words, and agents put them before anything self-learn concluded by itself.{% else %}Nothing yet. What you tell self-learn in the box under <a href="{{ you_links.MODEL }}">Conclusions</a> is kept here, in your words.{% endif %}</p>
+</div>
+{%- if page.rows %}
+<section class="model-open"><div class="fit" data-fit="page" data-fit-name="What you told self-learn" data-fit-choose><ul class="said">
+  {%- for b in page.rows %}
+  <li class="said-row" data-fit-whole{% if b.id and b.id == page.at %} data-here{% endif %}><p class="said-when"><time>{{ b.held_since or "" }}</time></p>
+    <div class="said-words"><p class="did">{% if b.id %}<a href="{{ you_links.conclusion(b.id) }}" data-conclusion>{{ b.title }}</a>{% else %}{{ b.title }}{% endif %}</p></div></li>
+  {%- endfor %}
+</ul></div></section>
+{%- endif %}
+{% endblock %}

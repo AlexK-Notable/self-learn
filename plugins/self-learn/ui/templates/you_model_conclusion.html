@@ -1,0 +1,3 @@
+{% extends "you_model.html" %}
+{% block page_name %}{{ page.b.title | truncate(80, true, "…", 0) if page else "Not there" }}{% endblock %}
+{% block page_body %}{% include "partials/you_model_one.html" %}{% endblock %}

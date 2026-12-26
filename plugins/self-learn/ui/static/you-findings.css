@@ -1,0 +1,323 @@
+/* The findings page (templates/you_findings.html): headlines on the left, the
+   open finding on the right. Colours are astra.css's, but for the pies: green
+   speaks for a conclusion, ochre against it, sand is partly so. The same
+   colours mark the quotations. Your words are serif italic everywhere.
+   What has a fixed height is stepped through (static/you-fit.js), so it has one
+   only where scripts run. */
+.find-page {
+  --pie-with: light-dark(#174b39, #8cc7a5);
+  --pie-against: light-dark(#b35821, #e08a4e);
+  --pie-partly: light-dark(#d9a066, #b98a52);
+  --pie-ink: light-dark(#fdfef9, #122019);
+  --hair: color-mix(in srgb, var(--rule) 80%, var(--panel));
+  font-size: 15.5px; line-height: 1.5;
+}
+#self-learn-ui-content:has(> .find-page) { padding-block: 20px 0; }
+.find-page :is(p, ol, ul, dl, dd) { margin: 0; padding: 0; }
+.find-page :is(ol, ul) { list-style: none; }
+.find-page time { font: 13px/1.5 var(--sans); color: var(--muted); }
+.find-page button { font: inherit; color: inherit; background: none; border: 0; padding: 0; min-height: 0; text-align: start; cursor: pointer; }
+.find-page button:disabled { opacity: .55; cursor: default; }
+.find-page a { color: var(--action); text-underline-offset: 3px; }
+
+.find-top { margin-bottom: 18px; }
+#self-learn-ui-content .find-top h1 { font: 32px/1.15 var(--serif); letter-spacing: -.02em; margin: 0 0 4px; }
+.find-top p { color: var(--muted); }
+.find-top .find-notice, .find-notice { margin-top: 8px; padding: 6px 12px; background: var(--warning-surface); color: var(--ink); max-width: none; }
+.find-frame { display: grid; grid-template-columns: 296px minmax(0, 1fr); gap: 24px; align-items: start; }
+
+/* The headlines. */
+.find-heads { display: grid; gap: 8px; }
+.find-page .find-heads a {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px; padding: 11px 14px 12px 11px;
+  border: 1px solid var(--rule); border-radius: 6px; background: var(--panel);
+  font: 16px/1.3 var(--serif); color: var(--ink); text-decoration: none;
+}
+.find-heads a:hover { border-color: var(--action); }
+.find-page .find-heads a[aria-current] { border-color: var(--action); box-shadow: inset 0 0 0 1px var(--action); }
+.find-num { height: 30px; border-radius: 4px; background: var(--selection); font-size: 18px; line-height: 30px; text-align: center; }
+[aria-current] > .find-num { background: var(--action); color: var(--button-ink); }
+.find-heads a { hyphens: auto; hyphenate-limit-chars: 13 5 5; }
+.find-heads small { display: block; margin-top: 4px; font: 13px/1.4 var(--sans); color: var(--muted); }
+.find-page .find-talked { margin-top: 14px; padding-inline-start: 2px; font-size: 14.5px; }
+.find-more { display: grid; gap: 6px; font-size: 14.5px; }
+.find-list .find-more { margin-top: 16px; padding-inline-start: 2px; }
+
+/* The open finding. */
+.find-panel { background: var(--panel); border: 1px solid var(--rule); padding: 22px 30px 20px; min-width: 0; }
+.find-none { padding-block: 34px 40px; }
+.find-none p:first-child { font: 20px/1.45 var(--serif); }
+.find-why { margin-top: 8px; color: var(--muted); }
+.find-kicker { font-size: 14px; color: var(--muted); }
+#self-learn-ui-content .find-panel h2 { font: 27px/1.2 var(--serif); letter-spacing: -.01em; margin: 0 0 8px; text-wrap: balance; }
+.find-so { font: 18px/1.42 var(--serif); }
+.find-page .find-lead { margin-top: 8px; font: 16.5px/1.45 var(--serif); }
+.find-notes p { margin-top: 10px; padding-inline-start: 10px; border-inline-start: 3px solid var(--action); font-size: 14.5px; }
+.find-page .find-changed { border-color: var(--pie-against); }
+.find-page .find-settle p { margin-top: 12px; font-size: 14.5px; line-height: 1.45; }
+.find-settle q { font: italic 16px/1.4 var(--serif); }
+.find-page q { quotes: "“" "”"; }
+.find-stale[hidden] { display: none; }
+.find-stale { display: flex; align-items: center; gap: 18px; margin-top: 12px; padding: 9px 12px; background: var(--warning-surface); font-size: 14.5px; line-height: 1.4; }
+.find-stale p { flex: 1; }
+
+/* The middle: the evidence; and once you have written, the evidence or the
+   change on the left and the conversation on the right, in the same room. */
+.find-mid { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.mid-switch, .mid-said { display: none; }
+.talking > .mid-side > .mid-switch { display: flex; }
+.talking > .mid-said { display: block; }
+.talking { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 30px; }
+.mid-side { min-width: 0; }
+.mid-switch { flex: none; gap: 18px; margin-bottom: 12px; border-bottom: 1px solid var(--rule); font-size: 14.5px; }
+.find-page .mid-switch button { padding: 2px 0 7px; color: var(--muted); }
+.find-page .mid-switch button:hover { color: var(--action); }
+.find-page .mid-switch [aria-pressed=true] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -3px var(--action); }
+
+.ex-tabs { flex: none; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 14px; }
+.find-page .ex-tabs button { padding: 7px 11px; border: 1px solid var(--rule); border-radius: 5px; font-size: 14px; line-height: 1.3; }
+.ex-tabs span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.find-page .ex-tabs button:hover { border-color: var(--action); }
+.find-page .ex-tabs [aria-pressed=true] { border-color: var(--action); box-shadow: inset 0 0 0 1px var(--action); background: var(--selection); }
+.talking .ex-tabs { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.talking .ex-tabs span { -webkit-line-clamp: 1; }
+.find-page .talking .ex-tabs button { padding: 4px 9px; font-size: 13.5px; }
+
+.ex { display: grid; grid-template-columns: 292px minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); column-gap: 34px; }
+.ex > .ex-side { grid-area: 2 / 1 / 4 / 2; }
+.ex > .carry { grid-area: 2 / 2; }
+.ex > .ex-main { grid-area: 3 / 2; }
+.ex-name { grid-column: 1 / -1; margin-bottom: 10px; font: 19px/1.25 var(--serif); }
+.find-page .ex-name { margin-bottom: 10px; }
+.ex-wide > :is(.ex-main, .carry) { grid-column: 1 / -1; }
+/* What a step begins in the middle of, said again above it. */
+.carry { display: none; min-height: 21px; font-weight: 600; font-size: 13.5px; line-height: 21px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-view:has(> :is(.side-holds, .ex.on.stacked) > .fit-bar) > .carry, .ex:has(> .ex-main > .fit-bar) > .carry,
+.mid-said:has(> .mid-talk > .fit-bar) > .carry { display: block; }
+.ex-above, .find-mid:not(.talking) .ex-named { display: none; }
+/* One above the other: beside the conversation, or in a low room. Each has its
+   column by name, so it stays there when the other is on another step. */
+.ex.stacked { display: block; }
+.stacked > .carry { display: none; }
+.stacked > .ex-side { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 0 14px; align-items: center; }
+.stacked .pie-at { grid-column: 1; }
+.stacked .pie-key { grid-column: 2; }
+.stacked > .ex-side > :is(.ex-words, .ex-note) { grid-column: 1 / -1; }
+.stacked .pie { width: 116px; height: 116px; }
+.find-page .stacked .pie-key { margin-top: 0; }
+.stacked > .ex-main { margin-top: 12px; }
+.stacked .ex-said > .ex-head { display: none; }  /* the chosen row of the legend stands right above */
+.stacked.low .pie { width: 72px; height: 72px; }
+.stacked.low > .ex-side { grid-template-columns: 72px minmax(0, 1fr); }
+.find-page .stacked.low :is(.pie-key button, .pie-row) { padding-block: 2px; font-size: 13.5px; line-height: 1.3; }
+/* The legend is higher than the room beside the pie: the chosen row of it
+   stands by the pie, and all of it below. */
+.pie-chosen { display: none; }
+.apart .pie-at { grid-column: 1 / -1; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: center; }
+.apart .pie-at .pie { width: 72px; height: 72px; }
+.apart .pie-chosen.on { display: grid; grid-template-columns: 13px minmax(0, 1fr); gap: 9px; align-items: baseline; font-size: 13.5px; line-height: 1.3; }
+.pie-chosen b { font: 17px/1 var(--serif); }
+.apart.stacked .pie-key { grid-column: 1 / -1; }
+.pie { display: block; }
+.pie-picks .slice { cursor: pointer; }
+.slice > :is(path, circle) { stroke: var(--panel); stroke-width: 2; }
+.pie-picks .slice:hover > path { stroke: var(--ink); }
+.slice text { font: 600 17px var(--sans); fill: var(--pie-ink); pointer-events: none; }
+.slice.pie-partly text { fill: #2a1a08; }
+.pie-with { fill: var(--pie-with); --side: var(--pie-with); }
+.pie-against { fill: var(--pie-against); --side: var(--pie-against); }
+.pie-partly { fill: var(--pie-partly); --side: var(--pie-partly); }
+.pie-key { margin-top: 10px; }
+.find-page .pie-key { margin-top: 10px; }
+.find-page :is(.pie-key button, .pie-row) {
+  display: grid; grid-template-columns: 13px minmax(0, 1fr); gap: 9px; align-items: baseline;
+  width: 100%; padding: 4px 6px; border-radius: 4px; font-size: 14.5px; line-height: 1.35;
+}
+.find-page .pie-key button:hover { background: color-mix(in srgb, var(--selection) 60%, transparent); }
+.find-page .pie-key [aria-pressed=true] { background: var(--selection); }
+.pie-key b { font: 19px/1 var(--serif); margin-inline-end: 2px; }
+.find-page i { flex: none; display: inline-block; width: 13px; height: 13px; border-radius: 2px; background: var(--side); position: relative; top: 1px; }
+.find-page :is(.ex-note, .ex-quoted) { font-size: 13.5px; line-height: 1.4; color: var(--muted); }
+.find-page .ex-note { margin-top: 10px; }
+.ex-words { font: 18px/1.45 var(--serif); }
+.ex-head { display: flex; align-items: baseline; font-weight: 600; font-size: 14.5px; line-height: 1.4; }
+.ex-head i { margin-inline-end: 8px; }
+.find-page .ex-reading { margin-top: 6px; font: 17px/1.45 var(--serif); }
+.find-page .ex-reading + .quote, .ex-head + .quote, .ex-quoted + .quote, .ex-others + .quote { margin-top: 7px; }
+.find-page .ex-others { margin-top: 10px; font-size: 14px; color: var(--muted); }
+.quote { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--hair); }
+.talking .quote { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+.find-page .quote > p { padding-inline-start: 10px; border-inline-start: 3px solid var(--pie-with); }
+.quote-who { font-size: 13.5px; color: var(--muted); }
+.quote q { font: italic 15.5px/1.4 var(--serif); }
+.find-page .quote-against > p { border-color: var(--pie-against); }
+.find-page .quote-partly > p { border-color: var(--pie-partly); }
+.find-page .quote-apart > p { border-color: var(--rule); }
+.ex-said.on + .ex-apart, .ex-apart:not(:first-child) { margin-top: 12px; border-top: 1px solid var(--rule); }
+
+.case { padding: 8px 0; border-top: 1px solid var(--hair); }
+.ex-head + .case, .ex-quoted + .case { margin-top: 8px; }
+.case-head { display: flex; justify-content: space-between; gap: 14px; align-items: baseline; }
+.case-head b { font: 18px/1.3 var(--serif); }
+.case-head time { flex: none; }
+.find-page dl { display: block; }
+.find-page dl > div { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 12px; margin-top: 4px; font-size: 14.5px; line-height: 1.4; }
+.find-page dt { color: var(--muted); font-weight: normal; }
+
+/* The change, and what agents would do: one at a time. */
+.one-at { flex: none; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 10px; font-size: 14px; color: var(--muted); }
+.one-at[hidden] { display: none; }
+.one-at > * { white-space: nowrap; }
+.find-page .step, .find-page .fit-step { color: var(--action); font-size: 14px; }
+.find-page :is(.step, .fit-step):hover { text-decoration: underline; text-underline-offset: 3px; }
+.find-page [aria-disabled=true] { opacity: .35; cursor: default; text-decoration: none; }
+.change-kind { font-weight: 600; font-size: 14.5px; }
+.change-kind span { font-weight: normal; color: var(--muted); font-size: 13.5px; }
+.change-kind .change-mark { padding: 1px 8px; border-radius: 9px; background: var(--selection); color: var(--action); }
+.find-page .change-side { margin-bottom: 3px; font-size: 13.5px; color: var(--muted); }
+.find-page :is(.change-was, .change-then) { margin-top: 8px; padding-inline-start: 11px; border-inline-start: 3px solid var(--rule); }
+.find-page .change-then { border-color: var(--action); }
+.change-title { font: 16.5px/1.4 var(--serif); }
+.change-title[data-name]::before { content: attr(data-name); display: block; margin-bottom: 3px; font: 13.5px/1.5 var(--sans); color: var(--muted); }
+.find-page .change-limits { margin-top: 3px; font-size: 14px; color: var(--muted); }
+.find-page .change-why { margin-top: 7px; font-size: 14px; line-height: 1.45; color: var(--muted); }
+.find-page mark { color: inherit; border-radius: 2px; }
+.diff-out { background: var(--warning-surface); }
+.diff-in { background: var(--selection); box-shadow: inset 0 -2px 0 var(--action); }
+.find-page .change-moves li { margin-top: 7px; }
+.change-moves b { display: block; font-size: 13.5px; color: var(--action); }
+.find-page .change-done { margin-bottom: 10px; padding: 7px 11px; background: var(--selection); border-inline-start: 3px solid var(--action); }
+.change-done:focus { outline: none; }
+.find-page .change-held + .change-side { margin-top: 12px; }
+.find-page .change-held li { margin-top: 6px; font: 16.5px/1.4 var(--serif); }
+.change-held span { display: block; font: 14px/1.45 var(--sans); color: var(--muted); }
+.change-acts { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.change-acts:not(:empty) { margin-top: 10px; }
+.change-acts > p { flex-basis: 100%; font-size: 14px; color: var(--muted); }
+.side-empty, .talk-wait { color: var(--muted); }
+/* Not in a paragraph of its own when the script puts it there. */
+[data-talk-region=outcomes] > .find-send { margin-top: 10px; }
+.effect-too-far { color: var(--danger); }
+
+/* The conversation. */
+.mid-said { border-inline-start: 1px solid var(--rule); padding-inline-start: 28px; min-height: 0; }
+.talk { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+/* A long link has no space to break at: it breaks where it must. */
+.find-page :is(.said, .quote, .change-card, .effect, dd, textarea) { overflow-wrap: anywhere; }
+.said-who { font-weight: 600; font-size: 13.5px; color: var(--muted); }
+.find-page .said p + p { margin-top: .55em; }
+.said-you [data-you-said] { padding-inline-start: 11px; border-inline-start: 3px solid var(--pie-with); font: italic 16.5px/1.45 var(--serif); }
+.said-it { font: 16.5px/1.5 var(--serif); }
+.said-live { white-space: pre-wrap; }
+.find-page .said-problem { font-size: 14px; color: var(--muted); }
+.said-mark { font-size: 14px; color: var(--action); font-weight: 600; }
+.find-page .said .said-wait { display: flex; gap: 10px; margin-top: 6px; font-size: 14px; color: var(--muted); }
+
+/* The box. */
+.find-page .find-say { margin-top: 12px; }
+/* It grows to six lines with what is written, and only then scrolls: it is
+   where they write, not something to read. */
+.find-page textarea { display: block; flex: 0 1 auto; width: 100%; box-sizing: border-box; height: 62px; min-height: 62px; max-height: 153px; resize: none; padding: 8px 11px; font: 15.5px/1.45 var(--sans); border: 1px solid var(--rule); border-radius: 4px; background: var(--paper); }
+.find-page textarea:focus { border-color: var(--action); }
+.find-row { display: flex; align-items: center; gap: 14px; margin-top: 9px; }
+.find-row p { flex: 1; text-wrap: balance; font-size: 13.5px; line-height: 1.4; color: var(--muted); }
+.find-page .find-send { flex: none; padding: 7px 16px; border: 1px solid var(--action); border-radius: 4px; background: var(--action); color: var(--button-ink); font-size: 14.5px; font-weight: 600; }
+.find-page .find-send:hover { background: color-mix(in srgb, var(--action) 86%, var(--ink)); color: var(--button-ink); }
+.find-page .find-send-quiet, .find-page .find-send-quiet:hover { background: none; color: var(--action); }
+.find-page .find-quiet { font-size: 14px; color: var(--muted); text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 3px; }
+.find-page .find-quiet:hover { color: var(--action); }
+.find-acts { flex: none; }
+.find-acts:has(.find-error) { flex: 0 1 auto; max-width: 45%; font-size: 14px; }
+.find-page .find-line { margin-top: 7px; font-size: 14px; }
+.find-line:empty { display: none; }
+.find-error, .find-line .you-error { color: var(--danger); }
+
+/* Stepping through what does not fit. */
+.fit-bar { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding-top: 5px; border-top: 1px solid var(--hair); background: var(--panel); }
+/* The changes and the examples have one row of their own (.one-at), which steps
+   through the parts too. */
+.side-holds > .fit-bar { display: none; }
+.fit-count::before { content: "Part "; }
+.mid-said .fit-count::before { content: "Conversation, part "; }
+.find-list .fit-count::before { content: "Findings, part "; }
+.find-list .fit-bar { background: none; }
+.fit-count { font-size: 13.5px; color: var(--muted); }
+
+/* The findings that left the page. */
+.find-earlier { border-top: 1px solid var(--rule); max-width: 1040px; }
+.find-earlier li { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 16px; align-items: baseline; padding: 11px 0; border-bottom: 1px solid var(--rule); }
+.find-earlier a { font: 17.5px/1.3 var(--serif); }
+.find-earlier div p { font-size: 14.5px; color: var(--muted); }
+.find-when { font-size: 14px; color: var(--muted); }
+.find-page .find-earlier + .find-more, .find-page .find-empty + .find-more { margin-top: 16px; }
+.find-empty { font: 20px/1.45 var(--serif); }
+.find-page .find-up { margin-bottom: 8px; font-size: 14.5px; }
+.find-up a::before { content: "← "; }
+.find-phone { display: none; }
+
+@media (scripting: enabled) {
+  .side-view:not(.on), .ex:not(.on), .ex-said:not(.on), [data-one]:not(.on) { display: none; }
+  .side-view { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  .mid-side { display: flex; flex-direction: column; min-height: 0; }
+  .find-mid { height: 440px; box-sizing: border-box; }
+  .find-mid:not(.talking) { display: flex; flex-direction: column; }
+  .find-mid:not(.talking) > .mid-side { flex: 1; }
+  .find-low { height: 330px; }
+  .talking { grid-template-rows: minmax(0, 1fr); }
+  .ex, .side-holds { flex: 1; min-height: 0; }
+  .side-view > :is(.carry, .change-kind), .mid-said > .carry { flex: none; }
+  /* What kind of change it is stands with the row above, not on the first step. */
+  .side-holds .change-kind, .change-kind:empty { display: none; }
+  .mid-said { display: none; }
+  .talking > .mid-said { display: flex; flex-direction: column; }
+  .mid-talk { flex: 1; }
+  .find-page textarea { field-sizing: content; height: auto; }
+  /* Hidden, not clip: only then does the browser count the room the stepping
+     buttons take at the foot, and no text runs under them. */
+  [data-holds] { min-height: 0; overflow: hidden; }
+}
+@media (min-width: 1041px) and (scripting: enabled) {
+  /* However long the words above, a page stays within one and a half screens
+     (--most, static/you-findings.js): the middle gives way first, then the box
+     they write in, and what no longer fits in the middle is stepped through. */
+  .find-panel:not(.find-none), .find-list { display: flex; flex-direction: column; max-height: var(--most, 1040px); box-sizing: border-box; }
+  .find-list > * { flex: none; }
+  .find-list > .find-heads-in { flex: 0 1 auto; min-height: 0; }
+  .find-panel > * { flex: none; }
+  .find-panel > .find-mid { flex: 0 1000 440px; min-height: 230px; }
+  .find-panel > .find-low { flex-basis: 330px; }
+  .find-panel > .find-say { flex: 0 1 auto; min-height: 112px; display: flex; flex-direction: column; }
+  .find-say > :not(textarea) { flex: none; }
+}
+@media (max-width: 1040px) {
+  .find-frame { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .find-page:not(.find-front) :is(.find-top > :not(.find-notice), .find-list), .find-front .find-panel:not(.find-none) { display: none; }
+  .find-page:not(.find-front) .find-top { margin-bottom: 12px; }
+  .find-stale { flex-wrap: wrap; gap: 8px; }
+  .find-stale p { flex-basis: 100%; }
+  .one-at, .find-page .step { font-size: 13px; }
+  .one-at { gap: 6px; }
+  .find-phone { display: block; }
+  #self-learn-ui-content .find-panel h2 { font-size: 24px; }
+  .find-panel { padding: 16px 16px 18px; }
+  .find-row { flex-wrap: wrap; }
+  .find-row p { flex-basis: 60%; }
+  .find-mid:not(.talking) { height: auto; }
+  .find-mid:not(.talking) .ex-tabs { grid-auto-flow: row; }
+  .ex { display: block; }
+  .ex:not(.ex-wide) > .ex-main { margin-top: 16px; }
+  .find-mid:not(.talking) .ex-main { max-height: 560px; }
+  .find-page.find-front .find-heads a[aria-current] { border-color: var(--rule); box-shadow: none; }
+  .find-front [aria-current] > .find-num { background: var(--selection); color: inherit; }
+  .quote { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .find-page dl { display: block; }
+  .find-page dl > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .talking { height: auto; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; gap: 16px; }
+  .talking > .mid-side { height: 440px; }
+  .talking > .mid-said { border: 0; border-top: 1px solid var(--rule); padding: 14px 0 0; }
+  .mid-talk { flex: none; max-height: 440px; }
+  .mid-switch { gap: 14px; }
+  .find-earlier li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}

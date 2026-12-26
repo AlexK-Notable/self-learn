@@ -6973,7 +6973,7 @@ from and the times it did not hold.
   principles in order, then the beliefs, each with its limits, its evidence and
   whether they have seen it. Of the open questions, the latest twenty, 300 characters of each, and how many more there
   are. Nothing waits for them to look.
-- **Read:** `user-model` (§3a.10b), the page `/you`. **Job:** `user-model`, once
+- **Read:** `user-model` (§3a.10b), the pages under `/you/model` (09 §2.8). **Job:** `user-model`, once
   a night before the steward, at most four stretches. A night that fails, for
   any reason, says why on the page, and its result is `failed` or a crash (`ok`
   otherwise), which the inbox reads (§3a.11). `self-learn user-model

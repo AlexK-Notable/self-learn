@@ -16,16 +16,16 @@ import re
 from typing import Any
 
 from . import you_links
-from .you_view import _day, _dict, _list, _text
+from .you_view import _day, _dict, _list, _text, in_words, part_key
 
 __all__ = ["ABOUT", "build", "card", "marked", "moves", "outcomes"]
 
 #: What the conversation is about, said to the person.
 ABOUT = {
     "entry": "About this",
-    "portrait": "About this part of how it sees you",
-    "unsure": "About something it isn’t sure of",
-    "guess": "About one of its guesses",
+    "portrait": "About this paragraph self-learn wrote about you",
+    "unsure": "About this open question",
+    "guess": "About this prediction",
     "finding": "About this finding",
     "all": "About everything on your page",
 }
@@ -145,7 +145,8 @@ def outcomes(raw: object) -> dict | None:
         situation, now, then = (_text(x.get(k)) for k in ("situation", "now", "then"))
         if not (situation and now and then):
             continue
-        effect = x.get("effect") if x.get("effect") in EFFECTS else "changes"
+        effect = _text(x.get("effect")) or "changes"
+        effect = effect if effect in EFFECTS else "changes"
         real = isinstance(x.get("source"), str) and x.get("source")
         examples.append({"situation": situation, "now": now, "then": then, "effect": effect,
                          "effect_words": EFFECTS[effect], "when": _day(x.get("date")) if real else None,
@@ -167,7 +168,8 @@ def build(data: object, say: dict | None, predicting: dict | None) -> dict[str, 
     (``summary_view``), or None."""
     data = _dict(data)
     about = _dict(data.get("about"))
-    kind = str(about.get("kind")) if about.get("kind") in ABOUT else "all"
+    kind = _text(about.get("kind")) or "all"
+    kind = kind if kind in ABOUT else "all"
     ref = about.get("ref") if isinstance(about.get("ref"), str) else None
     said = []
     for row in _list(data.get("said")):
@@ -229,8 +231,8 @@ def build(data: object, say: dict | None, predicting: dict | None) -> dict[str, 
         predicted["n"] = draft["n"]
     return {
         "id": data.get("id"),
-        "about": {"kind": kind, "ref": ref, "text": _text(about.get("text")) or "", "label": ABOUT[kind],
-                  "link": you_links.about(kind, ref),
+        "about": {"kind": kind, "ref": ref, "text": in_words(_text(about.get("text")) or "", {}), "label": ABOUT[kind],
+                  "link": you_links.about(kind, ref, part_key(about.get("text"), about.get("id"))),
                   "home": you_links.finding(ref) if kind == "finding" and ref else you_links.MODEL, "when": _day(data.get("started"))},
         "said": said, "turn": turn, "draft": draft, "outcomes": predicted,
         "can_undo": data.get("can_undo") is True,

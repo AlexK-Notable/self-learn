@@ -1,0 +1,18 @@
+{% extends "you_model.html" %}
+{% import "partials/you_model.html" as m %}
+{% block page_name %}What was dropped{% endblock %}
+{% block page_body %}
+<div class="model-head">
+  <h1>Conclusions self-learn has dropped</h1>
+  <p>{% if page.rows %}Agents no longer go by these. Open one to see what it rested on, or to put it back.{% else %}None so far. A conclusion that turns out wrong, or that you say is not you, is kept here with the reason.{% endif %}{% if page.note %} {{ page.note }}{% endif %}</p>
+</div>
+{%- if page.rows %}
+<section class="model-open"><div class="fit" data-fit="page" data-fit-name="The dropped conclusions" data-fit-choose><ul class="said">
+  {%- for b in page.rows %}
+  <li class="said-row" data-fit-whole{% if b.id and b.id == page.at %} data-here{% endif %}><p class="said-when"><time>{{ b.lapsed_at or "" }}</time></p>
+    <div class="said-words"><p class="did">{% if b.id %}<a href="{{ you_links.conclusion(b.id) }}">{{ b.title }}</a>{% else %}{{ b.title }}{% endif %}</p>
+      <p class="said-where">{% if b.joined %}Self-learn brought this together with another conclusion.{% if b.went_into %} What came of that is “{{ b.went_into.title }}”.{% else %} Self-learn has dropped what came of that since.{% endif %} {% elif b.now %}In its place stands “{{ b.now.title }}” {% elif b.reworded %}Self-learn put this in other words: “{{ b.reworded }}”{% endif %}{{ b.dropped_because or ("" if b.joined or b.reworded or b.now else "Self-learn wrote no reason down.") }}</p></div></li>
+  {%- endfor %}
+</ul></div></section>
+{%- endif %}
+{% endblock %}

@@ -1,0 +1,212 @@
+{#- The parts of the findings page (you_findings.html). Every string came from
+    the read or the model and is escaped as text. What carries data-now is
+    fetched again when the finding may have changed (static/you-findings.js);
+    data-holds has a height of its own and is stepped through. When a step begins
+    inside a data-carry whose data-carry-who is on an earlier one, data-carry is
+    said again above it, in data-carry-slot. -#}
+{%- import "partials/you_finding_talk.html" as t -%}
+
+{% macro heads(view) -%}
+<div class="find-heads-in" data-now="heads" data-holds>
+<ol class="find-heads">
+  {%- for h in view.findings %}
+  <li data-fit-whole><a href="{{ you_links.finding(h.id) }}"{% if view.open and h.id == view.open.id %} aria-current="true"{% endif %}>
+    <span class="find-num" aria-hidden="true">{{ loop.index }}</span>
+    <span>{{ h.headline }}
+      {%- if h.state or h.talking or view.first != view.last %}
+      <small>{% if h.state %}{{ h.state }}{% elif h.talking %}You are talking about this{% endif %}{% if view.first != view.last and h.when %}{% if h.state or h.talking %} · {% endif %}{{ h.when }}{% endif %}</small>{% endif %}</span></a></li>
+  {%- endfor %}
+</ol>
+</div>
+<div data-now="talked">
+{%- if view.talked %}
+<p class="find-talked">You talked about this finding, which has left the page: <a href="{{ you_links.finding(view.talked.id) }}">{{ view.talked.headline }}</a></p>
+{%- endif %}
+</div>
+{%- endmacro %}
+
+{#- Side by side and in no list of their own: what is stepped through goes over
+    to the next step one by one, not all together. -#}
+{% macro quotes(all, colour) -%}
+{%- for q in all %}
+{%- set who = "You picked" if q.picked else "You said" %}
+<div class="quote quote-{{ colour }}" data-carry="{{ who }}{% if q.when %} on {{ q.when }}{% endif %}"><time>{{ q.when or "" }}</time><p><span class="quote-who" data-carry-who>{{ who }}</span> {% if q.picked %}<span>“{{ q.text }}”</span>{% else %}<q>{{ q.text }}</q>{% endif %}</p></div>
+{%- endfor %}
+{%- endmacro %}
+
+{#- One side's words: what most of them have in common, those, and the rest. -#}
+{% macro side(reading, all, colour) -%}
+{%- if reading %}<p class="ex-reading">{{ reading.text }}</p>{% endif %}
+{{ quotes(all, colour) }}
+{%- if reading and reading.others %}
+<p class="ex-others">Self-learn could not confirm this for the following {{ "moment" if reading.others | length == 1 else reading.others | length ~ " moments" }}:</p>
+{{ quotes(reading.others, colour) }}
+{%- endif %}
+{%- endmacro %}
+
+{% macro cases(all) -%}
+{%- for c in all %}
+<div class="case">
+  <p class="case-head">{% if c.topic %}<b>{{ c.topic[0] | upper }}{{ c.topic[1:] }}</b>{% endif %}<time>{{ c.when or "" }}</time></p>
+  <dl>
+    {%- for name, words in (("Self-learn expected", c.expected), ("What you did", c.did), ("Since then", c.now)) %}
+    <div data-carry="{{ name }}"><dt data-carry-who>{{ name }}</dt><dd>{{ words }}</dd></div>
+    {%- endfor %}
+  </dl>
+</div>
+{%- endfor %}
+{%- endmacro %}
+
+{% macro exhibit(x, i, many) -%}
+<div class="ex{% if i == 0 %} on{% endif %}{% if x.wide %} ex-wide{% endif %}" data-exhibit="{{ i }}" data-holds>
+  <p class="ex-name{% if x.said %} ex-above{% elif many and x.short %} ex-named{% endif %}">{{ x.name }}</p>
+  {%- if x.slices or x.words or x.note %}
+  <div class="ex-side" data-holds>
+    {%- if x.slices %}
+    {%- set picks = not x.cases and x.slices | selectattr("quotes") | list | length > 0 %}
+    <div class="pie-at{% if picks %} pie-picks{% endif %}" data-fit-whole>{{ x.pie }}
+      {%- for s in x.slices if picks %}
+      <p class="pie-chosen{% if loop.index0 == x.chosen %} on{% endif %}" data-chosen="{{ loop.index0 }}"><i class="pie-{{ s.colour }}" aria-hidden="true"></i><span><b>{{ s.n }}</b> {{ s.words }}</span></p>
+      {%- endfor %}</div>
+    <ul class="pie-key">
+      {%- for s in x.slices %}
+      <li>{% if picks %}<button type="button" data-slice="{{ loop.index0 }}" aria-pressed="{{ 'true' if loop.index0 == x.chosen else 'false' }}">
+        {%- else %}<span class="pie-row">{% endif %}<i class="pie-{{ s.colour }}" aria-hidden="true"></i><span><b>{{ s.n }}</b> {{ s.words }}</span>
+        {%- if picks %}</button>{% else %}</span>{% endif %}</li>
+      {%- endfor %}
+    </ul>
+    {%- endif %}
+    {%- if x.words %}<p class="ex-words">{{ x.words }}</p>{% endif %}
+    {%- if x.note %}<p class="ex-note">{{ x.note }}</p>{% endif %}
+  </div>
+  {%- endif %}
+  <p class="carry" data-carry-slot></p>
+  <div class="ex-main" data-holds>
+    {%- if x.cases %}
+    {%- if x.cases_name and x.cases_name != x.name %}<p class="ex-head">{{ x.cases_name }}</p>{% endif %}
+    {%- if x.wide %}<p class="ex-quoted">Choices of yours that self-learn tried to predict.</p>{% endif %}
+    {{ cases(x.cases) }}
+    {%- if x.cases_note %}<p class="ex-note">{{ x.cases_note }}</p>{% endif %}
+    {%- elif x.slices %}
+    {%- for s in x.slices if s.quotes or s.reading %}
+    {%- set at = x.slices.index(s) %}
+    <div class="ex-said{% if at == x.chosen %} on{% endif %}" data-said="{{ at }}" data-carry="{{ s.heading }}">
+      <p class="ex-head" data-carry-who><i class="pie-{{ s.colour }}" aria-hidden="true"></i><span>{{ s.heading }}</span></p>
+      {%- if s.quoted %}<p class="ex-quoted">{{ s.quoted }}</p>{% endif %}
+      {{ side(s.reading, s.quotes, s.colour) }}
+    </div>
+    {%- endfor %}
+    {%- if x.reading %}
+    <div class="ex-apart"><p class="ex-others">About one of the two sides:</p>
+    {{ side(x.reading, [], "apart") }}</div>{% endif %}
+    {%- else %}
+    {%- if x.quoted %}<p class="ex-quoted">{{ x.quoted }}</p>{% endif %}
+    {{ side(x.reading, x.quotes, "with") }}
+    {%- endif %}
+  </div>
+</div>
+{%- endmacro %}
+
+{#- On the page, the date stands above the list; on a phone that is another screen. -#}
+{% macro when(o) -%}
+<div data-now="when">
+  {%- if not o.on_page %}<p class="find-kicker">An earlier finding{% if o.when %}, written on {{ o.when }}{% endif %}</p>
+  {%- elif o.when %}<p class="find-kicker find-phone">Written on {{ o.when }}</p>{% endif %}
+</div>
+{%- endmacro %}
+
+{#- One row for the changes, or the examples, and the parts of each: what it
+    says and where its buttons go is static/you-findings.js's. -#}
+{% macro stepper(what) -%}
+<div class="one-at" data-one-bar="{{ what }}" hidden><button type="button" class="step step-back" data-one-step="-1"></button><span data-one-count aria-live="polite"></span><button type="button" class="step step-on" data-one-step="1"></button></div>
+<p class="change-kind" data-one-kind></p>
+<p class="carry" data-carry-slot></p>
+{%- endmacro %}
+
+{% macro notes(o) -%}
+<div class="find-notes" data-now="notes">
+  {%- if o.came_of %}<p>{{ o.came_of }}</p>{% endif %}
+  {%- if o.changed %}<p class="find-changed">{{ o.changed }}</p>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro settle(o) -%}
+<div class="find-settle" data-now="settle">
+  {%- if o.settle %}
+  <p><b>What would settle it.</b>
+    {%- if o.settle.question == "open" %} Your answer to this, in the box below: <q>{{ o.settle.text }}</q>
+    {%- elif o.settle.question == "answered" %} You have answered this: <q>{{ o.settle.text }}</q>
+    {%- elif o.settle.question == "changed" %} <q>{{ o.settle.text }}</q> Self-learn has changed this question since, so it can no longer be answered here.
+    {%- else %} {{ o.settle.text }}{% endif %}</p>
+  {%- endif %}
+</div>
+{%- endmacro %}
+
+{% macro acts(o) -%}
+<span class="find-acts" data-now="acts">
+  {%- if o.put_away %}<button type="button" class="find-quiet" data-find-post="{{ you_links.finding(o.id) }}/put-away">Take this off the page</button>
+  {%- elif o.back %}<button type="button" class="find-quiet" data-find-post="{{ you_links.finding(o.id) }}/back">Put it back on the page</button>{% endif %}
+</span>
+{%- endmacro %}
+
+{% macro finding(o, v, unread, front) -%}
+{%- set talking = v.said or v.turn or v.draft %}
+{%- set first = "change" if talking and (v.draft or v.can_undo) else "evidence" %}
+{%- set many = o.exhibits | length > 1 %}
+<section class="find-panel" data-finding="{{ o.id }}" data-version="{{ o.version or '' }}" data-disc="{{ o.disc or '' }}" aria-labelledby="find-h">
+  {%- if not front %}<p class="find-up find-phone"><a href="{{ you_links.HOME }}">All findings</a></p>{% endif %}
+  {{ when(o) }}
+  <h2 id="find-h">{{ o.headline }}</h2>
+  {%- if o.consequence %}<p class="find-so">{{ o.consequence }}</p>{% endif %}
+  {%- if o.lead %}<p class="find-lead">{{ o.lead }}</p>{% endif %}
+  {{ notes(o) }}
+  <div class="find-mid{% if o.low %} find-low{% endif %}{% if talking %} talking{% endif %}" data-mid>
+    <div class="mid-side">
+      <div class="mid-switch" role="group" aria-label="What to show beside the conversation">
+        {%- for key, name in (("evidence", "The evidence"), ("change", "The change"), ("effects", "What agents would do")) %}
+        <button type="button" data-show="{{ key }}" aria-pressed="{{ 'true' if key == first else 'false' }}">{{ name }}</button>
+        {%- endfor %}
+      </div>
+      <div class="side-view{% if first == 'evidence' %} on{% endif %}" data-view="evidence">
+        {%- if many %}
+        <div class="ex-tabs" role="group" aria-label="The evidence">
+          {%- for x in o.exhibits %}
+          <button type="button" data-exhibit-tab="{{ loop.index0 }}" title="{{ x.name }}" aria-pressed="{{ 'true' if loop.first else 'false' }}"><span>{{ x.name }}</span></button>
+          {%- endfor %}
+        </div>
+        {%- endif %}
+        <p class="carry" data-carry-slot></p>
+        {%- for x in o.exhibits %}
+        {{ exhibit(x, loop.index0, many) }}
+        {%- endfor %}
+      </div>
+      <div class="side-view{% if first == 'change' %} on{% endif %}" data-view="change">
+        {{ stepper("change") }}
+        <div class="side-holds" data-holds>{{ t.draft(v) }}</div>
+        {{ t.acts(v) }}
+      </div>
+      <div class="side-view" data-view="effects">
+        {{ stepper("example") }}
+        <div class="side-holds" data-holds>{{ t.outcomes(v) }}</div>
+      </div>
+    </div>
+    <div class="mid-said"><p class="carry" data-carry-slot></p><div class="mid-talk" data-holds>{{ t.log(v, unread) }}</div></div>
+  </div>
+  {{ settle(o) }}
+  <div class="find-stale" data-stale role="alert" tabindex="-1" hidden>
+    <p>Self-learn has rewritten this finding since you opened it. <span data-stale-words>Look at the finding as it is now, and then send your words.</span></p>
+    <button type="button" class="find-send find-send-quiet" data-stale-show>Show the finding as it is now</button>
+  </div>
+  <div class="find-say" data-talk-form>
+    <label class="visually-hidden" for="find-text">What you want to say about this finding</label>
+    <textarea id="find-text" rows="2" placeholder="Ask what is behind this, or say where it is wrong."></textarea>
+    <p class="find-line" data-talk-line role="status" aria-live="polite"></p>
+    <div class="find-row">
+      <button type="button" class="find-send" data-talk-send title="Ctrl+Enter sends too">Send</button>
+      <p class="find-hint">What you write here is saved with this finding, and only pressing Apply changes what agents do.</p>
+      {{ acts(o) }}
+    </div>
+  </div>
+  <div class="visually-hidden" data-talk-announce aria-live="polite"></div>
+</section>
+{%- endmacro %}
