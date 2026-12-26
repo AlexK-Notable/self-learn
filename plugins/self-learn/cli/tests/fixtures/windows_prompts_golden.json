@@ -1,7 +1,7 @@
 {
   "sha256": {
-    "analyst.doctrine": "50ac0a603ccc32260f9f54d179bce0122c49804bace6e244b4422c08740ce632",
-    "worker.batch_prompt": "11ba31ca993672195d2f6cdb9e659121760b378af114a9e313e300af62f7157f",
+    "analyst.doctrine": "31162e91dcb4ec6dabab14042c365b5f9d10b411a235e67a5646f357fe3872fe",
+    "worker.batch_prompt": "02791909c0a0b2f68953c7919d690cd97a0d928d22ce4a272a34539f6670337b",
     "analyst.single_prompt": "6ba05d9a6e5b16a4e4c5087f87d7694ac09d16bb5583b76b2ffc2cf1707455d8",
     "ask.doctrine": "b95161400309522d9d59aa1f9c233e123b562474f2a1cd771bd53807201a72a3",
     "ask.tools": "434ca8cc430fe9ed5154577e3621efc9cc97299014f3b439cc303f50a48fa6e7",
@@ -12,5 +12,5 @@
     "steward.output_contract": "cd1166058d84b0d9c91e94b97bbef672b78167fd67ce90a86902330f53632f2c",
     "steward.output_contract_owned": "fbcfeba522bb254506392c27d4b0fbe013f67a43c85b090381e732748a69e9b0"
   },
-  "taken_from": "master eb6a71a6: the first eight in this lane's first commit, before any edit; overseer.formats_readme_b and the two steward.output_contract digests from master's own code in a detached eb6a71a6 worktree (which reproduced the first eight exactly), once the inventory added those agents. S-257 refreshed the three overseer digests for the Fable-family review wording, S-259 for Bash-only helpers, and S-261 for helpers that run in a container. S-263 refreshed the two overseer.phase_b_prompt and the two steward.output_contract digests for the text about occasions."
+  "taken_from": "master eb6a71a6: the first eight in this lane's first commit, before any edit; overseer.formats_readme_b and the two steward.output_contract digests from master's own code in a detached eb6a71a6 worktree (which reproduced the first eight exactly), once the inventory added those agents. S-257 refreshed the three overseer digests for the Fable-family review wording, S-259 for Bash-only helpers, and S-261 for helpers that run in a container. S-263 refreshed the two overseer.phase_b_prompt and the two steward.output_contract digests for the text about occasions. S-267 refreshed analyst.doctrine and worker.batch_prompt for the text about a skill bound to a project."
 }

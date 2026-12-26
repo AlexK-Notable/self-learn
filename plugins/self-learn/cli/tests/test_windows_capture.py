@@ -410,7 +410,7 @@ host list:
 host commit-drift: --dest --dry-run --json
 bucket:
 bucket prune: --dry-run --no-push
-recompile: --adopt --no-push
+recompile: --adopt --no-push --repair-hook
 sentinel:
 import: --backlog --memory
 prune-memory: --dry-run

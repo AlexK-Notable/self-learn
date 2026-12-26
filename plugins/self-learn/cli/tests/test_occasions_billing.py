@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 from dataclasses import replace
+from pathlib import Path
 from datetime import datetime, timezone
 
 import pytest
@@ -401,8 +402,29 @@ def test_parallel_calls_cannot_cross_the_limit_together(paid):
     for thread in threads:
         thread.join()
     assert len(started) == 6 and len(refused) == 6
-    assert all("nearly reached" in why for why in refused)
+    assert all("nearly reached" in why for why in refused), refused
     assert spent(paid) == pytest.approx(6 * 1.48)
+
+
+def test_a_look_that_falls_between_the_first_record_and_its_byte_reads_the_record(paid, monkeypatch):
+    """A look made without the lock (the check before a call books) can find
+    no record and then the byte that says one was written: the first call ever
+    wrote both in between. That is not a missing record; one more read finds
+    it. Seen as one refusal in twelve parallel first calls saying the record
+    cannot be read."""
+    billing.reserve(paid, "reader", "sonnet", 200_000, NOW)
+    record, real, looks = billing._path(paid), Path.read_bytes, []
+
+    def not_there_yet(self):
+        if self == record and not looks:
+            looks.append(1)
+            raise FileNotFoundError(str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", not_there_yet)
+    assert billing._read(record) == json.loads(real(record))
+    assert looks == [1]
+    assert billing.refusal(paid, "reader", NOW) is None
 
 
 @pytest.mark.parametrize("damage", ["", "[]", '{"2026-12": {"api": {"usd": -1}, "subscription": {"usd": 0}, "open": {}}}',

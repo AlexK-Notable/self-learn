@@ -648,6 +648,11 @@ def test_a_reused_process_id_does_not_stand_in_for_a_dead_host(monkeypatch, tmp_
     monkeypatch.setattr(miner, "_spawn_run", lambda *a, **k: 4242)
     home = tmp_path / "home"
     cache_dir = worker.cache_dir(home)
+    # S-266: only a ledger that has mined before is caught up by a command.
+    stamp = cache_dir / "miner" / "miner.last-run"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    os.utime(stamp, (1, 1))
     serve.write_heartbeat(cache_dir, pid=os.getpid(), next_job="idle", tick_secs=60.0)
     changes = {"same": {}, "other": {"pid_started": 1}, "unrecorded": {"pid_started": None}}[started]
     _age_the_beat(cache_dir, 90, **changes)
