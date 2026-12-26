@@ -430,7 +430,7 @@ def test_unrelated_skill_meta_does_not_block_host_commands(tmp_path, monkeypatch
     env, project, entry = setup_project(tmp_path, monkeypatch)
     meta = env.ledger / "skills/elsewhere/meta.yaml"
     meta.parent.mkdir(parents=True)
-    foreign = "/home/elsewhere/project" if os.name == "nt" else r"C:\Users\example\project"
+    foreign = "/srv/elsewhere/project" if os.name == "nt" else r"C:\Users\example\project"
     raw = {"foreign": f"path: '{foreign}'\nplugin: demo\nmode: plain\n",
            "invalid": f"path: '{tmp_path / 'elsewhere'}'\nplugin: .\nmode: plain\n",
            "unparseable": "path: ["}[damage]
