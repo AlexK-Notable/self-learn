@@ -331,3 +331,19 @@ def test_the_real_runner_runs_one_command_and_relays_its_answer(tmp_path, mode):
         assert view["result"]["message"] == "It has not read any conversations yet."
     kind = "talk" if mode == "stream" else "command"
     assert events[-1]["ev"] == "end" and all(e["type"] == kind for e in events)
+
+
+def test_no_undo_without_a_new_wording(world):
+    client, runner, *_ = world
+    runner.queue_result(RunResult(0, stdout=json.dumps({"standing": "yours", "message": "Wording saved."})))
+    out = client.post("/you/belief/um-a101/answer", data={"words": "I collect jars", "slot": "principle"}, headers=HX)
+    assert out.status_code == 200 and "Wording saved." in out.text
+    assert ">Undo</button>" not in out.text and "/you/belief/um-a101/restore" not in out.text
+
+
+def test_invalid_undo_wording_never_reaches_the_verb(world):
+    client, runner, *_ = world
+    before = list(runner.calls)
+    out = client.post("/you/belief/um-a101/restore", data={"undo_reword": "um-c820-extra"}, headers=HX)
+    assert out.status_code == 400 and "Unknown wording." in out.text
+    assert runner.calls == before
