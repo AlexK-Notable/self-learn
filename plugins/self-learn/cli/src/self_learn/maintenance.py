@@ -179,9 +179,9 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
     _store_state(cache_dir, {"last_attempt_at": stamp, "status": "started"})
     from . import script_box, skill_scripts
     from .usage import db as usage_db
-    from .usage import record as usage_record
+    from .usage import imports as usage_imports
     try:
-        usage_record.estimate_again(home)  # S-292: a price that came onto the list after its calls
+        usage_imports.estimate_again(home)  # S-292: a price that came onto the list after its calls
     except Exception as exc:  # noqa: BLE001 -- they are still without one tomorrow
         print(f"serve: maintenance could not look for missing estimates in the usage database ({type(exc).__name__})", file=sys.stderr)
     try:

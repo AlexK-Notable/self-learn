@@ -319,8 +319,13 @@ def test_a_model_from_before_has_a_price_for_an_estimate_and_never_for_the_key()
     used = {"input_tokens": 1_000_000, "cache_read_input_tokens": 1_000_000, "output_tokens": 1_000_000}
     assert billing.estimate("claude-opus-5-5", used) == pytest.approx(4 + 0.20 + 20)
     assert billing.estimate("claude-sonnet-5-5", used) == pytest.approx(2 + 0.10 + 10)
+    assert billing.estimate("claude-sonnet-5", used) == pytest.approx(2 + 0.20 + 10)
     assert billing.estimate("claude-fable-5-1", used) == pytest.approx(10 + 0.25 + 50)
     assert billing.estimate("claude-fable-5-1[1m]", used) == pytest.approx(10 + 0.25 + 50)
+    written = {"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 2_000_000,
+               "cache_creation": {"ephemeral_5m_input_tokens": 1_000_000}}
+    assert [billing.estimate(m, written) for m in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-fable-5-1")] == [
+        pytest.approx(5 + 8), pytest.approx(2.5 + 4), pytest.approx(2.5 + 4), pytest.approx(12.5 + 20)]
     assert "No price is known" in billing._no_price("claude-opus-5-5")
     with pytest.raises(ValueError):
         billing._worst("claude-opus-5-5", 0)

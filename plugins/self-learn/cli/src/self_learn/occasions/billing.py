@@ -55,6 +55,7 @@ _IDS = {family: name for name, family in _CURRENT.items()}
 #: estimate of what a call made on one would have cost: the key never pays
 #: for one (`_no_price`).
 _EARLIER = {
+    "claude-sonnet-5": (2.0, 2.5, 4.0, 0.20, 10.0),
     "claude-sonnet-5-5": (2.0, 2.5, 4.0, 0.10, 10.0),
     "claude-opus-5-5": (4.0, 5.0, 8.0, 0.20, 20.0),
     "claude-fable-5-1": (10.0, 12.5, 20.0, 0.25, 50.0),

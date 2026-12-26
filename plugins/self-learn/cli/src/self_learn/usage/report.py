@@ -124,11 +124,11 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
 
 
 def render(home: Path, *, as_json: bool) -> int:
-    from . import record
+    from . import imports
 
     db.drain(home)
     with suppress(Exception):  # the day's upkeep does it too, and says when it cannot
-        record.estimate_again(home)
+        imports.estimate_again(home)
     found = status(home)
     if as_json:
         print(json.dumps(found, indent=2, sort_keys=True))
