@@ -314,7 +314,8 @@ class TestReplay:
 #: previous-emitter bytes are unchanged. The round-2 pin was 2a6fd06e...b78a9.
 #: Re-pinned 2026-12-24 (UI-B10): the blank-input test is a regex match, one
 #: line. The two pins before it stay, as the forms placed guards still hold.
-DENY_ORACLE_SHA256 = "4ad1a40259f16997842d1323905f60ff33d3a6a01dc805521bd09ed022984033"
+DENY_ORACLE_SHA256 = "0dfeab60cc5a524f6755f63ab0c4f51abe721b30140b7f4b0f42599cc8c7a3ec"
+DENY_ORACLE_UNCAPPED_SHA256 = "4ad1a40259f16997842d1323905f60ff33d3a6a01dc805521bd09ed022984033"
 DENY_ORACLE_OLDER_TEST_SHA256 = "e0f94a4a2c9bca482a4fb157d05e469f97c8a84b4da5c7c515e87080e4aab2da"
 DENY_ORACLE_PREVIOUS_SHA256 = "540bc41142c528a4dd9bf76b334d82e17820f7317732ea71104f64c44a1651c1"
 DENY_ORACLE_ARGS = (
@@ -334,8 +335,8 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-class TestDenyBytesUnchanged:
-    def test_the_deny_oracle_hash_is_unchanged(self):
+class TestDenyEmitterBytes:
+    def test_the_current_deny_oracle_hash(self):
         assert _sha256(generate_script(*DENY_ORACLE_ARGS)) == DENY_ORACLE_SHA256
 
     def test_explicit_deny_and_pretooluse_give_the_same_bytes(self):
@@ -352,22 +353,23 @@ class TestDenyBytesUnchanged:
                                        event="PreToolUse")) == DENY_ORACLE_SHA256
 
     def test_the_earlier_emitters_forms_are_recognised_exactly(self):
-        """Decision 180 (the locale pin) and UI-B10 (the blank-input test)
-        are the only changes to a deny script, so a guard an earlier emitter
-        wrote is one of three forms, two of them the recorded pins."""
+        """Recognize the pre-ceiling bytes and the earlier locale and
+        blank-input variants by their historical generator output."""
         from self_learn.hook_compiler import earlier_emitter_scripts, previous_emitter_script
 
         rid = DENY_ORACLE_ARGS[0]
         current = generate_script(*DENY_ORACLE_ARGS)
-        older_test, unpinned, both = earlier_emitter_scripts(current, rid, "deny")
+        uncapped, older_test, unpinned, both = earlier_emitter_scripts(current, rid, "deny")
+        assert _sha256(uncapped) == DENY_ORACLE_UNCAPPED_SHA256
         assert _sha256(older_test) == DENY_ORACLE_OLDER_TEST_SHA256
         assert _sha256(both) == DENY_ORACLE_PREVIOUS_SHA256
         assert unpinned == previous_emitter_script(current, rid, "deny")
-        assert len({current, older_test, unpinned, both}) == 4
+        assert len({current, uncapped, older_test, unpinned, both}) == 5
         assert previous_emitter_script(unpinned, rid, "deny") is None
         warn = generate_script(*DENY_ORACLE_ARGS, mode="warn")
-        assert earlier_emitter_scripts(warn, rid, "warn") == [
-            previous_emitter_script(warn, rid, "warn")]
+        uncapped_warn, unpinned_warn = earlier_emitter_scripts(warn, rid, "warn")
+        assert "ulimit -Sv" not in uncapped_warn
+        assert unpinned_warn == previous_emitter_script(warn, rid, "warn")
 
 
 class TestUpdatedDenyScript:
@@ -390,8 +392,8 @@ class TestUpdatedDenyScript:
         return updated_deny_script(script, self.RID, self.NAME)
 
     def test_only_the_one_line_changes_whatever_else_differs(self):
-        current, (older, unpinned, both) = self._forms()
-        assert self._updated(older) == current
+        _, (uncapped, older, unpinned, both) = self._forms()
+        assert self._updated(older) == uncapped
         assert self._updated(both) == unpinned
         for script in (older, both, both.replace("got", "had")):  # the last: another emitter's words
             before, after = script.split("\n"), self._updated(script).split("\n")
@@ -399,12 +401,12 @@ class TestUpdatedDenyScript:
             assert [(a, b) for a, b in zip(before, after) if a != b] == [(self.OLD, self.NEW)]
 
     def test_a_guard_without_the_older_test_is_left_whatever_else_differs(self):
-        current, (_, unpinned, _) = self._forms()
+        current, (_, _, unpinned, _) = self._forms()
         for script in (current, unpinned, current.replace("got", "had"), "#!/bin/sh\n"):
             assert self._updated(script) == script
 
     def test_a_script_that_does_not_fit_is_refused(self):
-        _, (older, _, _) = self._forms()
+        _, (_, older, _, _) = self._forms()
         assert self._updated(older) != older  # control
         for script, why in (
             (older.replace(self.RID, "lrn-0a1b2c3e"), "not the deny guard"),
@@ -424,7 +426,7 @@ class TestUpdatedDenyScript:
     def test_the_check_of_an_updated_guard_sees_each_way_it_could_break(self, tmp_path):
         from self_learn.hook_compiler import deny_guard_problem
 
-        current, (_, unpinned, _) = self._forms()
+        current, (_, _, unpinned, _) = self._forms()
 
         def problem(script: str) -> str | None:
             return deny_guard_problem(write_guard(tmp_path, script), self.RID)
