@@ -314,7 +314,7 @@ class TestReplay:
 #: previous-emitter bytes are unchanged. The round-2 pin was 2a6fd06e...b78a9.
 #: Re-pinned 2026-12-24 (UI-B10): the blank-input test is a regex match, one
 #: line. The two pins before it stay, as the forms placed guards still hold.
-DENY_ORACLE_SHA256 = "6b803fb13629730701de97b038e9aa2fc0f9815c61d7fe8f99b8522728606c71"
+DENY_ORACLE_SHA256 = "b93b385d8e35a1bf99f2499e7fdfa4b68e2506e093a66d1f7a87900184e919bb"
 DENY_ORACLE_UNCAPPED_SHA256 = "4ad1a40259f16997842d1323905f60ff33d3a6a01dc805521bd09ed022984033"
 DENY_ORACLE_OLDER_TEST_SHA256 = "e0f94a4a2c9bca482a4fb157d05e469f97c8a84b4da5c7c515e87080e4aab2da"
 DENY_ORACLE_PREVIOUS_SHA256 = "540bc41142c528a4dd9bf76b334d82e17820f7317732ea71104f64c44a1651c1"

@@ -517,20 +517,14 @@ SCRIPT_LOCALE = "C.UTF-8"
 VALIDATE_ERE_TIMEOUT_S = 5.0
 
 
-#: bash reports and sets its address-space limit in KiB. Keep any tighter
-#: inherited limit. Run this in a child so jq and the caller keep theirs.
+#: Bash reports and sets its data-segment limit in KiB. On Linux this
+#: counts grep's heap and anonymous allocations while allowing read-only
+#: mappings such as the locale archive. Keep any tighter inherited limit.
 GREP_MEMORY_KIB = 128 * 1024
-# Prove that a child can set the limit and run a fixed one-byte match
-# before applying it to a caller's pattern. A shell with a large locale
-# mapping can fail after ulimit succeeds but before exec starts grep.
-# Keep that probe in its own subshell and never retry the caller's match.
 _GREP_LIMIT = (
-    'current=$(ulimit -Sv 2>/dev/null) || current=; '
+    'current=$(ulimit -Sd 2>/dev/null) || current=; '
     f'if [[ "$current" == unlimited ]] || (( current > {GREP_MEMORY_KIB} )); then '
-    'if { ( builtin ulimit -Sc 0 || :; '
-    f'ulimit -Sv {GREP_MEMORY_KIB} && exec grep -qx -- x <<< x ); }} '
-    '>/dev/null 2>&1; then '
-    f'ulimit -Sv {GREP_MEMORY_KIB} 2>/dev/null || :; fi; fi; '
+    f'ulimit -Sd {GREP_MEMORY_KIB} 2>/dev/null || :; fi; '
     'exec grep "$@"'
 )
 # The locale probe uses this function, so define it before the pin. Use the
@@ -549,6 +543,8 @@ def run_guard_grep(
     """Run the same capped grep as a generated guard, with bounded cleanup."""
     child_env = dict(os.environ if env is None else env)
     child_env.pop("BASH_ENV", None)
+    # Older gettext versions honor LANGUAGE even under the pinned C.UTF-8.
+    child_env.pop("LANGUAGE", None)
     if env is None:
         child_env["LC_ALL"] = SCRIPT_LOCALE
     return procs.run_bounded(

@@ -1,10 +1,11 @@
 """The guard pattern that previously consumed gigabytes is refused."""
 import json
 import os
-from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -46,14 +47,12 @@ def test_native_evaluator_refuses_the_same_expansion():
                     any(not shutil.which(tool) for tool in ("bash", "grep", "jq")),
                     reason="checks the limit inherited by Bash guard processes")
 def test_empty_check_and_guard_processes_inherit_the_same_ceiling(monkeypatch, tmp_path):
-    import shlex
-
     real_grep = shutil.which("grep")
     seen = tmp_path / "limits"
     shim = tmp_path / "grep"
     shim.write_text(
         '#!/usr/bin/env bash\n'
-        '[[ "$1" == -qx ]] || ulimit -Sv >> "$GREP_LIMIT_LOG"\n'
+        'ulimit -Sd >> "$GREP_LIMIT_LOG"\n'
         f'exec {shlex.quote(real_grep)} "$@"\n',
         encoding="utf-8",
     )
@@ -93,57 +92,72 @@ def test_validation_names_memory_exhaustion_for_either_grep_spelling():
     assert hook_compiler.validate_ere(r"((a|b){1,150}c){1,150}d") == MEMORY_REFUSAL
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux") or not shutil.which("grep"),
+                    reason="checks Bash validation with a translated grep diagnostic")
+def test_validation_does_not_inherit_language(monkeypatch, tmp_path):
+    real_grep = shutil.which("grep")
+    shim = tmp_path / "grep"
+    shim.write_text(
+        '#!/usr/bin/env bash\n'
+        'if [[ "$1" == -qE && "$3" == "language-test" ]]; then\n'
+        '    if [[ ${LANGUAGE:-} == de ]]; then\n'
+        "        printf '%s\\n' 'grep: Hauptspeicher erschöpft' >&2\n"
+        '    else\n'
+        "        printf '%s\\n' 'grep: Memory exhausted' >&2\n"
+        '    fi\n'
+        '    exit 2\n'
+        'fi\n'
+        f'exec {shlex.quote(real_grep)} "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("LANGUAGE", "de")
+    assert hook_compiler.validate_ere("language-test") == MEMORY_REFUSAL
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux") or
                     any(not shutil.which(tool) for tool in ("bash", "grep", "jq")),
-                    reason="checks Bash guards with an unusable address-space ceiling")
-@pytest.mark.parametrize("fallback", ["refused-limit", "grep-startup", "large-locale-archive"])
-def test_guards_match_the_previous_emitter_when_grep_cannot_start(
-        fallback, monkeypatch, tmp_path):
+                    reason="checks Linux Bash guards and the GNU grep data limit")
+@pytest.mark.parametrize("archive_mib", [None, 122, 126, 230, 512],
+                         ids=["refused-limit", "archive-122", "archive-126",
+                              "archive-230", "archive-512"])
+def test_guards_keep_their_decisions_without_a_limit_or_with_a_large_archive(
+        archive_mib, monkeypatch, tmp_path):
     prefix = []
-    if fallback == "refused-limit":
+    pattern, matched = r"^blocked$", "blocked"
+    if archive_mib is None:
         monkeypatch.setenv("BASH_FUNC_ulimit%%",
                            '() { if [[ "$#" -eq 1 ]]; then builtin ulimit "$@"; else return 1; fi; }')
-    elif fallback == "grep-startup":
-        cc = shutil.which("cc")
-        if cc is None:
-            pytest.skip("requires a C compiler for the large-address-space grep launcher")
-        real_grep = shutil.which("grep")
-        # The loader must reserve the BSS segment before reaching main.
-        # The same launcher works without the ceiling and executes real grep.
-        source = (
-            "#include <unistd.h>\n"
-            "char startup_reservation[160 * 1024 * 1024];\n"
-            f"int main(int argc, char **argv) {{ execv({json.dumps(real_grep)}, argv); return 127; }}"
-        )
-        subprocess.run([cc, "-x", "c", "-o", str(tmp_path / "grep"), "-"],
-                       input=source, text=True, capture_output=True, check=True, timeout=10)
-        monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     else:
-        archive = Path("/usr/lib/locale/locale-archive")
-        if not archive.is_file() or any(
+        locale_dir = Path("/usr/lib/locale")
+        if not locale_dir.is_dir() or any(
                 not shutil.which(tool) for tool in ("unshare", "mount", "localedef")):
-            pytest.skip("requires a glibc locale archive and unshare/mount/localedef")
-        padded = tmp_path / archive.relative_to("/")
-        padded.parent.mkdir(parents=True)
-        # Some hosts keep C.UTF-8 outside the archive. Make Bash actually
-        # map the padded archive when the guard switches from C to C.UTF-8.
+            pytest.skip("requires glibc and unshare/mount/localedef")
+        private_locales = tmp_path / locale_dir.relative_to("/")
+        private_locales.mkdir(parents=True)
         built = subprocess.run(
             ["localedef", f"--prefix={tmp_path}", "-i", "C", "-f", "UTF-8", "C.UTF-8"],
             capture_output=True, timeout=10,
         )
         if built.returncode:
             pytest.skip(f"cannot build the C.UTF-8 archive: {built.stderr.decode().strip()}")
-        with padded.open("ab") as stream:
-            stream.truncate(230 * 1024**2)
+        archive = private_locales / "locale-archive"
+        with archive.open("r+b") as stream:
+            stream.truncate(archive_mib * 1024**2)
+        # Hide the host's C.utf8 directory so the locale can load only
+        # from the archive. A file-only bind mount leaves a second source.
         prefix = [
             "unshare", "--user", "--map-root-user", "--mount", "bash", "-c",
             'mount --bind "$1" "$2" || exit 125; shift 2; exec "$@"',
-            "mount-locale-archive", str(padded), str(archive),
+            "mount-locales", str(private_locales), str(locale_dir),
         ]
-        # Verify the mount is usable before running the guards in that namespace.
         probe = subprocess.run([*prefix, "true"], capture_output=True, timeout=5)
         if probe.returncode:
             pytest.skip(f"private bind mount unavailable: {probe.stderr.decode().strip()}")
+        matched = "x" * 4000
+        pattern = f"^{matched}$"
+
     monkeypatch.setenv("LANG", "C")
     monkeypatch.delenv("LC_ALL", raising=False)
     monkeypatch.delenv("LC_CTYPE", raising=False)
@@ -156,24 +170,34 @@ def test_guards_match_the_previous_emitter_when_grep_cannot_start(
         return proc.returncode, proc.stdout, proc.stderr
 
     for mode in ("deny", "warn"):
-        current = hook_compiler.generate_script(rid, "Guard test", ["Edit"], "^blocked$", "m",
+        current = hook_compiler.generate_script(rid, "Guard test", ["Edit"], pattern, "m",
                                                 mode=mode)
         old, *_ = hook_compiler.earlier_emitter_scripts(current, rid, mode)
         before, after = tmp_path / "before.sh", tmp_path / "after.sh"
         before.write_text(old, encoding="utf-8")
         after.write_text(current, encoding="utf-8")
         assert decide(before, "ordinary") == (0, "", "")
-        expected = decide(before, "blocked")
+        expected = decide(before, matched)
         assert expected[0] == (2 if mode == "deny" else 0)
         assert f"self-learn {rid}: m" in expected[1] + expected[2]
         assert decide(after, "ordinary") == (0, "", "")
-        assert decide(after, "blocked") == expected
+        assert decide(after, matched) == expected
 
-    if not prefix:
-        assert hook_compiler.validate_ere("^blocked$") is None
+    if archive_mib is None:
+        assert hook_compiler.validate_ere(pattern) is None
         assert hook_compiler.matches_empty("^$")
         before.chmod(0o755)
-        example = {"tool_name": "Edit", "tool_input": {"file_path": "blocked"}}
+        example = {"tool_name": "Edit", "tool_input": {"file_path": matched}}
         assert hook_compiler.replay_examples(
             before, {"warn": [example]}, {"mode": "warn", "warn_message": "m"}, rid,
         ) == []
+    else:
+        result = subprocess.run(
+            [*prefix, sys.executable, "-c",
+             "import sys; from self_learn.hook_compiler import validate_ere\n"
+             "for pattern in sys.argv[1:]: print(validate_ere(pattern))",
+             "^" + "x" * 2300 + "$", pattern, EXPENSIVE_ERE],
+            text=True, capture_output=True, check=True, timeout=10,
+        )
+        assert result.stderr == ""
+        assert result.stdout.splitlines() == ["None", "None", MEMORY_REFUSAL]
