@@ -86,7 +86,7 @@ passes the same compile+commit path this sentence's own paragraph names.
 
 ## Revision log
 
-- **2026-12-26 — S-NEXT-order-undo. Undoing a conversation restores the earlier perspective order after a join.** (02 §§3a.14–15.) Putting back one of two joined perspectives no longer counts as moving them. If self-learn takes a draft back and keeps the current order, the conversation says both, even when you cleared the draft while a reply was on the way.
+- **2026-12-26 — S-284. Undoing a conversation restores the earlier perspective order after a join.** (02 §§3a.14–15.) Putting back one of two joined perspectives no longer counts as moving them. If self-learn takes a draft back and keeps the current order, the conversation says both, even when you cleared the draft while a reply was on the way.
 
 - **2026-12-26 — S-283. One order for perspectives and an undo for rewording.** (02 §§3a.14–15.) Self-learn keeps the order you chose in a format earlier versions can still read. Each perspective keeps a hidden place when dropped, replaced, joined or undone. Moving a joined perspective moves its sources together. The order you choose still holds when you put an earlier wording back. A rethink respects a move you made while self-learn was working. Undoing a reword restores the original conclusion or perspective, including your placements and open questions. Self-learn prevents a rethink from bringing back the words you withdrew. Ordinary put-back still lets you keep both wordings.
 
