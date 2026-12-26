@@ -561,7 +561,7 @@ def _section_targets(
     A rules file with one live record still owes its section, so its
     absence still fails; a ``CLAUDE.md`` / ``CLAUDE.local.md`` / skill
     target keeps the old rule except for a retired section taken out
-    of a tracked file in a plain host (S-NEXT-marker-lines).
+    of a tracked file in a plain host (S-275).
 
     Skill- and user-scope targets resolve via hosts.yaml (unresolvable
     records are skipped here; the drift check reports them). A PROJECT

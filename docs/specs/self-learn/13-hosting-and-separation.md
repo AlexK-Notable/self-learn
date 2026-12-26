@@ -317,7 +317,7 @@ revert). Doc 13 promotes that to the general rule:
    compile record says self-learn wrote (`clean`). `CLAUDE.md` and
    `CLAUDE.local.md` keep their marker pair at retirement. In a plain
    host a tracked rules file also stays, with its pair. Daily maintenance
-   removes empty pairs in these tracked files (S-NEXT-marker-lines, §5).
+   removes empty pairs in these tracked files (S-275, §5).
    *Amended 2026-10-31 (S-119):* `recompile` revisits a retired
    lesson's target so a stale line leaves it; when that target is gone from
    disk there is no line left anywhere, and the run no longer warns about it
@@ -765,7 +765,7 @@ job's ledger commit carries `By: maintenance`, so the overseer's hand-step
 census (S-105) counts it as a job's act, not a shell's. The job never calls a
 model.
 
-**Empty markers in a file git tracks** *(S-NEXT-marker-lines, amending
+**Empty markers in a file git tracks** *(S-275, amending
 S-271)*. A plain host's retirement still takes the lesson out under
 S-89 and records the resulting section as before. A full or targeted
 `recompile` leaves an empty tracked pair alone. Under normal operation the
@@ -1496,7 +1496,7 @@ repository; (b) it recurses — `intents.recover` itself takes
 `commit_lock(home)`, so a guard inside `commit_lock` that calls
 `recover` re-enters `commit_lock` and fires again. **Exempt ledger
 sites** (each a named entry of H-8's census, each with its reason):
-`empty_markers.check` (S-NEXT-marker-lines) holds the ledger lock for
+`empty_markers.check` (S-275) holds the ledger lock for
 reading during the nightly host edit so the registration, routed lessons
 and compile receipt stay stable through the swap. It writes no ledger
 data and runs no recovery.
