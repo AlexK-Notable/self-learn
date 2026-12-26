@@ -134,7 +134,7 @@ def _in_force(rows: list[dict]) -> dict | None:
 def _live(rows: list[dict]) -> dict | None:
     """The draft on the table: the latest one, unless it is in force."""
     latest, applied = _latest(rows), _in_force(rows)
-    return None if latest and applied and applied["draft"] == latest["n"] else latest
+    return None if latest and applied and applied.get("draft") == latest.get("n") else latest
 
 
 def _open(rows: list[dict]) -> bool:
@@ -825,7 +825,26 @@ def _hold_until(live: dict) -> datetime | None:
 
 
 def _open_drafts(home: Path) -> list[dict]:
-    return [live for rows in _files(home) if (live := _live(rows))]
+    """Each with what its conversation is about."""
+    return [{**live, "about": rows[0].get("about")} for rows in _files(home) if (live := _live(rows))]
+
+
+def _parts(draft: Any, name: str) -> list[dict]:
+    """What can be read of one part of a stored draft."""
+    found = draft.get(name) if isinstance(draft, dict) else None
+    return [x for x in found if isinstance(x, dict)] if isinstance(found, list) else []
+
+
+def _damaged(draft: Any) -> bool:
+    """Whether some of a stored draft cannot be read, so that it may be about
+    more lines than it names in their places."""
+    if not isinstance(draft, dict):
+        return True
+    for name in ("entries", "drop", "portrait", "settled"):
+        if draft.get(name) and not (isinstance(draft[name], list) and all(isinstance(x, dict) for x in draft[name])):
+            return True
+    named = [e.get("from") for e in _parts(draft, "entries") if e.get("from")] + [[d.get("id")] for d in _parts(draft, "drop")]
+    return not all(isinstance(ids, list) and all(isinstance(i, str) and user_model.UM_ID_RE.match(i) for i in ids) for ids in named)
 
 
 def _holding(home: Path) -> Iterator[dict]:
@@ -839,8 +858,8 @@ def held_entries(home: Path) -> dict[str, str]:
     """The oldest open draft's timestamp for each entry it would change."""
     held: dict[str, str] = {}
     for live in _open_drafts(home):
-        for entry in _replaced(live["draft"]):
-            at = str(live["at"])
+        for entry in _held_by(live):
+            at = str(live.get("at"))
             held[entry] = min(held.get(entry, at), at)
     return held
 
@@ -851,14 +870,27 @@ def in_hand(home: Path) -> tuple[set[str], list[str], set[str]]:
     lost its entry could not be applied any more, however long they took."""
     drafts = [live["draft"] for live in _holding(home)]
     return (on_the_table(home),
-            [p["was"] for d in drafts for p in d.get("portrait") or [] if p.get("was")],
-            {misses.name_of(s) for d in drafts for s in d.get("settled") or []})
+            [p["was"] for d in drafts for p in _parts(d, "portrait") if p.get("was")],
+            {misses.name_of(s) for d in drafts for s in _parts(d, "settled")})
 
 
 def on_the_table(home: Path) -> set[str]:
     """The entries any open draft would change, however old it is: they can
     still apply it."""
-    return {i for live in _open_drafts(home) for i in _replaced(live["draft"])}
+    return {i for live in _open_drafts(home) for i in _held_by(live)}
+
+
+def unreadable(home: Path) -> set[str]:
+    """Those of them that a damaged draft holds."""
+    return {i for live in _open_drafts(home) if _damaged(live["draft"]) for i in _held_by(live)}
+
+
+def _held_by(live: dict) -> set[str]:
+    """The lines an open draft would change; of a damaged one, every line it or
+    its conversation names at all."""
+    if _damaged(live["draft"]):
+        return set(re.findall(r"\bum-[0-9a-f]{4}\b", json.dumps([live["draft"], live["about"]])))
+    return _replaced(live["draft"])
 
 
 def _talks(home: Path) -> list[tuple[list[dict], datetime | None]]:

@@ -746,9 +746,31 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
     return counts
 
 
+def _without_held(proposed: dict, containers: dict[str, list[dict]], hold: set[str]) -> tuple[dict, list[str]]:
+    """*proposed* without the changes to a line of *hold*, the entries of the
+    person's open drafts, and what was left out, in words."""
+    titles = {e["id"]: e["title"] for c in containers.values() for e in c}
+    rest, left_out = [], []
+    for change in proposed["changes"] if isinstance(proposed.get("changes"), list) else []:
+        about: list[str] = []
+        if isinstance(change, dict) and change.get("do") in ("principle", "belief"):
+            about = _ids(change, "replaces")
+        elif isinstance(change, dict) and change.get("do") in ("drop", "evidence"):
+            about = [str(change.get("id")), *([into] if (into := into_of(change)) else [])]
+        if held := [i for i in about if i in hold]:
+            left_out.append(f"{change['do']}: the person has " + " and ".join(f'{i}, "{titles.get(i, "")}",' for i in held)
+                            + " in an open draft, and no job changes that until they apply the draft or let it go")
+        else:
+            rest.append(change)
+    return {**proposed, "changes": rest}, left_out
+
+
 def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> dict[str, Any]:
     """Revise the model from the evidence (*upto* a time, for the test that
-    hides what came later). A proposal with faults goes back once. The links it
+    hides what came later). A proposal with faults goes back, twice at most. When
+    all that is wrong with the last one is changes to lines in the person's open
+    drafts, the rest of it is used, and ``left_out`` in the result says what was
+    not. The links it
     adds are then held against what each entry says (`fit.py`), in at most
     *calls* model calls (a night's share); ``fit`` in the result tells how that
     went, and what it did not get to waits for the job. ``unheard`` is there when
@@ -762,12 +784,20 @@ def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> 
     containers = user_model.show(home)["containers"]
     prompt = _prompt(home, containers, known, upto)
     wrong: list[str] = []
+    left_out: list[str] = []
     for attempt in (1, 2, 3):
         text = answer(home, task="user_distiller", name=f"distil-{stamp}-{attempt}", doctrine=doctrine(),
                       prompt=prompt, timeout=TIMEOUT)
         try:
             proposed = as_json(text)
-            wrong = check(proposed, containers, seen, *_pinned(home)) or challenge.faults(home, proposed, containers, seen)
+            doc, hold = _pinned(home)
+            wrong = check(proposed, containers, seen, doc, hold) or challenge.faults(home, proposed, containers, seen)
+            if wrong and attempt == 3:
+                rest, left_out = _without_held(proposed, containers, hold)
+                # What is left out may have no fault but the draft: without one, each change must pass.
+                if left_out and not (_change_faults([c for c in proposed["changes"] if isinstance(c, dict)], containers, seen, ())[0]
+                                     or check(rest, containers, seen, doc, hold) or challenge.faults(home, rest, containers, seen)):
+                    proposed, wrong = rest, []
         except CallFailed as exc:
             wrong = [str(exc)]
         else:
@@ -778,6 +808,8 @@ def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> 
                 counts = _apply(home, proposed, seen, learned, heard, cases, touched)
                 if ended:
                     counts["unheard"] = ended[0]
+                if left_out:
+                    counts["left_out"] = left_out
                 counts["fit"] = fit.refresh(home, only=touched, calls=fit.A_NIGHT if calls is None else calls)
                 return counts
         prompt = (f"{_prompt(home, containers, known, upto)}\n\nYOUR LAST ANSWER\n{text}\n\nIt cannot be used "

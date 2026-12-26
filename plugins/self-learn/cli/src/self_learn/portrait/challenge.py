@@ -21,6 +21,7 @@ import json
 import re
 import time
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -269,11 +270,20 @@ def _their_words(home: Path, target: dict) -> str:
                          s.get("id") == ref or str((s.get("answers") or {}).get("ref")).startswith(f"{target.get('key')}@")))
 
 
+def _new_id(taken: set[str]) -> str:
+    """An id no other case has: their answer names nothing else."""
+    while (fresh := "chal-" + uuid.uuid4().hex[:8]) in taken:
+        pass
+    return fresh
+
+
 def hear(home: Path, proposed: dict, containers: dict[str, list[dict]], known: dict[str, dict], stamp: str,
-         ended: list[str] | None = None) -> list[dict]:
+         ended: list[str] | None = None, *, beside: Iterable[dict] = ()) -> list[dict]:
     """Put each case before a second session. A case it could not hear is
     left for another night; whatever is not clearly won is lost. *ended* gets
-    the reason when no model could be asked (no login, no quota)."""
+    the reason when no model could be asked (no login, no quota). *beside* are
+    the cases of this run that are not in the ledger yet. Only one run that
+    hears cases goes at a time (`job.py`), so no id is taken meanwhile."""
     from .discuss import _moment_line, _near
     from .distil import _ids
 
@@ -324,8 +334,9 @@ def hear(home: Path, proposed: dict, containers: dict[str, list[dict]], known: d
         why = _line(got.get("why"), 1500)
         if not why or voice.faults("why", why):
             continue
+        taken = {str(r.get("id")) for r in (*moments.jsonl(path(home)), *beside, *heard)}
         heard.append({
-            "op": "case", "id": "chal-" + uuid.uuid4().hex[:8], "at": chrono.now_iso(), "target": key, "kind": target["kind"],
+            "op": "case", "id": _new_id(taken), "at": chrono.now_iso(), "target": key, "kind": target["kind"],
             "since": target["since"], "was": target["text"], "now": new, "new": None, "moments": [m["id"] for m in cited],
             "argument": _line(case["argument"], 4000), "for_keeping": _line(case["for_keeping"], 2000),
             "upheld": got.get("verdict") == "changes", "why": why})
@@ -354,6 +365,7 @@ def settle(home: Path, containers: dict[str, list[dict]], doc: dict, heard: list
         behind = [m for m in row["moments"] if new is None or m not in user_model.barred(containers, new["title"])]
         if new is None:
             user_model.lapsed(old, row["why"])
+            row["r"] = old["r"]
             doc["order"] = [i for i in doc["order"] if i != old["id"]]
             continue
         entry = user_model.fresh_entry(
@@ -368,6 +380,7 @@ def settle(home: Path, containers: dict[str, list[dict]], doc: dict, heard: list
         else:
             user_model.lapsed(old, f"consolidated-into:{entry['id']}")
             swap(containers, doc, old["id"], entry["id"])
+        row["r"] = old["r"]
     return out
 
 
@@ -383,21 +396,30 @@ def swap(containers: dict[str, list[dict]], doc: dict, old: str, new: str) -> No
                 e["yields_to"] = [i for i in dict.fromkeys(new if i == old else i for i in e["yields_to"]) if i != e["id"]]
 
 
+def _as_it_left_it(row: dict, held: dict[str, dict], doc: dict) -> bool:
+    """Whether what the won case *row* changed still stands exactly so: what it
+    ended is ended by it, what it wrote is what stands, and they have acted on
+    neither."""
+    if row["kind"] == "paragraph":
+        prose = doc.get("portrait") or []
+        return (row["was"] not in prose and row["was"] not in (doc.get("gone") or [])
+                and (row["now"] is None or row["now"] in prose and row["now"] not in (doc.get("kept") or [])))
+    old, new = held.get(row["target"]), held.get(row["new"] or "")
+    if old is None or old["status"] != "LAPSED" or row.get("r", old["r"]) != old["r"]:  # rows of before do not say which version
+        return False
+    if row["new"] is None:
+        return old.get("changed_condition") == user_model.one_line(row["why"])
+    # The wording is not compared: the only thing that changes one in place lets a line speak to them, and says the same.
+    return user_model.went_into(old) == row["new"] and new is not None and new["status"] == "CURRENT" and not user_model.vouched(new)
+
+
 def waiting(home: Path, containers: dict[str, list[dict]], doc: dict, *, cases: list[dict] | None = None) -> list[dict]:
     """The cases that changed something of theirs and that they have not
-    answered, in any way, newest first."""
+    answered, in any way, newest first. The page shows these, and an answer is
+    taken to these only (`page._case`): one that something else has overtaken,
+    a later case about the same thing too, would change what they said since."""
+    cases = rows(home) if cases is None else cases
     held = {e["id"]: e for c in containers.values() for e in c}
-    out = []
-    for row in rows(home) if cases is None else cases:
-        if not row["upheld"] or row["answered"]:
-            continue
-        if row["kind"] == "paragraph":
-            still = row["was"] not in (doc.get("portrait") or [])
-        elif row["new"]:
-            new = held.get(row["new"])
-            still = new is not None and new["status"] == "CURRENT" and not user_model.vouched(new)
-        else:
-            still = held.get(row["target"], {}).get("status") == "LAPSED"
-        if still:
-            out.append(row)
-    return out[::-1]
+    last = {row["target"]: row["id"] for row in cases if row["upheld"]}
+    return [row for row in reversed(cases) if row["upheld"] and not row["answered"] and last[row["target"]] == row["id"]
+            and _as_it_left_it(row, held, doc)]
