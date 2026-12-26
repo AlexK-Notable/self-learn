@@ -60,7 +60,7 @@ __all__ = [
     "attention_packet",
     "host_state",
     "library", "decisions", "nightly_run", "case_reason", "weekly_archive",
-    "summary_state", "health_detail", "nightly_week", "host_add_info", "user_model",
+    "summary_state", "health_detail", "nightly_week", "host_add_info", "user_model", "user_findings",
     "inbox_item",
     "WeeklyReport",
     "weekly_report",
@@ -745,6 +745,15 @@ def user_discussion(home: Path, disc: str) -> dict:
     the ``user-discussion`` read, host service first. Only ``id`` is
     required here; the page reads every other field defensively."""
     return _page(home, "user-discussion", {"id": disc}, "id")
+
+
+def user_findings(home: Path, *, open_id: str | None = None, view: str = "page",
+                  before: str | None = None) -> dict:
+    """What self-learn found worth telling the person (``/you``): the
+    ``user-findings`` read, host service first. The findings on the page with
+    *open_id*, or the first, in full; or with ``view="earlier"`` those that left
+    it, from *before* on. Only ``state`` is required here."""
+    return _page(home, "user-findings", {"view": view, "open": open_id, "before": before}, "state")
 
 
 @dataclass(frozen=True)

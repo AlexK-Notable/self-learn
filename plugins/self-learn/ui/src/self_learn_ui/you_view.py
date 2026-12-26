@@ -17,15 +17,16 @@ from typing import Any
 
 from .rendering import calendar_words
 
-__all__ = ["ARGUED_ID", "BELIEF_ID", "DISC_ID", "build", "find", "foresight_sentence", "plural"]
+__all__ = ["ARGUED_ID", "BELIEF_ID", "DISC_ID", "FINDING_ID", "build", "find", "foresight_sentence", "plural"]
 
 BELIEF_ID = re.compile(r"um-[0-9a-z]{4,32}")
 CASE_ID = re.compile(r"case-[0-9a-f]{8}")
 MOMENT_ID = re.compile(r"mo-[0-9a-z]{4,32}")
 DISC_ID = re.compile(r"disc-[0-9a-f]{8}")
 ARGUED_ID = re.compile(r"chal-[0-9a-f]{8}")
+FINDING_ID = re.compile(r"find-[0-9a-f]{8}")
 #: What a conversation's ``about.kind`` may be (``discuss start --about``).
-TALK_KINDS = ("entry", "portrait", "unsure", "guess", "all")
+TALK_KINDS = ("entry", "portrait", "unsure", "guess", "finding", "all")
 #: How a conversation stands, in the list on the page.
 TALK_STATES = {"draft": "Changes not applied yet", "applied": "Applied", "talk": "Talked it over"}
 STANDINGS = ("yours", "confirmed", "unreviewed")

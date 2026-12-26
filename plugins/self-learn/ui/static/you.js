@@ -13,6 +13,14 @@
 
   document.addEventListener("self-learn:refresh", event => event.preventDefault());
 
+  // A refusal that says where it belongs is shown there. htmx shows no 409.
+  document.addEventListener("htmx:beforeSwap", event => {
+    const {xhr} = event.detail;
+    if (!xhr || xhr.status !== 409 || !xhr.getResponseHeader("HX-Retarget")) return;
+    event.detail.shouldSwap = true;
+    event.detail.isError = false;
+  });
+
   const prefix = "self-learn.you.";
   const store = {
     get(key) {

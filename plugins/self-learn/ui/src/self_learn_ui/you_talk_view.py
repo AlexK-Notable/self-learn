@@ -15,18 +15,19 @@ import json
 import re
 from typing import Any
 
+from . import you_links
 from .you_view import _day, _dict, _list, _text
 
 __all__ = ["ABOUT", "build", "card", "marked", "moves", "outcomes"]
 
-#: What the conversation is about, said to the person, and where it sits
-#: on their page.
+#: What the conversation is about, said to the person.
 ABOUT = {
-    "entry": ("About this", "#belief-{ref}"),
-    "portrait": ("About this part of how it sees you", "#portrait"),
-    "unsure": ("About something it isn’t sure of", "#unsure"),
-    "guess": ("About one of its guesses", "#foresight"),
-    "all": ("About everything on your page", "#portrait"),
+    "entry": "About this",
+    "portrait": "About this part of how it sees you",
+    "unsure": "About something it isn’t sure of",
+    "guess": "About one of its guesses",
+    "finding": "About this finding",
+    "all": "About everything on your page",
 }
 NUMBERS = {2: "two", 3: "three", 4: "four", 5: "five"}
 EFFECTS = {"too far": "Goes too far", "changes": "Would change", "same": "Stays the same"}
@@ -168,7 +169,6 @@ def build(data: object, say: dict | None, predicting: dict | None) -> dict[str, 
     about = _dict(data.get("about"))
     kind = str(about.get("kind")) if about.get("kind") in ABOUT else "all"
     ref = about.get("ref") if isinstance(about.get("ref"), str) else None
-    label, link = ABOUT[kind]
     said = []
     for row in _list(data.get("said")):
         who, text = row.get("who"), _text(row.get("text"))
@@ -202,8 +202,9 @@ def build(data: object, say: dict | None, predicting: dict | None) -> dict[str, 
             draft = {"n": raw_draft["n"], "summary": _text(raw_draft.get("summary")), "cards": cards,
                      "fits": raw_draft.get("fits") is not False}
 
-    # What the draft would do: ready, being worked out, failed, or not
-    # asked for yet ("pending": the page asks as soon as it sees it).
+    # What the draft would do: ready, being worked out, failed, stopped to
+    # make room for a reply ("aside"), or not asked for yet as far as anyone
+    # knows ("pending": the page asks when it has not done so before).
     predicted: dict[str, Any] = {"state": "none"}
     if draft:
         n = str(draft["n"])
@@ -215,7 +216,9 @@ def build(data: object, say: dict | None, predicting: dict | None) -> dict[str, 
             predicted = {"state": "ready", **found}
         elif running and mine:
             predicted = {"state": "running", "seconds": (predicting or {}).get("seconds") or 0}
-        elif mine and result.get("ev") == "error" and result.get("code") != "interrupted":
+        elif mine and result.get("code") == "interrupted":
+            predicted = {"state": "aside"}
+        elif mine and result.get("ev") == "error":
             lines = [ln.strip() for ln in str(result.get("message") or "").splitlines() if ln.strip()]
             predicted = {"state": "failed", "error": lines[-1][:600] if lines else None}
         else:
@@ -223,8 +226,9 @@ def build(data: object, say: dict | None, predicting: dict | None) -> dict[str, 
         predicted["n"] = draft["n"]
     return {
         "id": data.get("id"),
-        "about": {"kind": kind, "ref": ref, "text": _text(about.get("text")) or "", "label": label,
-                  "link": "/you" + link.format(ref=ref or ""), "when": _day(data.get("started"))},
+        "about": {"kind": kind, "ref": ref, "text": _text(about.get("text")) or "", "label": ABOUT[kind],
+                  "link": you_links.about(kind, ref),
+                  "home": you_links.finding(ref) if kind == "finding" and ref else you_links.MODEL, "when": _day(data.get("started"))},
         "said": said, "turn": turn, "draft": draft, "outcomes": predicted,
         "can_undo": data.get("can_undo") is True,
         "in_use": [a for c in map(card, _list(data.get("applied"))) if c and c["kind"] != "order" for a in c["after"]],

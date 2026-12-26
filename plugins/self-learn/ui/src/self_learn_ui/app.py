@@ -24,7 +24,7 @@ from self_learn.primitives import procs
 from . import _package_data, charts, ledger, models, pane, rendering
 from . import decision_routes, health_routes, inbox_routes, library_routes
 from . import settings_routes, summary_routes, today_routes, title_routes, weekly_routes, you_routes
-from . import you_talk_routes
+from . import you_findings_routes, you_links, you_talk_routes
 from .ask_runner import AskRunner, build_ask_runner
 from .env import EnvConfig
 from .idle import ActivityTracker, IdleMonitor
@@ -104,6 +104,7 @@ def _build_templates() -> Jinja2Templates:
     # Humane lane 2 (S-137): the server-side SVG charts (charts.py)
     # -- home_charts.html and report.html call these by name.
     env.globals.update(charts.TEMPLATE_GLOBALS)
+    env.globals["you_links"] = you_links
     return Jinja2Templates(env=env)
 
 
@@ -236,7 +237,7 @@ def create_app(
     app.add_middleware(SecurityMiddleware, port=env.ui_port, token=token, tracker=tracker)
     app.include_router(router)
     for pages in (today_routes, library_routes, decision_routes, weekly_routes,
-                  health_routes, settings_routes, you_routes, you_talk_routes):
+                  health_routes, settings_routes, you_findings_routes, you_routes, you_talk_routes):
         app.include_router(pages.router)
     app.include_router(inbox_routes.router)
     app.include_router(title_routes.router)

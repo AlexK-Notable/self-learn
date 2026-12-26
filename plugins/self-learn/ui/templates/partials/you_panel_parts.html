@@ -1,0 +1,8 @@
+{#- A conversation's live regions inside another page (?view=panel). A page's own
+    region is replaced by the one here of the same data-talk-region name, so
+    what is in each may be drawn anew, as long as the data- attributes
+    static/you-talk.js reads stay (its head lists them). -#}
+{%- import "partials/you_talk.html" as t -%}
+{{ t.log(v, ids=false) }}
+{{ t.draft(v, flash, ids=false) }}
+{{ t.outcomes(v, waiting, ids=false) }}

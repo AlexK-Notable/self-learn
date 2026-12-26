@@ -48,16 +48,17 @@
 </li>
 {%- endmacro %}
 
-{% macro log(v) -%}
+{#- In a panel (`ids=false`) nothing has an id: there may be two of them. -#}
+{% macro log(v, ids=true) -%}
 {%- set turn = v.turn or {} %}
-<div id="talk-log" class="talk-log"{% if turn.running %} data-running data-seconds="{{ turn.seconds }}"{% endif %}{% if turn.owed %} data-owed{% endif %}>
+<div{% if ids %} id="talk-log"{% endif %} class="talk-log" data-talk-region="log"{% if turn.running %} data-running data-seconds="{{ turn.seconds }}"{% endif %}{% if turn.owed %} data-owed{% endif %}>
   {%- if not v.said and not turn.running %}
   <p class="talk-opening">Tell it what feels off, or ask why it thinks this. Anything you arrive at together is kept in the draft, for you to apply or not.</p>
   {%- endif %}
   <ol class="talk-said" aria-label="The conversation">
     {%- for s in v.said %}
     {%- if s.who == "you" %}
-    <li class="said said-you" data-you-said><span class="visually-hidden">You said: </span>{% for p in s.paras %}<p>{{ p }}</p>{% endfor %}</li>
+    <li class="said said-you" data-you-said data-fit-start><span class="visually-hidden">You said: </span>{% for p in s.paras %}<p>{{ p }}</p>{% endfor %}</li>
     {%- elif s.who == "agent" %}
     <li class="said said-it"><span class="visually-hidden">It said: </span>{% for p in s.paras %}<p>{{ p }}</p>{% endfor %}
       {%- if s.problem %}<p class="said-problem">{{ s.problem }}</p>{% endif %}</li>
@@ -66,7 +67,7 @@
     {%- endif %}
     {%- endfor %}
     {%- if turn.running %}
-    {%- if turn.message %}<li class="said said-you" data-you-said><span class="visually-hidden">You said: </span>{% for p in turn.message.split("\n\n") if p.strip() %}<p>{{ p }}</p>{% endfor %}</li>{% endif %}
+    {%- if turn.message %}<li class="said said-you" data-you-said data-fit-start><span class="visually-hidden">You said: </span>{% for p in turn.message.split("\n\n") if p.strip() %}<p>{{ p }}</p>{% endfor %}</li>{% endif %}
     <li class="said said-it said-live" data-live>
       <span class="visually-hidden">It is replying: </span>
       <div class="said-live-text" data-live-reply>{{ turn.text }}</div>
@@ -86,10 +87,10 @@
 </div>
 {%- endmacro %}
 
-{% macro draft(v, flash) -%}
+{% macro draft(v, flash, ids=true) -%}
 {%- set flash = flash or {} %}
-<section id="talk-draft" class="talk-draft" aria-labelledby="talk-draft-h" data-draft="{{ v.draft.n if v.draft else '' }}">
-  <h2 id="talk-draft-h">The draft</h2>
+<section{% if ids %} id="talk-draft"{% endif %} class="talk-draft" data-talk-region="draft" {% if ids %}aria-labelledby="talk-draft-h"{% else %}aria-label="The draft"{% endif %} data-draft="{{ v.draft.n if v.draft else '' }}">
+  <h2{% if ids %} id="talk-draft-h"{% endif %}>The draft</h2>
   <p class="talk-draft-note">Nothing here changes anything until you apply it.</p>
   {%- if flash.error %}<p class="you-error talk-flash" role="alert" tabindex="-1" data-talk-focus>{{ flash.error }}</p>{% endif %}
   {%- if flash.applied %}
@@ -109,7 +110,7 @@
     {%- endif %}
     <p class="talk-applied-acts">
       <button type="button" class="you-act" data-talk-post="undo">Undo</button>
-      <a href="/you" class="talk-back-link">Back to your page</a>
+      <a href="{{ v.about.home }}" class="talk-back-link">Back to your page</a>
     </p>
   </div>
   {%- elif flash.said %}
@@ -139,12 +140,12 @@
 </section>
 {%- endmacro %}
 
-{% macro outcomes(v, waiting=false) -%}
+{% macro outcomes(v, waiting=false, ids=true) -%}
 {%- set o = v.outcomes %}
 {%- set busy = o.state in ("pending", "running") or waiting %}
-<section id="talk-outcomes" class="talk-outcomes" aria-labelledby="talk-out-h" data-state="{{ 'waiting' if waiting else o.state }}"
+<section{% if ids %} id="talk-outcomes"{% endif %} class="talk-outcomes" data-talk-region="outcomes" {% if ids %}aria-labelledby="talk-out-h"{% else %}aria-label="What it would do differently"{% endif %} data-state="{{ 'waiting' if waiting else o.state }}"
   data-draft="{{ o.n or '' }}"{% if busy %} aria-busy="true"{% endif %}{% if o.state == 'none' %} hidden{% endif %}>
-  <h2 id="talk-out-h">What it would do differently</h2>
+  <h2{% if ids %} id="talk-out-h"{% endif %}>What it would do differently</h2>
   {%- if busy %}
   <p class="talk-wait" role="status"><span class="talk-dots" aria-hidden="true"><i></i><i></i><i></i></span>
     <span>{% if waiting %}Waiting for a free moment to work out what this draft would change.{% else %}Working out what this draft would change, with examples. It takes about twenty seconds; you can keep talking.{% endif %}</span></p>

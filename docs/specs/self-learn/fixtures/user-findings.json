@@ -1,0 +1,96 @@
+{
+  "page": {
+    "version": 1,
+    "state": "ok",
+    "message": null,
+    "notice": null,
+    "last_run": "2026-12-08T05:47:02Z",
+    "findings": [
+      {"id": "find-7c1e0a42", "version": 1, "at": "2026-12-08T05:44:30Z",
+       "headline": "The steward still keeps your trays indoors, though you have lately put them out early.",
+       "state": "standing", "talking": true},
+      {"id": "find-22bb33cc", "version": 1, "at": "2026-12-08T05:44:30Z",
+       "headline": "Self-learn guessed worst about the beds you had already drawn up.",
+       "state": "settled", "talking": false}
+    ],
+    "open": {
+      "id": "find-7c1e0a42",
+      "version": 1,
+      "at": "2026-12-08T05:44:30Z",
+      "headline": "The steward still keeps your trays indoors, though you have lately put them out early.",
+      "consequence": "The steward put off planting notes that you may have wanted done.",
+      "lead": "The conclusion is “You want seedlings hardened off before they go outside.” The steward went by it in 5 decisions, more than by any of the other 41 conclusions and perspectives between 5 October and 9 November. 4 moments speak against it, the first on 14 October.",
+      "exhibits": [
+        {
+          "kind": "pie",
+          "name": "You want seedlings hardened off before they go outside.",
+          "slices": [
+            {"key": "for", "n": 2, "words": "times you kept a tray indoors until it was hardened off",
+             "quotes": [{"at": "2026-09-17", "text": "Not yet, the nights are cold.", "picked": false},
+                        {"at": "2026-09-03", "text": "Leave them on the sill another week.", "picked": false}],
+             "examples": false},
+            {"key": "against", "n": 4, "words": "times you put a tray straight out",
+             "quotes": [{"at": "2026-11-28", "text": "They can take the wind.", "picked": false},
+                        {"at": "2026-11-23", "text": "Straight into the bed, please.", "picked": false},
+                        {"at": "2026-11-06", "text": "Out with the beans today.", "picked": false},
+                        {"at": "2026-10-14", "text": "Before lunch or after", "picked": true}],
+             "examples": false}
+          ],
+          "reading": {"text": "In three of the four you put a tray out the day it sprouted.",
+                      "exceptions": [{"at": "2026-10-14", "text": "Before lunch or after", "picked": true}],
+                      "side": "against"},
+          "note": null
+        },
+        {
+          "kind": "one_side",
+          "name": "You label every row before you sow it.",
+          "words": "All 7 moments speak for this. None speaks against it.",
+          "quotes": [{"at": "2026-11-30", "text": "Write the variety on the stick.", "picked": false}],
+          "examples": true, "of": 7, "reading": null, "note": null
+        },
+        {
+          "kind": "pie",
+          "name": "How self-learn's predictions came out",
+          "slices": [
+            {"key": "same", "n": 13, "words": "times you chose what self-learn predicted", "quotes": [], "examples": false},
+            {"key": "partly", "n": 6, "words": "times it was a wash: the right choice, with part of what you wanted missed", "quotes": [], "examples": false},
+            {"key": "different", "n": 9, "words": "times you chose something else", "quotes": [], "examples": false}
+          ],
+          "reading": null,
+          "note": "All 28 were put into words by a session that had already seen what you chose."
+        },
+        {
+          "kind": "cases",
+          "name": "One of the 9",
+          "of": 9,
+          "result": "different",
+          "cases": [
+            {"at": "2026-12-03", "topic": "a cracked cold frame", "expected": "You would mend the pane and plant in it.",
+             "did": "You took the frame apart and saved the glass.",
+             "now": "Self-learn has learned this since: a broken frame is spare glass to you.",
+             "changed": false}
+          ],
+          "note": null
+        }
+      ],
+      "settle": {"text": "May a tray go out before the last frost when the week is mild?", "question": "open"},
+      "state": "standing",
+      "on_page": true,
+      "changed": "One more moment speaks against this conclusion since 8 December.",
+      "came_of": null,
+      "conversation": {"id": "disc-0a1b2c3d", "version": 1, "draft_open": false, "last_said": "2026-12-08T18:32:00Z"},
+      "can": {"put_away": true, "back": false}
+    }
+  },
+  "earlier": {
+    "version": 1,
+    "state": "ok",
+    "rows": [
+      {"id": "find-22bb33cc", "at": "2026-12-08T05:44:30Z", "ended_at": "2026-12-10T17:15:00Z",
+       "headline": "Self-learn guessed worst about the beds you had already drawn up.",
+       "state": "settled", "came_of": "On 10 December you applied a change from the conversation about this.",
+       "talked": true}
+    ],
+    "next": null
+  }
+}
