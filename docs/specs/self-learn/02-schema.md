@@ -6663,7 +6663,7 @@ from and the times it did not hold.
   than three moments; and which no prediction or decision has gone by, counting those that went by an
   entry it took the place of. Entries the
   person settled are counted and not named. What is asked is the same whatever the number. The aim is told and never enforced: no code drops an entry for the count.
-  - *Several into one (S-NEXT-drop-merging).* There is no mechanism for bringing entries together, and no switch for one. The rethink and the session about a
+  - *Several into one (S-279).* There is no mechanism for bringing entries together, and no switch for one. The rethink and the session about a
     miss are told not to. An answer that does so all the same is not refused for it, because a refusal costs
     the whole night's rethink, or a case whose neighbour is written already: a new entry that `replaces`
     several takes over what supported them and not what spoke against them, and an `into` on a drop is not read, so that the drop is a
