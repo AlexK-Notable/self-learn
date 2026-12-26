@@ -777,6 +777,11 @@ def lapse_entry(
     if UM_ID_RE.match(entry_id) is None:
         raise UserModelUsageError(f"user-model lapse: malformed entry id {entry_id!r}")
 
+    # The stored text is what readers follow, so a reason spelled like it is a
+    # consolidation too, with all that goes with one (S-NEXT-model-guards).
+    if (spelled := (changed_condition or contrary or "").strip()).startswith(_INTO):
+        changed_condition = contrary = None
+        consolidated_into = spelled.removeprefix(_INTO)
     if consolidated_into is not None:
         changed_text = f"consolidated-into:{consolidated_into}"
     else:
@@ -822,6 +827,12 @@ def lapse_entry(
             if by in ("steward", "overseer", "distiller") and vouched(found):
                 raise UserModelError(
                     f"user-model lapse: the user wrote or confirmed {entry_id} themselves; only they drop it")
+            if consolidated_into is not None and by in ("steward", "overseer", "distiller"):
+                from .portrait import discuss  # it builds on this module
+
+                if entry_id in discuss.on_the_table(home):
+                    raise UserModelError(f"user-model lapse: the user has {entry_id} in an open draft; "
+                                         "it stays until they apply that or let it go")
 
             new_entry = dict(found)
             new_entry["r"] = int(found["r"]) + 1
