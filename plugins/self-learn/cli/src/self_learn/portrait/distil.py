@@ -720,6 +720,11 @@ def _apply(home: Path, proposed: dict, known: dict[str, dict], learned: str,
                   for u in proposed.get("unsure") or [] if isinstance(u, dict) and _text(u, "text", 1000)]
         doc = view.portrait(home)
         order = _resolve(_ids(proposed, "order"), made, containers)
+        # An attempted drop or replacement can have been overtaken by the
+        # person. The answer has no place for the principle that still stands.
+        for at, entry in enumerate(view.in_order(containers["F"], doc.get("order") or [])):
+            if entry["id"] not in order:
+                order.insert(at, entry["id"])
         if late := _unpinned(pinned, [p for p in proposed["portrait"] if isinstance(p, str)], order):
             raise CallFailed(f"They settled something while this was being written. {late[0]}")
         unsure = misses.keep_questions(doc, unsure, containers, discuss.in_hand(home)[2])

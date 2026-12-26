@@ -17,7 +17,7 @@ from typing import Any
 from .. import intents, settings, statements, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
-from . import challenge, decided, foresight, links, misses, moments, outcomes, view, voice
+from . import challenge, decided, fit, foresight, links, misses, moments, outcomes, view, voice
 from .call import answer as model_answer
 from .call import cache_dir
 from .distil import NOT_THEM, TITLE_MAX
@@ -373,6 +373,15 @@ def answer(home: Path, entry_id: str, *, verdict: str | None = None, words: str 
                 new = _own_entry(containers, text, statement, because, container="F", about=entry.get("about"),
                                  limits=entry.get("limits"), yields_to=entry.get("yields_to"),
                                  moments=mine, against=against)
+                # Their words stand on their own. Release the last support kept
+                # only because the old reading needed one, without undoing its verdict.
+                if user_model.reads_the_same(entry["title"], new["title"]):
+                    for m, side in fit._kept_unfit(entry).items():  # noqa: SLF001
+                        if m in new["moments"] and side in ("against", "neither"):
+                            new["moments"].remove(m)
+                            if side == "against":
+                                new["against"].append(m)
+                            new.setdefault("judged", []).append(m)
                 challenge.swap(containers, doc, entry_id, new["id"])
             else:
                 new = _own_entry(containers, text, statement, because)
@@ -467,6 +476,28 @@ def _case(home: Path, case_id: str, *, fair: bool) -> dict:
             "message": said}
 
 
+def _restore_place(containers: dict[str, list[dict]], doc: dict, entry: dict) -> None:
+    """Follow a principle's replacements to its place, even if the last one
+    was dropped. When both stand, put the old words beside the new."""
+    order = doc.get("order") or []
+    seen = {entry["id"]}
+    successor = user_model.went_into(entry)
+    while successor and successor not in seen:
+        seen.add(successor)
+        _, line = user_model._find(containers, successor)  # noqa: SLF001
+        if line is None:
+            return
+        if successor in order:
+            if line["status"] != "CURRENT":
+                challenge.swap(containers, doc, successor, entry["id"])
+            else:
+                for places in (order, doc.get("order_kept") or []):
+                    if successor in places and entry["id"] not in places:
+                        places.insert(places.index(successor) + 1, entry["id"])
+            return
+        successor = user_model.went_into(line)
+
+
 def restore(home: Path, entry_id: str, *, receipt: _Receipt = _none) -> dict:
     """Put back an entry that was dropped, in the place it had. What it had
     become ends only if a job wrote that in place of this one and no other went
@@ -501,6 +532,8 @@ def restore(home: Path, entry_id: str, *, receipt: _Receipt = _none) -> dict:
                     raise PageError("That line still stands, in the same words, and says more than this one did. Put that one in other "
                                     "words first, and then put this one back.")
                 beside.append(now["title"].rstrip(" ."))
+            if letter == "F" and entry_id not in (doc.get("order") or []):
+                _restore_place(containers, doc, entry)
             entry.pop("joined_because", None)
             entry.update(r=int(entry["r"]) + 1, status="CURRENT", confirmed_at=chrono.now_iso()[:10])
             if "provisional" in entry:  # they vouch for it, from today

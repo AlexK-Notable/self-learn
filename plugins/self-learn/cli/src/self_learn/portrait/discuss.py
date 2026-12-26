@@ -696,7 +696,7 @@ def _undoable(rows: list[dict], containers: dict[str, list[dict]]) -> bool:
     return set(applied["made"]) <= {e["id"] for e in entries if e["status"] == "CURRENT"} - went
 
 
-def _unapplied(now: dict, old: dict, new: dict) -> dict:
+def _unapplied(now: dict, old: dict, new: dict, successors: dict[str, str], restored: dict[str, list[str]]) -> dict:
     """The portrait *now* with the step from *old* to *new* taken back, and
     everything settled or rewritten since left as it is."""
     if now == new:
@@ -706,15 +706,22 @@ def _unapplied(now: dict, old: dict, new: dict) -> dict:
         was, became = old.get(key) or [], new.get(key) or []
         doc[key] = [x for x in now.get(key) or [] if x in was or x not in became]
         doc[key] += [x for x in was if x not in became and x not in doc[key]]
-    if now.get("order_kept") == new.get("order_kept"):
-        doc["order_kept"] = old.get("order_kept") or []
-    order = list(now.get("order") or [])
-    if order == new.get("order"):
-        order = old.get("order") or []
-    else:
-        for at, i in enumerate(old.get("order") or []):
-            if i not in order:
-                order.insert(at, i)
+    for key in ("order", "order_kept"):
+        # Compare both saved orders in today's names. A rewording alone
+        # must not keep us from undoing a draft's change of order.
+        before = list(dict.fromkeys(successors.get(i, i) for i in _ids(old, key)))
+        after = list(dict.fromkeys(successors.get(i, i) for i in _ids(new, key)))
+        current = _ids(now, key)
+        if now.get(key) == new.get(key) or (before and current == after):
+            doc[key] = before
+        elif key in now:
+            # Keep later choices, giving restored lines their replacements' places.
+            places = list(dict.fromkeys(j for i in current for j in restored.get(i, [i])))
+            if key == "order":
+                for at, i in enumerate(before):
+                    if i not in places:
+                        places.insert(at, i)
+            doc[key] = places
     asked = {misses.name_of(u) for u in [*(new.get("unsure") or []), *(now.get("unsure") or [])]}
     doc["unsure"] = list(now.get("unsure") or []) + [u for u in old.get("unsure") or [] if misses.name_of(u) not in asked]
     prose, was, became = list(now.get("portrait") or []), old.get("portrait") or [], new.get("portrait") or []
@@ -727,7 +734,7 @@ def _unapplied(now: dict, old: dict, new: dict) -> dict:
         if spots or tag == "insert" and (after is None or after in prose):
             at = min(spots) if spots else prose.index(after) + 1 if after else 0
             prose[at:at] = [p for p in was[j1:j2] if p not in prose]
-    doc.update(order=order, portrait=prose)
+    doc["portrait"] = prose
     doc["kept"] = [k for k in doc["kept"] if k in prose]
     return doc
 
@@ -747,6 +754,7 @@ def undo(home: Path, disc: str) -> dict:
         if not _undoable(rows, containers):
             raise page.PageError("This has changed again since, so undoing it here would bring back something "
                                  "that was already replaced.")
+        restored: dict[str, list[str]] = {i: [] for i in last["made"]}
         for entry_id in last["made"]:
             _c, entry = user_model._find(containers, entry_id)  # noqa: SLF001
             if entry is not None and entry["status"] == "CURRENT":
@@ -755,13 +763,16 @@ def undo(home: Path, disc: str) -> dict:
             letter, entry = user_model._find(containers, entry_id)  # noqa: SLF001
             if letter is None or entry is None or entry["status"] != "LAPSED":
                 continue
+            if letter == "F" and (into := user_model.went_into(entry)) in restored:
+                restored[into].append(entry_id)
             fresh = {k: v for k, v in was.items() if k != "container"} | {"r": int(entry["r"]) + 1}
             containers[letter] = [fresh if e["id"] == entry_id else e for e in containers[letter]]
         for entry_id, was in last["before"]["yields"].items():
             _c, entry = user_model._find(containers, entry_id)  # noqa: SLF001
             if entry is not None and entry["status"] == "CURRENT" and set(entry.get("yields_to") or []) <= {*was, *last["made"]}:
                 entry["yields_to"] = was
-        doc = _unapplied(view.portrait(home), last["before"]["portrait"], last["after"])
+        doc = _unapplied(view.portrait(home), last["before"]["portrait"], last["after"],
+                         user_model.became(containers), restored)
         file_after["doc"] = json.dumps(doc, ensure_ascii=False, indent=1) + "\n"
         file_after["log"] = path.read_text(encoding="utf-8") + json.dumps(
             {"op": "undone", "at": chrono.now_iso(), "draft": last["draft"]}) + "\n"

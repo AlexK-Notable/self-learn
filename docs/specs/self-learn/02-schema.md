@@ -6714,7 +6714,7 @@ from and the times it did not hold.
   ids. The second is there even when nothing goes against the entry. The
   distiller writes both for every principle and belief it makes, and for the
   line it wants instead in a case (§3a.16); a proposal without them goes back.
-  Except for the person's own principles (below), any current entry that lacks them gets them from a session of its own,
+  Any current entry that lacks them gets them from a session of its own,
   including one the person wrote or confirmed: the phrases describe a line, so
   nothing else on it changes, `r` and `confirmed_at` included. They last through
   a confirmation, a drop and a put-back. A line the person rewords starts
@@ -6731,14 +6731,17 @@ from and the times it did not hold.
   returned. An entry that says something else starts afresh. A moment the
   answer leaves out or puts in two lists stays unjudged, and so does everything in
   a reply that names an entry twice or holds a list that cannot be read. The last
-  moment for an entry is never taken away: `unfit_kept` holds it with the side it
+  supporting moment for a reading stays until another takes its place. `unfit_kept` holds it with the side it
   belongs to ("mo-... neither"), the run names the entry, and it goes there without
   another call as soon as another moment speaks for the entry. The
   three-moments rule for a principle is not applied here. An entry in an open draft
   waits, for its phrases too, until the draft is applied or let go (§3a.15). What was paid for it and how
   often it failed are kept meanwhile, so a draft costs no call and gives no new tries.
-  A principle the person reworded is left out altogether. The job supplies no new phrases,
-  moves no inherited moment to the other side and takes none off. These count as no work waiting.
+  A principle the person reworded stands on their word alone. The check may move or
+  remove inherited moments, even the last support, but cannot attach any new ones.
+  When the title still reads the same, a last moment previously kept as `unfit_kept`
+  goes straight to the opposing side or comes off, as already judged. Different
+  wording gets a fresh check.
 - **Speaking to the person** *(S-264, second part, `portrait/voice.py`)*. What
   the agents read says "they"; the page says "you".
   - *A moment's* `told` is its `situation` said to the person. The reader writes
@@ -6883,7 +6886,7 @@ from and the times it did not hold.
   statement (ref `page:you#<8 hex>`) and an entry in container A when they tell
   something new or reword a conclusion. An entry they say is not them lapses
   and is shown to the distiller so it is not inferred again.
-  - **Rewording a principle** *(S-NEXT-keep-principle)* replaces it in F, in the person's
+  - **Rewording a principle** *(S-278)* replaces it in F, in the person's
     own words, held from today. Under the ledger lock the same revision and title must
     still stand. The title edit keeps the exception (`limits`), the subject and what the
     principle gives way to. The known moments for and against it follow on their respective
@@ -6892,7 +6895,13 @@ from and the times it did not hold.
     (§3a.19). The new principle takes the old one's place in the displayed order, in any
     order the person chose and wherever another entry gave way to it. The order and the
     questions still open are saved in one version of the portrait with the entry change.
-    A won case that replaces it writes another principle. Earlier answers stay as recorded.
+    A rethink already under way puts any standing principle missing from its answer
+    back in its previous place before checking the chosen order. A won case that
+    replaces the new words writes another principle. Earlier answers stay as recorded.
+  - **Putting back the old wording** follows successive replacements to the one
+    in the order. If it still stands, the old wording comes immediately after it.
+    If it was dropped, the old wording takes its place. Both rules apply to the
+    displayed order and to the order the person chose.
 - **Agents' view** (`portrait/view.py`): the steward's `user_model` block and
   the overseer's `how-they-decide.md`. Their own words first, then the
   principles in order, then the beliefs, each with its limits, its evidence and
@@ -6951,8 +6960,10 @@ conversation. Ops: `start` (`about: {kind, ref, text}`), `said`
   remains open and can still be applied if it fits. The You page's read
   always lists discussions with an open draft, alongside up to 12 others.
 - **Undo** takes back the last applied draft of a conversation and nothing
-  settled or rewritten since. Once a line it made has been changed again, there
-  is nothing to undo.
+  settled or rewritten since. The old order follows later replacements. In a
+  later order a restored principle takes the place of the draft's wording, also
+  in the order the person chose. Once a line the draft made has been changed
+  again, there is nothing to undo.
 - **A line that replaces another** keeps what it gave way to and, unless the
   draft names its own moments, the moments behind it. No job may bring back a
   title the person replaced.
