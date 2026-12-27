@@ -1860,8 +1860,10 @@ Keep each with the lesson's wording hash and ask again when the wording
 changes. Keep the examples that arrive. For any missing one, search with the
 trigger and keywords, and ask for the example again on the next search.
 These calls are in addition to `occasions.search_calls` (default 6),
-each judging up to 100 lesson and piece pairs. Both use the plan login
-regardless of `occasions.route`. Descriptions and judgements each use the
+each judging up to 100 lesson and piece pairs. Which account answers is decided as for every
+one-turn step (02 §3a.22): `occasions.route: subscription` keeps both on the plan login, and
+approving another company's model for the judgements does not approve it for the descriptions, nor
+the other way round. Descriptions and judgements each use the
 reader's parallel calls, one retry on a transient failure and stop on an
 environment failure. One bad answer affects only its group.
 

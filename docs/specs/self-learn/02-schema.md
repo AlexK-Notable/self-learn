@@ -8125,9 +8125,12 @@ The search asks two different questions, so it becomes two steps: `occasions.sea
 **An addition for one account** *(S-NEXT-reader)*. A step makes its instructions before the router knows who will
 answer. `accounts/additions.py` may hold a text for a step and an account. The router puts it after the
 instructions when that account is asked, so what repeats from call to call stays the same, and books it with them.
-A trial sends it too, and text that already ends with it does not get it twice. A kept exchange is always Claude's and
+A trial sends it too, and text that already ends with it does not get it twice. The comparison keeps the step's own
+`instructions` and the `addition` that was sent apart. A kept exchange is always Claude's and
 never has it. It works for the accounts asked over HTTPS, not for a Claude session. Two are in use, for OpenAI on
 `occasions.read` and `occasions.judge`: its models report more than the piece bears out, and the text asks for restraint.
+The judge's keeps `cannot-tell` for a piece cut where it would show whether the situation arose, because a `no` there
+would end the search for that lesson.
 
 **Trials.** `self-learn accounts trial <step> --on openai:gpt-6.2-sol [--count N | --file F] [--max-usd X] [--note TEXT]`
 tries the five newest exchanges of a step by default. Choose 1–30 with `--count`. A file contains one saved JSON
@@ -8148,9 +8151,11 @@ and `answer`. The whole batch is checked before sending.
   For a person the cap is optional. A call starts, a retry too, when the real cost of the calls so far plus the most
   this one could cost is within X *(S-NEXT-reader)*. The real cost is what the month's record settles the call at. A
   call whose cost is not known (a failure without usable counts, a cut connection) counts at the most it could have
-  cost, and one that was not sent or not billed counts nothing. One call runs at a time, so the real cost cannot pass
-  X. Otherwise the trial stops and says so. The comparison gives `spent` and `held`, the two parts of that count. The
-  monthly limit also applies.
+  cost, and one that was not sent or not billed counts nothing. Otherwise the trial stops and says so. One call runs
+  at a time, so the real cost stays within X as long as no call costs more than was booked for it. If the provider
+  charges more than that, the whole charge counts, the trial stops there, says so and ends as failed, with
+  `over_booking` in the comparison. The comparison gives `spent` and `held`, the two parts of the count. The monthly
+  limit also applies.
 
 **Kept exchanges.** Claude Code writes no transcript of a session on a key, and the plan's are not in this form. While
 `sdk.capture_sessions` is on, `answer` keeps the newest 30 exchanges Claude answered for each one-turn step in
