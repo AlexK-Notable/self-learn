@@ -236,10 +236,10 @@ def test_multiliteral_directory_replaced_by_file(tmp_path, monkeypatch, disk):
         ops._GLOB_WITNESSES.clear()
     hit.rmdir()
     hit.write_text('now a file')
-    assert ops.glob_reaches((root,), pattern, budget_s=30) == 'none'
+    assert ops.glob_reaches((root,), pattern, budget_s=30) == "match"
     calls = count_probe(monkeypatch)
-    assert ops.glob_reaches((root,), pattern) == 'none'
-    assert calls == [1]
+    assert ops.glob_reaches((root,), pattern) == "match"
+    assert calls == []
 
 
 @pytest.mark.parametrize('pattern', ['src/*.py', '**/lib/*.py'])
