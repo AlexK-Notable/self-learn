@@ -518,3 +518,121 @@ def test_windows_legacy_matcher_can_move_when_the_tool_list_also_changes(earlier
     verbs.hook_activate(home, RID, no_push=True)
     assert _items(settings)[0]["matcher"] == OLD
     assert _record(home, RID).history[-1]["registered_matcher"] == OLD
+
+
+@pytest.fixture
+def delegated_hook(tmp_path, claude_dir, monkeypatch):
+    from test_steward_refusals import _case
+    from test_u3b_steward_authority import _behavior_lesson, _record_case
+
+    env = make_env(tmp_path)
+    home = env.ledger
+    monkeypatch.setenv("SELF_LEARN_HOME", str(home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    _behavior_lesson(env, RID)
+    case = _record_case(home, tmp_path, _case([RID], "route", "route"))
+    sheet = batch.load_sheet(_sheet(tmp_path, [_line(OLD)], case), home=home)
+    result = batch.run(home, sheet, no_push=True, actor="steward", hook_activation=False)
+    assert result.items[0].state == "applied" and "delegated" in result.items[0].detail
+    settings = claude_dir / "settings.json"
+    assert not settings.exists()
+    return home, settings, case, sheet
+
+
+def test_never_registered_correction_retries_after_settings_repair(delegated_hook, tmp_path):
+    home, settings, case, _ = delegated_hook
+    sheet = _change_sheet(tmp_path, home, case)
+    settings.write_bytes(b"{broken")
+    failed = _run(home, sheet)
+    assert failed.state == "refused" and "unparseable" in failed.detail
+    assert "delegated" in [r for r in _record(home, RID).history if r["event"] == "hook-activated"][-1]["note"]
+    settings.write_bytes(b"{}")
+    retry = _run(home, sheet)
+    assert retry.state == "applied", retry.detail
+    assert _items(settings)[0]["matcher"] == OLD
+
+
+def test_leftover_warning_does_not_hide_delegated_activation(delegated_hook):
+    from support import commit_all
+
+    home, settings, _, sheet = delegated_hook
+    record = _record(home, RID)
+    record.append_history("hook-activated", {"note": "registration left unchanged — unparseable settings.json"})
+    record.write(verbs.find_record_path(home, RID))
+    commit_all(home, "Earlier warning receipt")
+    settings.write_bytes(b"{}")
+    result = _run(home, sheet)
+    assert result.state == "applied", result.detail
+    assert _items(settings)[0]["matcher"] == OLD
+
+
+def test_script_correction_moves_our_outdated_entry(placed, tmp_path):
+    home, settings, case = placed
+    widened = _correction(tmp_path, home, case)
+    result = batch.run(home, widened, actor="steward", hook_activation=False, no_push=True)
+    assert result.items[0].state == "applied" and _items(settings)[0]["matcher"] == OLD
+    item = _run(home, _change_sheet(tmp_path, home, widened.case, tools=NEW))
+    assert item.state == "applied" and "moved from matcher" in item.detail, item.detail
+    assert _items(settings)[0]["matcher"] == NEW
+    assert _record(home, RID).history[-1]["registered_matcher"] == NEW
+
+
+def test_undone_matcher_cannot_be_committed_by_reconciliation(placed, tmp_path, monkeypatch):
+    from self_learn import reconcile
+
+    home, settings, _ = placed
+    _interrupted(home)
+    path = verbs.find_record_path(home, RID)
+    head = gitops.head_sha(home)
+    before, entry = path.read_bytes(), settings.read_bytes()
+    seen = []
+
+    def fail_commit(repo, message, **kwargs):
+        seen.append((_items(settings)[0]["matcher"], _record(home, RID).history[-1]["registered_matcher"],
+                     bool(gitops.staged_diff(home, [path]))))
+        raise gitops.GitOpsError("simulated commit failure after staging")
+
+    with monkeypatch.context() as m:
+        m.setattr(gitops, "commit", fail_commit)
+        result = maintenance.run(home, tmp_path / "job")
+    assert seen == [(NEW, NEW, True)] and RID in result.hooks_refused
+    assert gitops.head_sha(home) == head and settings.read_bytes() == entry
+    assert path.read_bytes() == before
+    assert not gitops.paths_dirty(home, path) and path not in reconcile.find_orphans(home)[0]
+    assert maintenance.run(home, tmp_path / "job").hooks_rematched == [RID]
+    assert _items(settings)[0]["matcher"] == NEW
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_hook_return_after_time_away_checks_then_moves_only_our_entry(placed, tmp_path, edit):
+    home, settings, case = placed
+    away = _reconsider(home, tmp_path, RID, case)
+    line = {"id": RID, "verb": "route", "dest": "skill-md"}
+    result = _run(home, batch.load_sheet(_sheet(tmp_path, [line], away), home=home))
+    assert result.state == "applied", result.detail
+    assert _record(home, RID).routing["destination"] == "skill-md"
+    assert _items(settings)[0]["matcher"] == OLD
+    if edit:
+        settings.write_bytes(settings.read_bytes().replace(OLD.encode(), b"Write"))
+    sheet = _correction(tmp_path, home, away)
+    head, before = gitops.head_sha(home), settings.read_bytes()
+    preview = batch.dry_run(home, sheet, actor="steward", hook_activation=True)
+    result = _run(home, sheet)
+    if edit:
+        assert preview.items[0].state == "would-refuse" and result.state == "refused"
+        assert "matcher" in result.detail and gitops.head_sha(home) == head
+        assert settings.read_bytes() == before
+    else:
+        assert preview.items[0].state == "would-apply" and result.state == "applied", result.detail
+        assert _items(settings)[0]["matcher"] == NEW
+
+
+def test_never_registered_in_this_profile_cannot_assume_unreadable_settings(placed, tmp_path, monkeypatch):
+    home, _, case = placed
+    other = tmp_path / "other-profile"
+    other.mkdir()
+    settings = other / "settings.json"
+    settings.write_bytes(b"{broken")
+    monkeypatch.setenv("SELF_LEARN_CLAUDE_DIR", str(other))
+    item = _run(home, _change_sheet(tmp_path, home, case))
+    assert item.state == "refused" and "unparseable" in item.detail
