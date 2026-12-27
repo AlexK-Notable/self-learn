@@ -388,11 +388,13 @@ def test_check_login_records_the_login_and_the_hold_clears(monkeypatch, home, it
 
 
 def test_check_login_refuses_a_billing_route_and_reports_a_broken_login(monkeypatch, home, item):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-a-real-key")
+    # Startup holds an exported API key. A token would still be billed.
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-test-not-a-real-key")
     monkeypatch.setattr(ask, "_backend", FakeBackend([]))
     assert cli_mod.main(["attention", "check-login"]) == 4
     assert ask._backend.specs == []
-    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-a-real-key")
     monkeypatch.setattr(ask, "_backend", FakeBackend([Fails(OSError(HOLD_CAUSE))]))
     assert cli_mod.main(["attention", "check-login"]) == 3
     assert not ask.login_ok_path(home).exists()

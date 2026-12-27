@@ -235,7 +235,9 @@ _FALSE_VALUES = frozenset({"", "0", "false", "no", "off"})
 
 
 _CLOUDS = {"CLAUDE_CODE_USE_BEDROCK": "Amazon Bedrock", "CLAUDE_CODE_USE_VERTEX": "Google Vertex AI",
-           "CLAUDE_CODE_USE_FOUNDRY": "Microsoft Foundry"}
+           "CLAUDE_CODE_USE_FOUNDRY": "Microsoft Foundry", "CLAUDE_CODE_USE_MANTLE": "Amazon Mantle",
+           "CLAUDE_CODE_USE_ANTHROPIC_AWS": "Claude Platform on AWS",
+           "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "Claude Models on Google Cloud"}
 
 
 class Payer(NamedTuple):
@@ -259,17 +261,22 @@ def billing_route(env: Mapping[str, str], *, provider: str = "anthropic") -> str
 def payer(env: Mapping[str, str], provider: str) -> Payer | None:
     """The one decision of what pays for a session started with *env*, or
     ``None`` for the person's subscription (S-290). Ask, the chat, the settings
-    page, the nightly reader (`occasions.billing`) and the usage database all go
+    page, the nightly reader (`accounts.money`) and the usage database all go
     by it. A cloud's switch comes before a key, as it does in Claude Code."""
     if provider != "anthropic":
         return Payer("cloud", "Amazon Bedrock" if provider == "bedrock" else provider,
                      f"the model provider is {provider}, which bills an account, not your Claude subscription")
-    for key, who in _CLOUDS.items():
+    for key in env:
+        if not key.startswith("CLAUDE_CODE_USE_") or key == "CLAUDE_CODE_USE_POWERSHELL_TOOL":
+            continue
+        who = _CLOUDS.get(key, "another provider")
         if str(env.get(key) or "").strip().lower() not in _FALSE_VALUES:
             return Payer("cloud", who, f"{key} is set, so Claude Code would bill {who}")
-    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
         if str(env.get(key) or "").strip():
             return Payer("key", key, f"{key} is set, and Claude Code bills that key before it uses your subscription login")
+    if env.get("ANTHROPIC_FEDERATION_RULE_ID") and env.get("ANTHROPIC_ORGANIZATION_ID"):
+        return Payer("key", "ANTHROPIC_FEDERATION_RULE_ID", "Anthropic federation is set in the environment")
     if re.search(r"(?im)^\s*(x-api-key|authorization)\s*:", str(env.get("ANTHROPIC_CUSTOM_HEADERS") or "")):
         return Payer("header", "ANTHROPIC_CUSTOM_HEADERS",
                      "ANTHROPIC_CUSTOM_HEADERS holds a key or token that every call is signed in with, in place of your subscription login")
@@ -283,11 +290,11 @@ def who_pays(home: Path | str, *, by: Literal["service", "command", "web-ui"] = 
     or the web UI, for a page that got no answer from the service. ``None`` when
     the provider cannot be read."""
     from . import provider as provider_mod
-    from .occasions import billing
+    from .accounts import money
 
     try:
         provider = provider_mod.resolve(home, "ask").provider
-        found = payer({**os.environ, **billing.child_env(home)}, provider)
+        found = payer({**os.environ, **money.child_env(home)}, provider)
     except Exception:  # noqa: BLE001 -- nothing is said rather than something wrong
         return None
     plan = "use your Claude plan, except where a setting is marked as costing real money."
@@ -323,6 +330,12 @@ def spec_billing(spec: invocation.SessionSpec) -> str | None:
         policy_env = sdk_backend.CliSessionPolicy(spec).env()
     except provider_mod.ProviderRefused as exc:
         return f"the model provider is bedrock ({exc})"
+    from .accounts import keys, payer as account_payer
+
+    if keys.contains(spec.prompt) or keys.contains(spec.doctrine or ""):
+        return "the message contains a held API key"
+    if spec.max_turns == 1:
+        return account_payer.by_name(spec.settings_home, {**os.environ, **policy_env}, False)
     return env_billing(spec.settings_home, policy_env, surface=spec.surface)
 
 

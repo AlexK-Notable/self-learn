@@ -134,6 +134,11 @@ def _status(
                 and 0 <= _now() - row["at"] < 14400
             ):
                 return row
+            if not cli:
+                # No cli_path means the SDK chooses its own bundled binary.
+                from .. import provider
+
+                cli = provider.resolve_cli_choice(home).sdk_default
             row = {"at": _now(), **_probe(cli, env, deadline)}
             data[slot] = row
             try:

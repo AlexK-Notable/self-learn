@@ -1627,12 +1627,14 @@ def _reader_billing_row(home: Path | str) -> Row:
     warning only while it is switched on."""
     from datetime import datetime, timezone
 
-    from .occasions import billing
+    from .accounts import money, payer
 
     now = datetime.now(timezone.utc)
     on = settings.resolve_setting(home, settings.by_name("occasions.reader_enabled"))[0]
-    verdict = "INFO" if not on else "WARN" if billing.status(home, now)["stopped"] else "PASS"
-    detail = billing.sentence(home, now) + ("" if on else " The reader is switched off.")
+    verdict = "INFO" if not on else "WARN" if money.status(home, now)["stopped"] else "PASS"
+    detail = money.sentence(home, now) + ("" if on else " The reader is switched off.")
+    if warning := payer.warning(home):
+        verdict, detail = "WARN", f"{detail} {warning}"
     return Row(name="reader-billing", verdict=verdict, detail=detail)
 
 

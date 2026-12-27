@@ -152,7 +152,7 @@ def tokens(usage: Mapping[str, Any], *, strict: bool = False) -> tuple[int, ...]
     split = usage.get("cache_creation", {})
     if not isinstance(split, Mapping):
         raise ValueError("invalid cache creation")
-    check_split = strict and "cache_creation" in usage
+    check_split = strict and (written > 0 or "cache_creation" in usage)
     five = count(split, "ephemeral_5m_input_tokens", None if check_split else 0)
     if check_split and five + count(split, "ephemeral_1h_input_tokens") != written:
         raise ValueError("cache writes disagree")
