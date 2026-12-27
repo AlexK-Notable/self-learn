@@ -18,6 +18,12 @@ DOCTRINE = """Name what this review found. Write a three-to-ten-word headline
 and a short, complete sentence for the gist. Use concrete subjects, preserve
 important literals in backticks, and finish the gist with punctuation.
 
+Check the runner's note and "Refused / could not do" against each claimed
+change, matching case, sheet and lesson. The review was written before
+application. The runner's outcomes override earlier claims in both headline
+and gist. Never say a dropped, refused or proposed change happened. If text
+is missing or the outcome is unclear, describe a finding you can verify.
+
 Examples (review gist followed by the JSON answer):
 Stop copying forms! The audit found duplicate slips. -> {"headline":"Duplicate slips in intake forms","gist":"The audit found duplicate slips in intake."}
 A trial of `folio check` found two missing leaves. -> {"headline":"Missing leaves flagged by `folio check`","gist":"The trial found two missing leaves."}
