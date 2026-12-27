@@ -7,6 +7,7 @@ import time
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
+from decimal import Decimal
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,7 +19,7 @@ from .. import config, gitops, invocation, settings, usage
 from ..primitives import locks, yamlio
 from ..scan import scan
 from ..usage import db, record
-from . import claude, gemini, https, keys, money, openai, prices, rests
+from . import approvals, claude, exchanges, gemini, https, keys, money, openai, prices, rests
 from .errors import CallFailed
 
 _halt: ContextVar[threading.Event | None] = ContextVar("halt", default=None)
@@ -52,6 +53,20 @@ def allowance(take: Before, halt: threading.Event | None = None):
         _halt.reset(event)
 
 
+@dataclass
+class Trial:
+    account: str
+    model: str
+    maximum: Decimal | None
+    booked: Decimal = Decimal(0)
+    stopped: bool = False
+
+    def fits(self, amount: Decimal) -> bool:
+        if self.maximum is not None and self.booked + amount > self.maximum:
+            self.stopped = True
+        return not self.stopped
+
+
 @dataclass(frozen=True)
 class Ask:
     step: str
@@ -63,6 +78,7 @@ class Ask:
     group: str
     tag: usage.Tag
     wants_json: bool | None = None
+    trial: Trial | None = None
     by_hand: bool = False
     before_send: Before | None = None
     on_event: Callable[[dict], None] | None = None
@@ -105,7 +121,13 @@ class Answer:
 
 
 def approved(home: Path, step: str, tier: str, account: str) -> str | None:
-    """Approval requires a recorded trial. There is no issuer until part 3."""
+    try:
+        doc = yamlio.load_text(config.config_path(home).read_text(encoding="utf-8"))
+        if isinstance(doc, dict) and isinstance(section := doc.get("accounts"), dict):
+            entries = approvals.opened(home, section.get("opened", ""))
+            return next((e.model for e in entries if e[:3] == (step, tier, account)), None)
+    except (YAMLError, OSError, ValueError, TypeError, OverflowError, RecursionError):
+        pass
     return None
 
 
@@ -148,6 +170,8 @@ def _choice(
     home: Path, req: Ask, rules: Policy, account: str, tier: str | None, sensitive: bool
 ) -> tuple[str | None, str | None]:
     model = req.model if account in _CLAUDE else None
+    if req.trial and (account not in ("openai", "gemini") or account not in rules.order):
+        return None, "policy"
     if rules.invalid and account != "plan":
         return model, "policy"
     if account != "plan" and req.step.startswith("occasions.") and rules.occasions == "subscription":
@@ -161,7 +185,7 @@ def _choice(
             return None, "not-confirmed"
         if not tier:
             return None, "no-price"
-        model = approved(home, req.step, tier, account)
+        model = req.trial.model if req.trial else approved(home, req.step, tier, account)
         if not model:
             return None, "not-opened"
     return model, None
@@ -271,6 +295,13 @@ def answer(home: Path, req: Ask) -> Answer:
         record.turned_down(tag, home, model=req.model, who="unknown", chars=len(req.prompt))
         raise failure
     here = usage.current()
+    if req.trial and (
+        not here
+        or here.job != "trials"
+        or not usage.context.fits(req.step, "trials")
+        or not usage.context.same_ledger(here.home, home)
+    ):
+        raise CallFailed("Only an accounts trial may try an unopened model.")
     if here and usage.context.fits(req.step, here.job) and usage.context.same_ledger(here.home, home):
         return _answer(home, req)
     with usage.run(usage.STEPS.get(req.step, usage.STEPS["unknown"]).job, home=home):
@@ -282,6 +313,7 @@ def _answer(home: Path, req: Ask) -> Answer:
     cutoff = start + req.timeout
     finish_by = cutoff + req.timeout
     tier = prices.tier(req.model)
+    wants_json = req.step not in _TEXT if req.wants_json is None else req.wants_json
     sensitive = bool(scan(req.instructions) or scan(req.prompt))
     size = len(req.instructions.encode()) + len(req.prompt.encode())
     progress = req.tag.progress
@@ -318,6 +350,8 @@ def _answer(home: Path, req: Ask) -> Answer:
     while True:
         rules = policy(home)
         order = settings.account_order(settings.ACCOUNT_ORDER) if rules.invalid else rules.order
+        if req.trial:
+            order = (req.trial.account,)
         options = [a for a in order if a not in visited and (not only_claude or a in _CLAUDE)]
         if not options:
             break
@@ -350,6 +384,15 @@ def _answer(home: Path, req: Ask) -> Answer:
             call.skipped(dict(row, result="skipped", reason="timed-out", call_id=None))
             raise failure("timed-out", _WORDS["timed-out"])
         token = None
+        amount = Decimal(0)
+        if req.trial and model and not skip:
+            try:
+                amount = Decimal(str(prices.worst(model, size, now)))
+                if not req.trial.fits(amount):
+                    skip = "limit"
+                    notes[account] = "the next booking would exceed --max-usd"
+            except ValueError:
+                skip = "no-price"
         if not skip and model:
             try:
                 token = money.reserve(
@@ -369,8 +412,12 @@ def _answer(home: Path, req: Ask) -> Answer:
                 notes[account] = str(exc)
         if token is None:
             notes.setdefault(account, _WORDS.get(skip or "", "unavailable"))
+            if req.trial and skip:
+                last_reason = skip
             call.skipped(dict(row, result="skipped", reason=skip, call_id=None))
             continue
+        if req.trial:
+            req.trial.booked += amount
         row["model"] = call.model_asked = token.model
         try:
             if account in _CLAUDE and spec is None:
@@ -420,11 +467,13 @@ def _answer(home: Path, req: Ask) -> Answer:
                     token,
                     req.instructions,
                     req.prompt,
-                    wants_json=req.step not in _TEXT if req.wants_json is None else req.wants_json,
+                    wants_json=wants_json,
                     deadline=started + req.timeout,
                     on_event=listen,
                     on_send=call.begin,
                 )
+                if req.trial and reply.problem == "unexpected-model":
+                    reply.reason = "unknown"
                 estimate = money.finish(home, token, reply, req.now())
         except OSError:
             money.settle(home, token, None, req.now(), reason="lost")
@@ -458,6 +507,8 @@ def _answer(home: Path, req: Ask) -> Answer:
         if account == "plan" and call.overage:
             _rest(home, account, token.model, "out-of-usage", call, finish_by)
         if not reason:
+            if account in _CLAUDE and not sensitive:
+                exchanges.keep(home, req, reply.text.strip(), wants_json)
             return Answer(
                 reply.text.strip(),
                 reply.model,

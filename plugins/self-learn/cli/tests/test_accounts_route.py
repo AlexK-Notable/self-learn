@@ -120,7 +120,11 @@ def test_approval_cannot_be_typed(home, monkeypatch):
     monkeypatch.setattr(https, "open_response", lambda *a: pytest.fail("unapproved"))
     session = Sessions(home, monkeypatch, said())
     assert ask_one(home).account == "plan" and session.specs
-    assert not settings.by_name("accounts.opened").accepts(entry)
+    # Syntax is now accepted. Without evidence config set still refuses it.
+    monkeypatch.setattr(settings,"agent_caller",lambda:False)
+    from self_learn.accounts import approvals
+    with pytest.raises(settings.InvalidSettingValueError):
+        approvals.verify(home,entry,"reviewed")
 
 
 @pytest.fixture

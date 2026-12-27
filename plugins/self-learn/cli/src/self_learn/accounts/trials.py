@@ -1,0 +1,116 @@
+"""Replay private exchanges on exactly one named model. Never publish an answer."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections import Counter
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+from .. import grants, settings, usage
+from ..usage.context import ONE_TURN
+from . import exchanges, keys, prices, route
+from .errors import CallFailed
+
+
+def parser(sub: Any) -> None:
+    accounts = sub.add_parser("accounts", help="try a short job on another model")
+    trial = accounts.add_subparsers(dest="accounts_command", required=True).add_parser(
+        "trial", allow_abbrev=False, help="spend real money to try one model on kept exchanges"
+    )
+    trial.add_argument("step", choices=sorted(ONE_TURN))
+    trial.add_argument("--on", required=True, metavar="ACCOUNT:MODEL")
+    source = trial.add_mutually_exclusive_group()
+    source.add_argument("--count", type=int, default=5, help="newest exchanges to try (default 5, maximum 30)")
+    source.add_argument("--file", type=Path, help="one JSON exchange or a list of up to 30")
+    trial.add_argument("--max-usd", help="maximum dollars to book across all tries (required for agents)")
+    trial.add_argument("--note", help="reason for this trial (required for agents)")
+
+
+def summary(answers: int, failures: Counter[str]) -> str:
+    reasons = ", ".join(f"{n} {reason}" for reason, n in sorted(failures.items()))
+    return f"{answers} answered, {sum(failures.values())} failed" + (f" ({reasons})" if reasons else "")
+
+
+def run(home: Path, args: argparse.Namespace) -> int:
+    account, _, model = args.on.partition(":")
+    try:
+        if account not in ("openai", "gemini") or prices.price(model).account != account:
+            raise ValueError
+        maximum = Decimal(args.max_usd) if args.max_usd is not None else None
+        if maximum is not None and (not maximum.is_finite() or maximum < 0):
+            raise ValueError
+        if not 1 <= args.count <= exchanges.KEEP:
+            raise ValueError
+    except (ValueError, InvalidOperation):
+        print(
+            "Choose a priced model of the named account, 1 to 30 exchanges and a finite nonnegative dollar limit.",
+            file=sys.stderr,
+        )
+        return 64
+    if settings.agent_caller() and maximum is None:
+        print("An agent must give the agreed limit with --max-usd.", file=sys.stderr)
+        return 64
+    try:
+        note = grants.clean_note(args.note, "accounts trial")
+        authority = grants.authorize(home, "accounts trial", note=note)
+        if settings.agent_caller() and (not note or not authority or authority.kind != "grant"):
+            raise grants.GrantError("An agent needs a standing grant and --note for a trial.")
+    except grants.GrantError as exc:
+        print(keys.clean(str(exc)), file=sys.stderr)
+        return exc.exit_code
+    try:
+        exchanges.prune(home)
+        samples = exchanges.select(home, args.step, args.count, args.file)
+    except (OSError, ValueError, RecursionError, OverflowError):
+        print(
+            "No usable batch. Check the step, exchange format, and whether the text contains a secret.", file=sys.stderr
+        )
+        return 1
+    trial = route.Trial(account, model, maximum)
+    failures: Counter[str] = Counter()
+    results: list[dict[str, Any]] = []
+    report = dict(account=account, model=model, step=args.step, note=note, maximum=args.max_usd, exchanges=results)
+    with usage.run("trials", home=home) as run:
+        for sample in samples:
+            tag = usage.Tag(args.step)
+            options = sample["options"]
+            req = route.Ask(
+                args.step,
+                sample["instructions"],
+                sample["prompt"],
+                {"small": "haiku", "standard": "sonnet", "strong": "opus"}[sample["tier"]],
+                options["timeout"],
+                tag.request,
+                "trials",
+                tag,
+                wants_json=options["wants_json"],
+                trial=trial,
+                by_hand=True,
+            )
+            result = dict(sample, request=tag.request)
+            try:
+                reply = route.answer(home, req)
+                result.update(reply=reply.text, model=reply.model, sends=reply.sends)
+            except CallFailed as exc:
+                reason = exc.reason or "unknown"
+                failures[reason] += 1
+                result.update(failure=reason, why=str(exc), sends=exc.sends)
+            results.append(result)
+            if trial.stopped:
+                break
+        print(f"Trial {run.id} on {account}:{model}. " + summary(len(results) - sum(failures.values()), failures) + ".")
+        print(f"Bookings total ${trial.booked}.")
+        if trial.stopped:
+            print("Stopped before the next booking would exceed --max-usd.")
+        try:
+            path = exchanges.save(home, run.id, dict(report, booked=str(trial.booked)))
+        except (OSError, ValueError):
+            print("Could not save the trial comparison.", file=sys.stderr)
+            run.status = "failed"
+            return 1
+        print(f"Compare the answers in {path}")
+        run.status = "failed" if failures else "ok"
+        return int(bool(failures))
