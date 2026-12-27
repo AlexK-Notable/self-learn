@@ -765,6 +765,21 @@ job's ledger commit carries `By: maintenance`, so the overseer's hand-step
 census (S-105) counts it as a job's act, not a shell's. The job never calls a
 model.
 
+**Tool changes on registered hooks** *(S-300, §7.4)*. Daily
+maintenance also checks the registrations of live hooks, even on a day
+when no script needs recompiling. After any regeneration and placement,
+it checks each mismatch again under the ledger lock. It uses the same
+activation checks and backup as a sheet, with two extra requirements.
+The link or rule and the registration must still exist, and
+`overseer.hook_activation` must be on. The job never switches a hook on.
+It skips scripts whose placement failed or remains pending. It names
+each repair (`hooks_rematched`) and each refusal with its reason
+(`hooks_refused`) in the cache and log. A refusal leaves other work free
+to run. The next daily attempt checks again. A matcher that already
+covers every guarded tool under the right event needs no daily warning
+or write, even if someone widened it to `*`. An unreadable or malformed
+settings file gets one report for the whole run under `settings.json`.
+
 **Empty markers in a file git tracks** *(S-275, amending
 S-271)*. A plain host's retirement still takes the lesson out under
 S-89 and records the resulting section as before. A full or targeted
@@ -2190,6 +2205,40 @@ the overseer's path — each step produces its own receipt line:
    `FW-154`'s rule that delivery is never inferred from a file existing
    applies here exactly as it does to the delivery-instrumentation work
    that row names.
+
+**Changing the tools** *(S-300)*. With registration enabled,
+a correction that changes the matcher or event checks for a conflict
+during preview and again before committing the reroute, including a return
+from another destination. An event change requires deactivating the old
+registration first. A script-only correction also moves a proven earlier
+entry if it still needs updating. It leaves a hand edit alone and reports
+it. With unreadable settings, the correction can proceed only with evidence
+of a registration in this profile. Otherwise activation fails for retry.
+A warning that settings were left alone preserves the previous registration
+status. With registration off, the correction places the guard without
+reading settings.
+
+Activation checks the bytes it will back up. It may move just one unchanged
+handler under the same event from the matcher self-learn last wrote for
+that script. Sibling handlers stay under their own matcher. Removing the
+old entry and adding the new one happen in one settings replacement, with
+the usual replay, read-back and undo. The settings file keeps its indentation,
+line endings and any UTF-8 byte-order mark. With no indentation to follow,
+use two spaces. If a commit fails without advancing HEAD and the settings
+change is undone, restore the record and its staged version too. Otherwise
+reconciliation could commit a matcher the guard no longer uses.
+
+Use the last `hook-activated` write here (02 §2), with its
+`registered_event` and `registered_matcher`. The backup path identifies
+the profile. For a newly created file, the command in the original commit
+receipt must match this profile. For older writes without these fields,
+walk displaced routings back to recover the tools. A `resolution` entry or
+a spell at another destination breaks that inference. Keep looking for a
+stored event and matcher. Verification, delegation and leaving settings
+alone prove no write. Deactivation ends ownership. A missing proof, different
+matcher, changed handler, duplicate or wrong event prevents a move. On
+Windows the exact handler under the earlier Bash matcher is also recognized
+and receives its PowerShell companion.
 
 **The receipt.** One mechanism for either caller: the verb's own ledger
 write records a `hook-activated`/`hook-deactivated` history entry on the

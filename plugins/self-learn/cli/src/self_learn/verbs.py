@@ -608,6 +608,7 @@ class VerbResult:
     # overseer's O-5 display's job). `None` for every other verb, and
     # for a delegated (`register=False`) activation.
     hook_registered_entry: str | None = None
+    hook_registration_unchanged: bool = False
     hook_script_path: str | None = None
     hook_script_sha256: str | None = None
     # Fold r2, item G (Astra 8): the STRUCTURED replay status and the
@@ -3601,6 +3602,7 @@ def _hook_commit_or_undo(
         "\n\n".join(part for part in (note, "\n".join(result.receipts)) if part), by
     )
     head_before = gitops.head_sha(home)
+    prior = None
     try:
         path = ledger_ops.find_record_path(home, record_id)
         record = Record.from_path(path)
@@ -3610,11 +3612,25 @@ def _hook_commit_or_undo(
         from . import os_fit
 
         installation = os_fit.this_installation()
+        registration = {}
+        if (event == "hook-activated" and result.progress is not None
+                and result.progress.settings_written and result.hook_registered_entry):
+            registration = {
+                "registered_matcher": json.loads(result.hook_registered_entry)["matcher"],
+                "registered_event": hook_event((record.routing or {})["hook"]),
+            }
         record.append_history(event, {
+            **registration,
             "note": result.backup_note, os_fit.PLATFORM_KEY: os_fit.this_platform(),
             os_fit.MACHINE_KEY: telemetry.actor(),
             **({os_fit.INSTALLATION_KEY: installation} if installation is not None else {}),
         })
+        if result.progress is not None and result.progress.settings_written:
+            # A failed commit may have staged the new history already.
+            # Keep this path's prior index entry as well as its exact bytes.
+            rel = path.relative_to(home).as_posix()
+            index = gitops._git_ok(home, "ls-files", "--stage", "--", rel).stdout
+            prior = path, path.read_bytes(), record, rel, index
         record.write(path)
         return _commit_ledger(home, [path], message, commit_body)
     except BaseException as exc:
@@ -3630,6 +3646,25 @@ def _hook_commit_or_undo(
             ) from exc
         assert result.progress is not None
         residual = hook_activation._undo(result.progress)  # noqa: SLF001
+        if prior is not None and result.progress.settings_restored:
+            path, original, record, rel, index = prior
+            try:
+                written = record.to_text().encode("utf-8")
+                current = path.read_bytes()
+                if current == written:
+                    fsops.atomic_write(path, original, preserve_mode=True, fsync=True)
+                elif current != original:
+                    residual.append(f"kept a later edit to {path} during rollback")
+                # Reverse only our own git add, preserving any earlier staged version.
+                staged = gitops._git(home, "show", f":{rel}", binary=True)
+                if staged.returncode == 0 and staged.stdout == written:
+                    if index:
+                        mode, oid = index.split()[:2]
+                        gitops._git_ok(home, "update-index", "--cacheinfo", mode, oid, rel)
+                    else:
+                        gitops._git_ok(home, "update-index", "--force-remove", "--", rel)
+            except Exception as undo_error:
+                residual.append(f"could not restore hook history for {path}: {undo_error}")
         for line in residual:
             exc.add_note(line)
         raise
@@ -3674,6 +3709,8 @@ def hook_activate(
     record_id: str,
     *,
     register: bool = True,
+    rematch_only: bool = False,
+    unchanged_registration: bool = False,
     no_push: bool = False,
     by: str | None = None,
     note: str | None = None,
@@ -3723,8 +3760,18 @@ def hook_activate(
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
             try:
+                if rematch_only:
+                    if not register or not policy_config.hook_activation_enabled(home):
+                        raise VerbError("overseer.hook_activation is off — registration left alone")
+                    path = ledger_ops.find_record_path(home, record_id)
+                    if gitops.paths_dirty(home, path):
+                        raise VerbError("the hook record has uncommitted edits")
+                    _scan_or_refuse([path], None)
+                    if not domain.is_canon_live(Record.from_path(path)):
+                        raise VerbError("this hook is no longer live")
                 result = hook_activation.activate(
-                    home, record_id, claude_dir=claude_dir, register=register
+                    home, record_id, claude_dir=claude_dir, register=register,
+                    rematch_only=rematch_only, unchanged_registration=unchanged_registration,
                 )
             except hook_activation.HookActivationError as exc:
                 # Fold r3, S1: fold the residual-effect notes in, or a
@@ -10947,6 +10994,7 @@ class _ReroutePlan:
     ref_name: str | None
     spec: TargetSpec
     hook_route: "_HookRoute | None"
+    hook_registration_unchanged: bool
 
 
 def _reroute_plan(
@@ -10958,6 +11006,7 @@ def _reroute_plan(
     note: str | None,
     user_claude_md: Path | str | None,
     hook_input: dict | None,
+    register_hook: bool = False,
     rules_paths: list[str] | None = None,
     allow_empty_glob: bool = False,
     allow_unpathed: bool = False,
@@ -10988,6 +11037,7 @@ def _reroute_plan(
         raise SheetLineError(
             f"reroute {record_id}: a hook compile input needs dest: hook, not {destination!r}"
         )
+    unchanged = False
     hook_route: _HookRoute | None = None
     if os.name == "nt" and destination == "hook":
         from ._windows_integration import refuse_hook
@@ -10995,6 +11045,18 @@ def _reroute_plan(
         refuse_hook(record_id)
     if destination == "hook" and hook_input is not None:
         hook_route = _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
+        previous = old_routing.get("hook")
+        if register_hook and old_routing.get("destination") == "hook" and previous:
+            unchanged = hook_activation.same_registration(previous, hook_route.meta)
+        if register_hook and not unchanged:
+            from . import selfcheck
+
+            try:
+                hook_activation.check_rematch(
+                    path, record, hook_route.meta, selfcheck.claude_runtime_dir()
+                )
+            except hook_activation.HookActivationError as exc:
+                raise NeedsPerson(str(exc)) from exc
     elif destination == "new-skill" and resolved_dest.ref_name:
         # SK2 (S-107; plan D5): RER4 is lifted for a skill
         # self-learn owns -- the reroute adds a line to a skill that exists
@@ -11068,6 +11130,7 @@ def _reroute_plan(
         path=path, record=record, bucket_dir=bucket_dir, old_routing=old_routing,
         old_retire=old_retire, warnings=warnings, destination=destination,
         ref_name=ref_name, spec=spec, hook_route=hook_route,
+        hook_registration_unchanged=unchanged,
     )
 
 
@@ -11106,6 +11169,7 @@ def reroute(
     no_push: bool = False,
     user_claude_md: Path | str | None = None,
     hook_input: dict | None = None,
+    register_hook: bool = False,
     rules_paths: list[str] | None = None,
     allow_empty_glob: bool = False,
     allow_unpathed: bool = False,
@@ -11167,7 +11231,7 @@ def reroute(
     try:
         plan = _reroute_plan(
             home, record_id, dest=dest, by=by, note=note,
-            user_claude_md=user_claude_md, hook_input=hook_input,
+            user_claude_md=user_claude_md, hook_input=hook_input, register_hook=register_hook,
             rules_paths=rules_paths, allow_empty_glob=allow_empty_glob,
             allow_unpathed=allow_unpathed,
         )
@@ -11356,6 +11420,7 @@ def reroute(
             gitops.push_if_remote(old_host_repo)
         return VerbResult(
             action="reroute",
+            hook_registration_unchanged=plan.hook_registration_unchanged,
             record_id=record_id,
             commit_message=message,
             commit_sha=sha,
@@ -13786,6 +13851,7 @@ def _warn_refresh_refusal(
 class HookPlan:
     """One observation shared by selection, regeneration and re-apply."""
     repair_hook: str | None = None
+    registrations: dict[str, dict] = field(default_factory=dict)
     entries: hook_pending.Entries = field(default_factory=dict)
     todo: list[tuple[Path, Record, str]] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)
@@ -13955,6 +14021,11 @@ def _plan_warn_hook_refresh(home: Path, only_records: Iterable[str] | None = Non
                 if rid in pending:
                     plan.pending_left[rid] = "the hook record has no stored script"
                 continue
+            # Maintenance also checks registrations for up-to-date scripts.
+            if meta.get("script_path") and meta.get("tools"):
+                plan.registrations[rid] = {
+                    "script_path": meta["script_path"], "tools": meta["tools"], "event": hook_event(meta),
+                }
             deny = hook_mode(meta) != "warn"
             try:
                 new = stored if deny and os.name == "nt" else _refreshed_hook_script(record, meta)

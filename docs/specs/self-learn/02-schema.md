@@ -405,7 +405,11 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   to back up); a `hook-deactivated` entry's `note` instead names the
   removed registration (its matcher and command) and the symlink path,
   or the same truthful "already absent"/"left untouched" string when
-  nothing changed. Each entry also records where it was written: `platform`
+  nothing changed. When activation inserts or moves a registration,
+  `hook-activated` stores the event name in `registered_event` and the
+  exact matcher string in `registered_matcher` (S-300). Older entries
+  and calls that leave settings untouched omit both fields.
+  Each entry also records where it was written: `platform`
   (`linux` or `windows`, S-203), `machine` (telemetry's machine name, to
   read) and `installation` (a digest of the system's own identifier and the
   account, which tells two machines, and two accounts of one, apart,
