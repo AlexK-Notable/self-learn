@@ -175,6 +175,7 @@ _LITERAL_CONFIG_FIRST_NAMES = frozenset(
     [
         "occasions.reader_enabled", "occasions.search_enabled", "occasions.route",
         "occasions.embed_monthly_usd", "occasions.api_monthly_usd",
+        "accounts.openai_monthly_usd", "accounts.gemini_monthly_usd", "accounts.other_sign_in",
         "occasions.calls_per_night", "occasions.pieces_per_call",
         "occasions.search_calls", "occasions.parallel", "occasions.timeout_secs",
         "user_model.enabled",  # S-253
