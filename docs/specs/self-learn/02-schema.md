@@ -4423,7 +4423,19 @@ one row make one turn. The outline labels the question separately
 before each group of free words. The checker compares the displayed
 quote with the redacted span before replacing sensitive stored quotes.
 Clicked options, SDK answers and ordinary tool errors do not qualify.
-Occasions preserves the result context or refusal beside the free words.
+Occasions shows CLICKED labels read from the matched answer with the
+same parser as portrait, or REFUSED beside the free words.
+
+**Page reviews (S-NEXT-a1).** The per-file cursor and a waiting
+answer's cursor can also carry `page_reviews`. Each entry records
+`first` and `last` (inclusive physical lines of the incomplete part),
+`through` (including any consecutive completed parts beyond it), `pages`
+(turn to outstanding one-based page numbers), `previous` (redacted
+findings), `nights` and `night` (count and most recent local date).
+`fingerprint` is the SHA-256 of the transcript lines through that end
+joined by newlines. A cursor without this optional list has no saved page
+requests. See 12 §13 for the three-night limit and the `given_up` journal
+entries, which use the same session, turn and page fields as `unopened`.
 
 **What each field is for.** `shape` — the rubric's four shapes; a
 `correction` or a `standing-preference` needs user evidence (amended by R1a,

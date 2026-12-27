@@ -1203,7 +1203,8 @@ give-up rule).
 messages, calls or results shows the three counts and an approximate
 character count. OPEN marks new work and HIDDEN marks older context.
 A shortened agent message counts as an omission. A stretch with nothing
-hidden says so and requires no call. Method 4 asks for every
+hidden says so and requires no call. Method 5 explains that QUESTION
+names the question for the following YOU lines. It asks for every
 page of every OPEN stretch before the answer. Subagent logs still open
 on demand. Each successful tool reply records the turn and page. Repeated
 requests count once and rejected requests count for nothing.
@@ -1216,10 +1217,12 @@ and checks the sizes again. The margin leaves room for instructions,
 lesson searches and the answer. The setting accepts 10,000 to 350,000.
 A full page needs nearly 10,000 estimated tokens. The estimate is a
 target. Keep an oversized part intact when its outline alone fills the
-target or no cut is possible. Accept a cut when both parts fit or the
-larger one is at least ten percent smaller than the unsplit read.
-Each part keeps the
-original transcript line and turn numbers and stops its tools at its own
+target or no useful cut is possible. Try a turn boundary first. Accept
+a cut when both parts fit or the part with more required pages by
+estimated tokens has at least ten percent less page text to read. Leave
+the repeated outline out of that comparison. If the cut saves too little,
+try a message boundary inside the stretch with the most page text.
+Each part keeps the original transcript line and turn numbers and stops its tools at its own
 end. The outline still carries the earlier typed turns in full.
 
 After checking each initial answer the engine asks once about just
@@ -1237,10 +1240,22 @@ pages due even if a tool served them. Keep each successful answer and
 its per-answer caps. Save a successful follow-up before its first answer
 so that both are durable before the cursor can pass the part. The first
 answer teaches the combined moments only when the part is complete.
-A missing page, including one left by a limit, keeps the part eligible
-for a fresh read next night. Only a contiguous prefix of complete saved
-parts advances the cursor. A partial cursor has size zero, so even
-an unchanged transcript comes back next night. A stretch split within
+For a saved first answer with pages still due, including a second look
+blocked by a limit, keep the part's range, pages and redacted findings
+in the cursor. On a later night, serve new sessions first. Ask once about
+only those pages with the earlier findings shown, even for lessons still
+waiting to land. Keep the original part boundaries when the limit changes
+or the file grows. A changed prefix or invalid hint calls for a fresh read.
+
+Allow three incomplete nights per part, counting a local calendar date
+once, starting with the first saved answer. A failed page-only read
+keeps its pages due and counts toward this limit. After the third night,
+move the remaining pages from `unopened` to `given_up` in that run's
+journal and allow the cursor past them. Failed initial reads still wait
+for a usable answer. A cursor advances through consecutive saved parts
+with no pages left due, including work already saved beyond a gap.
+A partial cursor has size zero, so even an unchanged transcript comes
+back next night. A stretch split within
 one exchange stays new until its last part, even if only tool calls and
 results remain. Earlier pages stay available as context and the outline
 says which pages to open in this part. A halt takes effect only
@@ -1293,8 +1308,9 @@ checked output cites, a moment another session of the run claimed excepted
 (it reaches the store only through its claimer's own save); then the
 session's cursor advances (the halt rule still applies: a halted session
 keeps its halt). The model is never asked about those lines again, whatever
-happens to the landing. A failed call or check saves, moves and teaches
-nothing; that session is called again later. A run that stopped between a
+happens to the landing. A failed first call or check saves, moves and
+teaches nothing. That session is called again later. The three-night
+exception above applies only to missing pages of an already saved read. A run that stopped between a
 save and the store or cursor write applies both again from the waiting
 answer: the cursor, forward only, before the next run's walk; the store
 (a row keeps its first date) before the next run's snapshot. A waiting answer
@@ -1580,9 +1596,11 @@ free form answers and reasons for refusals, with the same checks on
 senders and question forms as the outline. The matching question may
 precede the item. For commit, merge or push work the method also asks
 for the local branches, remote-tracking refs and commit containment.
-The tool lists up to 40 commits between a day before and six hours after
-the item, then up to 40 newest commits, each list with subjects and files
-up to 4,000 characters. It shows up to 2,000 characters of porcelain
+The tool lists the subjects of commits at or after the item through
+six hours later, oldest first, then the preceding day's subjects,
+newest first. Each side gets up to 40 commits and 2,000 characters.
+File names appear in a separate list of the newest 40 commits, up to
+4,000 characters. It shows up to 2,000 characters of porcelain
 status, excluding submodules. Only the item id is accepted.
 The directory comes from the stored item. For a removed Claude worktree
 the parent checkout supplies the repository. The tool identifies which checkout supplies HEAD
