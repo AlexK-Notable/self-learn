@@ -7640,24 +7640,28 @@ None of the four calls a model.
 what runs. The part that replaces a sentence there changes it in the same commit.
 
 Self-learn can pay for a model call from four accounts. The one-turn jobs, which are given a text and return one, use
-them in a set order. The steward, the overseer and the miner stay on the login exactly as today, and are held when it is
-out of usage. Nothing here starts an agent session that costs money. Three rules stand above the rest:
+them in a set order. The steward, the overseer and the miner stay on the login, and are held when it is out of usage, as
+today. What is new for them is a check that nothing but the login pays. Nothing here starts an agent session that costs
+money. Three rules stand above the rest:
 
 1. **A key pays only for a booked call.** The booking is made before the call, inside that account's own monthly limit.
-2. **An account that is not in `accounts.order` is never used**, by a job, a trial or a run by hand.
+2. **An account that is not in `accounts.order` is never used for a one-turn call**, by a job, a trial or a run by hand.
+   The agent jobs stay on the login and embeddings keep their own limit, whatever the order says.
 3. **Doubt closes a paid route.** An unreadable setting, record or usage report never opens one or gives money back.
 
 The code is a new package, `self_learn/accounts/`. It imports neither `portrait` nor `occasions`.
 
 | Module | Holds |
 |---|---|
+| `errors.py` | `CallFailed`, which `portrait/call.py` re-exports |
+| `payer.py` | who a Claude session would bill |
 | `keys.py` | reading, holding and handing on the keys; taking a key out of a text (standard library only) |
 | `prices.py` | models by tier, the dated price tables, `worst` and `estimate` |
 | `money.py` | the month's record of each account, bookings, `child_env` (all from `occasions/billing.py`, which goes) |
 | `rests.py` | which account or model is left alone, until when and why |
-| `claude.py` | one tool-free answer through Claude Code, on the login or the key; who would be billed |
+| `claude.py` | one tool-free answer through Claude Code, on the login or the key |
 | `https.py`, `openai.py`, `gemini.py` | one tool-free answer over HTTPS |
-| `route.py` | the policy, what closes a route, `answer`, `CallFailed` (which `portrait/call.py` re-exports) |
+| `route.py` | the policy, what closes a route, `answer` |
 
 #### Accounts
 
@@ -7669,15 +7673,19 @@ The code is a new package, `self_learn/accounts/`. It imports neither `portrait`
 | `gemini` | HTTPS, `https://generativelanguage.googleapis.com/v1beta/interactions` | `SELF_LEARN_GEMINI_API_KEY` |
 
 **Keys** come from the environment of the process that makes the call and from nowhere else. At the start of every
-process `keys.hold` takes four names out of the environment and keeps them in memory: the three above and
-`GEMINI_API_KEY`, which stays good for embeddings only. An exported `ANTHROPIC_API_KEY` goes with them only where there
-is an Anthropic key of ours; without one it is how a person signs in, and it closes the plan. Nothing the process starts
-inherits a key, not git, the SDK's version check or a hook. They are handed on in three places:
+process `keys.hold` takes them out of the environment and keeps them in memory: the three above, `GEMINI_API_KEY`, which
+stays good for embeddings only, and always an exported `ANTHROPIC_API_KEY`. (Today that one stays unless there is a key
+of ours or `occasions.route` says `api`, and an agent job could then be charged to it.) Nothing the process starts
+inherits any of the five, not git, the SDK's version check or a hook. They are handed on in four places:
 
-- the host gives all four to its own restart;
-- a child that is self-learn itself, and may embed, gets the two Gemini names: the detached runs of `miner._spawn_run`
-  and `worker._spawn_window`, and the commands the web UI starts (`ledger.py`, `runner.py`, `ask_runner.py` there);
-- the child of a booked call on `anthropic-key` gets that key as `ANTHROPIC_API_KEY`.
+- the host gives all five to its own restart;
+- a detached `mine run` (`miner._spawn_run`) gets the key for embeddings, the one `index/gemini.py` would choose, under
+  the name `GEMINI_API_KEY`. It is the only child that embeds, and under that name the key can answer nothing. Of what
+  the web UI starts only `mine kick` can end in one, so only that command gets it, in the same way. `ask`, `summarise`,
+  `user-model …`, `attention …`, `worker kick`, the reads and every other verb get neither name. A mining run that one
+  of them happens to start searches by words alone;
+- the child of a booked call on `anthropic-key` gets our key as `ANTHROPIC_API_KEY`;
+- an agent job gets the exported `ANTHROPIC_API_KEY` back only while `accounts.other_sign_in` is on (below).
 
 Inside a process only `index/gemini.py` and the Gemini client may ask for a Gemini key. The embedding client also gets
 the two rules of the new clients: it follows no redirect, since `urllib` would send the key along, and an error is its
@@ -7690,14 +7698,28 @@ list, else `unrecognised`.
 **Diagnostics of a paid Claude session** can repeat the key. `_map_result_message` and every other place in
 `invocation_sdk/backend.py` that logs or returns a failure first classify the raw words in memory, then pass them
 through `keys.clean`, and only then log them, raise them, put them in an outcome or journal them. `keys.clean` takes out
-every run of five or more characters of a held key. Text a model wrote goes through it too, on every account, before a
-callback, a journal or a file gets it, with runs of twelve, because five can occur by chance in a long answer. Of text
-that is streamed the last eleven characters wait for the next piece.
+a held key of any length and every run of five or more of its characters; the public beginning that all keys of a
+provider share does not count. Text a model wrote goes through it too, on every account, before a callback, a journal or
+a file gets it. Of streamed text the last four characters, or as many as could begin a shorter key, wait for the next
+piece, and what is left is cleaned at the end.
+
+**A held key in the text itself**, whole and of any length, ends the call before a brief file is written or anything is
+booked or sent, to Claude too (`held-key`, a fault of the text). That is an exact match and no guess, unlike the secret
+scan below.
 
 **Who a Claude session would bill** is decided on the child's final environment: this process's, the caller's
-`extra_env` and what the seam lays over both. The check runs before the booking and again as the child starts.
-`ask.payer` learns the provider names and the sign-ins, so Ask and the chat refuse them too; the second row is for the
-one-turn calls alone:
+`extra_env` and what the seam lays over both. Two checks (`payer.py`):
+
+1. **By name**, before a booking and again as the child starts. `ask.payer` learns the provider names and the sign-ins,
+   so Ask and the chat refuse them too; the second row is for the one-turn calls alone.
+2. **By asking Claude Code**, because an active federation profile and an API key saved by its `/login` pay before the
+   login and show in no variable. `claude auth status --json`, run in that same environment, makes no model call. The
+   plan pays only when `authMethod` is `claude.ai`, `apiProvider` is `firstParty` **and there is no `apiKeySource`**:
+   with a saved key the first two look the same and the third says `/login managed key`. `authMethod` `oauth_token`
+   counts as the plan only when `CLAUDE_CODE_OAUTH_TOKEN` is set and nothing in the table is. For a call on the key it
+   must say `api_key`, `firstParty` and `ANTHROPIC_API_KEY`. Any other answer, an error or no answer within 20 seconds
+   closes the account (`would-bill`, or `payer-unknown`). An answer holds for ten minutes in one process. No credential
+   file is read by self-learn.
 
 | In the environment | Closes |
 |---|---|
@@ -7706,8 +7728,23 @@ one-turn calls alone:
 | `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` | the plan; on the key the first is ours and the second is emptied, as today |
 | `ANTHROPIC_PROFILE`, or `ANTHROPIC_FEDERATION_RULE_ID` together with `ANTHROPIC_ORGANIZATION_ID` | the plan; on the key they stay as they are, since the key comes before them |
 
-(`code.claude.com/docs/en/env-vars.md` and `…/authentication.md`, read 2026-12-26.) A sign-in name is never blanked where
-that is not needed: Anthropic's page on federation says that an empty one can still hold its place in the order.
+(`code.claude.com/docs/en/env-vars.md`, `…/authentication.md` and `…/cli-reference.md`, read 2026-12-26. The answers of
+`auth status` were measured that day with Claude Code 2.1.358, made-up credentials and no
+network, all but the case of `CLAUDE_CODE_OAUTH_TOKEN`.) A sign-in name is
+never blanked where that is not needed: Anthropic's page on federation says that an empty one can still hold its place
+in the order.
+
+**The agent jobs and every other session nobody booked** (the miner, the worker, the analyst, the steward, the overseer
+and what they start) pass the same two checks as they start, in part 1. They run on the plan or are held as for a
+missing login, with the reason. A billable key or token in their final environment, `extra_env` included, is emptied
+first. Two explicit choices of a person stay outside this:
+
+- `provider.name: bedrock` in self-learn's own settings. The agent jobs run on Bedrock as today; the check then expects
+  `apiProvider` `bedrock`. One-turn calls refuse it, as they do today. A `CLAUDE_CODE_USE_BEDROCK` that is only exported
+  is no such choice.
+- `accounts.other_sign_in`, off as shipped, for a person who has no plan and signs in to Claude Code with a key, a
+  Console account or a cloud. On, these sessions run on whatever that is, nothing is emptied, and self-learn sets no
+  limit. It opens nothing for one-turn calls.
 
 #### The one call
 
@@ -7743,13 +7780,15 @@ request id.
 
 **The callers' limits count real sends.** `before_send` runs before each try, the first, a repeated one and the next
 alike. It may return a function that takes the count back, which is called when that try turns out not to have been
-sent.
+sent. What it raises goes to the caller unchanged, with `sent`, `sends`, `usage` and the costs of the tries before it
+set on it, so that a stop at the last allowance loses nothing already paid. One Claude session is one try, however many
+requests Claude Code makes in it.
 
 | Caller | Change |
 |---|---|
 | `portrait/findings_write.py` | books one unit in `before_send`, which raises its `no_calls` when none is left |
 | `portrait/links.py`, `misses.py`, `fit.py` | count in `before_send` in place of before the call |
-| `occasions/answers.py` | `Tally` adds `sends`; `ask_all` shares the night's limit between all tries |
+| `occasions/answers.py` | `Tally` adds `sends` to `calls`, and to `failed_calls` all of them but a usable answer: failure then success is two calls, one failed, one usable. `ask_all` takes the run's allowance, an explicit `calls` included, shares it between its threads, and tallies what a stop carries before it ends the run |
 | `lesson_title_job.py` | counts calls in `before_send`; the **pass** is given back when the call was held for the environment, and "Subscription required." becomes any such failure |
 | `summarise.py` | exit 4 means that no account may take the call |
 
@@ -7816,8 +7855,8 @@ model's page; `ai.google.dev/gemini-api/docs/pricing.md.txt`, `…/caching.md.tx
   (`input_tokens_details.cache_write_tokens`). The client takes them out before it fills the five counts. Google reports
   no count of written tokens, and with the cache off there are none.
 - **The counts agree** when `total_tokens` is input plus output, at Gemini plus `total_thought_tokens` and
-  `total_tool_use_tokens` too. Google may leave a count out: a missing `total_cached_tokens` is taken as none, which costs
-  more and never less, and any other gap shows in the sum.
+  `total_tool_use_tokens` too. Google may leave a count out: a missing `total_cached_tokens` is taken as none, which
+  costs more and never less, and any other gap shows in the sum.
 
 #### The month's money
 
@@ -7835,13 +7874,16 @@ One record for each account that costs money, in the form of §3a.18, with its l
 - **Settled** to the larger of the estimate and Claude Code's figure, only for an answer that came with a complete usage
   report whose counts agree with each other.
 - **Given back** only when nothing was sent, or when the provider says that it does not bill such a request:
-  - `anthropic-key`: the first request was refused with a 4xx and the session heard no answer before it, as in §3a.18.
-    ("Failed requests aren't charged", `support.claude.com`, article 8977456, 2026-12-26.)
+  - `anthropic-key`: the first request was refused with a 4xx, as in §3a.18, and that is proven: the status came as a
+    field and not out of the words, and the session brought no reply and no usage before it. ("Failed requests aren't
+    charged", `support.claude.com`, article 8977456, 2026-12-26.)
   - `gemini`: HTTP status 4xx or 5xx, as its billing page says.
   - `openai`: nothing that was sent. Its pages on prices, errors and rate limits do not say what a failed request costs.
 - **Everything else keeps the whole booking**: a lost reply, a time limit, an error inside a stream that began with a
-  200, a refusal after an earlier answer, a partial usage report. A refusal for want of money closes the account whether
-  or not the booking is given back.
+  200, a refusal after an earlier reply, a partial usage report, and whatever the seam cannot tell. A refusal for want
+  of money closes the account in the same locked write, whether or not the booking is given back.
+- **From part 1 on** all of this holds for the nightly reader and its second look, which are the calls that use the key
+  today.
 - **The month** is the calendar month in UTC in which the call was booked. The provider's invoice may turn at another
   hour. A refusal for want of money closes the account for the rest of the month in which it was seen, or until its
   limit is set again. A run by hand has **one** more try for the run and the account, taken under a lock by the first of
@@ -7849,8 +7891,10 @@ One record for each account that costs money, in the form of §3a.18, with its l
 - **What the record guarantees, and what it does not.** It holds the limit for one intact cache folder and one spelling
   of the ledger's path. A deleted cache, a second machine or the same ledger through a link starts at zero. The
   provider's own limit on the key is the backstop, and `doctor accounts` says when each record was first made, so that a
-  fresh one is noticed. A record that is damaged, missing beside its lock's byte or cannot be written closes its account
-  and no other.
+  fresh one is noticed. That time is written once, before the first save, to a file of its own beside the record
+  (`api-spend.made` and so on), since an older self-learn takes every key of the record for a month. Where it is missing
+  the time is unknown, and the record's own file time is never shown for it. A record that is damaged, missing beside
+  its lock's byte or cannot be written closes its account and no other.
 - **Embeddings** keep their own record and limit (§3a.17), whatever the order says. The two limits on the Gemini key add
   up.
 
@@ -7862,10 +7906,11 @@ accounts` names it:
 
 | Setting | Valid | Else |
 |---|---|---|
-| `accounts.order` | known accounts, none twice, at least one | every account that costs money is closed; the plan stays, since it costs nothing more |
+| `accounts.order` | known accounts, none twice, at least one | every account that costs money is closed; the plan stays (see Usage credits below) |
 | `accounts.opened` | every entry as below | nothing is opened |
 | the monthly limits | a finite number, 0 or more | 0 |
-| `accounts.gemini_paid_project` | `true` or `false` | off |
+| `accounts.gemini_paid_project` | a project id, or empty | empty |
+| `accounts.other_sign_in` | `true` or `false` | off |
 | `occasions.route` | `auto`, `api`, `subscription` | `subscription` |
 
 A route is **skipped** for one of these reasons:
@@ -7874,10 +7919,10 @@ A route is **skipped** for one of these reasons:
 |---|---|
 | `policy` | closed by an invalid setting |
 | `no-key` | its key is not set in this process |
-| `not-confirmed` | Gemini, while `accounts.gemini_paid_project` is off |
+| `not-confirmed` | Gemini, unless `accounts.gemini_paid_project` names the project this process says its key belongs to |
 | `not-opened` | OpenAI or Gemini, and no trial opened this step at this tier |
 | `no-price` | the model has no price, on an account that costs money |
-| `would-bill` | a Claude account, and the environment would send the bill elsewhere |
+| `would-bill`, `payer-unknown` | a Claude account, and something else would pay, or Claude Code did not say what would |
 | `secret-scan` | see above |
 | `kept-to-plan` | `occasions.route` is `subscription`, for the occasions steps, on every account but the plan |
 | `limit`, `provider-limit`, `record` | the worst cost does not fit; the provider refused for want of money; the record cannot be used |
@@ -7890,8 +7935,19 @@ A route is **skipped** for one of these reasons:
 The trial is the id of its run in the usage database (§3a.21). `config set` refuses an entry unless the step is a
 one-turn step, the tier is known, the account is `openai` or `gemini`, the model is a priced one of that provider, no
 other entry has the same step, tier and account, and that run holds an answer to this step at this tier from this model.
-Whether the answers were good enough is a person's or an agent's judgement; the `--note` of the setting names it. At a
-call only the form is checked. Claude needs no entry.
+Whether the answers were good enough is a person's or an agent's judgement; the `--note` of the setting names it. Claude
+needs no entry.
+
+**The approval.** When `config set accounts.opened` has checked an entry against the run, it writes the exact step,
+tier, account, model and run to `<cache>/accounts/approved.json`. A call takes a route only when the setting and an
+approval agree in all five, so an entry that was copied or written into the file by hand opens nothing, and no call asks
+the usage database whether it may be made (§3a.21). With the cache gone the routes are closed until they are set again.
+Trials come in part 3, so nothing can be approved, and nothing opens, before it.
+
+**A paid project at Google.** The variable `SELF_LEARN_GEMINI_PROJECT` stands beside the key and names its project.
+Gemini is asked, for an answer or a trial, only when the setting holds the same id, so each process answers for its own
+key: one that names another project, or none, is closed. Self-learn keeps nothing made from a key and cannot see that a key
+was exchanged under an unchanged name; the setting's words say to empty it first.
 
 The search asks two different questions, so it becomes two steps: `occasions.search` words a search, and the new
 `occasions.judge` judges what it found. Each opens by itself. Older rows of `occasions.search` hold both.
@@ -7902,7 +7958,7 @@ exchanges of a step to one model.
 - Each keeps its step, tier and options. The request is built from the instructions and the prompt; the answer Claude
   gave is not in it.
 - It goes to that model or nowhere: no other account is asked. It passes over `not-opened` and nothing else, so order,
-  limit, price, scan and the paid-project switch hold.
+  limit, price, scan and the paid project hold.
 - It lands nothing. The answers go beside Claude's into `<cache>/accounts/trials/<run>.json`. In the usage database it
   is a run of the job `trials` with a call of the original step for each exchange. One that failed is recorded as
   failed, with the model that answered if one did.
@@ -7926,16 +7982,21 @@ fault. A code nobody knows is an unknown failure, whatever its status.
 | 401, 403, no login, Google's `failed_precondition` | rests 24 hours, the login 1 hour | next route |
 | Claude Code missing or too old | both Claude accounts rest 1 hour | next route |
 | the model is not there | that model rests 1 hour | next route |
-| from OpenAI or Google: a refusal or block, no text, cut off at the output limit, any other 4xx, an unknown code or event | nothing | the next **Claude** route in the order, never another provider |
+| from OpenAI or Google: a request they call malformed or too long (`invalid_request`, `parameter_unknown`, `out_of_range`, `invalid_request_error`, `context_length_exceeded`, 413) | nothing | ends (`bad-request`): the fault is in the request, and nobody else is asked |
+| from OpenAI or Google: a refusal or block, no text, cut off at the output limit, any other 4xx, an unknown code or event | nothing | the next **Claude** route in the order, and after that only Claude ones, also when that one fails |
 | from Claude: its safeguards, no text, cut off, any other 4xx, an unknown failure | nothing | ends |
 | out of time | nothing | ends |
 
+- **A block with no Claude route left.** If a Claude account comes later in the order and is only closed or resting now,
+  the work waits (`environment=True`): Claude may still answer it. If none comes later, it is a fault of the text
+  (`environment=False`) and counts as one.
 - **An answer that the job cannot use** is an answer: it is paid for, and the job's own check decides whether it asks
   again.
 - **The delay** is `Retry-After-Ms`, then `Retry-After`, waited in full. `x-should-retry: false` means no second try.
 - **One clock.** The call has twice its `timeout` from its start, on the monotonic clock. A try may start only in the
-  first half, after pauses and waits for a lock, so each can have its full time. The clients set the socket's limit to
-  what is left before every single read, so a trickling stream ends too.
+  first half, so each can have its full time. Every wait is cut to what is left: for a lock, a pause, the connection.
+  The HTTPS clients work out what is left again before **each receive on the socket itself**, headers included, and not
+  before each line: a buffered `readline` that gets a byte now and then never reaches its own limit.
 - **Once a visible piece of the answer was handed to `on_event`** nothing else is asked: the person would read two
   beginnings. Text in Google's `step.start` is such a piece.
 - **A rest** is an entry in `<cache>/accounts/rests.json`: the account, the model where only that is out, the reason and
@@ -7947,9 +8008,10 @@ fault. A code nobody knows is an unknown failure, whatever its status.
 there is one, the time it opens again. For the jobs this is what a missing login is today: the work waits and nothing
 counts against the text. A call that **ended** at its own fault carries `environment=False`.
 
-**Usage credits** can pay for a login that is out of usage, if the owner switched them on in their Claude account. Where
-Claude Code reports that during a call (`isUsingOverage`), the plan rests until the reset. This is not measured, and
-calls under way at the time still pass. It is no worse than today.
+**Usage credits** can pay for a login that is out of usage, if the owner switched them on in their Claude account. That
+is money outside every limit here, and it holds for the agent jobs too, as today. Where Claude Code reports it during a
+call (`isUsingOverage`), the plan rests until the reset for the one-turn calls. This is not measured, and calls under
+way at the time still pass. The words of `accounts.order` say so.
 
 `failure_class._QUOTA` learns all of Claude Code's words for a used-up plan: "You've hit your … limit" with session,
 weekly, a model's name, usage, monthly spend, individual spend, individual usage, "org's monthly spend" or "channel's
@@ -7985,12 +8047,13 @@ cost cannot be bounded from the documentation, so nothing of it is built until a
   `account`, `tier`, `model`, `result` (`answered`, `failed`, `skipped`), `reason`, `call_id`. `seq` counts on through
   the whole request, skips included. `call_id` is null for a skip. `reason` is a skip reason, or for a failure `lost`,
   `busy`, `no-money`, `out-of-usage`, `refused-key`, `no-login`, `no-claude-code`, `no-model`, `cut-off`, `blocked`,
-  `no-text`, `bad-request`, `timed-out` or `unknown`.
+  `no-text`, `bad-request`, `held-key`, `timed-out` or `unknown`.
 - **`usable`** is said by whoever checks the answer, through `Answer.used`: `ask_all`, the titles and the summary.
   `portrait/call.py` returns only text, so its steps leave it null: nobody said.
 - **The lists that grow**: `PAYERS`, `LIMITS`, the `gpt-` and `gemini-` names in `_MODEL`, the results and reasons,
   `RULES` for the new table so that waiting files are accepted, the step `occasions.judge`, and the job `trials`, which
-  may hold every one-turn step.
+  may hold every one-turn step: `context.fits` and the pairs `db.py` writes to `job_steps` both name them, and no other
+  job gets them. `db._KEYS` has `(request_id, seq)` for the new table.
 - **The migration** is version 2 of the tables, and only makes `call_routes` and its index. The file is copied to
   `usage.before-v2.sqlite3` first.
 - **`usage status`** shows for each account the month's estimate against its limit, the calls it answered and those that
@@ -8013,9 +8076,10 @@ All are tier C, without environment or process override, and marked as costing r
 
 | Setting | Default | Label and words |
 |---|---|---|
-| `accounts.order` | `anthropic-key, openai, plan, gemini` | **Order of accounts.** "Self-learn asks the first account that is free to answer and goes on to the next when one has reached its limit or fails. An account you leave out is never used. With only “plan” everything runs on your Claude plan." |
+| `accounts.order` | `anthropic-key, openai, plan, gemini` | **Order of accounts.** "Self-learn asks the first account that is free to answer and goes on to the next when one has reached its limit or fails. An account you leave out is never used for these short jobs. With only “plan” they all run on your Claude plan. The overnight jobs always do, and finding lessons by meaning keeps its own small limit. If you switched on usage credits at Anthropic, those can be charged once your plan is used up; no limit here covers them." |
 | `accounts.opened` | empty | **Jobs tried on other models.** "A job goes to OpenAI or Google only after a trial showed that their model does it as well as Claude. Each entry names the job, the model and the trial. Empty keeps every job on Claude." |
-| `accounts.gemini_paid_project` | off | **The Gemini key belongs to a paid project.** "Switch this on once you have seen in Google AI Studio that the key's project has billing. Until then nothing of yours is sent to Google for an answer. Finding lessons by meaning is not affected. Switch it off before you change the key." |
+| `accounts.gemini_paid_project` | empty | **The paid project of the Gemini key.** "Write the id of the key's project here once you have seen in Google AI Studio that it has billing. The same id must stand beside the key, as SELF_LEARN_GEMINI_PROJECT. Until both agree, nothing of yours is sent to Google for an answer. Finding lessons by meaning is not affected. Empty this before you change the key." |
+| `accounts.other_sign_in` | off | **Overnight jobs without a Claude plan.** "The overnight jobs run on your Claude plan only and wait when something else would be charged. Switch this on if you have no plan and sign in to Claude Code with an API key, a Console account or a cloud. That then pays for them, and self-learn sets no limit." |
 | `occasions.api_monthly_usd` | 200 | **Monthly limit for the Anthropic key.** "The most self-learn may charge to your Anthropic key in one calendar month (UTC), by its own estimate. At the limit its work goes to the next account; 0 never uses the key. A limit set at Anthropic itself is the safest stop." |
 | `accounts.openai_monthly_usd` | 90 | **Monthly limit for the OpenAI key.** The same, for OpenAI. |
 | `accounts.gemini_monthly_usd` | 10 | **Monthly limit for the Gemini key.** The same, for Google, and: "The weekly search's embeddings have a limit of their own." |
@@ -8029,35 +8093,44 @@ the line `now` (§3a.10b) moves to `accounts.order`.
 #### Tests
 
 A fake provider stands in at the HTTPS opener, which refuses a real connection under pytest. For Claude, SDK messages go
-through the real `_map_result_message`; faking `ask._backend` alone would pass over the cleaning. Each rule is broken
+through the real `_map_result_message`; faking `ask._backend` alone would pass over the cleaning. `claude auth status`
+is run through a function that tests replace, and under pytest it never starts the real program. Each rule is broken
 once to see its test fail.
 
 1. **Keys.** A provider repeats the key and the prompt in its error, headers, stream and a split delta; no file under
-   the ledger or cache, exception, outcome, callback, row or printed line has five characters of the key in a row
-   (twelve in a model's text). A redirect is refused, for embeddings too. Git, a hook, the version check and an unpaid
-   session get none of the four names; the detached runs, the UI's commands and the host's restart get what the list
-   above says.
-2. **Who pays.** Each variable of the table, in the process and in `extra_env`, closes what it should. A paid session
-   without a booking does not start.
+   the ledger or cache, exception, outcome, callback, row or printed line has five characters of the key in a row (a
+   model's text too, across two pieces and at the end of a stream), also with a key shorter than that. A key in the
+   prompt writes no brief and sends nothing. A redirect is refused, for embeddings too. Git, a hook, the version check
+   and an unpaid session get none of the five names; the detached mining run, `mine kick` from the UI and the host's
+   restart get what the list above says, and other UI commands nothing.
+2. **Who pays.** Each variable of the table, in the process and in `extra_env`, closes what it should. A stand-in for
+   `claude auth status` gives each answer above, a saved key and a federation profile among them, an unknown one and
+   none. With only the standard key exported, and `occasions.route` at `api` or not, neither the steward's, the
+   overseer's nor the miner's session, git or the version check gets it. `provider.name: bedrock` still starts them. A
+   paid session without a booking does not start.
 3. **Policy.** Each setting absent, invalid in type and in value, and an unreadable file; an edit between two tries
-   counts for the second. A bad, double or unproven entry of `accounts.opened` opens nothing. An account outside the
-   order is asked by no job, trial or run by hand.
+   counts for the second. A bad, double, copied or unproven entry of `accounts.opened`, one with a run id that does not
+   exist or another model than the approved, opens nothing. Two processes with different Gemini projects, Gemini first
+   in the order: only the confirmed one asks. An account outside the order is asked by no job, trial or run by hand.
 4. **Routes.** Each skip reason leads to the next route and is recorded with its `seq`. Each row of the failure table:
    number of requests, who is asked next, the rest. A code that contradicts its status. A 90-second delay against a
-   30-second timeout. A block with no Claude route left.
+   30-second timeout. A malformed request asks nobody else. A block with a resting Claude account later in the order,
+   and with none; after it a failure of Claude never leads to another provider.
 5. **Money.** Two calls with room for one. What keeps and what gives back a booking, on each account: a lost reply, an
-   error after a 200, a 4xx after a cut-off answer, a partial usage report. Four requests fit in one Claude booking. A
-   run by hand gets one more try across its threads. A refusal seen in the next month closes that one.
+   error after a 200, a fourth request refused after three replies, a status only in the words, a partial usage report.
+   A stop for want of money is saved with a kept booking. Four requests fit in one Claude booking. A run by hand gets
+   one more try across its threads. A refusal seen in the next month closes that one.
 6. The worst cost is not below the real one for four-byte signs, over 272,000 tokens, or with a cache write. Thinking is
    paid once, cached input not twice. A price begins on its day.
 7. **Streams.** Google's text begins in `step.start`, with an opening brace there, and with an empty start; a thought
-   step is not in the answer. Nothing else is asked after the first piece. The clock holds while a stream trickles.
-8. **Callers.** With one call left, a failed route leaves none for the next. `sent` is false only when nothing was. A
-   title held for the environment has its pass back. With every route closed, each caller does what it does today
-   without a login. None sends a tool definition.
-9. **Trials.** The kept answer is not in the request; a failure asks nobody else and is recorded; the switch for
-   Google's project holds. A text with a secret reaches Claude only, unchanged, and is not kept. The 31st sample removes
-   the oldest.
+   step is not in the answer. Nothing else is asked after the first piece. The clock holds against a silent socket, a
+   header and a single unfinished event that trickle, a held lock and a long pause.
+8. **Callers.** With one call left and two threads, one try is sent; a failed one leaves none for the next, and the stop
+   still carries it. `sent` is false only when nothing was. A title held for the environment has its pass back. With
+   every route closed, each caller does what it does today without a login. None sends a tool definition.
+9. **Trials.** The kept answer is not in the request; a failure asks nobody else and is recorded; the confirmed project
+   holds. A trial of a real step is saved and replayed from a waiting file, and the same step in another job is refused.
+   A text with a secret reaches Claude only, unchanged, and is not kept. The 31st sample removes the oldest.
 10. **Database.** Version 1 with rows in every table opens as version 2 with the same rows, and waiting files of both
     versions are added. `occasions.route: api` and an old limit work unchanged, and this month's total still counts.
 
@@ -8068,24 +8141,27 @@ Three parts on one branch. **Each part brings the plain words, group and cost fl
 `tests/test_usage_limits.py`, and the imports of the tests that use what it moves. After each, `config`, `doctor
 settings` and the first save of a new usage database work.
 
-1. **Accounts and clients.** `accounts/` without `claude.py` and `route.py`; `occasions/billing.py` goes. Its users
-   follow (`cli.py`, `hook_entry.py`, `serve.py`, `ask.py`, `provider.py`, `settings.py`, `occasions/call.py`,
-   `occasions/job.py`, `usage/record.py`, `invocation_sdk/backend.py`; `cli.py` and `engine/sdk.py` of the UI) and so do
-   the tests that import it (`test_occasions_billing.py`, `test_occasions_reader.py`, `test_usage_import.py`,
-   `test_usage_record.py`, the UI's `test_engine_sdk.py`). Holding and handing on the keys, `index/gemini.py`, the
-   cleaning in the seam, `ask.payer`. The two new limits, which `money.reserve` notes. Nothing calls OpenAI or Gemini
-   yet.
+1. **Accounts and clients.** `accounts/` without `claude.py` and `route.py`, `payer.py` and `errors.py` included, so
+   that nothing there imports `portrait`; `occasions/billing.py` goes. Its users follow (`cli.py`, `hook_entry.py`,
+   `serve.py`, `ask.py`, `provider.py`, `settings.py`, `occasions/call.py`, `occasions/job.py`, `usage/record.py`,
+   `invocation_sdk/backend.py`; `cli.py` and `engine/sdk.py` of the UI) and so do the tests that import it
+   (`test_occasions_billing.py`, `test_occasions_reader.py`, `test_usage_import.py`, `test_usage_record.py`, the UI's
+   `test_engine_sdk.py`). Holding and handing on the keys, `index/gemini.py`, the cleaning in the seam, `ask.payer`. The
+   two checks of the payer in every unbooked session, with `accounts.other_sign_in`. The key in the prompt and the rules
+   on bookings, for the calls of today. The two new limits, their entries in `shape.LIMITS` and in
+   `test_every_limit_is_noted_somewhere`, since `money.reserve` notes them by a name it is given. Nothing calls OpenAI
+   or Gemini yet.
 2. **The router and its callers.** `accounts/claude.py`, `route.py`, `no_tools`, `failure_class.py`, the callers named
    above, `occasions/search.py` with its two steps, `occasions/job.py` (one part that was stopped no longer stops the
-   next because of who paid), the other settings. In `usage/`: the new table, the lists and the request's count, since
-   the first routed call must be on record.
+   next because of who paid), the other settings. In `usage/`: the new table, the other lists and the request's count,
+   since the first routed call must be on record.
 3. **Trials and what is shown.** The kept exchanges, `accounts trial`, `usage/report.py`, `doctor accounts`, and
-   §§3a.17, 3a.18, 3a.21, 17 §1d and 09 §4.2 brought up to date. Until it lands, `accounts.opened` can only be empty.
+   §§3a.17, 3a.18, 3a.21, 17 §1d and 09 §4.2 brought up to date. Until it lands no route can be approved.
 
-**Known limits, not built for.** Commands the web UI starts have only the Gemini key, so they use the plan. A failed OpenAI
-request keeps its booking though it may have cost nothing. Three sign-ins that no variable shows can pay in place of the
-plan, as they can today: an active federation profile in Anthropic's configuration folder, which comes before the login;
-a profile that `ant auth login` wrote, when the login no longer works; and an API key that Claude Code's own `/login` saved.
+**Known limits, not built for.** What the web UI starts has no paid key and, outside `mine kick`, no Gemini key, so it
+uses the plan. A failed OpenAI request keeps its booking though it may have cost nothing. A sign-in that is changed
+within ten minutes of the last check is seen at the next one. `claude auth status` also reads the person's Claude Code
+settings, which a session of self-learn does not, so a key set there holds the plan without need.
 
 ## 4. Managed sections (the compile targets' contract)
 
