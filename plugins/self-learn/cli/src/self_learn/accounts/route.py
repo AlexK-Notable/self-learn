@@ -65,16 +65,29 @@ def allowance(take: Before, halt: threading.Event | None = None):
 
 @dataclass
 class Trial:
+    """*spent* is what calls really cost, *held* the most that those could
+    have cost whose real cost nobody can say. A trial makes one call at a
+    time, so a call that fits can never take the real cost past *maximum*."""
+
     account: str
     model: str
     maximum: Decimal | None
-    booked: Decimal = Decimal(0)
+    spent: Decimal = Decimal(0)
+    held: Decimal = Decimal(0)
     stopped: bool = False
 
-    def fits(self, amount: Decimal) -> bool:
-        if self.maximum is not None and self.booked + amount > self.maximum:
+    def fits(self, worst: Decimal) -> bool:
+        if self.maximum is not None and self.spent + self.held + worst > self.maximum:
             self.stopped = True
         return not self.stopped
+
+    def start(self, worst: Decimal) -> None:
+        self.held += worst
+
+    def settle(self, worst: Decimal, cost: float | None) -> None:
+        if cost is not None:
+            self.held -= worst
+            self.spent += Decimal(str(cost))
 
 
 @dataclass(frozen=True)
@@ -435,7 +448,7 @@ def _answer(home: Path, req: Ask) -> Answer:
                 amount = Decimal(str(prices.worst(model, size, now)))
                 if not req.trial.fits(amount):
                     skip = "limit"
-                    notes[account] = "the next booking would exceed --max-usd"
+                    notes[account] = "this call could take the trial past --max-usd"
             except ValueError:
                 skip = "no-price"
         if not skip and model:
@@ -461,8 +474,6 @@ def _answer(home: Path, req: Ask) -> Answer:
                 last_reason = skip
             call.skipped(dict(row, result="skipped", reason=skip, call_id=None))
             continue
-        if req.trial:
-            req.trial.booked += amount
         row["model"] = call.model_asked = token.model
         try:
             if account in _CLAUDE and spec is None:
@@ -503,6 +514,8 @@ def _answer(home: Path, req: Ask) -> Answer:
             call.skipped(dict(row, result="skipped", reason="timed-out", call_id=None))
             raise failure("timed-out", _WORDS["timed-out"])
         totals.account, totals.model = account, token.model
+        if req.trial:
+            req.trial.start(amount)
         started = time.monotonic()
         listen = event if req.on_event else None
         last = None
@@ -523,6 +536,8 @@ def _answer(home: Path, req: Ask) -> Answer:
                 if req.trial and reply.problem == "unexpected-model":
                     reply.reason = "unknown"
                 estimate = money.finish(home, token, reply, req.now())
+                if req.trial:
+                    req.trial.settle(amount, estimate)
         except OSError:
             money.settle(home, token, None, req.now(), reason="lost")
             reply = https.Reply(token.model, sent=True, reason="lost")

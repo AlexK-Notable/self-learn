@@ -1,6 +1,7 @@
 """The only way a kept conversation may leave this machine is an explicit trial."""
 
 # ruff: noqa: F401,F811
+import copy
 import json
 import io
 import os
@@ -10,7 +11,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
-from test_accounts_route import ask_one, rows, Sessions, said, failed, home, private, OK, OPEN, GOOGLE, BUSY, config
+from test_accounts_route import ask_one, rows, Sessions, said, failed, home, private, OK, OA, OPEN, GOOGLE, BUSY, config
 
 from self_learn import cli, settings, usage
 from self_learn.accounts import keys, money, https, prices
@@ -179,12 +180,38 @@ def test_trial_never_falls_back(home, monkeypatch, web, why):
 
 
 @pytest.mark.parametrize("retry", [True, False])
-def test_trial_limits_even_refunded_or_settled_bookings(home, monkeypatch, web, capsys, retry):
+def test_trial_ceiling_counts_what_a_call_cost_or_the_most_it_could_have(home, monkeypatch, web, capsys, retry):
+    """The ceiling fits one call and not a cent more. A call that failed without saying what it cost fills it too."""
     capture(home, monkeypatch, 2)
     web[0].extend([BUSY if retry else OK, OK])
     amount = prices.worst(OPEN, len("return JSONQuestion 1"))
     assert trial("--max-usd", str(amount)) != 0
     assert len(web[1]) == 1 and "--max-usd" in capsys.readouterr().out
+
+
+def test_trial_goes_on_while_the_real_cost_leaves_room(home, monkeypatch, web, capsys):
+    """Five calls whose worst cases come to far more than the ceiling, and whose real cost does not."""
+    capture(home, monkeypatch, 5)
+    web[0].extend([OK] * 5)
+    worst = prices.worst(OPEN, len("return JSONQuestion 1"))
+    assert trial("--max-usd", str(1.5 * worst)) == 0
+    assert len(web[1]) == 5 and "5 answered" in capsys.readouterr().out
+    (path,) = (folder(home) / "trials").glob("*.json")
+    saved = json.loads(path.read_text())
+    (month,) = json.loads((folder(home) / "openai-spend.json").read_text()).values()
+    assert 0 < float(saved["spent"]) == pytest.approx(month["api"]["usd"]) and float(saved["held"]) == 0
+
+
+def test_trial_stops_when_the_real_cost_reaches_the_ceiling(home, monkeypatch, web, capsys):
+    capture(home, monkeypatch, 5)
+    dear = copy.deepcopy(OK)
+    dear[1][-1]["response"]["usage"].update(output_tokens=30_000, total_tokens=30_000 + OA["input_tokens"])
+    web[0].extend([dear] * 5)
+    worst = prices.worst(OPEN, len("return JSONQuestion 1"))
+    assert trial("--max-usd", str(2.2 * worst)) != 0
+    (path,) = (folder(home) / "trials").glob("*.json")
+    assert len(web[1]) == 3 and 0 < float(json.loads(path.read_text())["spent"]) <= 2.2 * worst
+    assert "--max-usd" in capsys.readouterr().out
 
 
 def test_agent_requires_standing_grant_note_and_bound(home, monkeypatch, web):
@@ -291,8 +318,6 @@ def test_opening_requires_judgement_and_exact_evidence(home, monkeypatch, web, c
 
 
 def test_failed_or_wrong_model_alone_never_proves_a_route(home, monkeypatch, web):
-    import copy
-
     capture(home, monkeypatch)
     wrong = copy.deepcopy(OK)
     wrong[1][-1]["response"]["model"] = "gpt-6-luna"

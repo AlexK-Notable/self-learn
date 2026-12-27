@@ -29,7 +29,7 @@ def parser(sub: Any) -> None:
     source = trial.add_mutually_exclusive_group()
     source.add_argument("--count", type=int, default=5, help="newest exchanges to try (default 5, maximum 30)")
     source.add_argument("--file", type=Path, help="one JSON exchange or a list of up to 30")
-    trial.add_argument("--max-usd", help="maximum dollars to book across all tries (required for agents)")
+    trial.add_argument("--max-usd", help="maximum dollars to spend across all tries (required for agents)")
     trial.add_argument("--note", help="reason for this trial (required for agents)")
 
 
@@ -140,7 +140,7 @@ def run(home: Path, args: argparse.Namespace) -> int:
             if "failure" in result:
                 failures[result["failure"]] += 1
             try:
-                data = dict(report, booked=str(trial.booked), interrupted=bool(stop.code))
+                data = dict(report, spent=str(trial.spent), held=str(trial.held), interrupted=bool(stop.code))
                 path = exchanges.save(home, run.id, data)
                 if stop.code and not data["interrupted"]:
                     exchanges.save(home, run.id, dict(data, interrupted=True))
@@ -151,9 +151,11 @@ def run(home: Path, args: argparse.Namespace) -> int:
             if trial.stopped or stop.code:
                 break
         print(f"Trial {run.id} on {account}:{model}. " + summary(len(results) - sum(failures.values()), failures) + ".")
-        print(f"Bookings total ${trial.booked}.")
+        print(f"The calls cost ${trial.spent:.4f}.")
+        if trial.held:
+            print(f"Another ${trial.held:.4f} counts for calls whose cost is not known, at the most they could have cost.")
         if trial.stopped:
-            print("Stopped before the next booking would exceed --max-usd.")
+            print("Stopped because the next call could have taken the cost past --max-usd.")
         if path:
             print(f"Compare the answers in {path}")
         if stop.code:
