@@ -1200,11 +1200,17 @@ def test_pol1_both_build_can_use_tool_bodies_are_byte_unchanged_since_a0c67be():
     # including Glob patterns and Grep file filters. These additions
     # only refuse more and allow nothing new. Both bodies are pinned
     # from 209d69b5 on.
+    # 2026-12-27 (W-626, decided by the orchestrator under the user's
+    # delegation, 02-schema.md §3a.22): in f924f343 UI file targets and
+    # CLI scoped writes must be absolute because the process and session
+    # can start in different directories. Relative UI Grep filters cannot
+    # climb either. Both changes only refuse more and allow nothing new.
+    # Both bodies are pinned from f924f343 on.
     targets = [
-        (cli_charter_path, "build_can_use_tool", "209d69b5"),
+        (cli_charter_path, "build_can_use_tool", "f924f343"),
         (cli_charter_path, "CharterPaths", "a0c67be"),
         (cli_charter_path, "CharterPatternUnsupported", "a0c67be"),
-        (ui_charter_path, "build_can_use_tool", "209d69b5"),
+        (ui_charter_path, "build_can_use_tool", "f924f343"),
         (ui_charter_path, "CharterPaths", "a0c67be"),
         (ui_charter_path, "CanonReadRootsUnavailable", "a0c67be"),
     ]
