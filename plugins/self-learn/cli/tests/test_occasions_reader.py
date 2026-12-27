@@ -18,7 +18,8 @@ from self_learn import ask, attention, cli, hosts, job_days, lesson_title_job, m
 from self_learn.invocation.fake import Exits, FakeBackend, Text, TimesOut
 from self_learn.invocation_sdk import backend as sdk
 from self_learn.mining import engine
-from self_learn.occasions import answers, billing, call, checker, job, land, pieces, presence, reader, store
+from self_learn.accounts import money, keys, prices
+from self_learn.occasions import answers, call, checker, job, land, pieces, presence, reader, store
 from self_learn.primitives import locks
 from self_learn.records import Record
 from test_usage_limits import noted  # noqa: F401
@@ -381,7 +382,7 @@ def test_a_passing_failure_waits_a_moment_before_its_second_try(monkeypatch):
 def key(desk, monkeypatch):
     """The reader pays with a key; `outcomes` are what its sessions come to."""
     settle(desk, reader_enabled="true", route="api", pieces_per_call=1, search_enabled="false")
-    monkeypatch.setenv(billing.KEY_ENV, "placeholder")
+    monkeypatch.setenv(keys.ANTHROPIC, "placeholder")
     desk.log("one", "paint the door", "sand the door", "burn the door")
     seen = SimpleNamespace(specs=[], booked=[], outcomes=[])
 
@@ -399,7 +400,7 @@ def key(desk, monkeypatch):
     return seen
 
 
-USAGE = {"input_tokens": 1000, "output_tokens": 100}
+USAGE = {"input_tokens": 1000, "output_tokens": 100, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
 
 
 @pytest.mark.parametrize("outcome,stopped,calls,tokens,usd", [
@@ -427,12 +428,12 @@ def test_a_paid_call_is_the_same_call_and_books_the_lessons_it_sends(desk, key, 
     assert done["reader"]["usable"] == 1 and spec.billing_token.route == "api"
     listed = spec.append_system_prompt_file.read_text(encoding="utf-8")
     assert RULE in listed and spec.doctrine is None and spec.exclude_dynamic_sections and spec.max_turns == 1
-    assert key.booked == [pytest.approx(billing._worst("sonnet", len(listed) + len(spec.prompt)))]
+    assert key.booked == [pytest.approx(prices.worst("sonnet", len(listed.encode()) + len(spec.prompt.encode())))]
 
 
 def test_a_run_by_hand_stops_at_its_first_refusal(desk, key):
     now = datetime.now(timezone.utc)
-    billing.note_provider_limit(desk.home, billing.Token(f"{now:%Y-%m}", "x", "api", "sonnet"), now)
+    money.note_provider_limit(desk.home, money.Token(f"{now:%Y-%m}", "x", "api", "sonnet"), now)
     key.outcomes = [{"detail": "API Error: 400 Your credit balance is too low"}]
     with store.Store.open(desk.home) as db:
         pieces.refresh(desk.home, db, NOW)
@@ -854,7 +855,7 @@ def test_a_person_may_try_a_refused_key_once(desk, search, monkeypatch):
 @pytest.mark.parametrize("route,asked", [("subscription", 1), ("api", 2)])
 def test_whoever_turned_one_part_away_is_not_asked_again(desk, search, monkeypatch, route, asked):
     settle(desk, reader_enabled="true", route=route)
-    monkeypatch.setenv(billing.KEY_ENV, "placeholder")
+    monkeypatch.setenv(keys.ANTHROPIC, "placeholder")
     search.due = True
     desk.log("one", "sand the door")
     model = desk.model(lambda spec: Exits(1, "Not logged in"))

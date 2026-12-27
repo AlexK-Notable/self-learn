@@ -50,7 +50,7 @@ from typing import Any, cast
 
 from . import report as report_mod
 from . import hosts as hosts_mod
-from .occasions import billing
+from .accounts import keys, money
 from . import reconcile as reconcile_mod
 from . import (
     attribution,
@@ -2826,8 +2826,9 @@ def _cmd_config_get(args: argparse.Namespace, home: Path) -> int:
 
 def _cmd_config_set(args: argparse.Namespace, home: Path) -> int:
     setting = settings.config_set(home, args.name, args.value, note=args.note)
-    if setting.name == billing.CAP_SETTING:
-        billing.forget_provider_limit(home)
+    for account, limit in money.LIMITS.items():
+        if setting.name == limit:
+            money.forget_provider_limit(home, account)
     row = settings.setting_row(home, setting)
     if args.as_json:
         print(json.dumps(row))
@@ -5828,7 +5829,7 @@ def main(argv: list[str] | None = None) -> int:
     keeps an actor, a job or a standing grant one in-process call puts in
     force from reaching the next (the tests run ``main`` many times in one
     process)."""
-    billing.hold_key()
+    keys.hold()
     if os.name == "nt" and not os.environ.get("PYTHONIOENCODING"):
         import io
 

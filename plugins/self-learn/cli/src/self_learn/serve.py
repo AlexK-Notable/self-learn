@@ -85,7 +85,8 @@ from . import (
 from . import hosts as hosts_mod
 from .overseer import notify as overseer_notify
 from .overseer import run as overseer_run
-from .occasions import billing, job as occasions_job
+from .occasions import job as occasions_job
+from .accounts import keys, payer, rests
 from .portrait import job as user_model_job
 from .primitives import chrono, fsops, names, procs
 from .ledger import resolve_home
@@ -258,7 +259,8 @@ def write_heartbeat(
         "next": next_runs or [],
         "tick_secs": tick_secs if tick_secs is not None else DEFAULT_TICK_SECS,
     }
-    if billing.key_present():
+    body["keys"] = keys.presence()
+    if keys.get(keys.ANTHROPIC):
         # S-263: only that there is one, for `doctor` and the
         # settings page, which run in processes that do not have it.
         body["api_key"] = True
@@ -3083,7 +3085,7 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     env = dict(os.environ)
     env.pop(_RESTART_ID_ENV, None)
     env[_STARTED_AT_ENV] = repr(watch.started_at)
-    billing.give_key(env)
+    keys.restart(env)
     # S-207: a usage filing the read listener started is a child of this
     # process; let it finish (it is stopped after two minutes at most)
     # before this image is replaced, so no flush is left behind unreaped.
@@ -3193,6 +3195,8 @@ def run_forever(
     stop = threading.Event()
     # L6: the code this process runs, read once at start; checked between
     # ticks for a landing (`_consider_reexec`).
+    rests.clear(home, refused_keys=True)
+    payer.startup(home)
     running_env = env_fingerprint()
     watch = _CodeWatch(
         running=_fingerprint(code_fingerprint(), running_env),

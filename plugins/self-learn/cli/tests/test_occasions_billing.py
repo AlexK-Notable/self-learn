@@ -1,5 +1,5 @@
 """S-263: who pays for the nightly reader, and its monthly limit
-(`occasions/billing.py`). No real model is ever called: the sessions run
+(`accounts/money.py`). No real model is ever called: the sessions run
 against the fake Claude Code. Each launch first writes down whether it was
 given a key and whose, as a word, never what its environment holds."""
 
@@ -25,7 +25,8 @@ from self_learn.invocation.contract import LOG_TEMPLATES
 from self_learn.invocation_sdk import lifecycle
 from self_learn.invocation_sdk.backend import SdkBackend, SdkOutcome, _map_result_message
 from self_learn.invocation_sdk.events import EventLog
-from self_learn.occasions import billing, call
+from self_learn.accounts import money, keys, prices
+from self_learn.occasions import call
 from self_learn.portrait.call import CallFailed
 
 from test_usage_limits import noted  # noqa: F401
@@ -45,11 +46,11 @@ MEASURED = {
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    for name in (billing.KEY_ENV, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+    for name in (keys.ANTHROPIC, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
                  "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_BASE_URL",
                  "ANTHROPIC_CUSTOM_HEADERS", "SELF_LEARN_OCCASIONS_MODEL"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(billing, "_held", None)
+    monkeypatch.setattr(keys, "_held", {})
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     home = tmp_path / "home"
     home.mkdir()
@@ -63,7 +64,7 @@ def configure(home, **values):
     (home / "config.yaml").write_text("\n".join(lines) + "\n")
 
 
-KEYS = (billing.KEY_ENV, "ANTHROPIC_API_KEY")
+KEYS = (keys.ANTHROPIC, "ANTHROPIC_API_KEY")
 
 
 def whose(name):
@@ -132,7 +133,7 @@ def launches(home, tmp_path, monkeypatch):
     folder.mkdir()
     shim = folder / "claude"
     shim.write_text(f"#!{sys.executable}\n" + SHIM.format(
-        ours={OURS: "ours", THEIRS: "theirs"}, keys=KEYS, switches=SWITCHES, fixtures=str(FAKE_CLI.parent)))
+        ours={OURS: "ours", THEIRS: "theirs"}, keys=KEYS + ("SELF_LEARN_OPENAI_API_KEY", "SELF_LEARN_GEMINI_API_KEY", "GEMINI_API_KEY"), switches=SWITCHES, fixtures=str(FAKE_CLI.parent)))
     shim.chmod(0o755)
     register(shim)
     monkeypatch.setenv("SELF_LEARN_SDK_CLI_PATH", str(shim))
@@ -161,11 +162,11 @@ def held(rows):
 @pytest.mark.parametrize("job", ["reader", "checker"])
 def test_the_key_reaches_the_reader_and_its_checker(home, launches, monkeypatch, job, ambient):
     configure(home, route="api")
-    monkeypatch.setenv(billing.KEY_ENV, OURS)
+    monkeypatch.setenv(keys.ANTHROPIC, OURS)
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "placeholder-token")
     if ambient:
         monkeypatch.setenv("ANTHROPIC_API_KEY", ambient)
-    billing.hold_key()
+    keys.hold()
     launches.answers(usage=MEASURED)
     assert spawn_once(home, job).text
     check, child = launches.take()
@@ -179,7 +180,7 @@ def test_the_key_reaches_the_reader_and_its_checker(home, launches, monkeypatch,
 @pytest.mark.parametrize("surface", [*_FOUR_SURFACES, "search"])
 def test_no_other_session_carries_either_key(home, launches, monkeypatch, surface):
     configure(home, route="api")
-    monkeypatch.setenv(billing.KEY_ENV, OURS)
+    monkeypatch.setenv(keys.ANTHROPIC, OURS)
     monkeypatch.setenv("ANTHROPIC_API_KEY", THEIRS)
     monkeypatch.setenv("CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK", "1")  # no command has started here
     if surface == "search":
@@ -190,11 +191,11 @@ def test_no_other_session_carries_either_key(home, launches, monkeypatch, surfac
 
 
 def test_a_token_nobody_booked_gets_no_key(paid, launches):
-    outcome = session(paid, billing_token=billing.Token("2026-12", "x", "api", "sonnet"))
+    outcome = session(paid, billing_token=money.Token("2026-12", "x", "api", "sonnet"))
     assert not outcome.ok and outcome.failure_class == "environment" and not launches.take()
-    token = billing.reserve(paid, "reader", "sonnet", 1, NOW)
-    assert session(paid, billing_token=token).ok
-    billing.settle(paid, token, MEASURED, NOW)
+    token = money.reserve(paid, "reader", "sonnet", 1, NOW)
+    assert not session(paid, billing_token=token).ok  # an unrelated agent cannot use it
+    money.settle(paid, token, MEASURED, NOW)
     launches.take()
     assert not session(paid, billing_token=token).ok and not launches.take()  # one booking, one call
 
@@ -205,14 +206,14 @@ def test_a_setting_changed_during_a_call_changes_only_the_next(home, launches, m
                                                                 charged):
     cap = 0 if before == "subscription" else 10.0
     configure(home, route=before, api_monthly_usd=cap)
-    monkeypatch.setenv(billing.KEY_ENV, OURS)
-    billing.hold_key()
+    monkeypatch.setenv(keys.ANTHROPIC, OURS)
+    keys.hold()
     launches.answers(usage=MEASURED)
     monkeypatch.setattr(lifecycle, "sweep_orphan",
                         lambda *a, **k: configure(home, route=after, api_monthly_usd=cap))
     spawn_once(home)
     assert held(launches.take())[-1] == ["none", child]
-    row = json.loads(billing._path(home).read_text())[datetime.now(timezone.utc).strftime("%Y-%m")]
+    row = json.loads(money._path(home).read_text())[datetime.now(timezone.utc).strftime("%Y-%m")]
     assert {route: bool(row[route]["usd"]) for route in ("api", "subscription")} == {
         "api": charged == "api", "subscription": charged == "subscription"}
     assert journal(home)[0]["route"] == charged
@@ -227,7 +228,7 @@ def test_the_journal_names_the_route_the_call_was_booked_on(paid, monkeypatch):
     assert journal(paid)[0]["route"] == "api" and total(paid) > 0
 
 
-def test_the_search_stays_on_the_login_it_was_let_through_with(home, launches, monkeypatch):
+def test_the_search_holds_if_the_final_environment_would_charge_another_provider(home, launches, monkeypatch):
     configure(home, route="api")
     monkeypatch.setenv("ANTHROPIC_API_KEY", THEIRS)
 
@@ -236,20 +237,21 @@ def test_the_search_stays_on_the_login_it_was_let_through_with(home, launches, m
         monkeypatch.setenv("SELF_LEARN_PROVIDER", "bedrock")
 
     monkeypatch.setattr(lifecycle, "sweep_orphan", change)
-    assert spawn_once(home, "search").text
-    assert held(launches.take())[-1] == ["none", "none"]
+    with pytest.raises(CallFailed) as exc:
+        spawn_once(home, "search")
+    assert exc.value.environment and not exc.value.sent and not launches.take()
 
 
-def test_an_exported_key_is_taken_out_for_either_reason_and_otherwise_left_alone(home, launches, monkeypatch):
+def test_an_exported_key_is_held_even_without_a_dedicated_key(home, launches, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", THEIRS)
-    billing.hold_key()
-    session(home)  # a fresh install works as before
-    assert held(launches.take()) == [["none", "theirs"]] * 2
+    keys.hold()
+    session(home)
+    assert held(launches.take()) == [["none", "none"]] * 2
     configure(home, route="api")
     session(home)
     assert held(launches.take())[-1] == ["none", "none"]
     configure(home, route="subscription")
-    monkeypatch.setenv(billing.KEY_ENV, OURS)
+    monkeypatch.setenv(keys.ANTHROPIC, OURS)
     session(home)
     assert held(launches.take())[-1] == ["none", "none"]
 
@@ -257,11 +259,11 @@ def test_an_exported_key_is_taken_out_for_either_reason_and_otherwise_left_alone
 def test_a_missing_key_starts_nothing_and_does_not_fall_back_to_the_login(home, launches, monkeypatch):
     configure(home, route="api")
     monkeypatch.setenv("ANTHROPIC_API_KEY", THEIRS)  # never taken as the reader's
-    with pytest.raises(CallFailed, match=billing.KEY_ENV) as failed:
+    with pytest.raises(CallFailed, match=keys.ANTHROPIC) as failed:
         spawn_once(home)
     assert failed.value.environment and not launches.take()
-    assert billing.KEY_ENV in billing.refusal(home, "reader", NOW)
-    assert billing.refusal(home, "search", NOW) is None
+    assert keys.ANTHROPIC in money.refusal(home, "reader", NOW)
+    assert money.refusal(home, "search", NOW) is None
 
 
 @pytest.mark.parametrize("ours", [True, False])
@@ -272,7 +274,7 @@ def test_a_process_starts_nothing_that_inherits_a_key(home, monkeypatch, capsys,
     enough for the standard one."""
     configure(home, route="api")
     if ours:
-        monkeypatch.setenv(billing.KEY_ENV, OURS)
+        monkeypatch.setenv(keys.ANTHROPIC, OURS)
     monkeypatch.setenv("ANTHROPIC_API_KEY", THEIRS)
     if enter == "command":
         assert cli.main(["config", "get", "occasions.route"]) == 0
@@ -285,59 +287,59 @@ def test_a_process_starts_nothing_that_inherits_a_key(home, monkeypatch, capsys,
         monkeypatch.setattr(hook_entry, "_session_start", lambda *_a: seen.extend(whose(name) for name in KEYS))
         assert hook_entry.main() == 0
     assert seen == ["none", "none"]
-    assert billing.key_present() is ours
+    assert bool(keys.get(keys.ANTHROPIC)) is ours
     restarted = dict.fromkeys(["PATH"], "x")
-    billing.give_key(restarted)
-    assert (restarted.get(billing.KEY_ENV) == OURS) is ours
+    keys.restart(restarted)
+    assert (restarted.get(keys.ANTHROPIC) == OURS) is ours
 
 
 def test_the_hosts_restart_keeps_the_key(home, monkeypatch):
-    monkeypatch.setattr(billing, "_held", OURS)
+    monkeypatch.setattr(keys, "_held", {keys.ANTHROPIC: OURS})
     given = {}
     monkeypatch.setattr(serve, "_reexec", lambda _argv, env: given.update(env))
     monkeypatch.setattr(serve, "_new_code_imports", lambda *a, **k: (True, ""))
     watch = serve._CodeWatch(running="a", started_at=1.0)
     serve._attempt_reexec(home, home, watch, pid=1, tick_secs=60, current="b", env_now=None,
                           moment=2.0)
-    assert given[billing.KEY_ENV] == OURS
+    assert given[keys.ANTHROPIC] == OURS
 
 
 # ------------------------------------------------------------------ the prices
 
 
 def test_the_estimate_matches_a_measured_call():
-    assert billing.estimate("sonnet", MEASURED) == pytest.approx(0.4440738, abs=1e-9)
-    assert billing.estimate("claude-sonnet-5-6", MEASURED) == pytest.approx(0.4440738, abs=1e-9)
+    assert prices.estimate("sonnet", MEASURED) == pytest.approx(0.4440738, abs=1e-9)
+    assert prices.estimate("claude-sonnet-5-6", MEASURED) == pytest.approx(0.4440738, abs=1e-9)
     # A write whose length is not given counts as an hour's.
-    assert billing.estimate("sonnet", {k: v for k, v in MEASURED.items() if k != "cache_creation"}) == (
+    assert prices.estimate("sonnet", {k: v for k, v in MEASURED.items() if k != "cache_creation"}) == (
         pytest.approx(0.4440738, abs=1e-9))
     five = {**MEASURED, "cache_creation": {"ephemeral_5m_input_tokens": 96084, "ephemeral_1h_input_tokens": 0}}
-    assert billing.estimate("sonnet", five) == pytest.approx(0.4440738 - 96084 * 1.5e-6, abs=1e-9)
+    assert prices.estimate("sonnet", five) == pytest.approx(0.4440738 - 96084 * 1.5e-6, abs=1e-9)
 
 
 def test_a_model_from_before_has_a_price_for_an_estimate_and_never_for_the_key():
     used = {"input_tokens": 1_000_000, "cache_read_input_tokens": 1_000_000, "output_tokens": 1_000_000}
-    assert billing.estimate("claude-opus-5-5", used) == pytest.approx(4 + 0.20 + 20)
-    assert billing.estimate("claude-sonnet-5-5", used) == pytest.approx(2 + 0.10 + 10)
-    assert billing.estimate("claude-sonnet-5", used) == pytest.approx(2 + 0.20 + 10)
-    assert billing.estimate("claude-fable-5-1", used) == pytest.approx(10 + 0.25 + 50)
-    assert billing.estimate("claude-fable-5-1[1m]", used) == pytest.approx(10 + 0.25 + 50)
+    assert prices.estimate("claude-opus-5-5", used) == pytest.approx(4 + 0.20 + 20)
+    assert prices.estimate("claude-sonnet-5-5", used) == pytest.approx(2 + 0.10 + 10)
+    assert prices.estimate("claude-sonnet-5", used) == pytest.approx(2 + 0.20 + 10)
+    assert prices.estimate("claude-fable-5-1", used) == pytest.approx(10 + 0.25 + 50)
+    assert prices.estimate("claude-fable-5-1[1m]", used) == pytest.approx(10 + 0.25 + 50)
     written = {"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 2_000_000,
                "cache_creation": {"ephemeral_5m_input_tokens": 1_000_000}}
-    assert [billing.estimate(m, written) for m in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-fable-5-1")] == [
+    assert [prices.estimate(m, written) for m in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-fable-5-1")] == [
         pytest.approx(5 + 8), pytest.approx(2.5 + 4), pytest.approx(2.5 + 4), pytest.approx(12.5 + 20)]
-    assert "No price is known" in billing._no_price("claude-opus-5-5")
+    assert "No price is known" in money._no_price("claude-opus-5-5")
     with pytest.raises(ValueError):
-        billing._worst("claude-opus-5-5", 0)
+        prices.worst("claude-opus-5-5", 0)
 
 
 def test_haiku_costs_more_over_a_long_prompt_and_an_unknown_model_has_no_price():
     short = {"input_tokens": 100_000, "output_tokens": 1000}
     long = {"input_tokens": 100_000, "cache_read_input_tokens": 1, "output_tokens": 1000}
-    assert billing.estimate("haiku", short) == pytest.approx(0.0105)
-    assert billing.estimate("haiku", long) == pytest.approx(0.0525 + 0.05e-6)
+    assert prices.estimate("haiku", short) == pytest.approx(0.0105)
+    assert prices.estimate("haiku", long) == pytest.approx(0.0525 + 0.05e-6)
     with pytest.raises(ValueError):
-        billing.estimate("claude-sonnet-3", MEASURED)
+        prices.estimate("claude-sonnet-3", MEASURED)
 
 
 # ------------------------------------------------------------------- the limit
@@ -345,71 +347,72 @@ def test_haiku_costs_more_over_a_long_prompt_and_an_unknown_model_has_no_price()
 
 @pytest.fixture
 def paid(home, monkeypatch):
-    monkeypatch.setenv(billing.KEY_ENV, OURS)
+    monkeypatch.setenv(keys.ANTHROPIC, OURS)
     configure(home, route="api", api_monthly_usd=10.0)
     return home
 
 
 def spent(home, now=NOW):
-    return billing.status(home, now)["usd"]
+    return money.status(home, now)["usd"]
 
 
 def test_a_call_is_booked_at_its_worst_and_then_at_its_cost(paid):
-    token = billing.reserve(paid, "reader", "sonnet", 200_000, NOW)
-    # 220,000 tokens at the one-hour cache price and 60,000 of output.
-    assert spent(paid) == pytest.approx(0.88 + 0.60)
-    assert billing.settle(paid, token, MEASURED, NOW) == pytest.approx(0.4440738)
+    token = money.reserve(paid, "reader", "sonnet", 200_000, NOW)
+    # Four requests, 1,240,000 tokens at the hour price and 240,000 of output.
+    assert spent(paid) == pytest.approx(4.96 + 2.40)
+    assert money.settle(paid, token, MEASURED, NOW) == pytest.approx(0.4440738)
     assert spent(paid) == pytest.approx(0.4440738)
-    assert billing.settle(paid, token, MEASURED, NOW) is None  # once only
+    assert money.settle(paid, token, MEASURED, NOW) is None  # once only
     assert spent(paid) == pytest.approx(0.4440738)
     # Claude Code's own figure wins when it is higher.
-    billing.settle(paid, billing.reserve(paid, "checker", "sonnet", 1, NOW), MEASURED, NOW, reported_usd=1.0)
+    money.settle(paid, money.reserve(paid, "checker", "sonnet", 1, NOW), MEASURED, NOW, reported_usd=1.0)
     assert spent(paid) == pytest.approx(1.4440738)
 
 
 def test_a_call_without_usage_keeps_its_booking(paid):
-    token = billing.reserve(paid, "reader", "sonnet", 200_000, NOW)
-    assert billing.settle(paid, token, None, NOW) is None
-    assert billing.settle(paid, token, {"input_tokens": 5}, NOW) is None  # no output count
-    assert spent(paid) == pytest.approx(1.48)
+    token = money.reserve(paid, "reader", "sonnet", 200_000, NOW)
+    assert money.settle(paid, token, None, NOW) is None
+    assert money.settle(paid, token, {"input_tokens": 5}, NOW) is None  # no output count
+    assert spent(paid) == pytest.approx(7.36)
 
 
 def test_the_plan_login_is_recorded_and_never_limited(home):
     configure(home, api_monthly_usd=0)
-    token = billing.reserve(home, "reader", "some-other-model", 10**9, NOW)
-    assert billing.settle(home, token, MEASURED, NOW, reported_usd=0.25) == 0.25
-    row = json.loads(billing._path(home).read_text())["2026-12"]
+    token = money.reserve(home, "reader", "some-other-model", 10**9, NOW)
+    assert money.settle(home, token, MEASURED, NOW, reported_usd=0.25) == 0.25
+    row = json.loads(money._path(home).read_text())["2026-12"]
     assert row["subscription"]["usd"] == 0.25 and row["subscription"]["output"] == 5942
     assert spent(home) == 0
 
 
 def test_the_limit_stops_the_calls_until_the_month_turns(paid):
     configure(paid, route="api", api_monthly_usd=0.4)
-    billing.settle(paid, billing.Token("2026-12", "x", "api", "sonnet"), MEASURED, NOW)
+    money.settle(paid, money.Token("2026-12", "x", "api", "sonnet"), MEASURED, NOW)
     assert spent(paid) == 0  # a call that was never booked is not counted
-    configure(paid, route="api", api_monthly_usd=2.0)
+    configure(paid, route="api", api_monthly_usd=5.2)
     for _ in range(3):
-        billing.settle(paid, billing.reserve(paid, "reader", "sonnet", 1, NOW), MEASURED, NOW)
+        money.settle(paid, money.reserve(paid, "reader", "sonnet", 1, NOW), MEASURED, NOW)
     assert spent(paid) == pytest.approx(1.332, abs=1e-3)
     with pytest.raises(CallFailed, match="nearly reached"):
-        billing.reserve(paid, "reader", "sonnet", 1, NOW)
+        money.reserve(paid, "reader", "sonnet", 1, NOW)
     configure(paid, route="api", api_monthly_usd=1.3)
-    assert "is reached" in billing.refusal(paid, "checker", NOW)
-    assert billing.status(paid, NOW)["stopped"]
-    assert billing.refusal(paid, "reader", NEXT_MONTH) is None and spent(paid, NEXT_MONTH) == 0
+    assert "is reached" in money.refusal(paid, "checker", NOW)
+    assert money.status(paid, NOW)["stopped"]
+    configure(paid, route="api", api_monthly_usd=5.2)
+    assert money.refusal(paid, "reader", NEXT_MONTH) is None and spent(paid, NEXT_MONTH) == 0
     configure(paid, route="api", api_monthly_usd=0)
-    assert "nothing may be spent" in billing.refusal(paid, "reader", NEXT_MONTH)
+    assert "nothing may be spent" in money.refusal(paid, "reader", NEXT_MONTH)
 
 
 def test_parallel_calls_cannot_cross_the_limit_together(paid, noted):  # noqa: F811
-    """Twelve calls at once, each able to cost $1.48, against $10: six fit.
+    """Twelve calls at once, each able to cost $7.36, against $10: one fits.
     They are also the first ever, so the record does not exist yet."""
     gate, started, refused = threading.Barrier(12), [], []
 
     def call():
         gate.wait()
         try:
-            started.append(billing.reserve(paid, "reader", "sonnet", 200_000, NOW))
+            started.append(money.reserve(paid, "reader", "sonnet", 200_000, NOW))
         except CallFailed as exc:
             refused.append(str(exc))
 
@@ -418,9 +421,9 @@ def test_parallel_calls_cannot_cross_the_limit_together(paid, noted):  # noqa: F
         thread.start()
     for thread in threads:
         thread.join()
-    assert len(started) == 6 and len(refused) == 6
+    assert len(started) == 1 and len(refused) == 11
     assert all("nearly reached" in why for why in refused), refused
-    assert spent(paid) == pytest.approx(6 * 1.48)
+    assert spent(paid) == pytest.approx(7.36)
     assert any(n[3] for n in noted["occasions.api_monthly_usd"])
 
 
@@ -430,8 +433,8 @@ def test_a_look_that_falls_between_the_first_record_and_its_byte_reads_the_recor
     wrote both in between. That is not a missing record; one more read finds
     it. Seen as one refusal in twelve parallel first calls saying the record
     cannot be read."""
-    billing.reserve(paid, "reader", "sonnet", 200_000, NOW)
-    record, real, looks = billing._path(paid), Path.read_bytes, []
+    money.reserve(paid, "reader", "sonnet", 200_000, NOW)
+    record, real, looks = money._path(paid), Path.read_bytes, []
 
     def not_there_yet(self):
         if self == record and not looks:
@@ -440,9 +443,10 @@ def test_a_look_that_falls_between_the_first_record_and_its_byte_reads_the_recor
         return real(self)
 
     monkeypatch.setattr(Path, "read_bytes", not_there_yet)
-    assert billing._read(record) == json.loads(real(record))
+    assert money._read(record) == json.loads(real(record))
     assert looks == [1]
-    assert billing.refusal(paid, "reader", NOW) is None
+    configure(paid, route="api", api_monthly_usd=12)
+    assert money.refusal(paid, "reader", NOW) is None
 
 
 @pytest.mark.parametrize("damage", ["", "[]", '{"2026-12": {"api": {"usd": -1}, "subscription": {"usd": 0}, "open": {}}}',
@@ -451,26 +455,26 @@ def test_a_look_that_falls_between_the_first_record_and_its_byte_reads_the_recor
                                     '{"2026-12": {"api": {"usd": 0, "calls": "2"}, "subscription": {"usd": 0}, "open": {}}}',
                                     '{"2026-12": {"api": {"usd": 0}, "subscription": {"usd": 0}, "open": {}, "provider_limit": 3}}'])
 def test_a_record_that_cannot_be_read_stops_the_calls(paid, damage):
-    billing.reserve(paid, "reader", "sonnet", 1, NOW)
-    record = billing._path(paid)
+    money.reserve(paid, "reader", "sonnet", 1, NOW)
+    record = money._path(paid)
     if damage is None:
         record.unlink()
     else:
         record.write_text(damage)
-    assert "cannot be read" in billing.refusal(paid, "reader", NOW)
-    assert billing.status(paid, NOW)["usd"] is None
+    assert "cannot be read" in money.refusal(paid, "reader", NOW)
+    assert money.status(paid, NOW)["usd"] is None
     with pytest.raises(CallFailed, match="cannot be read"):
-        billing.reserve(paid, "reader", "sonnet", 1, NOW)
+        money.reserve(paid, "reader", "sonnet", 1, NOW)
     assert (record.read_text() if record.exists() else None) == damage
 
 
 def test_a_model_without_a_price_and_bedrock_may_not_use_the_key(paid, monkeypatch):
     with pytest.raises(CallFailed, match="No price is known"):
-        billing.reserve(paid, "reader", "claude-sonnet-3", 1, NOW)
+        money.reserve(paid, "reader", "claude-sonnet-3", 1, NOW)
     monkeypatch.setenv("SELF_LEARN_OCCASIONS_MODEL", "claude-sonnet-3")
-    assert "No price is known" in billing.refusal(paid, "reader", NOW)
+    assert "No price is known" in money.refusal(paid, "reader", NOW)
     monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
-    assert "Bedrock" in billing.refusal(paid, "reader", NOW)
+    assert "Bedrock" in money.refusal(paid, "reader", NOW)
 
 
 # --------------------------------------------------------- the provider's limit
@@ -507,17 +511,17 @@ def test_other_refusals_do_not_end_the_month(message):
 
 
 def refuse(home, now=NOW):
-    return billing.note_provider_limit(home, billing.reserve(home, "reader", "sonnet", 1, now), now)
+    return money.note_provider_limit(home, money.reserve(home, "reader", "sonnet", 1, now), now)
 
 
 def test_the_providers_limit_is_remembered_for_the_month(paid):
     refuse(paid)
-    why = billing.refusal(paid, "reader", NOW)
-    assert "Anthropic refused the API key on 2026-12-24" in why and why in billing.sentence(paid, NOW)
+    why = money.refusal(paid, "reader", NOW)
+    assert "Anthropic refused the API key on 2026-12-24" in why and why in money.sentence(paid, NOW)
     with pytest.raises(CallFailed, match="Anthropic refused"):
-        billing.reserve(paid, "checker", "sonnet", 1, NOW)
-    billing.reserve(paid, "reader", "sonnet", 1, NOW, by_hand=True)
-    assert billing.refusal(paid, "reader", NEXT_MONTH) is None
+        money.reserve(paid, "checker", "sonnet", 1, NOW)
+    money.reserve(paid, "reader", "sonnet", 1, NOW, by_hand=True)
+    assert money.refusal(paid, "reader", NEXT_MONTH) is None
 
 
 def test_setting_the_limit_again_lets_the_key_be_tried_again(paid, monkeypatch, capsys):
@@ -528,9 +532,9 @@ def test_setting_the_limit_again_lets_the_key_be_tried_again(paid, monkeypatch, 
         subprocess.run([*git, *args], check=True)
     refuse(paid)
     assert cli.main(["config", "set", "occasions.route", "api"]) == 0
-    assert billing.refusal(paid, "reader", NOW) is not None
-    assert cli.main(["config", "set", billing.CAP_SETTING, "10"]) == 0  # the same figure counts too
-    assert billing.refusal(paid, "reader", NOW) is None
+    assert money.refusal(paid, "reader", NOW) is not None
+    assert cli.main(["config", "set", money.CAP_SETTING, "10"]) == 0  # the same figure counts too
+    assert money.refusal(paid, "reader", NOW) is None
 
 
 # ---------------------------------------------------------------- what is shown
@@ -550,11 +554,11 @@ def test_doctor_and_the_settings_say_the_route_and_the_estimate(home, monkeypatc
     configure(home, route="api", reader_enabled=True)
     missing = doctor_row(home)
     assert missing.verdict == "WARN"
-    assert "API key present: no." in missing.detail and billing.KEY_ENV in missing.detail
+    assert "API key present: no." in missing.detail and keys.ANTHROPIC in missing.detail
 
-    monkeypatch.setenv(billing.KEY_ENV, OURS)
+    monkeypatch.setenv(keys.ANTHROPIC, OURS)
     now = datetime.now(timezone.utc)
-    billing.settle(home, billing.reserve(home, "reader", "sonnet", 1, now), MEASURED, now)
+    money.settle(home, money.reserve(home, "reader", "sonnet", 1, now), MEASURED, now)
     line = "In use: the API key. API key present: yes. Spent on the key this month: about $0.44 of $200.00."
     assert (doctor_row(home).verdict, doctor_row(home).detail) == ("PASS", line)
     assert line in next(r.detail for r in settings.preflight(home) if r.name == "occasions.route")
@@ -568,27 +572,27 @@ def test_doctor_and_the_settings_say_the_route_and_the_estimate(home, monkeypatc
 
 
 def test_doctor_warns_when_not_even_one_call_fits_under_the_limit(home, monkeypatch):
-    monkeypatch.setenv(billing.KEY_ENV, OURS)
+    monkeypatch.setenv(keys.ANTHROPIC, OURS)
     configure(home, route="api", reader_enabled=True, api_monthly_usd=0.10)
     row = doctor_row(home)
-    assert row.verdict == "WARN" and "one call could cost $0.68" in row.detail and "Raise it" in row.detail
-    configure(home, route="api", reader_enabled=True, api_monthly_usd=0.70)
+    assert row.verdict == "WARN" and "one call could cost $4.16" in row.detail and "Raise it" in row.detail
+    configure(home, route="api", reader_enabled=True, api_monthly_usd=4.20)
     assert doctor_row(home).verdict == "PASS"
 
 
 def test_the_running_host_is_asked_whether_it_has_the_key(home, monkeypatch):
     """`doctor` runs in a person's shell, which has no key; the host does."""
     configure(home, route="api", reader_enabled=True)
-    folder = billing._path(home).parent.parent
+    folder = money._path(home).parent.parent
     monkeypatch.setattr(serve.procs, "pid_alive", lambda _pid: True)
-    monkeypatch.setattr(billing, "_held", OURS)
+    monkeypatch.setattr(keys, "_held", {keys.ANTHROPIC: OURS})
     serve.write_heartbeat(folder, pid=os.getpid() + 1, next_job=None)
-    monkeypatch.setattr(billing, "_held", None)
-    assert billing.status(home, NOW)["key_present"] and doctor_row(home).verdict == "PASS"
+    monkeypatch.setattr(keys, "_held", {})
+    assert money.status(home, NOW)["key_present"] and doctor_row(home).verdict == "PASS"
     assert OURS not in serve.heartbeat_path(folder).read_text()
     serve.write_heartbeat(folder, pid=os.getpid() + 1, next_job=None)
-    monkeypatch.setenv(billing.KEY_ENV, OURS)  # in this shell only: the reader would not have it
-    assert not billing.status(home, NOW)["key_present"] and doctor_row(home).verdict == "WARN"
+    monkeypatch.setenv(keys.ANTHROPIC, OURS)  # in this shell only: the reader would not have it
+    assert not money.status(home, NOW)["key_present"] and doctor_row(home).verdict == "WARN"
 
 
 def test_an_echoed_key_is_written_and_shown_nowhere(paid, launches, tmp_path, capfd, caplog):
@@ -602,10 +606,10 @@ def test_an_echoed_key_is_written_and_shown_nowhere(paid, launches, tmp_path, ca
     said = capfd.readouterr()
     assert "stderr" not in said.err and OURS not in said.out + said.err + caplog.text
     files = [p for root in (paid, tmp_path / "cache") for p in root.rglob("*") if p.is_file()]
-    assert billing._path(paid) in files and billing._path(paid).with_name("journal.jsonl") in files
+    assert money._path(paid) in files and money._path(paid).with_name("journal.jsonl") in files
     assert not [p for p in files if OURS.encode() in p.read_bytes()]
     assert not [p for p in files if "sessions" in p.parts]  # no copy of the transcript
-    assert billing._path(paid).stat().st_mode & 0o077 == 0
+    assert money._path(paid).stat().st_mode & 0o077 == 0
 
 
 @pytest.mark.parametrize("header", ["x-api-key: placeholder-other", "Accept: a\nAUTHORIZATION : placeholder-other"])
@@ -633,7 +637,7 @@ class Sessions:
 
     def write_session(self, spec):
         self.specs.append(spec)
-        self.booked.append(billing.status(self.home, datetime.now(timezone.utc))["usd"])
+        self.booked.append(money.status(self.home, datetime.now(timezone.utc))["usd"])
         return self.outcomes.pop(0)
 
 
@@ -655,18 +659,18 @@ def ask_once(home, job="reader", **more):
 
 
 def total(home):
-    return billing.status(home, datetime.now(timezone.utc))["usd"]
+    return money.status(home, datetime.now(timezone.utc))["usd"]
 
 
 def journal(home):
-    return [json.loads(line) for line in billing._path(home).with_name("journal.jsonl").read_text().splitlines()]
+    return [json.loads(line) for line in money._path(home).with_name("journal.jsonl").read_text().splitlines()]
 
 
 def test_a_paid_call_is_booked_settled_and_journalled(paid, monkeypatch):
     sessions = Sessions(paid, monkeypatch, said(cost_usd=0.5), said(cost_usd=0.25))
     answer = ask_once(paid)
     assert (answer.text, answer.usage, answer.cost_usd) == ("An answer.", MEASURED, 0.5)
-    assert sessions.booked == [pytest.approx(1.48)] and total(paid) == 0.5
+    assert sessions.booked == [pytest.approx(7.36)] and total(paid) == 0.5
     assert OURS not in repr(sessions.specs[0]) and sessions.specs[0].model == "claude-sonnet-5-6"
     ask_once(paid, "search")
     assert total(paid) == 0.5  # the search is on the plan login
@@ -684,18 +688,19 @@ def test_a_call_that_never_started_costs_nothing_and_a_silent_one_keeps_its_book
     assert total(paid) == 0
     with pytest.raises(CallFailed, match="did not answer within"):
         ask_once(paid)
-    assert total(paid) == pytest.approx(1.48)
+    assert total(paid) == pytest.approx(7.36)
 
 
 @pytest.mark.parametrize("outcome,usd", [
     # The reply was lost: the zeros Claude Code reports prove nothing.
-    (lambda: failed("API Error: Connection closed.", usage=NOTHING, cost_usd=0.0), 1.48),
-    (lambda: failed("API Error: 500 Internal server error", usage=NOTHING, api_status=500), 1.48),
-    (lambda: replace(said(), usage=NOTHING), 1.48),
-    # The API answered that it would not do it.
+    (lambda: failed("API Error: Connection closed.", usage=NOTHING, cost_usd=0.0), 7.36),
+    (lambda: failed("API Error: 500 Internal server error", usage=NOTHING, api_status=500), 7.36),
+    (lambda: replace(said(), usage=NOTHING), 7.36),
+    # Words alone or a status without evidence of no earlier reply cannot release the booking.
     (lambda: failed("API Error: Request rejected (429) · This request would exceed your organization's rate limit.",
-                    usage=NOTHING), 0),
-    (lambda: failed("Prompt is too long", api_status=400), 0),
+                    usage=NOTHING), 7.36),
+    (lambda: failed("Prompt is too long", api_status=400), 7.36),
+    (lambda: failed("Prompt is too long", api_status=400, first_refusal=True, usage=NOTHING), 0),
 ])
 def test_only_a_refusal_gives_a_booking_back(paid, monkeypatch, outcome, usd):
     Sessions(paid, monkeypatch, outcome())
@@ -707,8 +712,9 @@ def test_only_a_refusal_gives_a_booking_back(paid, monkeypatch, outcome, usd):
 
 
 def test_the_stop_and_the_booking_are_saved_together_or_the_owner_is_told(paid, monkeypatch):
-    sessions = Sessions(paid, monkeypatch, *(failed(SPENT[0], usage=NOTHING) for _ in range(3)))
-    write, broken, written = billing.fsops.private_write, [], []
+    configure(paid, route="api", api_monthly_usd=20)
+    sessions = Sessions(paid, monkeypatch, *(failed(SPENT[0], usage=NOTHING, api_status=400, first_refusal=True) for _ in range(3)))
+    write, broken, written = money.fsops.private_write, [], []
 
     def writing(path, text):
         if broken:
@@ -717,18 +723,18 @@ def test_the_stop_and_the_booking_are_saved_together_or_the_owner_is_told(paid, 
             written.append(next(iter(json.loads(text).values())))
         write(path, text)
 
-    monkeypatch.setattr(billing.fsops, "private_write", writing)
+    monkeypatch.setattr(money.fsops, "private_write", writing)
     with pytest.raises(CallFailed, match="waits for the next month"):
         ask_once(paid)
     assert [(bool(row["open"]), "provider_limit" in row) for row in written] == [(True, False), (False, True)]
 
-    billing.forget_provider_limit(paid)
+    money.forget_provider_limit(paid)
     monkeypatch.setattr(ask, "_backend", type("Breaks", (), {
         "write_session": lambda _self, spec: broken.append(1) or sessions.write_session(spec)})())
     with pytest.raises(CallFailed, match="could not be saved") as why:
         ask_once(paid)
     assert why.value.environment and len(sessions.specs) == 2
-    assert total(paid) == pytest.approx(1.48)
+    assert total(paid) == pytest.approx(7.36)
     with pytest.raises(CallFailed, match="cannot be read or saved") as why:
         ask_once(paid)
     assert why.value.environment and len(sessions.specs) == 2
@@ -743,21 +749,22 @@ def test_a_refusal_after_midnight_stops_the_new_month(paid, monkeypatch):
             return cls.times.pop(0) if cls.times else datetime(2027, 1, 1, 0, 0, 30, tzinfo=timezone.utc)
 
     monkeypatch.setattr(call, "datetime", Clock)
-    Sessions(paid, monkeypatch, failed(SPENT[0], usage=NOTHING))
+    Sessions(paid, monkeypatch, failed(SPENT[0], usage=NOTHING, api_status=400, first_refusal=True))
     with pytest.raises(CallFailed, match="on 2027-01-01"):
         ask_once(paid)
-    assert "on 2027-01-01" in billing.refusal(paid, "reader", NEXT_MONTH)
-    assert spent(paid) == 0 and billing.refusal(paid, "reader", NOW) is None
+    assert "on 2027-01-01" in money.refusal(paid, "reader", NEXT_MONTH)
+    assert spent(paid) == 0 and money.refusal(paid, "reader", NOW) is None
 
 
 @pytest.mark.parametrize("message", SPENT)
 def test_a_spent_key_ends_the_month_and_a_run_by_hand_may_try_once(paid, monkeypatch, message):
+    configure(paid, route="api", api_monthly_usd=20)
     sessions = Sessions(paid, monkeypatch, failed(message, usage=NOTHING), failed(message, usage=NOTHING))
     for by_hand, started in ((False, 1), (False, 1), (True, 2)):
         with pytest.raises(CallFailed, match="its monthly limit is reached or its credit is gone") as why:
             ask_once(paid, by_hand=by_hand)
         assert why.value.environment and len(sessions.specs) == started
-    assert total(paid) == 0
+    assert total(paid) == pytest.approx(2 * 7.36)
 
 
 @pytest.mark.parametrize("outcome", [
@@ -766,6 +773,7 @@ def test_a_spent_key_ends_the_month_and_a_run_by_hand_may_try_once(paid, monkeyp
     failed("This key may spend no more.", usage=NOTHING, api_status=403),
 ])
 def test_a_refusal_in_unknown_words_ends_the_run_but_not_the_month(paid, monkeypatch, outcome):
+    configure(paid, route="api", api_monthly_usd=20)
     Sessions(paid, monkeypatch, outcome, said())
     with pytest.raises(CallFailed, match="Anthropic refused a call on the API key.*This key may spend no more") as why:
         ask_once(paid)
@@ -813,9 +821,9 @@ def test_the_seam_passes_on_the_status_and_the_whole_usage(home):
 @pytest.mark.parametrize("config", ["occasions:\n  api_monthly_usd: lots\n", "occasions:\n  api_monthly_usd: -5\n",
                                     "occasions: [\n", "occasions: 3\n"])
 def test_a_limit_that_cannot_be_read_allows_nothing(home, config):
-    assert billing.status(home, NOW)["cap"] == 200
+    assert money.status(home, NOW)["cap"] == 200
     (home / "config.yaml").write_text(config)
-    assert billing.status(home, NOW)["cap"] == 0
+    assert money.status(home, NOW)["cap"] == 0
 
 
 @pytest.mark.parametrize("name,words", [("ANTHROPIC_API_KEY", "plan login"), ("ANTHROPIC_AUTH_TOKEN", "plan login"),
@@ -827,7 +835,7 @@ def test_the_plan_login_route_never_bills_anything_else(home, monkeypatch, name,
         ask_once(home)
     assert why.value.environment and not sessions.specs
     # What is set in this shell says nothing about a host that runs elsewhere.
-    assert billing.status(home, NOW)["stopped"]
+    assert money.status(home, NOW)["stopped"]
     monkeypatch.setattr(serve.procs, "pid_alive", lambda _pid: True)
-    serve.write_heartbeat(billing._path(home).parent.parent, pid=os.getpid() + 1, next_job=None)
-    assert not billing.status(home, NOW)["stopped"]
+    serve.write_heartbeat(money._path(home).parent.parent, pid=os.getpid() + 1, next_job=None)
+    assert not money.status(home, NOW)["stopped"]
