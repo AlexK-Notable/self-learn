@@ -198,7 +198,8 @@ QUOTA_FIX = "wait for the account quota to reset"
 _API_KEY = re.compile(r"invalid (?:x-)?api[ -]?key", re.I)
 API_KEY_FIX = LOGIN_FIX + "; if ANTHROPIC_API_KEY is exported, it may be the wrong key"
 
-ROUTED_FIXES = (LOGIN_FIX, API_KEY_FIX, QUOTA_FIX)
+DEDICATED_KEY_FIX = "check SELF_LEARN_ANTHROPIC_API_KEY in the host service environment and restart the host"
+ROUTED_FIXES = (LOGIN_FIX, API_KEY_FIX, DEDICATED_KEY_FIX, QUOTA_FIX)
 
 #: An account out of credit (general review 2026-12-04 m4): the API's
 #: `insufficient_quota`, or "credit balance is too low". Unlike a usage

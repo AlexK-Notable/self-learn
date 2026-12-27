@@ -781,9 +781,12 @@ def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> 
         else:
             if not wrong:
                 ended: list[str] = []
-                cases = challenge.hear(home, proposed, containers, seen, stamp, ended)
+                problems: list[str] = []
+                cases = challenge.hear(home, proposed, containers, seen, stamp, ended, problems=problems)
                 touched: set[str] = set()
                 counts = _apply(home, proposed, seen, learned, heard, cases, touched)
+                if problems:
+                    counts["problem"] = problems[0]
                 if ended:
                     counts["unheard"] = ended[0]
                 if left_out:

@@ -380,7 +380,7 @@ def _answer(home: Path, req: Ask) -> Answer:
             exc.fix = {
                 "no-login": failure_class.LOGIN_FIX,
                 "out-of-usage": failure_class.QUOTA_FIX,
-                "refused-key": failure_class.API_KEY_FIX if totals.account in _CLAUDE else None,
+                "refused-key": failure_class.DEDICATED_KEY_FIX if totals.account == money.CLAUDE else None,
             }.get(why)
         exc.outcome = last
         totals.attach(exc)
@@ -493,6 +493,8 @@ def _answer(home: Path, req: Ask) -> Answer:
         except BaseException as exc:
             money.release(home, token)
             totals.attach(exc)
+            if totals.sends:
+                setattr(exc, "last_problem", _WORDS.get(last_reason, _WORDS["unknown"]))
             raise
         if time.monotonic() >= cutoff:
             money.release(home, token)
@@ -555,7 +557,7 @@ def _answer(home: Path, req: Ask) -> Answer:
         if account == "plan" and call.overage and not (probe and reason):
             _rest(home, account, token.model, "out-of-usage", call, finish_by)
         if not reason:
-            if account in _CLAUDE and not sensitive:
+            if account in _CLAUDE and not sensitive and tier and prices.tier(reply.model):
                 exchanges.keep(home, req, reply.text.strip(), wants_json)
             return Answer(
                 reply.text.strip(),

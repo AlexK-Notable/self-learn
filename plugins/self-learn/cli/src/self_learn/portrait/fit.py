@@ -478,8 +478,8 @@ def refresh(home: Path, *, only: set[str] | None = None, calls: int | None = Non
                 break
             if line := describe(done):
                 say(line)
-    except CallsUsed:
-        pass  # Leave the batch waiting. Other jobs still have their own calls.
+    except CallsUsed as exc:
+        done["problem"] = exc.last_problem or done["problem"]
     except CallFailed as exc:  # no login or no quota: every other call would fail the same way
         done.update(problem=str(exc), stopped=True)
         if exc.fix:

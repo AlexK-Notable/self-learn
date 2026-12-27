@@ -94,7 +94,7 @@ def _catch_up(home: Path, done: dict[str, Any], say: Callable[[str], Any]) -> No
     """Whatever still lacks its words or its check (S-264), oldest first, with the
     calls the others left of the night's share."""
     words = done["words"] = fit.refresh(home, calls=_calls_left(home, done), after=(done["distilled"] or {}).get("fit"), say=say)
-    done["problem"] = words["problem"] or done["looked"]["problem"]
+    done["problem"] = words["problem"] or done["looked"]["problem"] or (done["distilled"] or {}).get("problem")
     calls = fit.a_night(home) - _calls_left(home, done) + ((done["distilled"] or {}).get("fit") or {}).get("calls", 0) + words.get("calls", 0)
     left = sum((words.get("left") or {}).values())
     usage.limit("user_model.upkeep_calls_per_night", 0, calls, left=left if calls >= fit.a_night(home) else 0, of="items", home=home)
