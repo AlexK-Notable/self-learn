@@ -85,7 +85,8 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
     cutoff, until = (now - timedelta(days=30)).timestamp(), now.timestamp()
     # Who sent what was written after this run began may not be known yet.
     entries = [None if e and (spine.epoch(e.get("timestamp")) or 0) > until else e for e in entries]
-    turns = {} if agent else contract.typed_turns(entries, sent)
+    clicks: dict[int, tuple[str, ...]] = {}
+    turns = {} if agent else contract.typed_turns(entries, sent, clicks=clicks)
     kind = "subagent"
     if agent is None:
         if not sent.complete and any(e and refs.needs_sender_retry(e, sent) for e in entries):
@@ -151,10 +152,13 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
             flush()
             continue
         if typed and refs.role_of(entry, sent=sent) == "tool_result":
-            context = "REFUSED" if contract.refusal_words(entry, sent) else _text(entry, False)
-            shown = "USER " + tools.clip(" ".join(turns[n]), 900) + " · " + context
+            shown = "USER " + tools.clip(" ".join(turns[n]), 900)
+            if contract.refusal_words(entry, sent):
+                shown += " · REFUSED"
         else:
             shown = _text(entry, typed)
+        if n in clicks:
+            shown += " · CLICKED " + tools.clip(", ".join(clicks[n]), 900)
         text = _SURROGATE.sub("�", shown)
         if not text:
             continue

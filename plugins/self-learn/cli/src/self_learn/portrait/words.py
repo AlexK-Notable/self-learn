@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from .. import ask, miner, provenance, refs, statements
-from ..mining.contract import refusal_words
+from ..mining.contract import clicked_labels as _clicked, refusal_words
 from . import moments
 
 #: What is shown of one long turn, and of the agent's message before it. All
@@ -118,33 +118,6 @@ def _form(questions: Any) -> str:
 
 def _indented(text: str) -> str:
     return "\n".join("    " + x for x in text.splitlines())
-
-
-def _clicked(answer: str, question: dict) -> list[str]:
-    """The labels in a recorded answer. Read as `statements._free_answer`
-    reads what is left after them, so nothing typed is taken for a click."""
-    labels = [o["label"] for o in question.get("options") or [] if o["label"]]
-    names = {}
-    for label in labels:
-        for name in (label, statements._displayed_label(label)):  # noqa: SLF001
-            names.setdefault(name, label)
-            names.setdefault(json.dumps(name, ensure_ascii=False), label)
-    if question.get("multiSelect") is not True:
-        return [names[answer]] if answer in names else []
-    ways: list[tuple[int, list[str]]] = [(0, [])]
-    seen: set[int] = set()
-    best: tuple[int, list[str]] = (len(answer) + 1, [])
-    while ways:
-        offset, taken = ways.pop()
-        if offset in seen:
-            continue
-        seen.add(offset)
-        rest = answer[offset:]
-        if rest in names:
-            return [*taken, names[rest]]
-        ways += [(offset + len(n) + 2, [*taken, names[n]]) for n in names if rest.startswith(n + ", ")]
-        best = min(best, (len(rest), taken), key=lambda way: way[0])
-    return best[1]
 
 
 class _Row(NamedTuple):

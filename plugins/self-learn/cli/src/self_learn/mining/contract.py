@@ -93,7 +93,7 @@ __all__ = [
     "load_run",
     "model_output_json_schema",
     "turn_of",
-    "typed_turn_lines", "typed_turns", "refusal_words",
+    "typed_turn_lines", "typed_turns", "refusal_words", "clicked_labels",
     "validate_checked_output",
     "validate_model_output",
     "validate_model_task",
@@ -1066,7 +1066,37 @@ def refusal_words(e: dict, sent: provenance.SentIndex | None) -> str:
     return ""
 
 
-def _answer(e: dict, calls: dict[str, dict], sent: provenance.SentIndex | None) -> tuple[tuple[str, str], ...]:
+def clicked_labels(answer: str, question: dict) -> list[str]:
+    """The labels in a recorded answer. Read as `statements._free_answer`
+    reads what is left after them, so nothing typed is taken for a click."""
+    from .. import statements
+
+    labels = [o["label"] for o in question.get("options") or [] if o["label"]]
+    names = {}
+    for label in labels:
+        for name in (label, statements._displayed_label(label)):  # noqa: SLF001
+            names.setdefault(name, label)
+            names.setdefault(json.dumps(name, ensure_ascii=False), label)
+    if question.get("multiSelect") is not True:
+        return [names[answer]] if answer in names else []
+    ways: list[tuple[int, list[str]]] = [(0, [])]
+    seen: set[int] = set()
+    best: tuple[int, list[str]] = (len(answer) + 1, [])
+    while ways:
+        offset, taken = ways.pop()
+        if offset in seen:
+            continue
+        seen.add(offset)
+        rest = answer[offset:]
+        if rest in names:
+            return [*taken, names[rest]]
+        ways += [(offset + len(n) + 2, [*taken, names[n]]) for n in names if rest.startswith(n + ", ")]
+        best = min(best, (len(rest), taken), key=lambda way: way[0])
+    return best[1]
+
+
+def _answer(e: dict, calls: dict[str, dict], sent: provenance.SentIndex | None,
+            clicked: list[str] | None) -> tuple[tuple[str, str], ...]:
     """Pairs of question and typed span. An empty question marks a refusal."""
     from .. import statements
 
@@ -1093,6 +1123,8 @@ def _answer(e: dict, calls: dict[str, dict], sent: provenance.SentIndex | None) 
             answer = answers.get(key) if isinstance(answers, dict) else None
             if isinstance(answer, str):
                 fields.append((key, statements._free_answer(answer, q)))
+                if clicked is not None:
+                    clicked.extend(clicked_labels(answer, q))
             note = notes.get(key) if isinstance(notes, dict) else None
             if isinstance(note, dict):
                 fields.append((key, note.get("notes")))
@@ -1106,6 +1138,7 @@ def _answer(e: dict, calls: dict[str, dict], sent: provenance.SentIndex | None) 
 def typed_turns(
     entries: Sequence[dict[str, Any] | None], sent: provenance.SentIndex | None = None, *,
     questions: dict[int, tuple[str, ...]] | None = None,
+    clicks: dict[int, tuple[str, ...]] | None = None,
 ) -> dict[int, tuple[str, ...]]:
     """Physical lines and unredacted typed spans. One interactive result is
     one turn, even when the person filled in several fields."""
@@ -1125,7 +1158,13 @@ def typed_turns(
                 if (b.get("type") == "tool_use" and b.get("name") == "AskUserQuestion"
                         and isinstance(b.get("id"), str) and isinstance(b.get("input"), dict)):
                     calls[b["id"]] = b["input"]
-        elif interactive and role == "tool_result" and (fields := _answer(e, calls, sent)):
+        elif interactive and role == "tool_result":
+            labels = [] if clicks is not None else None
+            fields = _answer(e, calls, sent, labels)
+            if clicks is not None and labels:
+                clicks[i] = tuple(labels)
+            if not fields:
+                continue
             turns[i] = tuple(text for _, text in fields)
             if questions is not None and fields[0][0]:
                 questions[i] = tuple(key for key, _ in fields)

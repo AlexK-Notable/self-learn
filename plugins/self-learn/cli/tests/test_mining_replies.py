@@ -63,6 +63,9 @@ def test_portrait_receives_refusal_and_keeps_clicks_separate(tmp_path):
 
 def test_occasions_labels_the_free_words(desk):
     data = rows()
+    block = data[2]["message"]["content"][0]
+    block["content"] = "front " * 70 + block["content"] + " end" * 100
+    assert "Suggested path" not in block["content"][:150] + block["content"][-150:]
     when = NOW - timedelta(hours=3)
     path = desk.log("answers", "start")
     path.write_text("".join(json.dumps(dict(row, timestamp=when.isoformat())) + "\n" for row in data))
@@ -72,7 +75,7 @@ def test_occasions_labels_the_free_words(desk):
         text = "\n".join(p.text for p in db.pieces())
     assert f"L3 USER {FREE}" in text and f"L5 USER {NO}" in text
     assert "L7 FAILED" in text
-    assert "Suggested path" in text.split("L3 USER")[1].split("L4")[0]
+    assert "CLICKED Suggested path" in text.split("L3 USER")[1].split("L4")[0]
     assert "REFUSED" in text.split("L5 USER")[1].split("L6")[0]
 
 
