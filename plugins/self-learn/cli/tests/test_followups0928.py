@@ -414,7 +414,7 @@ def test_the_steward_may_not_read_the_kept_session_copies(tmp_path, monkeypatch)
     (run_dir / "steward" / "link.jsonl").symlink_to(copy)
 
     spec = steward._session_spec(home, run_dir, "prompt", label="decision")
-    assert spec.containment.read_denied == (str(sessions),)
+    assert str(sessions) in spec.containment.read_denied
     decide = charter.build_can_use_tool(spec.containment, cwd=run_dir)
     allow, deny = "PermissionResultAllow", "PermissionResultDeny"
     # Positive controls: its evidence reads, and its own stage, stay open.

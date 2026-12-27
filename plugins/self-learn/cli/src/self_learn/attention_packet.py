@@ -119,8 +119,10 @@ SECRET_DENY = DenyList(
 def deny_paths(home: Path | str) -> tuple[str, ...]:
     """:data:`SECRET_DENY`'s paths, absolute, for *home*'s cache. A
     ``$XDG_RUNTIME_DIR`` template with the variable unset is left out."""
+    from .primitives import names
+
     cache = str(attention.cache_dir(home))
-    out: list[str] = []
+    out = list(names.private_cache_paths(home))
     for template in SECRET_DENY.paths:
         if template.startswith("$XDG_RUNTIME_DIR"):
             runtime = os.environ.get("XDG_RUNTIME_DIR")

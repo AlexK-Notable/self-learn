@@ -295,7 +295,7 @@ def build_can_use_tool(containment: Containment, *, cwd: Path | str | None = Non
       1. `tool_name` is in the containment's `disallowed_tools` -> DENY
          (belt; `options.disallowed_tools` is the braces and normally
          fires first).
-      2. the enforcement hatch (`C-10`) is open -> ALLOW.
+      2. the enforcement hatch (`C-10`) is open -> ALLOW except private paths.
       3. `tool_name` is in the write family -> a path decision (`C-5`).
       3a. (2026-09-28) the containment names `read_roots`,
          `read_denied` or (2026-10-31) `read_denied_names` and `tool_name`
@@ -347,6 +347,11 @@ def build_can_use_tool(containment: Containment, *, cwd: Path | str | None = Non
             )
 
         if hatch_open:
+            # Opting out of write restrictions never opts private conversations in.
+            if read_denied and tool_name in R | W:
+                problem = _read_decision(tool_name, tool_input, (), read_cwd, read_denied)
+                if problem:
+                    return PermissionResultDeny(message=f"self-learn invocation charter: {problem}")
             return PermissionResultAllow()
 
         if tool_name in W:

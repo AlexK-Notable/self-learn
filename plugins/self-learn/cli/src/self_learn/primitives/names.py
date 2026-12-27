@@ -62,6 +62,16 @@ def home_cache(home: Path | str | None = None) -> Path:
     return _backend().home_cache(home)
 
 
+# No model tool needs copies of earlier calls, trial comparisons, approval
+# records or spending history. Anthropic still uses the original reader file.
+PRIVATE_CACHE = ("sessions", "accounts", "occasions/api-spend.json")
+
+
+def private_cache_paths(home: Path | str) -> tuple[str, ...]:
+    root = home_cache_for(cache_root(), Path(home).expanduser())
+    return tuple(str(root / part) for part in PRIVATE_CACHE)
+
+
 def home_cache_for(app_root: Path, expanded_home: Path) -> Path:
     return _backend().home_cache_for(app_root, expanded_home)
 

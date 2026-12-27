@@ -48,7 +48,8 @@ def fenced(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
     home = make_home(tmp_path)
     monkeypatch.setenv("SELF_LEARN_HOME", str(home))
-    (sessions,) = premise_sweep.fenced_roots(home)
+    sessions = str(premise_sweep.default_cache_dir(home) / "sessions")
+    assert sessions in premise_sweep.fenced_roots(home)
     copy = Path(sessions) / "steward" / "run-0000" / "session.jsonl"
     copy.parent.mkdir(parents=True)
     copy.write_text(f'{{"text": "{SECRET_WORD}"}}\n')
@@ -102,7 +103,7 @@ class TestTheTool:
     def test_the_stewards_session_tool_honours_its_read_fence(self, fenced, tmp_path):
         home, copy, outside = fenced
         spec = steward._session_spec(home, tmp_path / "run", "a brief", label="t")
-        assert spec.containment.read_denied == premise_sweep.fenced_roots(home)  # one directory
+        assert spec.containment.read_denied == premise_sweep.fenced_roots(home)
         assert spec.mcp_toolset is not None
         (tool,) = spec.mcp_toolset.tools
         allowed = asyncio.run(tool.handler({"probe": contains(outside)}))
@@ -119,7 +120,8 @@ class TestTheOtherWaysIn:
         monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
         e = make_env(tmp_path)
         monkeypatch.setenv("SELF_LEARN_HOME", str(e.ledger))
-        (sessions,) = premise_sweep.fenced_roots(e.ledger)
+        sessions = str(premise_sweep.default_cache_dir(e.ledger) / "sessions")
+        assert sessions in premise_sweep.fenced_roots(e.ledger)
         copy = Path(sessions) / "s.jsonl"
         copy.parent.mkdir(parents=True)
         copy.write_text(SECRET_WORD)

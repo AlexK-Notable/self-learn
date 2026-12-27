@@ -160,6 +160,7 @@ def containment_for(
     write_exact: tuple[str, ...] = (),
     spool_dir: Path | str | None = None,
     sessions_dir: Path | str | None = None,
+    private_paths: tuple[str, ...] = (),
     read_roots: tuple[str, ...] = (),
     read_denied: tuple[str, ...] = (),
     read_denied_names: tuple[str, ...] = (),
@@ -184,6 +185,7 @@ def containment_for(
             allowed_tools=allowed_tools,
             disallowed_tools=disallowed_tools,
             write_globs=write_globs,
+            read_denied=private_paths,
             write_exact=(),
             strict_mcp=True,
             default_mode="default" if enforce else None,
@@ -194,6 +196,7 @@ def containment_for(
             disallowed_tools=disallowed_tools,
             write_globs=(),
             write_exact=tuple(write_exact),
+            read_denied=private_paths,
             strict_mcp=True,
             default_mode="default" if enforce else None,
         )
@@ -214,12 +217,11 @@ def containment_for(
             write_exact=(),
             strict_mcp=False,
             default_mode=None,
+            read_denied=private_paths,
         )
     if surface == "steward":
-        # 2026-09-28 (follow-up 5): the steward reads transcripts under
-        # Claude Code's own `projects/` as evidence, unfenced; it may never
-        # read self-learn's kept COPIES of model sessions (`sessions_dir`,
-        # the cache's `sessions/`), which hold other runs' sessions.
+        # Source transcripts remain evidence. Private cache paths never are.
+        # Keep sessions_dir for callers supplying just the original exclusion.
         return Containment(
             allowed_tools=allowed_tools,
             disallowed_tools=disallowed_tools,
@@ -227,7 +229,7 @@ def containment_for(
             write_exact=(),
             strict_mcp=True,
             default_mode="default",
-            read_denied=(f"{sessions_dir}",) if sessions_dir is not None else (),
+            read_denied=private_paths + ((str(sessions_dir),) if sessions_dir is not None else ()),
         )
     if surface == "overseer":
         # 2026-09-28 (the user's words: "it should have a 'sandbox' ... it
