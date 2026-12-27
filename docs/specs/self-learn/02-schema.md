@@ -8093,7 +8093,7 @@ A route is **skipped** for one of these reasons:
 The trial is the id of its run in the usage database (§3a.21). `config set` refuses an entry unless the step is a
 one-turn step, the tier is known, the account is `openai` or `gemini`, the model is a priced one of that provider, no
 other entry has the same step, tier and account, and that run holds an answer to this step at this tier from this model.
-Both a person and an agent must give `--note` with their judgement. At least one answer for that exact
+Both a person and an agent must give `--note` with their judgement to open a route. Clearing the list needs no judgement. At least one answer for that exact
 combination suffices even if other exchanges failed. The trial and the setting confirmation both give the
 numbers answered and failed and the reasons for failures. Claude
 needs no entry.
@@ -8101,7 +8101,9 @@ needs no entry.
 **The approval.** When `config set accounts.opened` has checked an entry against the run, it writes the exact step,
 tier, account, model and run to `<cache>/accounts/approved.json`, together with the judgement from `--note`
 even when the setting itself is unchanged. A call takes a route only when the setting and an
-approval agree in all five, so an entry that was copied or written into the file by hand opens nothing, and no call asks
+approval agree in all five. This guards against copying or typing an entry into the setting by hand. It cannot
+protect against someone who can also write the owner’s private files. Only the doctor and the issuer check
+the trial in the database. No ordinary call asks
 the usage database whether it may be made (§3a.21). With the cache gone the routes are closed until they are set again.
 An invalid or duplicate entry closes the whole list. Unsetting removes the local approval.
 
@@ -8124,7 +8126,9 @@ and `answer`. The whole batch is checked before sending.
 - It lands nothing. The answers go beside Claude's into `<cache>/accounts/trials/<run>.json`. In the usage database it
   is a run of the job `trials` with a call of the original step for each exchange. One that failed is recorded as
   failed, with the model that answered if one did.
-- The comparison includes every attempted exchange and its failure, if any. A trial never changes settings.
+- Self-learn saves the comparison after each exchange, including each failure. Ctrl-C and SIGTERM close the run
+  as interrupted, with the earlier answers still available for judgement. The approval confirmation says the
+  run was cut short. A trial never changes settings.
 - It makes real calls. An agent needs the standing grant, `--note` and `--max-usd X` within the amount the owner agreed.
   For a person the cap is optional. Each booking counts, retries included, even after a refund or a cheaper answer.
   The trial stops and says so before the next booking would put it over X. The monthly limit also applies.
@@ -8132,8 +8136,12 @@ and `answer`. The whole batch is checked before sending.
 **Kept exchanges.** Claude Code writes no transcript of a session on a key, and the plan's are not in this form. While
 `sdk.capture_sessions` is on, `answer` keeps the newest 30 exchanges Claude answered for each one-turn step in
 `<cache>/accounts/samples/<step>/`: step, tier, options, instructions, prompt and answer. None is kept that the secret
-scan stopped. Samples and trial files are private to the user, cleaned of keys, removed after 30 days, and read by
-nothing that self-learn builds for a model.
+scan stopped or whose model has no known tier. Samples and trial files are private to the user, cleaned of keys
+and removed after 30 days. Only an explicit trial reads the exchanges for a model. The permission checks
+for Ask, the steward, premise probes, the worker and its repair, the analyst and UI chat share the private
+cache paths in `primitives.names`. These include session copies, the whole accounts folder and the original
+Anthropic spending file. The overseer can read only its workspace. The miner has no general file reader.
+The session copy setting explains this retention. "Self-learn keeps a copy of each model session’s transcript with summarised thinking. While this is on, self-learn also keeps the newest 30 exchanges of each kind of short job on this machine for 30 days so you can compare answers in trials."
 
 **What a failure leads to.** What counts first is the provider's own code, then the HTTP status, then the kind of the
 fault. A code nobody knows is an unknown failure, whatever its status.
@@ -8177,7 +8185,8 @@ fault. A code nobody knows is an unknown failure, whatever its status.
 there is one, the time it opens again. For the jobs this is what a missing login is today: the work waits and nothing
 counts against the text. A call that **ended** at its own fault carries `environment=False`.
 
-Running out of a job's own allowance during a retry ends that part alone. The You page passes the known
+Running out of a job's own allowance during a retry ends that part alone. Its failure still appears
+in the night's status. A refused dedicated key points to `SELF_LEARN_ANTHROPIC_API_KEY` in the host service environment. The You page passes the known
 login, key or quota remedy to the host beside a generic reason. Only a login or a rejected credential raises the
 sign-in item. Summaries keep exit 4 for an account hold. Only a setup that would bill money hides the button.
 A busy service, an expired login or a used-up plan keeps its own explanation and any next step.
@@ -8243,26 +8252,23 @@ cost cannot be bounded from the documentation, so nothing of it is built until a
   A WARN is an invalid setting, an account in the order that cannot be used
   though its key is there, a step that no account can take, and a payer that is not confirmed. A missing
   host key also warns when it is the only account in the order or its record shows use this month. It changes nothing but
-  the saved answer about the payer and its lock. It never sends or writes a notice. When this shell lacks
-  the host's key it identifies a fresh saved answer and its age, or warns how to check from a shell with the key.
+  the saved answer about the payer and its lock. It never sends or writes a notice. It checks every approval
+  against the trial history and warns about missing evidence. When only the host has the key, the doctor
+  keeps it in the same order as settings and shows when the host last confirmed it. Age alone never warns.
+  It warns when the host has given no answer, an unclear answer or a refusal. The next call still checks the payer.
 
 #### Settings
 
-A new group on the settings page, **Who pays for model calls**: "Self-learn sends its short jobs, such as titles and
-reading your conversations, to these accounts in order, each up to its monthly limit. OpenAI keeps what it is sent for
-up to 30 days to look for abuse, longer if a law requires it or to prevent harm, and does not train on it unless data
-sharing was switched on in your OpenAI account. Google keeps it for 55 days for the same purpose and may hold parts of
-it for up to a day to answer faster. It does not train on it when the key belongs to a paid project; from an unpaid one
-it may use it, and people may read it."
+The settings group **Who pays for model calls** says "By default, Claude answers every short job. Self-learn sends a short job to OpenAI or Google only after you run a trial and approve that company’s model for the job. OpenAI keeps what you send for up to 30 days to look for abuse, longer if the law requires it or to prevent harm. OpenAI does not train on it unless you turn on data sharing. Google keeps it for 55 days for the same purpose and may hold parts of it for up to a day to answer faster. Google does not train on it when the key belongs to a paid project. For an unpaid project, Google may use the text for training and people may read it."
 
 All are tier C, without environment or process override, and marked as costing real money.
 
 | Setting | Default | Label and words |
 |---|---|---|
-| `accounts.order` | `anthropic-key, openai, plan, gemini` | **Order of accounts.** "Self-learn asks the first account that is free to answer and goes on to the next when one has reached its limit or fails. An account you leave out is never used for these short jobs. With only “plan” they all run on your Claude plan. The overnight jobs always do, and finding lessons by meaning keeps its own small limit. If you switched on usage credits at Anthropic, those can be charged once your plan is used up; no limit here covers them." |
-| `accounts.opened` | empty | **Jobs tried on other models.** "A job goes to OpenAI or Google only after a trial showed that their model does it as well as Claude. Each entry names the job, the model and the trial. Empty keeps every job on Claude." |
+| `accounts.order` | `anthropic-key, openai, plan, gemini` | **Order of accounts.** "Self-learn asks these accounts in order to write titles, read conversations at night and do other short jobs. Self-learn skips accounts you leave out and tries the next when one fails or reaches its limit. With only “plan”, Claude answers these jobs on your plan. API providers can charge for calls on a key. Anthropic can charge for usage credits after your plan runs out if you enabled them. Self-learn cannot limit those credits." |
+| `accounts.opened` | empty | **Jobs tried on other models.** "You choose which short jobs OpenAI or Google may answer after you compare trial answers with Claude’s. A trial sends up to 30 recorded exchanges containing your conversations to the company you name and costs money on that key. You record your judgement when you approve the model for the job. If you leave this empty, Claude answers all short jobs." |
 | `accounts.gemini_paid_project` | off | **The Gemini key belongs to a paid project.** "Switch this on once you have seen in Google AI Studio that the key's project has billing. Until then nothing of yours is sent to Google for an answer. Finding lessons by meaning is not affected. Switch it off before you change the key, and on again when you have checked the new one's project." |
-| `accounts.other_sign_in` | off | **Overnight jobs without a Claude plan.** "The overnight jobs run on your Claude plan only and wait when something else would be charged. Switch this on if you have no plan and sign in to Claude Code with an API key, a Console account or a cloud. That then pays for them, and self-learn sets no limit." |
+| `accounts.other_sign_in` | off | **Overnight jobs without a Claude plan.** "Self-learn uses your Claude plan login for the nightly search of your sessions for lessons, the nightly decisions about lessons and the weekly review. These three jobs wait if another account would pay. Short jobs follow the order above. If you have no plan, you can switch this on to let an API key, Console account or cloud pay for the three jobs. Self-learn sets no limit on those charges." |
 | `occasions.api_monthly_usd` | 200 | **Monthly limit for the Anthropic key.** "The most self-learn may charge to your Anthropic key in one calendar month (UTC), by its own estimate. At the limit its work goes to the next account; 0 never uses the key. A limit set at Anthropic itself is the safest stop." |
 | `accounts.openai_monthly_usd` | 90 | **Monthly limit for the OpenAI key.** The same, for OpenAI. |
 | `accounts.gemini_monthly_usd` | 10 | **Monthly limit for the Gemini key.** The same, for Google, and: "The weekly search's embeddings have a limit of their own." |
@@ -8346,7 +8352,9 @@ settings` and the first save of a new usage database work.
 **Known limits, not built for.** What the web UI starts has no paid key and, outside `mine kick`, no Gemini key, so it
 uses the plan. Even on the plan, a busy service gets only one retry after five seconds unless the provider
 specifies another delay. A lost connection or timeout after a paid send keeps the full booking. A retry books
-again. A failed OpenAI request keeps its booking though it may have cost nothing. A sign-in that changes is seen
+again. When Claude Code reports a malformed request only as an unfamiliar 400 message, the key may rest
+for an hour and the plan may get the same malformed request once. A failed OpenAI request keeps its booking
+though it may have cost nothing. A sign-in that changes is seen
 up to four hours later; `doctor accounts` asks at once. `claude auth status` also reads the person's Claude Code
 settings, which a session of self-learn does not, so a key set there holds the plan without need. A Gemini key that is
 exchanged while its switch is on is not noticed.

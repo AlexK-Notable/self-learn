@@ -153,7 +153,8 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   `occasions.api_monthly_usd` covers every short job on the Anthropic key.
   Set `accounts.order` to `plan` to keep them on the login. Switch the Google
   confirmation off before changing the key. Even a person needs `--note`
-  to set `accounts.opened` after judging a trial.
+  to open a route with `accounts.opened` after judging a trial. Clearing the list
+  needs no judgement.
 - `accounts trial` sends private exchanges to the named provider and makes
   real calls on the owner's credit. An agent runs it only within an amount
   the owner has explicitly agreed to, with that ceiling as `--max-usd`,

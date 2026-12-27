@@ -867,6 +867,14 @@ def test_accounts_page_shows_real_money_rows_and_months(tmp_path):
 
     intro = next(group.intro for group in GROUPS if group.id == "accounts")
     assert "30 days" in intro and "55 days" in intro and intro in text
+    assert intro.index("Claude") < intro.index("30 days") and intro.index("trial") < intro.index("30 days")
+    jobs = _row_html(text, "setting-row-accounts-other_sign_in")
+    assert all(word in jobs for word in ("nightly search", "nightly decisions", "weekly review", "short jobs"))
+    opened = _row_html(text, "setting-row-accounts-opened")
+    assert all(word in opened for word in ("30", "conversations", "costs money", "company"))
+    advanced = client.get("/settings?group=advanced")
+    capture = _row_html(advanced.text, "setting-row-sdk-capture_sessions")
+    assert all(word in capture for word in ("newest 30", "30 days", "trials", "this machine"))
     for name in (
         "accounts-order",
         "accounts-opened",
