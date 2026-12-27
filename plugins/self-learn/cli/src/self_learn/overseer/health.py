@@ -154,7 +154,7 @@ _OCCASION_KINDS = (
 #: What the occasion rows mean and what the overseer may do about them, for
 #: its phase-B prompt (`overseer/run.py`).
 OCCASION_FACTS_DOCTRINE = """\
-health.yaml's catalogue_health also holds five rows about occasions: moments, found by reading the
+The catalogue_health files also hold five rows about occasions: moments, found by reading the
 sessions, when a placed lesson's situation really came up. Silence is never a reason to move, reword
 or retire a lesson: a lesson that did not come up may simply not have been needed. That holds for
 every count of silence you are given (a zero-fire nudge, a catalogue line with no fires, a skill no
@@ -325,7 +325,7 @@ def lesson_occasion_rows(home: Path, since: str) -> tuple[list[dict[str, Any]], 
 #: S-248: what the two skill-load rows mean and what the overseer may do
 #: about them, for its phase-B prompt (`overseer/run.py`).
 SKILL_LOAD_FACTS_DOCTRINE = """\
-health.yaml's catalogue_health also holds two rows about skills being loaded, read from the
+The catalogue_health files also hold two rows about skills being loaded, read from the
 transcripts by code. skill-not-loaded: skills that hold placed lessons and that no observed session
 loaded in its window_days (the full 30 days, or fewer when observation began later: never claim more
 than the window says). That alone is no fault: its lessons may not have been needed. Each entry's

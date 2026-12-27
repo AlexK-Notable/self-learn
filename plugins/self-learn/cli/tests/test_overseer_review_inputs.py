@@ -10,7 +10,11 @@ from test_overseer_phase_b_facts import A, B, SWEEP_1, SWEEP_2, SWEEP_3, _seed, 
 
 def _packet(home, stage):
     run._full_inputs(home, stage, (), [], answers_since=None)
-    return YAML(typ="safe").load(stage / "health.yaml")
+    packet = {"catalogue_health": [], "facts": []}
+    for path in [*stage.glob("health*.yaml"), *stage.glob("facts*.yaml")]:
+        for key, items in YAML(typ="safe").load(path).items():
+            packet[key].extend(items)
+    return packet
 
 
 def _rows(packet):
@@ -88,12 +92,25 @@ def _large_packet(tmp_path, monkeypatch):
         "routed_live": [{"id": r["record_id"], "target": r["target"], "bucket": r["bucket"],
                          "routed_at": "2026-10-20", "destination": "claude-md"} for r in rows],
         "open_followups": [{"id": A, "what": "Check after the next compiler release"}],
+        "buckets": [{"bucket": r["bucket"], "pending": 3, "resolved": 12, "deferred": 0,
+                     "routed": 7} for r in rows[:155]],
+        "reference_shelf": [{"id": r["record_id"], "path": r["target"], "reads": 2} for r in rows[:135]],
+        "skill_loads": {"skills": [{"skill": f"builder-{i}", "loads": i} for i in range(110)]},
         "context_budget": {"files": [{"file": r["target"], "words": 120, "lesson": r["record_id"]}
-                                     for r in rows]},
+                                     for r in rows[30:]]},
         "recurrence_suspects": [{"id": r["record_id"], "basis": "failed after changing libraries",
-                                 "example": "Rebuild the object files. " * 5} for r in rows[:80]],
+                                 "title": "Rebuild the object files. " * 7} for r in rows[:80]],
     }
     monkeypatch.setattr(run.health.report, "gather", lambda home: gathered)
+    steps = [{"commit": f"{i:040x}", "subject": f"Edit the build flags for {r['bucket']}",
+              "maker": "person", "at": SWEEP_2} for i, r in enumerate(rows[:85])]
+    monkeypatch.setattr(run.health, "hand_steps_row", lambda *a, **kw: {
+        "kind": "hand-steps-this-week", "state": "ok", "steps": steps, "total": len(steps)})
+    monkeypatch.setattr(run.health, "skill_load_rows", lambda *a: [{
+        "kind": "fired-lines-skill-loads", "value": [
+            {"id": r["record_id"], "fires": 4, "skills": ["builder", "debugger"]} for r in rows[:110]]}])
+    monkeypatch.setattr(run.health, "conditions_diff", lambda **kw: {
+        "kind": "conditions-diff", "hosts": [{"path": r["target"], "mode": "plain"} for r in rows[:190]]})
     packet = _packet(home, tmp_path / "second")
     # A consumer of the ordinary feed still gets the complete lists.
     full = {item.key: item.value for item in conditions.feed(home)}
@@ -115,13 +132,25 @@ def test_only_reach_exceptions_and_open_followups_in_catalogue_health(tmp_path, 
 
 def test_large_health_file_fits_one_read(tmp_path, monkeypatch):
     packet, rows = _large_packet(tmp_path, monkeypatch)
-    path = tmp_path / "second" / "health.yaml"
+    stage = tmp_path / "second"
+    paths = [*stage.glob("health*.yaml"), *stage.glob("facts*.yaml")]
+    assert sum(len(p.read_text(encoding="utf-8")) for p in paths) >= 130_000
+    assert sum(len(p.read_text(encoding="utf-8")) for p in stage.glob("health*.yaml")) >= 55_000
+    prompt = run._phase_b_prompt(stage, (), ())
+    for path in paths:
+        assert len(path.read_text(encoding="utf-8")) < 40_000, path.name
+        assert path.stat().st_size < 256 * 1024
+        assert len(path.read_bytes().splitlines()) <= 2000
+        assert path.name in prompt
+    assert (stage / "facts.yaml").exists()
+    assert "facts" not in YAML(typ="safe").load(stage / "health.yaml")
+    assert run._staged_hand_steps(stage)["total"] == 85
+    assert len(packet["catalogue_health"]) == len(_rows(packet))
     assert len(_rows(packet)["recurrence-suspects"]["value"]) == 80
-    assert rows[-1]["target"] in path.read_text(encoding="utf-8")
-    assert path.stat().st_size < 256 * 1024
-    assert len(path.read_bytes().splitlines()) <= 2000
+    assert rows[-1]["target"] in str(packet["facts"])
 
 
 def test_review_instructions_name_the_actual_health_inputs(tmp_path):
     prompt = run._phase_b_prompt(tmp_path, (), ())
     assert "open-followups" in prompt and "surface-reach" in prompt and "delivery_gap" in prompt
+    assert "facts.yaml" in prompt and "offset" in prompt and "next unread line" in prompt

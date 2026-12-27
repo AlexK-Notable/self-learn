@@ -746,7 +746,7 @@ def _rules(phase: str, *, report_receipts: bool = False) -> str:
             "",
             "report.md: the headings in report_headings_in_order, and between",
             "Catalogue health and Questions for you the heading in",
-            "report_hand_steps_heading, one line per hand step in health.yaml's",
+            "report_hand_steps_heading, one line per hand step in the catalogue's",
             "hand-steps-this-week row (the runner adds any step you leave out).",
             "",
             "Phase B files: report.md, findings.yaml, questions.yaml,",

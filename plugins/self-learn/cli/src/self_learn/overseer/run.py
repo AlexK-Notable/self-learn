@@ -691,6 +691,33 @@ def _yaml_text(data: Any, *, compact: bool = False) -> str:
     return stream.getvalue()
 
 
+def _stage_pages(stage: Path, name: str, key: str, rows: list[dict[str, Any]]) -> None:
+    """Keep whole YAML rows together. A Read can hit its token cap well
+    before the file size limit. Leave room for line numbers and for variation
+    in token density, and tell the reader how to finish an outsized row."""
+    pages: list[list[dict[str, Any]]] = [[]]
+    size = lines = 0
+    for row in rows:
+        text = _yaml_text([row], compact=True)
+        if pages[-1] and (size + len(text) > 32_000 or lines + text.count("\n") > 1600):
+            pages.append([])
+            size = lines = 0
+        pages[-1].append(row)
+        size += len(text)
+        lines += text.count("\n")
+    for number, page in enumerate(pages, 1):
+        filename = name if number == 1 else f"{name}-{number:03d}"
+        _write_stage(stage, stage / f"{filename}.yaml", _yaml_text({key: page}, compact=True))
+
+
+def _pages(stage: Path, name: str) -> list[Path]:
+    """Only the runner's numbered file names, never paths from the packet."""
+    return [stage / f"{name}.yaml", *sorted(
+        path for path in stage.glob(f"{name}-*.yaml")
+        if re.fullmatch(rf"{name}-[0-9]+\.yaml", path.name) and not path.is_symlink()
+    )]
+
+
 def _journal_block(phase: str) -> str:
     """The journal instructions both phase prompts carry (2026-09-24).
 
@@ -935,10 +962,13 @@ resolved -- say so and move on rather than treating it as an error.
 A parked case whose parked_reason is ledger-refused means the steward decided the lesson and the
 ledger refused its line for a reason only a person or a different decision can fix; the case
 quotes the ledger's words.
-Read catalogue_health first in health.yaml. Review open-followups, including old ones, and say
+Read every catalogue_health file in order: {', '.join(p.name for p in _pages(stage, "health"))}.
+Then read the remaining conditions under facts in {', '.join(p.name for p in _pages(stage, "facts"))}.
+If Read cuts a file short, use offset to continue at the next unread line until you reach the end.
+Review open-followups, including old ones, and say
 which still need attention. surface-reach has counts by destination and only exceptions in rows:
 unreachable, unmeasurable, or reachable with a delivery_gap (no observed delivery). Unknown counts
-are not zero. Use lessons/ for individual placements. The remaining conditions are under facts.
+are not zero. Use lessons/ for individual placements.
 Report on each of the following rows. premise-check: how many placed lessons record no premises yet,
 written probes with no reading on three sweeps in a row, failing_placements (use each failed_check,
 where, reason and since from the sweep, checking last_observed against the current lesson), and
@@ -2018,11 +2048,8 @@ def _full_inputs(
     # are already in lessons/. Leave the shared conditions feed intact.
     omitted = {"report.routed_live", "report.surface_reach", "report.open_followups"}
     facts = [asdict(item) for item in conditions.feed(home) if item.key not in omitted]
-    _write_stage(
-        stage,
-        stage / "health.yaml",
-        _yaml_text({"catalogue_health": health.gather(home), "facts": facts}, compact=True),
-    )
+    _stage_pages(stage, "health", "catalogue_health", health.gather(home))
+    _stage_pages(stage, "facts", "facts", facts)
 
 
 def _safe_questions(home: Path) -> list[dict[str, Any]]:
@@ -2808,7 +2835,7 @@ def _drop_bare_none(lines: list[str], section_start: int) -> None:
         lines.pop(bare_none)
 
 
-#: The packet row phase B's `health.yaml` carries the census in
+#: The packet row phase B's health files carry the census in
 #: (`health.hand_steps_row`), read back by :func:`_staged_hand_steps`.
 HAND_STEPS_ROW_KIND = "hand-steps-this-week"
 #: What the runner writes for a hand step the overseer did not name a gap for.
@@ -2816,10 +2843,18 @@ _GAP_NOT_NAMED = "the overseer did not name the gap"
 
 
 def _staged_census_if_any(stage: Path) -> dict[str, Any] | None:
-    """The census row of the staged ``health.yaml`` (keys the report and the
+    """The census row of the staged health files (keys the report and the
     run record keep), or ``None`` when the stage carries no such row."""
+    for path in _pages(stage, "health"):
+        census = _census_on_page(path)
+        if census is not None:
+            return census
+    return None
+
+
+def _census_on_page(path: Path) -> dict[str, Any] | None:
     try:
-        data = _yaml_mapping(stage / "health.yaml")
+        data = _yaml_mapping(path)
     except (OSError, OverseerError):
         data = None
     rows = data.get("catalogue_health") if isinstance(data, dict) else None
@@ -2837,7 +2872,7 @@ def _staged_census_if_any(stage: Path) -> dict[str, Any] | None:
 
 def _staged_hand_steps(stage: Path) -> dict[str, Any]:
     """The week's census of hand steps as phase B was given it: the
-    ``hand-steps-this-week`` row of the staged ``health.yaml`` (S-105).
+    ``hand-steps-this-week`` row of the staged health files (S-105).
     A stage with no such row, or a file that does not read, answers a census
     of state ``unavailable`` -- which the report says in words -- and never
     an empty week: an unread packet must not read as "nothing happened"."""
@@ -5466,7 +5501,7 @@ def _prepare_manifest(
         # is put back. `None` when it holds only its header line.
         "journal": journal_text,
         # S-105: the week's census of hand steps, as phase B was given
-        # it (`health.yaml`'s `hand-steps-this-week` row), so a resume's
+        # it (the `hand-steps-this-week` row), so a resume's
         # published report lists the same steps the overseer read. The rebuilt
         # stage of a resume has no `health.yaml`. A record made before this
         # field has none and its report is left as the model wrote it.
