@@ -968,6 +968,8 @@ def _placement_item(move: Any, basis: str) -> dict:
         "since": move.since,
         "now_at": move.observed_at,
     }
+    if move.since_lower_bound:
+        item["since_lower_bound"] = True
     if move.detail:
         item["detail"] = _one_line(move.detail)
     if move.group:
@@ -1567,9 +1569,10 @@ def _intact_region_lines(home: Path, record_id: str) -> list[str]:
 def _placement_item_lines(home: Path, record: Record, item: Mapping[str, Any]) -> list[str]:
     """A ``source: placement`` mover as brief lines (S-104)."""
     pid = str(item.get("premise"))
+    label = "at least since" if item.get("since_lower_bound") else "first seen"
     lines = [
         f"  placement {pid} moved: {_PLACEMENT_WORDS.get(pid, 'its placement failed')} "
-        f"(failing on two daily checks running; first seen {item.get('since')}, last "
+        f"(failing on two daily checks running; {label} {item.get('since')}, last "
         f"{item.get('now_at')})",
         f"    claim: {_clip(item.get('claim'), 300)}",
         f"    what the check saw: {_clip(item.get('now'), 300) or '(not shown)'}",

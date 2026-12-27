@@ -1109,6 +1109,7 @@ class Judgement:
     confirmed: bool = False
     row: dict | None = None
     since: str | None = None
+    since_lower_bound: bool = False
 
 
 def _later_than(row_at: object, baseline_at: object) -> bool:
@@ -1182,15 +1183,13 @@ def judge_placement(rows: list[dict]) -> Judgement:
         return Judgement(premises.VERDICT_UNAVAILABLE, False, latest)
     if not latest.get("failing"):
         return Judgement(premises.VERDICT_HOLDS, False, latest)
-    run_rows: list[dict] = []
-    for row in reversed(rows):
-        if row.get("failing") and row.get("value_sha") == latest.get("value_sha"):
-            run_rows.append(row)
-        else:
-            break
-    run_rows.reverse()
-    since = str(run_rows[0].get("observed_at") or run_rows[0].get("sweep"))
-    return Judgement(premises.VERDICT_MOVED, len(run_rows) >= STABLE_SWEEPS, latest, since)
+    # Confirmation requires consecutive measurements. The first sighting
+    # can predate that streak, including a night we could not measure.
+    count = _failing_run(rows)
+    first = rows[-count]
+    since = latest.get("failing_since") or first.get("observed_at") or first.get("sweep")
+    lower_bound = not latest.get("failing_since") or bool(latest.get("failing_since_lower_bound"))
+    return Judgement(premises.VERDICT_MOVED, count >= STABLE_SWEEPS, latest, str(since), lower_bound)
 
 
 @dataclass(frozen=True)
@@ -1215,6 +1214,7 @@ class Movement:
     on_change: str = "re-decide"
     #: S-241/B2: a content premise's marks (`_Fact.marks`), from its row.
     marks: Mapping[str, str] | None = None
+    since_lower_bound: bool = False
 
 
 def _row_marks(row: Mapping) -> dict[str, str] | None:
@@ -1275,6 +1275,7 @@ def confirmed_moves(
                     since=str(judged.since), observed_at=str(judged.row.get("observed_at")),
                     detail=str(judged.row.get("detail") or ""), group=judged.row.get("group"),
                     marks=_row_marks(judged.row),
+                    since_lower_bound=judged.since_lower_bound,
                 )
             )
     out.sort(key=lambda m: (m.since, m.record_id, m.premise_id))
@@ -1310,6 +1311,7 @@ def confirmed_placement_moves(
                 since=str(judged.since), observed_at=str(judged.row.get("observed_at")),
                 detail=str(judged.row.get("detail") or ""), group=judged.row.get("group"),
                 marks=_row_marks(judged.row),
+                since_lower_bound=judged.since_lower_bound,
             )
         )
     out.sort(key=lambda m: (m.since, m.record_id, m.premise_id))
@@ -1359,14 +1361,20 @@ def placement_rows_since_route(rows: list[dict], routed_at: object) -> list[dict
 
 
 def _carry_failure(prior: list[dict], row: dict) -> None:
-    """Preserve the start of this run of failures past history eviction.
-    The first retained row of an older cache gives only a lower bound."""
-    if not row.get("failing"):
+    """Remember a possible earlier sighting through a measurement gap.
+    Never put the old value in the measurement fields used for confirmation."""
+    last = prior[-1] if prior else {}
+    previous = last.get("value_sha") if last.get("failing") else last.get("failing_value_sha")
+    if row["state"] == premises.OBS_UNAVAILABLE:
+        if not previous:
+            return
+        row["failing_value_sha"] = previous
+        row["failing_since_lower_bound"] = True
+    elif not row.get("failing"):
         return
-    if not prior or not prior[-1].get("failing") or prior[-1].get("value_sha") != row["value_sha"]:
+    elif previous != row["value_sha"]:
         row["failing_since"] = row["observed_at"]
         return
-    last = prior[-1]
     row["failing_since"] = last.get("failing_since") or judge_placement(prior).since
     if not last.get("failing_since") or last.get("failing_since_lower_bound"):
         row["failing_since_lower_bound"] = True
@@ -1398,7 +1406,12 @@ def _placement_reading(
     elif judged.verdict == premises.VERDICT_MOVED:
         verdict = premises.VERDICT_MOVED
         if judged.confirmed:
-            detail += f"; confirmed: failing on {_failing_run(rows)} sweeps running since {judged.since}"
+            count = _failing_run(rows)
+            start = rows[-count].get("observed_at") or rows[-count].get("sweep")
+            detail += f"; confirmed: failing on {count} sweeps running since {start}"
+            if judged.since != start:
+                label = "at least since" if judged.since_lower_bound else "first seen"
+                detail += f"; {label} {judged.since}"
         else:
             detail += "; first sight: the next sweep confirms it"
     else:

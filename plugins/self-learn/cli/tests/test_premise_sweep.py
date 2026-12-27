@@ -228,6 +228,66 @@ def test_review_dates_the_same_failure_across_history_eviction_and_restarts(env,
     assert failures() == [after_move]
 
 
+@pytest.mark.parametrize("missed", [1, 4])
+def test_long_failure_survives_unmeasured_nights_but_needs_confirmation_again(env, sw, monkeypatch, missed):
+    from self_learn.overseer import health
+
+    path = seed(env, A)
+    sw.cache = premise_sweep.default_cache_dir(env.ledger)
+    knobs = fake_reach(monkeypatch, env, [A], state="unreachable", reason="plugin-disabled")
+    sw.sweep()
+    first = sw.history()[A, "@reach"][-1]["observed_at"]
+    for _ in range(5):
+        sw.sweep()
+    assert sw.moves("@reach")
+    knobs.update(state="unmeasurable")
+    for _ in range(missed):
+        sw.sweep()
+        assert not sw.moves("@reach")
+    knobs.update(state="unreachable")
+    sw.sweep()
+    assert not sw.moves("@reach")
+    sw.sweep()
+    assert sw.moves("@reach")
+    sw.sweep()  # even the gap itself has now aged out
+    facts = health.premise_facts(env.ledger, cache_dir=sw.cache)
+    failure, = [f for f in facts["failing_placements"] if f["placement"] == f"{A}@reach"]
+    assert failure["since"] == "at least since " + first
+    item, = [i for i in steward_inputs.placement_moves(env.ledger)[A].items if i["premise"] == "@reach"]
+    assert item["since"] == first
+    brief = steward_inputs._placement_item_lines(env.ledger, Record.from_path(path), item)
+    assert "at least since " + first in brief[0]
+    reader = premise_sweep.placement_reader(sw.cache, now=lambda: T0 + sw.day * DAY)
+    reading, = [r for r in reader(env.ledger, Record.from_path(path)) if r.premise_id == "@reach"]
+    assert "at least since " + first in reading.detail
+
+    # A different value after a gap, or a measured recovery, really does restart the date.
+    for state, reason in (("unmeasurable", "missing"), ("reachable", "missing")):
+        knobs.update(state=state)
+        sw.sweep()
+        knobs.update(state="unreachable", reason=reason)
+        sw.sweep()
+        restarted = sw.history()[A, "@reach"][-1]["observed_at"]
+        sw.sweep()
+        facts = health.premise_facts(env.ledger, cache_dir=sw.cache)
+        failure, = [f for f in facts["failing_placements"] if f["placement"] == f"{A}@reach"]
+        assert failure["since"] == restarted
+
+
+def test_steward_gets_the_carried_failure_date_beyond_three_nights(env, sw, monkeypatch):
+    seed(env, A)
+    sw.cache = premise_sweep.default_cache_dir(env.ledger)
+    fake_reach(monkeypatch, env, [A], state="unreachable", reason="plugin-disabled")
+    sw.sweep()
+    first = sw.history()[A, "@reach"][-1]["observed_at"]
+    for _ in range(5):
+        sw.sweep()
+    items = steward_inputs.placement_moves(env.ledger)[A].items
+    reach, = [item for item in items if item["premise"] == "@reach"]
+    assert reach["since"] == first
+    assert sw.moves("@reach")[0].since == first
+
+
 def test_old_failure_stays_a_lower_bound_even_after_the_old_rows_expire(env, sw, monkeypatch):
     from self_learn.overseer import health
 

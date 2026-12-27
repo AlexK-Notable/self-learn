@@ -832,8 +832,8 @@ def premise_facts(
                     unmeasurable += 1
                 elif judged.verdict == premises.VERDICT_MOVED and judged.confirmed:
                     latest = rows_[-1]
-                    since = _staged_reason(latest.get("failing_since") or judged.since)
-                    if not latest.get("failing_since") or latest.get("failing_since_lower_bound"):
+                    since = _staged_reason(judged.since)
+                    if judged.since_lower_bound:
                         since = "at least since " + since
                     failing.append({
                         "placement": f"{rec.id}{pid}",
