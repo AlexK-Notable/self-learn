@@ -20,7 +20,7 @@ from ..invocation import failure_class
 from ..primitives import locks, yamlio
 from ..scan import scan
 from ..usage import db, record
-from . import approvals, claude, exchanges, gemini, https, keys, money, openai, prices, rests
+from . import additions, approvals, claude, exchanges, gemini, https, keys, money, openai, prices, rests
 from .errors import CallFailed
 
 _halt: ContextVar[threading.Event | None] = ContextVar("halt", default=None)
@@ -361,7 +361,6 @@ def _answer(home: Path, req: Ask) -> Answer:
     tier = prices.tier(req.model)
     wants_json = req.step not in _TEXT if req.wants_json is None else req.wants_json
     sensitive = bool(scan(req.instructions) or scan(req.prompt))
-    size = len(req.instructions.encode()) + len(req.prompt.encode())
     progress = req.tag.progress
     totals = Totals(model=req.model)
     notes: dict[str, str] = {}
@@ -441,6 +440,8 @@ def _answer(home: Path, req: Ask) -> Answer:
         if not skip and time.monotonic() >= cutoff:
             call.skipped(dict(row, result="skipped", reason="timed-out", call_id=None))
             raise failure("timed-out", _WORDS["timed-out"])
+        told = additions.told(req.step, account, req.instructions)
+        size = len(told.encode()) + len(req.prompt.encode())
         token = None
         amount = Decimal(0)
         if req.trial and model and not skip:
@@ -526,7 +527,7 @@ def _answer(home: Path, req: Ask) -> Answer:
                 client = openai if account == "openai" else gemini
                 reply = client.send(
                     token,
-                    req.instructions,
+                    told,
                     req.prompt,
                     wants_json=wants_json,
                     deadline=started + req.timeout,

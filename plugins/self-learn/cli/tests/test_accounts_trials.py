@@ -14,7 +14,7 @@ import pytest
 from test_accounts_route import ask_one, rows, Sessions, said, failed, home, private, OK, OA, OPEN, GOOGLE, BUSY, config
 
 from self_learn import cli, settings, usage
-from self_learn.accounts import keys, money, https, prices
+from self_learn.accounts import additions, keys, money, https, prices
 
 STEP = "occasions.read"
 SECRET = "ghp_" + "uR7PtB4x2" * 4
@@ -135,7 +135,7 @@ def test_trial_defaults_to_five_only_named_model_no_reference_in_prompt(home, mo
     assert [body["input"][1]["content"] for body in web[1]] == [f"Question {i}" for i in range(5, 0, -1)]
     assert "Earlier answer" not in json.dumps(web[1])
     assert all(
-        b["model"] == OPEN and b["input"][0] == dict(role="developer", content="return JSON") and "tools" not in b
+        b["model"] == OPEN and b["input"][0] == dict(role="developer", content=additions.told(STEP, "openai", "return JSON")) and "tools" not in b
         for b in web[1]
     )
     assert (
@@ -184,7 +184,7 @@ def test_trial_ceiling_counts_what_a_call_cost_or_the_most_it_could_have(home, m
     """The ceiling fits one call and not a cent more. A call that failed without saying what it cost fills it too."""
     capture(home, monkeypatch, 2)
     web[0].extend([BUSY if retry else OK, OK])
-    amount = prices.worst(OPEN, len("return JSONQuestion 1"))
+    amount = prices.worst(OPEN, len(additions.told(STEP, "openai", "return JSON") + "Question 1"))
     assert trial("--max-usd", str(amount)) != 0
     assert len(web[1]) == 1 and "--max-usd" in capsys.readouterr().out
 
@@ -193,7 +193,7 @@ def test_trial_goes_on_while_the_real_cost_leaves_room(home, monkeypatch, web, c
     """Five calls whose worst cases come to far more than the ceiling, and whose real cost does not."""
     capture(home, monkeypatch, 5)
     web[0].extend([OK] * 5)
-    worst = prices.worst(OPEN, len("return JSONQuestion 1"))
+    worst = prices.worst(OPEN, len(additions.told(STEP, "openai", "return JSON") + "Question 1"))
     assert trial("--max-usd", str(1.5 * worst)) == 0
     assert len(web[1]) == 5 and "5 answered" in capsys.readouterr().out
     (path,) = (folder(home) / "trials").glob("*.json")
@@ -207,11 +207,30 @@ def test_trial_stops_when_the_real_cost_reaches_the_ceiling(home, monkeypatch, w
     dear = copy.deepcopy(OK)
     dear[1][-1]["response"]["usage"].update(output_tokens=30_000, total_tokens=30_000 + OA["input_tokens"])
     web[0].extend([dear] * 5)
-    worst = prices.worst(OPEN, len("return JSONQuestion 1"))
+    worst = prices.worst(OPEN, len(additions.told(STEP, "openai", "return JSON") + "Question 1"))
     assert trial("--max-usd", str(2.2 * worst)) != 0
     (path,) = (folder(home) / "trials").glob("*.json")
     assert len(web[1]) == 3 and 0 < float(json.loads(path.read_text())["spent"]) <= 2.2 * worst
     assert "--max-usd" in capsys.readouterr().out
+
+
+def test_an_addition_reaches_only_its_step_and_account(home, monkeypatch, web):
+    """After the instructions, once, booked with them, and never in a Claude session or a kept exchange."""
+    monkeypatch.setattr(additions, "_TEXT", {(STEP, "openai"): "Hold back."})
+    session = Sessions(home, monkeypatch, said())
+    ask_one(home, instructions="return JSON")
+    assert session.specs[0].doctrine == "return JSON"
+    (kept,) = (folder(home) / "samples" / STEP).glob("*.json")
+    assert json.loads(kept.read_text())["instructions"] == "return JSON"
+    booked, real = [], money.reserve
+    monkeypatch.setattr(money, "reserve", lambda *a, **k: booked.append(a[3]) or real(*a, **k))
+    web[0].extend([OK, OK])
+    assert trial() == 0
+    kept.write_text(kept.read_text().replace("return JSON", "return JSON\\n\\nHold back."))
+    assert trial() == 0
+    assert [body["input"][0]["content"] for body in web[1]] == ["return JSON\n\nHold back."] * 2
+    assert booked == [len("return JSON\n\nHold back.question")] * 2
+    assert additions.told("occasions.check", "openai", "x") == additions.told(STEP, "gemini", "x") == "x"
 
 
 def test_agent_requires_standing_grant_note_and_bound(home, monkeypatch, web):
