@@ -1602,7 +1602,11 @@ in §13.2, with the month's pieces as the corpus. Work that nobody read within
 most `occasions.calls_per_night` calls. At the defaults that is 45 groups of
 40, up to 1,800 pieces a night. Select untried pieces before retries,
 newest first within each group. A tool call keeps up to 2,000 redacted
-characters and a row with a tool call has the same limit. The method
+characters and a row with a tool call has the same limit. Start a fresh
+piece after 3,600 characters or before exceeding 5,000. Reserve 1,024
+characters alongside a call for its result. A result can cross the
+3,600-character target. A personal turn or a change between copied and
+fresh work still starts a piece. The method
 (`references/occasions-method.md`, versioned like `miner-method.md`), the output
 shape and the user and skill lessons are the instructions, the same bytes for
 every call of a run, so the prompt cache serves them after the first call, which
@@ -1649,12 +1653,19 @@ and `failed` otherwise.
 
 **The second look** *(S-NEXT-a4)*. For `ignored`, `problem` and `unclear`,
 `occasions/checker.py` gives another agent the lesson in full and the claim.
-Reopen the piece and neighbours from the original transcript, verifying
-physical rows against stored times, row keys and the redacted excerpts.
-Send only whole redacted text, tool calls and results. If needed to fit
-150,000 characters, keep only the cited row with the claim and lesson.
-A missing, mismatched or oversized cited row leaves the finding
-`cannot-tell` without spending a call (`unavailable`). The checker does not learn whether the lesson
+Reopen the cited piece from the original transcript. Verify each physical
+row against its stored time, key and digest of the original entry, so a new
+redaction rule can change the displayed text without changing the match.
+Older pieces have only the time, key and excerpt. Check their visible text
+under current redaction, allowing for the old tool limit and changed
+redaction labels. Send whole verified rows with current redaction and
+the neighbouring pieces as redacted excerpts. To fit 150,000 characters
+drop neighbours first, then other rows of the piece.
+A missing or mismatched cited row leaves the finding `cannot-tell`
+without spending a call (`unavailable`). Retry a read failure, a legacy
+citation whose redaction prevents verification, or a citation too large
+even on its own under the seven-day rule below.
+The checker does not learn whether the lesson
 had been shown or who found the moment. It says first whether the situation
 came up, then how it ended. A finding whose situation came up is recorded as
 checked, with the ending it gives (`unclear` when the log does not show one).
@@ -1689,6 +1700,9 @@ occasion in the past 30 days since its current placement. Start with lessons
 never tried in their current wording, then the ones waiting longest since
 the last try. An unsuccessful judgement leaves the search unfinished. It
 comes after untried lessons and ahead of successes from the same run.
+A judge accepting the same undecided pair again also counts as a try.
+Clear any one-off priority for that lesson and leave the search unfinished.
+The pair stays undecided and cannot count as a reader miss.
 
 The first model answer, including a description or an unusable response,
 uses the week. Allow the seventh night to open up to twelve hours earlier.

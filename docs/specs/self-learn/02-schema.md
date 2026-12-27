@@ -6599,10 +6599,12 @@ from and the times it did not hold.
   While a retry is pending, committed reading rows record `turn_ids` to avoid
   replaying resumed or forked copies.
 - **What the reader sees** *(S-264, `portrait/words.py`)*. Beside each turn, the
-  agent's messages since the previous reply, in order, up to 8,000 characters
-  including separators and cut marks. Prefer messages sharing words with the
-  reply, then longer messages, so progress notes leave room for reports.
-  A long message loses its middle and says so. Where they answer a question form by picking
+  agent's messages in order, up to 8,000 characters including separators and
+  cut marks. Go back to the previous reply once there is an agent message.
+  Consecutive replies can answer the same report without reopening its form.
+  Keep the newest message first. Spend the remaining space on earlier
+  messages sharing words with the reply, then longer messages. Mark gaps
+  and cuts. If no earlier message is visible, say only that. Where they answer a question form by picking
   or by typing instead, show every question with each option's label, description and
   preview, as the agent put them. A form over 12,000 characters has its longest texts cut, each with a mark, and keeps
   every question and option. What came before a turn is found by the row each row
@@ -6615,10 +6617,13 @@ from and the times it did not hold.
   guesser comes from a session of its own for each decision, shown the
   conversation up to the agent's last words before the reply, at most 24,000
   characters, by the same links, so that nothing of the reply, of a stretch they
-  rewound, or of what came later is in it. Keep the last agent turn, then
-  the person's earlier turns, then first responses, questions and longer reports, then short
-  updates, newest first within each group. Present the excerpts in their
-  original order. Where the rows do not say what the reply follows, it is
+  rewound, or of what came later is in it. Reserve space for the last agent
+  turn and an earlier report in the latest exchange. Prefer substantial
+  messages, questions and first responses. Keep a short first recommendation
+  alongside the report when both fit in 8,000 characters. Give the remaining
+  space to the person's earlier turns before other reports
+  and brief updates, newest first within each group. Count omitted messages
+  by speaker and present the excerpts in their original order. Where the rows do not say what the reply follows, it is
   not tested. The guess, too, is made one decision a call. The row keeps those words as its `situation` and
   has `blind: true`; a row without `blind` is from before this, was worded by the reader,
   and counts as not blind. Each session also says its part to the person: the wording one the decision, the guessing
@@ -6642,8 +6647,9 @@ from and the times it did not hold.
   the model first; a second session compares (`same | partly | different`). It is given the
   reader's `did`, the person's reply and what they `picked`. The reply and click
   take precedence. Only after guessing, the comparison and the miss review
-  reopen the transcript by session and turn UUID for the full reply under
-  the usual authorship, paste and redaction rules. If unavailable the saved
+  reopen the transcript by session and turn UUID under the usual authorship,
+  paste and redaction rules. Beyond 4,000 characters keep the beginning and
+  end of the reply with a mark giving the number of characters omitted. If unavailable the saved
   excerpt is marked incomplete. No extra copy of the reply goes into the ledger.
 - **Rethink evidence** *(S-NEXT-a4)*. Keep moments cited on either side of
   current entries whole. To fit 560,000 characters, omit the situation from
