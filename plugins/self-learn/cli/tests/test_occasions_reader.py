@@ -256,10 +256,26 @@ def test_a_night_reads_newest_first_from_one_shared_list(desk, noted):  # noqa: 
     assert (2, 0, 2, True) in [n[:4] for n in noted["occasions.pieces_per_call"]]
 
 
+def test_a_call_says_which_lessons_came_after_which_pieces(desk):
+    """One call holds work from before and after a lesson was placed; the list of lessons is the same for both."""
+    lesson(desk.home, OTHER, "Closing the shed.", placed=(NOW - timedelta(hours=5)).isoformat())
+    desk.log("before", "close the shed", at=NOW - timedelta(days=1))
+    desk.log("after", "shut the shed")
+    model = desk.model(lambda spec: {"occasions": []})
+    with store.Store.open(desk.home) as db:
+        cut(desk, db)
+        reader.run(desk.home, db, NOW)
+    spec, = model.specs
+    head, *shown = spec.prompt.split("\n=== PIECE ")
+    earlier, = (block.split(" ")[0] for block in shown if "close the shed" in block)
+    later, = re.findall(r"^=== PLACED LATER.*\n(.*)$", head, re.M)
+    assert OTHER in spec.doctrine and later == f"{OTHER}: not for {earlier}"
+
+
 def test_a_reworded_method_gets_a_new_version():
     text = (reader.worker.package_skill_refs() / reader.METHOD).read_text(encoding="utf-8")
     assert (text.splitlines()[0], hashlib.sha256(text.encode()).hexdigest()) == (
-        "<!-- method-version: 2 -->", "6c5d885fdb2b1c0e5b93c46303742416c32e5bd39a87524e019cf1132b9fb9ad")
+        "<!-- method-version: 3 -->", "28f0cf29bf8487cf1d2b1900937ac9016c470c8890ac3c41e940101d049d30b3")
 
 
 def test_a_run_cut_off_finishes_from_the_saved_answer(desk, monkeypatch):
@@ -390,7 +406,7 @@ def key(desk, monkeypatch):
     settle(desk, reader_enabled="true", route="api", pieces_per_call=1, search_enabled="false")
     with (desk.home / "config.yaml").open("a") as config:
         config.write("accounts:\n  order: anthropic-key\n")
-    monkeypatch.setenv(keys.ANTHROPIC, "placeholder")
+    monkeypatch.setenv(keys.ANTHROPIC, "madeup-key-7f3a")
     desk.log("one", "paint the door", "sand the door", "burn the door")
     seen = SimpleNamespace(specs=[], booked=[], outcomes=[])
 
@@ -868,7 +884,7 @@ def test_a_stopped_reader_still_allows_the_search(desk, monkeypatch, route, aske
     from test_accounts_route import rows
 
     settle(desk, reader_enabled="true", route=route)
-    monkeypatch.setenv(keys.ANTHROPIC, "placeholder")
+    monkeypatch.setenv(keys.ANTHROPIC, "madeup-key-7f3a")
     monkeypatch.setattr(job.search, "is_due", lambda *_: True)
     for name in (keys.GEMINI, keys.EMBED):
         monkeypatch.delenv(name, raising=False)

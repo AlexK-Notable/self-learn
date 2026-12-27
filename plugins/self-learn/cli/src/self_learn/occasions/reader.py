@@ -91,11 +91,18 @@ class Lessons:
                 if flags._in_scope(self.buckets[ids[0]], place, self.projects, ()))
         return self._scopes[cwd]
 
-    def for_piece(self, piece: Piece) -> frozenset[str]:
-        """What could have come up in it: a lesson placed later could not."""
-        ids = [*self.shared, *(rid for name in self.scope(piece.cwd) for rid in self.of_project[name])]
+    def _listed(self, piece: Piece) -> frozenset[str]:
+        """The lessons a call lists for it, whenever they were placed."""
+        return frozenset([*self.shared, *(rid for name in self.scope(piece.cwd) for rid in self.of_project[name])])
+
+    def placed_after(self, piece: Piece) -> frozenset[str]:
+        """The listed lessons that cannot have come up in it: they came later."""
         at = _when(piece)
-        return frozenset(rid for rid in ids if (placed := self.placed[rid]) is None or placed <= at)
+        return frozenset(rid for rid in self._listed(piece) if (placed := self.placed[rid]) is not None and placed > at)
+
+    def for_piece(self, piece: Piece) -> frozenset[str]:
+        """What could have come up in it."""
+        return self._listed(piece) - self.placed_after(piece)
 
     def situation(self, rid: str) -> str:
         record = self.records[rid]
@@ -193,6 +200,17 @@ def _prompt(pieces: Sequence[Piece], lessons: Lessons) -> str:
     for name in sorted({name for piece in pieces for name in lessons.scope(piece.cwd)}):
         where = ", ".join(label(n) for n, piece in enumerate(pieces) if name in lessons.scope(piece.cwd))
         parts += [f"\n=== LESSONS OF ONE PROJECT, only for {where}", *map(lessons.row, lessons.of_project[name])]
+    # The shared list is the same for every call, so what does not hold for these pieces is said here.
+    too_late: dict[str, list[str]] = {}
+    for n, piece in enumerate(pieces):
+        for rid in lessons.placed_after(piece):
+            too_late.setdefault(rid, []).append(label(n))
+    together: dict[tuple[str, ...], list[str]] = {}
+    for rid in sorted(too_late):
+        together.setdefault(tuple(too_late[rid]), []).append(rid)
+    if together:
+        parts.append("\n=== PLACED LATER, after these pieces were written: report none of them there")
+        parts += [f"{', '.join(ids)}: not for {', '.join(where)}" for where, ids in together.items()]
     for n, piece in enumerate(pieces):
         who = {"typed": "", "worker": ", an agent working alone", "subagent": ", a subagent"}[piece.kind]
         folder = tools.clip(Path(piece.cwd or "").name, 80) or "an unknown folder"
