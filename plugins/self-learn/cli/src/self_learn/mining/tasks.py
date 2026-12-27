@@ -400,16 +400,24 @@ def _repository(item: Mapping[str, Any]) -> str:
                 lines.append(f"Unknown or ambiguous commit {ref}")
         when = _parse(item.get("entry_ts"))
 
-        def history(*window: str) -> str:
-            return read("log", "--all", "-40", *window, "--no-ext-diff", "--no-textconv", "--no-renames",
-                        "--format=%h %cI %d %s", "--name-only", "--")
-
+        log_args = ("log", "--all", "--no-ext-diff", "--no-textconv", "--no-renames")
         if when:
-            near = history("--since=" + (when - timedelta(days=1)).isoformat(),
-                           "--until=" + (when + timedelta(hours=6)).isoformat())
-            lines.extend(["Around the item (day before to six hours after, up to 40 commits)",
-                          bounded(near, 4000) or "(none in this view)"])
-        lines.extend(["Newest commits and files (up to 40)", bounded(history(), 4000) or "(none in this view)"])
+            # Git applies -40 before --reverse. Sort subjects by commit
+            # time before taking either side, independently of file counts.
+            nearby = read(*log_args, "--since=" + (when - timedelta(days=1)).isoformat(),
+                          "--until=" + (when + timedelta(hours=6)).isoformat(),
+                          "--format=%ct %h %cI %d %s", "--")
+            rows = sorted((int(stamp), text) for row in nearby.splitlines()
+                          for stamp, _, text in [row.partition(" ")] if stamp.isdigit())
+            at = when.timestamp()
+            after = [text for stamp, text in rows if stamp >= at]
+            before = [text for stamp, text in reversed(rows) if stamp < at]
+            for label, commits_near in (("At or after the item (next six hours)", after),
+                                        ("Before the item (previous day)", before)):
+                lines.extend([label + ", nearest first", bounded("\n".join(commits_near[:40]), 2000)
+                              or "(none in this view)"])
+        newest = read(*log_args, "-40", "--format=%h %cI %d %s", "--name-only", "--")
+        lines.extend(["Newest commits and files (up to 40)", bounded(newest, 4000) or "(none in this view)"])
         if removed:
             lines.insert(0, "Worktree removed. HEAD and status below belong to the parent checkout.")
         try:

@@ -100,3 +100,26 @@ def test_item_history_survives_newer_commits_and_removed_worktree(tmp_path):
     assert "deliver the sample" in fallback and "newer 42" in fallback
     assert "removed" in fallback and "?? uncommitted" in fallback
     assert "unavailable" in read(tmp_path / "other")
+
+
+def test_history_reserves_space_on_both_sides_of_the_item(tmp_path):
+    import os
+
+    def git(*args, stamp="2025-01-10T11:00:00+00:00"):
+        subprocess.check_output(["git", "-c", "user.name=Builder", "-c", "user.email=test@example.org",
+                                 *args], cwd=tmp_path,
+                                env=dict(os.environ, GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp))
+    git("init", "-b", "main")
+    for minute in (28, 29, 31, 32):
+        for n in range(60):
+            (tmp_path / ("test-" + "f" * 85 + str(n))).write_text(str(minute))
+        git("add", "--", "test-*")
+        git("commit", "-m", f"closely spaced {minute}", stamp=f"2025-01-10T11:{minute}:00+00:00")
+    for n in range(42):
+        git("commit", "--allow-empty", "-m", f"later {n}", stamp="2025-01-10T12:00:00+00:00")
+    tools = CheckTools({"T1": item(cwd=str(tmp_path), entry_ts="2025-01-10T11:30:00+00:00")}, tmp_path,
+                       FakeTracker(), frozenset()).toolset()
+    reply = invoke(tools, "repository", item="T1")
+    assert not reply.is_error
+    assert "closely spaced 31" in reply.text and "closely spaced 29" in reply.text
+    assert reply.text.index("closely spaced 31") < reply.text.index("later 41")
