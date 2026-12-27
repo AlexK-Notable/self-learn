@@ -20,7 +20,7 @@ from ..invocation import failure_class
 from ..primitives import locks, yamlio
 from ..scan import scan
 from ..usage import db, record
-from . import approvals, claude, exchanges, gemini, https, keys, money, openai, prices, rests
+from . import additions, approvals, claude, exchanges, gemini, https, keys, money, openai, prices, rests
 from .errors import CallFailed
 
 _halt: ContextVar[threading.Event | None] = ContextVar("halt", default=None)
@@ -65,16 +65,36 @@ def allowance(take: Before, halt: threading.Event | None = None):
 
 @dataclass
 class Trial:
+    """*spent* is what calls really cost, *held* the most that those could
+    have cost whose real cost nobody can say. A trial makes one call at a
+    time, so a call that fits keeps the real cost within *maximum*, as long as
+    it costs no more than was booked for it. One that did is *over_booking*:
+    its whole cost counts, and no call follows it."""
+
     account: str
     model: str
     maximum: Decimal | None
-    booked: Decimal = Decimal(0)
+    spent: Decimal = Decimal(0)
+    held: Decimal = Decimal(0)
     stopped: bool = False
+    over_booking: bool = False
+    #: A request of the exchange at hand was sent, as far as anybody can tell.
+    posted: bool = False
 
-    def fits(self, amount: Decimal) -> bool:
-        if self.maximum is not None and self.booked + amount > self.maximum:
+    def fits(self, worst: Decimal) -> bool:
+        if self.maximum is not None and self.spent + self.held + worst > self.maximum:
             self.stopped = True
         return not self.stopped
+
+    def start(self, worst: Decimal) -> None:
+        self.held += worst
+
+    def settle(self, worst: Decimal, cost: float | None) -> None:
+        if cost is not None:
+            self.held -= worst
+            self.spent += (real := Decimal(str(cost)))
+            if real > worst:
+                self.stopped = self.over_booking = True
 
 
 @dataclass(frozen=True)
@@ -348,7 +368,6 @@ def _answer(home: Path, req: Ask) -> Answer:
     tier = prices.tier(req.model)
     wants_json = req.step not in _TEXT if req.wants_json is None else req.wants_json
     sensitive = bool(scan(req.instructions) or scan(req.prompt))
-    size = len(req.instructions.encode()) + len(req.prompt.encode())
     progress = req.tag.progress
     totals = Totals(model=req.model)
     notes: dict[str, str] = {}
@@ -428,6 +447,8 @@ def _answer(home: Path, req: Ask) -> Answer:
         if not skip and time.monotonic() >= cutoff:
             call.skipped(dict(row, result="skipped", reason="timed-out", call_id=None))
             raise failure("timed-out", _WORDS["timed-out"])
+        told = additions.told(req.step, account, req.instructions)
+        size = len(told.encode()) + len(req.prompt.encode())
         token = None
         amount = Decimal(0)
         if req.trial and model and not skip:
@@ -435,7 +456,7 @@ def _answer(home: Path, req: Ask) -> Answer:
                 amount = Decimal(str(prices.worst(model, size, now)))
                 if not req.trial.fits(amount):
                     skip = "limit"
-                    notes[account] = "the next booking would exceed --max-usd"
+                    notes[account] = "this call could take the trial past --max-usd"
             except ValueError:
                 skip = "no-price"
         if not skip and model:
@@ -461,8 +482,6 @@ def _answer(home: Path, req: Ask) -> Answer:
                 last_reason = skip
             call.skipped(dict(row, result="skipped", reason=skip, call_id=None))
             continue
-        if req.trial:
-            req.trial.booked += amount
         row["model"] = call.model_asked = token.model
         try:
             if account in _CLAUDE and spec is None:
@@ -503,7 +522,15 @@ def _answer(home: Path, req: Ask) -> Answer:
             call.skipped(dict(row, result="skipped", reason="timed-out", call_id=None))
             raise failure("timed-out", _WORDS["timed-out"])
         totals.account, totals.model = account, token.model
+        if req.trial:
+            req.trial.start(amount)
         started = time.monotonic()
+
+        def begin() -> None:
+            call.begin()
+            if req.trial:
+                req.trial.posted = True
+
         listen = event if req.on_event else None
         last = None
         try:
@@ -513,16 +540,18 @@ def _answer(home: Path, req: Ask) -> Answer:
                 client = openai if account == "openai" else gemini
                 reply = client.send(
                     token,
-                    req.instructions,
+                    told,
                     req.prompt,
                     wants_json=wants_json,
                     deadline=started + req.timeout,
                     on_event=listen,
-                    on_send=call.begin,
+                    on_send=begin,
                 )
                 if req.trial and reply.problem == "unexpected-model":
                     reply.reason = "unknown"
                 estimate = money.finish(home, token, reply, req.now())
+                if req.trial:
+                    req.trial.settle(amount, estimate)
         except OSError:
             money.settle(home, token, None, req.now(), reason="lost")
             reply = https.Reply(token.model, sent=True, reason="lost")

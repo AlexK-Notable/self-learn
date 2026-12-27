@@ -487,7 +487,9 @@ answer keys. Confirm billing before switching on `accounts.gemini_paid_project` 
 that key. Keep all key values out of settings. `accounts trial STEP --on ACCOUNT:MODEL` sends the five newest
 kept prompts to just that model. Choose `--count 1` for a single exchange, or `--file F` for saved JSON.
 This costs real money. An agent needs a standing grant, a reason with `--note` and the owner's agreed
-ceiling with `--max-usd`. A person can set the same ceiling. Retries count their full bookings.
+ceiling with `--max-usd`. A person can set the same ceiling. It counts what the calls really cost,
+and a call of unknown cost at the most it could have cost. It has to leave room for the most the next call could cost,
+about a dollar for a reader's exchange.
 
 Read the private comparison at the path printed by the trial. Self-learn saves it after each exchange.
 Ctrl-C or SIGTERM leaves the completed answers in place. The confirmation identifies an interrupted trial.

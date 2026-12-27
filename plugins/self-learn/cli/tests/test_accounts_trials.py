@@ -1,6 +1,7 @@
 """The only way a kept conversation may leave this machine is an explicit trial."""
 
 # ruff: noqa: F401,F811
+import copy
 import json
 import io
 import os
@@ -10,10 +11,10 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
-from test_accounts_route import ask_one, rows, Sessions, said, failed, home, private, OK, OPEN, GOOGLE, BUSY, config
+from test_accounts_route import ask_one, rows, Sessions, said, failed, home, private, OK, OA, OPEN, GOOGLE, BUSY, config
 
 from self_learn import cli, settings, usage
-from self_learn.accounts import keys, money, https, prices
+from self_learn.accounts import additions, keys, money, https, prices
 
 STEP = "occasions.read"
 SECRET = "ghp_" + "uR7PtB4x2" * 4
@@ -110,6 +111,7 @@ def web(home, monkeypatch):
     @contextmanager
     def send(url, headers, body, deadline, reply):
         requests.append(body)
+        reply.on_send()  # as `https._post` does, once connected
         reply.sent = True
         status, events, headers = responses.pop(0)
         stream = io.BytesIO(
@@ -134,7 +136,7 @@ def test_trial_defaults_to_five_only_named_model_no_reference_in_prompt(home, mo
     assert [body["input"][1]["content"] for body in web[1]] == [f"Question {i}" for i in range(5, 0, -1)]
     assert "Earlier answer" not in json.dumps(web[1])
     assert all(
-        b["model"] == OPEN and b["input"][0] == dict(role="developer", content="return JSON") and "tools" not in b
+        b["model"] == OPEN and b["input"][0] == dict(role="developer", content=additions.told(STEP, "openai", "return JSON")) and "tools" not in b
         for b in web[1]
     )
     assert (
@@ -179,12 +181,87 @@ def test_trial_never_falls_back(home, monkeypatch, web, why):
 
 
 @pytest.mark.parametrize("retry", [True, False])
-def test_trial_limits_even_refunded_or_settled_bookings(home, monkeypatch, web, capsys, retry):
+def test_trial_ceiling_counts_what_a_call_cost_or_the_most_it_could_have(home, monkeypatch, web, capsys, retry):
+    """The ceiling fits one call and not a cent more. A call that failed without saying what it cost fills it too."""
     capture(home, monkeypatch, 2)
     web[0].extend([BUSY if retry else OK, OK])
-    amount = prices.worst(OPEN, len("return JSONQuestion 1"))
+    amount = prices.worst(OPEN, len(additions.told(STEP, "openai", "return JSON") + "Question 1"))
     assert trial("--max-usd", str(amount)) != 0
     assert len(web[1]) == 1 and "--max-usd" in capsys.readouterr().out
+
+
+def test_trial_goes_on_while_the_real_cost_leaves_room(home, monkeypatch, web, capsys):
+    """Five calls whose worst cases come to far more than the ceiling, and whose real cost does not."""
+    capture(home, monkeypatch, 5)
+    web[0].extend([OK] * 5)
+    worst = prices.worst(OPEN, len(additions.told(STEP, "openai", "return JSON") + "Question 1"))
+    assert trial("--max-usd", str(1.5 * worst)) == 0
+    assert len(web[1]) == 5 and "5 answered" in capsys.readouterr().out
+    (path,) = (folder(home) / "trials").glob("*.json")
+    saved = json.loads(path.read_text())
+    (month,) = json.loads((folder(home) / "openai-spend.json").read_text()).values()
+    assert 0 < float(saved["spent"]) == pytest.approx(month["api"]["usd"]) and float(saved["held"]) == 0
+
+
+def test_trial_stops_when_the_real_cost_reaches_the_ceiling(home, monkeypatch, web, capsys):
+    capture(home, monkeypatch, 5)
+    dear = copy.deepcopy(OK)
+    dear[1][-1]["response"]["usage"].update(output_tokens=30_000, total_tokens=30_000 + OA["input_tokens"])
+    web[0].extend([dear] * 5)
+    worst = prices.worst(OPEN, len(additions.told(STEP, "openai", "return JSON") + "Question 1"))
+    assert trial("--max-usd", str(2.2 * worst)) != 0
+    (path,) = (folder(home) / "trials").glob("*.json")
+    assert len(web[1]) == 3 and 0 < float(json.loads(path.read_text())["spent"]) <= 2.2 * worst
+    assert "--max-usd" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("cap", [True, False])
+def test_a_call_dearer_than_its_booking_ends_the_trial_as_failed(home, monkeypatch, web, capsys, cap):
+    """The provider reports far more input than the text can hold. The charge is kept whole, answer or not."""
+    capture(home, monkeypatch, 2)
+    beyond = copy.deepcopy(OK)
+    beyond[1][-1]["response"]["usage"].update(output_tokens=59_000, total_tokens=59_000 + OA["input_tokens"])
+    web[0].extend([beyond, OK])
+    worst = prices.worst(OPEN, len(additions.told(STEP, "openai", "return JSON") + "Question 1"))
+    assert trial("--count", "1" if cap else "2", *(["--max-usd", str(worst)] if cap else [])) == 1
+    out = capsys.readouterr().out
+    assert len(web[1]) == 1 and "1 answered" in out and "more than the most" in out
+    (path,) = (folder(home) / "trials").glob("*.json")
+    saved = json.loads(path.read_text())
+    (month,) = json.loads((folder(home) / "openai-spend.json").read_text()).values()
+    assert float(saved["spent"]) == pytest.approx(month["api"]["usd"]) and float(saved["spent"]) > worst
+    assert saved["over_booking"] and rows(home, "job_status FROM runs WHERE job='trials'") == [("failed",)]
+
+
+def test_which_steps_have_an_addition():
+    assert set(additions._TEXT) == {("occasions.read", "openai"), ("occasions.judge", "openai")}
+    for (step, account), text in additions._TEXT.items():
+        assert text.strip() and additions.told(step, account, "Rules") == "Rules\n\n" + text
+
+
+@pytest.mark.parametrize("own", ["return JSON", "return JSON\n\n"])
+def test_an_addition_reaches_only_its_step_and_account(home, monkeypatch, web, own):
+    """After the instructions, once, booked with them, and never in a Claude session or a kept exchange.
+    The comparison keeps the step's own text to the last byte, whether or not the file had the addition."""
+    monkeypatch.setattr(additions, "_TEXT", {(STEP, "openai"): "Hold back."})
+    session = Sessions(home, monkeypatch, said())
+    ask_one(home, instructions=own)
+    assert session.specs[0].doctrine == own
+    (kept,) = (folder(home) / "samples" / STEP).glob("*.json")
+    sample = json.loads(kept.read_text())
+    assert sample["instructions"] == own
+    booked, real = [], money.reserve
+    monkeypatch.setattr(money, "reserve", lambda *a, **k: booked.append(a[3]) or real(*a, **k))
+    web[0].extend([OK, OK])
+    assert trial() == 0
+    sent = own + "\n\nHold back."
+    kept.write_text(json.dumps(dict(sample, instructions=sent)))
+    assert trial() == 0
+    assert [body["input"][0]["content"] for body in web[1]] == [sent] * 2
+    assert booked == [len(sent + "question")] * 2
+    saved = [json.loads(p.read_text())["exchanges"][0] for p in (folder(home) / "trials").glob("*.json")]
+    assert [(x["instructions"], x["addition"]) for x in saved] == [(own, "Hold back.")] * 2
+    assert additions.told("occasions.check", "openai", "x") == additions.told(STEP, "gemini", "x") == "x"
 
 
 def test_agent_requires_standing_grant_note_and_bound(home, monkeypatch, web):
@@ -291,8 +368,6 @@ def test_opening_requires_judgement_and_exact_evidence(home, monkeypatch, web, c
 
 
 def test_failed_or_wrong_model_alone_never_proves_a_route(home, monkeypatch, web):
-    import copy
-
     capture(home, monkeypatch)
     wrong = copy.deepcopy(OK)
     wrong[1][-1]["response"]["model"] = "gpt-6-luna"
@@ -394,25 +469,32 @@ def test_empty_opened_closes_without_a_judgement(home, monkeypatch, web):
     assert ask_one(home).account == "plan"
 
 
+@pytest.mark.parametrize("sent", [False, True])
 @pytest.mark.parametrize("which", ["SIGINT", "SIGTERM"])
-def test_stopped_trial_keeps_completed_answers(home, monkeypatch, web, capsys, which):
+def test_stopped_trial_keeps_completed_answers(home, monkeypatch, web, capsys, which, sent):
     import signal
 
     capture(home, monkeypatch, 3)
-    web[0].extend([OK, OK])
+    web[0].extend([OK, OK, OK])
     previous = signal.getsignal(getattr(signal, which))
     snapshots = []
     real = https.open_response
 
+    def stop():
+        snapshots.extend(json.loads(p.read_text()) for p in (folder(home) / "trials").glob("*.json"))
+        # Never deliver a terminating signal to pytest without the product handler.
+        handler = signal.getsignal(getattr(signal, which))
+        assert callable(handler) and handler is not previous
+        signal.raise_signal(getattr(signal, which))
+
     @contextmanager
     def interrupt(*args):
-        if len(web[1]) == 2:
-            snapshots.extend(json.loads(p.read_text()) for p in (folder(home) / "trials").glob("*.json"))
-            # Never deliver a terminating signal to pytest without the product handler.
-            handler = signal.getsignal(getattr(signal, which))
-            assert callable(handler) and handler is not previous
-            signal.raise_signal(getattr(signal, which))
+        third = len(web[1]) == 2
+        if third and not sent:
+            stop()
         with real(*args) as response:
+            if third:
+                stop()
             yield response
 
     monkeypatch.setattr(https, "open_response", interrupt)
@@ -423,6 +505,8 @@ def test_stopped_trial_keeps_completed_answers(home, monkeypatch, web, capsys, w
     assert ending == "interrupted" and ended
     saved = json.loads((folder(home) / "trials" / f"{run}.json").read_text())
     assert saved["exchanges"][2]["failure"] == "interrupted" and saved["interrupted"]
+    text = additions._TEXT[STEP, "openai"]
+    assert [x.get("addition") for x in saved["exchanges"]] == [text, text, text if sent else None]
     assert "cut short" in capsys.readouterr().out
     assert set_open(entry(run), *NOTE) == 0
     assert "cut short" in capsys.readouterr().out

@@ -1704,8 +1704,41 @@ every call of a run, so the prompt cache serves them after the first call, which
 goes alone. The prompt holds the pieces, one project's work together, and the
 lessons of those projects, each list naming the pieces it applies to. Each lesson
 is given by its situation and what it asks for, clipped. A lesson placed after
-the work on a line was done cannot have come up on it. Instructions too long for a
+the work on a line was done cannot have come up on it. The shared list is the same
+for every call, so the prompt names, under PLACED LATER, the lessons that came after
+pieces of this call and which pieces those are *(S-301)*. The check of the
+answer still drops a report of one. Instructions too long for a
 command line go to the session in a private file in the cache.
+
+**What counts, and how it went** *(S-301)*. The method (version 4) holds the
+rules in two sections, which the weekly search's judge is given word for word
+(`reader.rules`, §16).
+
+- The lesson's own situation must arise in the piece. A lesson that names a kind of work
+  or an event comes up whenever the agent does that work or meets that event. One that
+  names a mistake about to be made comes up where the piece shows that the agent could
+  really have gone wrong. An ordinary step that merely agrees with a lesson is no moment.
+- What the agent decided, told somebody, or did when something stood in its way counts as
+  what it did. So does what it wrote into a script or command of its own. The inside of a
+  script or text it was told to run or pass on does not.
+- Left out: an action that is not itself in the piece but only its result or a later
+  account; a value the text itself calls made up, for lessons about secrets; conduct
+  against a lesson that is the very case under test.
+- **A dictated action is left out unless trouble came of it** (then `problem`). Dictated
+  means that a brief or the person spelled out the action itself. It shows nothing about
+  the lesson, and as `unclear` each would cost a second look. A lesson that came up only
+  in this way counts as not having come up. The reader can tell only when that row stands
+  whole in the piece: a piece holds its own rows, and most pieces of a long session have
+  no brief among them, so there a dictated action reads as the agent's own.
+- `followed` does not need everything the lesson lists, and the way out that the lesson
+  itself gives counts. Conduct partly for and partly against goes by the main thing the
+  lesson asks for. `ignored` is an action against the lesson in plain view, also when a
+  guard, a refusal or a review stopped the trouble. `problem` needs the trouble itself.
+  `unclear` is for a moment whose deciding part is cut off.
+
+The second look's instructions carry the same rules on secrets, trouble and dictated
+actions. It has to give an answer on every finding, so there a dictated action is `unclear`.
+A `[redacted:...]` mark is the log's, not the agent's, for all three.
 
 **Checks.** `occasions/answers.py` checks every item, for the weekly search too:
 the piece is in the call, the lesson was asked about for that piece, the line is
@@ -1818,14 +1851,19 @@ to a one-line example of the situation in a log. Each ranking contributes
 with no contribution for a missing match. Take the best
 five. If fewer score, fill the remaining places with the most recent eligible
 work. A piece shared by several lessons need only appear once per call.
+The judge goes by the reader's rules on what counts and how it went (§15,
+*S-301*). Where they leave a moment out its answer is `no`, and `cannot-tell` is
+only for a piece cut at the very spot that would decide it.
 
 The agent writes examples for the lessons being searched, up to 100 per call.
 Keep each with the lesson's wording hash and ask again when the wording
 changes. Keep the examples that arrive. For any missing one, search with the
 trigger and keywords, and ask for the example again on the next search.
 These calls are in addition to `occasions.search_calls` (default 6),
-each judging up to 100 lesson and piece pairs. Both use the plan login
-regardless of `occasions.route`. Descriptions and judgements each use the
+each judging up to 100 lesson and piece pairs. Which account answers is decided as for every
+one-turn step (02 §3a.22): `occasions.route: subscription` keeps both on the plan login, and
+approving another company's model for the judgements does not approve it for the descriptions, nor
+the other way round. Descriptions and judgements each use the
 reader's parallel calls, one retry on a transient failure and stop on an
 environment failure. One bad answer affects only its group.
 

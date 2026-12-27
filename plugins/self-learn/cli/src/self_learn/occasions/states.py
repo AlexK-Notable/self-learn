@@ -184,12 +184,14 @@ class Summary:
         }
         row["unknown"] = row["came_up"] - row["present"] - row["absent"]
         wrong = _to_change(events)
+        # One that does not show how it went is no sign that the lesson is not needed.
+        shown = [event for event in events if event["result"] != "unclear"]
         if not events:
             row["reason"] = self._not_enough(record, row["searched_at"])
             row["state"] = "not-looked-enough" if row["reason"] else "not-needed"
         elif wrong:
             row["state"] = wrong[0][0]
-        elif (row["came_up"] >= WITHOUT_IT_OCCASIONS and row["sessions"] >= WITHOUT_IT_SESSIONS
+        elif (len(shown) >= WITHOUT_IT_OCCASIONS and len(_sessions(shown)) >= WITHOUT_IT_SESSIONS
               and row["absent"] == row["came_up"] and not row["problem"]):
             row["state"] = "fine-without-it"
         elif row["present_followed"]:
