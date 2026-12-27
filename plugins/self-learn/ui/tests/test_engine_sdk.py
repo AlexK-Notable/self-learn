@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -514,10 +515,10 @@ async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypat
     once there is one, or the route is `api`, an exported ANTHROPIC_API_KEY is
     left out here too: of the session and of the SDK's version check before it.
     Where it would stay, or another provider is set, no chat is started (S-290)."""
-    from self_learn.occasions import billing
+    from self_learn.accounts import keys
     from self_learn_ui import cli
 
-    names, ours, theirs = (billing.KEY_ENV, "ANTHROPIC_API_KEY"), "placeholder-ours", "placeholder-theirs"
+    names, ours, theirs = (keys.ANTHROPIC, "ANTHROPIC_API_KEY"), "placeholder-ours", "placeholder-theirs"
     seen = tmp_path / "launches"
     shim = tmp_path / "claude"
     # Each launch notes whose key it was given, never its environment.
@@ -533,7 +534,7 @@ async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypat
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("SELF_LEARN_HOME", str(home))
-    monkeypatch.setattr(billing, "_held", None)
+    monkeypatch.setattr(keys, "_held", {})
     monkeypatch.delenv("CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK", raising=False)
 
     async def launched(*, enter: bool = True) -> list[list[str]]:
@@ -553,10 +554,10 @@ async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypat
             await engine.close()
         return [json.loads(line) for line in seen.read_text().splitlines()]
 
-    monkeypatch.delenv(billing.KEY_ENV, raising=False)
+    monkeypatch.delenv(keys.ANTHROPIC, raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", theirs)
-    assert await launched() == []
-    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert await launched() == [["none", "none"]] * 2  # startup held the exported key
+    assert "ANTHROPIC_API_KEY" not in os.environ
     assert await launched() == [["none", "none"]] * 2
     for name, value in (("ANTHROPIC_AUTH_TOKEN", theirs), ("CLAUDE_CODE_USE_BEDROCK", "1"), ("SELF_LEARN_PROVIDER", "bedrock"),
                         ("CLAUDE_CODE_USE_FOUNDRY", "1"), ("ANTHROPIC_CUSTOM_HEADERS", f"x-api-key: {theirs}")):
@@ -579,13 +580,13 @@ async def test_the_pane_agent_never_carries_an_api_key(tmp_path: Path, monkeypat
 async def test_a_chat_is_launched_with_the_environment_that_was_approved(tmp_path: Path, monkeypatch) -> None:
     """S-290: the settings can change between two looks. What was looked at is what the session gets,
     asked first by the pane, before it saves anything, or by the start itself."""
-    from self_learn.occasions import billing
+    from self_learn.accounts import money
     from self_learn_ui.engine import sdk
 
     clean, billed = {"ANTHROPIC_API_KEY": ""}, {"ANTHROPIC_API_KEY": "placeholder-theirs"}
     answers: list[dict[str, str]] = []
     launched: list[dict[str, str]] = []
-    monkeypatch.setattr(billing, "child_env", lambda *_a, **_k: answers.pop(0))
+    monkeypatch.setattr(money, "child_env", lambda *_a, **_k: answers.pop(0))
 
     class Launched(Exception):
         pass

@@ -14,7 +14,8 @@ import pytest
 from support import make_home
 
 from self_learn import cli
-from self_learn.occasions import billing, job
+from self_learn.accounts import prices
+from self_learn.occasions import job
 from self_learn.primitives import names
 from test_usage_db import call_row, run_row
 from test_usage_trouble import keep_waiting, stamped
@@ -311,8 +312,8 @@ DAY = 24 * 60
 
 
 def test_a_total_saved_before_its_models_had_a_price_gets_its_estimate_from_the_copies(home, monkeypatch, capsys):
-    known = billing._EARLIER
-    monkeypatch.setattr(billing, "_EARLIER", {})
+    known = prices._EARLIER
+    monkeypatch.setattr(prices, "_EARLIER", {})
     write(home, f"sessions/worker/nobody-knows/{SIDS[1]}.jsonl", earlier("m1", 60), earlier("m2", 61))
     write(home, f"sessions/worker/nobody-knows/{SIDS[2]}.jsonl", earlier("m3", 62))
     write(home, f"sessions/worker/nobody-knows/{SIDS[3]}.jsonl", earlier("m4", 60 - DAY), earlier("m5", 61 - DAY, "claude-sonnet-3"))
@@ -327,10 +328,10 @@ def test_a_total_saved_before_its_models_had_a_price_gets_its_estimate_from_the_
     # A day with one session priced and one not has no estimate: a part is not the sum.
     assert before[2:] == [(2, 20, None), (1, 20, None), (2, 30, None)] and before[0] == (2, 20, None) and before[1][2] is not None
     (cache(home) / f"sessions/worker/nobody-knows/{SIDS[5]}.jsonl").unlink()
-    monkeypatch.setattr(billing, "_EARLIER", known)
+    monkeypatch.setattr(prices, "_EARLIER", known)
     assert imports.estimate_again(home) == 2
-    one = billing.estimate("claude-sonnet-5-5", {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100})
-    new = billing.estimate("claude-opus-5-6", {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100})
+    one = prices.estimate("claude-sonnet-5-5", {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100})
+    new = prices.estimate("claude-opus-5-6", {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100})
     # A day with a copy gone, and one with a model of no price, stay without: a part is not the sum.
     assert rows(home, "period_totals", "covers, input_tokens, estimated_usd", "period_start") == [
         (2, 20, pytest.approx(one + new)), before[1], (2, 20, None), (1, 20, None), (2, 30, pytest.approx(3 * one))]
@@ -339,12 +340,12 @@ def test_a_total_saved_before_its_models_had_a_price_gets_its_estimate_from_the_
 
 
 def test_usage_status_gives_the_estimates_that_were_missing(home, monkeypatch, capsys):
-    known = billing._EARLIER
-    monkeypatch.setattr(billing, "_EARLIER", {})
+    known = prices._EARLIER
+    monkeypatch.setattr(prices, "_EARLIER", {})
     write(home, f"sessions/worker/nobody-knows/{SIDS[1]}.jsonl", earlier("m1", 60))
     imports.from_journals(home)
     imports.from_session_copies(home)
-    monkeypatch.setattr(billing, "_EARLIER", known)
+    monkeypatch.setattr(prices, "_EARLIER", known)
     assert cli.main(["usage", "status"]) == 0
     assert rows(home, "period_totals", "estimated_usd > 0") == [(1,)]
     monkeypatch.setattr(imports, "estimate_again", lambda _home: (_ for _ in ()).throw(sqlite3.OperationalError("private words")))

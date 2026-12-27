@@ -621,3 +621,12 @@ def test_reload_and_flush_choose_the_newest_summary(home):
     summarise.save(home, {**record, "source_sha256": "b" * 64})
     assert not pending.exists()
     assert summarise.saved(home, record["kind"], record["source_sha256"])["text"] == "first"
+
+
+def test_held_key_is_refused_as_report_content(monkeypatch, home):
+    from self_learn.accounts import keys
+
+    monkeypatch.setattr(keys, "_held", {keys.OPENAI: "test-held-value"})
+    monkeypatch.setattr(summarise, "prompt_for", lambda _: "question test-held-value")
+    code, events, backend, _ = _run(monkeypatch, home, "overseer-report:2026-10-25", [])
+    assert code and events[-1]["code"] == "secret" and not backend.specs

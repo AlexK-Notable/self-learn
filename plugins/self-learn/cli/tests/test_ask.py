@@ -388,11 +388,13 @@ def test_check_login_records_the_login_and_the_hold_clears(monkeypatch, home, it
 
 
 def test_check_login_refuses_a_billing_route_and_reports_a_broken_login(monkeypatch, home, item):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-a-real-key")
+    # Startup holds an exported API key. A token would still be billed.
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-test-not-a-real-key")
     monkeypatch.setattr(ask, "_backend", FakeBackend([]))
     assert cli_mod.main(["attention", "check-login"]) == 4
     assert ask._backend.specs == []
-    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-a-real-key")
     monkeypatch.setattr(ask, "_backend", FakeBackend([Fails(OSError(HOLD_CAUSE))]))
     assert cli_mod.main(["attention", "check-login"]) == 3
     assert not ask.login_ok_path(home).exists()
@@ -1011,3 +1013,12 @@ def test_older_report_turn_keeps_its_edition_and_records_a_conversation(home, mo
     rows = workspace.rows(home, item)
     assert rows[0]["kind"] == "header" and rows[0]["subject"].startswith(f"weekly-report/{day}/2/")
     assert [(r["role"], r["kind"]) for r in rows[1:]] == [("user", "question"), ("agent", "answer")]
+
+
+def test_held_key_is_refused_as_message_content(monkeypatch, home, item):
+    from self_learn.accounts import keys
+
+    monkeypatch.setattr(keys, "_held", {keys.OPENAI: "test-held-value"})
+    code, events, backend, _ = _turn(monkeypatch, home, item, [], message="question test-held-value")
+    assert code == 64 and events[-1]["code"] == "secret"
+    assert not backend.specs and not workspace.transcript_path(home, item).exists()

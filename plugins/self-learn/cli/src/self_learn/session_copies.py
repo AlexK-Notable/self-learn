@@ -44,6 +44,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from .accounts import keys
 from .primitives import names
 from . import settings, transcript_lines, worker
 
@@ -201,6 +202,25 @@ def capture(
         return {"session_id": session_id, "error": f"copy failed: {type(exc).__name__}: {exc}"[:300]}
 
 
+def _copy(source: Path, target: Path) -> None:
+    """Copy unchanged unless a held key could occur. Clean before writing,
+    including JSON escapes in model text. Preserve unmodified lines verbatim."""
+    if not any(keys.presence().values()):
+        shutil.copyfile(source, target)
+        return
+    with source.open("rb") as src, target.open("wb") as out:
+        for line in src:
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                line = keys.clean(line.decode(errors="replace")).encode()
+            else:
+                safe = keys.cleaned(row)
+                if row != safe:
+                    line = (json.dumps(safe) + "\n").encode()
+            out.write(line)
+
+
 def _capture(
     *, home: Path | str, surface: str, session_id: str | None, group: str, cwd: Path | str | None
 ) -> dict[str, Any]:
@@ -217,7 +237,7 @@ def _capture(
     dest_dir = sessions_dir(home) / _group_name(surface) / group
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / source.name
-    shutil.copyfile(source, dest)
+    _copy(source, dest)
 
     subagent_files = 0
     subagent_bytes = 0
@@ -230,7 +250,7 @@ def _capture(
             if not sub.is_file():
                 continue
             sub_dest.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(sub, sub_dest / sub.name)
+            _copy(sub, sub_dest / sub.name)
             subagent_files += 1
             subagent_bytes += (sub_dest / sub.name).stat().st_size
 

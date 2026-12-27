@@ -115,3 +115,19 @@ def _drafting_contracts(request):
         "test_windows_followon.py", "test_windows_serve.py",
     }:
         request.getfixturevalue("drafting_enabled")
+
+
+@pytest.fixture(autouse=True)
+def _account_status(monkeypatch):
+    """A command-line stand-in for every ordinary SDK test, including the version probes."""
+    from self_learn.accounts import keys, payer
+
+    def status(cli, env, timeout):
+        if env.get("CLAUDE_CODE_USE_BEDROCK") == "1":
+            return {"apiProvider": "bedrock", "authMethod": "third_party"}
+        if env.get("ANTHROPIC_API_KEY"):
+            return {"apiProvider": "firstParty", "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}
+        return {"apiProvider": "firstParty", "authMethod": "claude.ai"}
+
+    monkeypatch.setattr(keys, "_held", {})
+    monkeypatch.setattr(payer, "auth_status", status)

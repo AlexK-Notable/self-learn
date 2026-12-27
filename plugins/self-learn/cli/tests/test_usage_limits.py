@@ -151,7 +151,7 @@ NOT_LIMITS = {"premises.rotation_days"}
 
 
 def test_every_number_that_bounds_model_work_is_on_the_list():
-    groups = {"nightly", "occasions", "you", "findings", "deciding", "asked", "turns"}
+    groups = {"accounts", "nightly", "occasions", "you", "findings", "deciding", "asked", "turns"}
     numbers = {s.name for s in settings.REGISTRY if s.kind in ("int", "float") and settings_plain.plain_for(s.name).group in groups}
     assert numbers - NOT_LIMITS <= set(shape.LIMITS)
 
@@ -168,7 +168,8 @@ def _noted_in(source: str) -> set[str]:
 def test_every_limit_is_noted_somewhere():
     noted = set().union(*(_noted_in(p.read_text(encoding="utf-8")) for p in SOURCE.rglob("*.py")))
     # Named by a constant or a table where they are noted; the last two in the web pages' own package. Each has a test that reads its row.
-    elsewhere = {"occasions.api_monthly_usd", "user_model.findings_calls_per_night", "user_model.findings_calls_by_hand",
+    elsewhere = {"accounts.openai_monthly_usd", "accounts.gemini_monthly_usd",
+                 "occasions.api_monthly_usd", "user_model.findings_calls_per_night", "user_model.findings_calls_by_hand",
                  "overseer.script_reviews_per_run", "scripts.reviews_per_day", "steward.turns_per_lesson", "sdk.max_budget_usd",
                  *(n for n in shape.LIMITS if n.startswith("sdk.max_turns.")), "pane.max_turns", "pane.max_budget_usd"}
     assert set(shape.LIMITS) - elsewhere - noted == set()

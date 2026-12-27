@@ -20,7 +20,8 @@ from typing import Any
 
 from .. import intents, miner, settings, skill_loads, usage
 from ..primitives import chrono, fsops, locks
-from . import billing, checker, land, pieces, reader, search, spend, store as storing
+from ..accounts import money
+from . import checker, land, pieces, reader, search, spend, store as storing
 from .store import Store, cache_dir
 
 RUNS_KEPT = 60
@@ -153,7 +154,7 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
         def asking(name: str, step: Callable[[], Any]) -> None:
             """A part that calls the model, unless whoever pays for it
             already turned an earlier part away."""
-            payer = billing.route(home, name)
+            payer = money.route(home, name)
             if payer not in stopped and (part(name, step) or {}).get("stopped"):
                 stopped.add(payer)
 
@@ -277,7 +278,7 @@ def status(home: Path, now: float | None = None) -> dict[str, Any]:
         "reader_enabled": _on(home, "occasions.reader_enabled"), "search_enabled": _on(home, "occasions.search_enabled"),
         "route": settings.resolve_setting(home, settings.by_name("occasions.route"))[0],
         "coverage": None if counts is None else vars(counts), "embedding": spend.status(home, at),
-        "runs": runs(home, 5)[::-1], "api": billing.status(home, at),
+        "runs": runs(home, 5)[::-1], "api": money.status(home, at),
     }
 
 

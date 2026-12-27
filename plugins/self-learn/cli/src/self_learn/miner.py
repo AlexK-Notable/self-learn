@@ -2832,6 +2832,9 @@ def _spawn_run(home: Path, *, no_push: bool = False, trigger: str = "kick") -> i
     pushes the whole branch, publishing the very commit the flag was
     protecting."""
     env = dict(os.environ)
+    from self_learn.accounts import keys
+
+    keys.child(env, embed=True)
     env.pop(worker.NO_PUSH_ENV, None)
     if no_push:
         env[worker.NO_PUSH_ENV] = "1"

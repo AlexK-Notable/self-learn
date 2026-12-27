@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
+from ..accounts.errors import CallFailed
 from .. import ask, attention_packet, gitops, invocation, job_days, settings, usage
 from ..primitives import chrono, locks, names
 from ..usage import record as usage_record
@@ -18,23 +19,6 @@ from ..usage import record as usage_record
 #: How the prompt of every session started here begins, so that neither the
 #: miner nor the occasions reader takes it for work (`miner.SELF_PROMPT_HEADERS`).
 SESSION_OPENING = "self-learn session for the You page."
-
-
-class CallFailed(Exception):
-    """``environment``: nothing was wrong with the request (no login, no
-    quota left), so it should not count against the text that was sent.
-    ``transient``: an overload or a lost connection, worth one more try."""
-
-    #: What the failed call came to, where the caller knows: whether anything
-    #: was sent at all, its token counts and its cost.
-    sent: bool = True
-    usage: dict | None = None
-    cost_usd: float | None = None
-
-    def __init__(self, why: str, *, environment: bool = False, transient: bool = False) -> None:
-        super().__init__(why)
-        self.environment = environment
-        self.transient = transient
 
 
 def cache_dir(home: Path) -> Path:
@@ -96,6 +80,11 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
             sidecar_key="portrait-" + name, skip_orphan_sweep=True, on_event=on_event,
             usage=tag_for(name),
         )
+        from ..accounts import keys
+
+        if keys.contains(spec.prompt) or keys.contains(spec.doctrine or ""):
+            usage_record.refused(spec)
+            raise CallFailed(keys.HELD)
         refused = ask.spec_billing(spec)
         if refused is not None:
             usage_record.refused(spec)

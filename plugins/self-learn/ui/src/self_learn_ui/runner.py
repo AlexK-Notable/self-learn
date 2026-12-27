@@ -523,6 +523,9 @@ class RealRunner(VerbRunner):
 
     async def _spawn(self, argv: list[str]) -> RunResult:
         full_env = dict(self._env if self._env is not None else os.environ)
+        from self_learn.accounts import keys
+
+        keys.child(full_env, embed=argv[:2] == ["mine", "kick"])
         full_env["SELF_LEARN_HOME"] = str(self._home)
         cmd = [*self._argv_prefix, *argv]
         label = "self-learn " + " ".join(argv)

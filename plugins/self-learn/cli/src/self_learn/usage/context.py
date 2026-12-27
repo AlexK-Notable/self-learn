@@ -161,6 +161,9 @@ class Run:
     #: Rows about its limits (`limits.limit`) that its next save takes along.
     checks: deque[dict[str, Any]] = field(default_factory=deque)
 
+    # One manual exception per account across every thread carried into this run.
+    retried_accounts: set[str] = field(default_factory=set)
+
     def result(self, value: Any) -> None:
         """Take the job's status and own id from what it returned: an object
         or a mapping with a ``status``, or a command's exit code, alone or first."""

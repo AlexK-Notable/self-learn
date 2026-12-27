@@ -86,13 +86,13 @@ def payer_of(spec: Any) -> str:
         try:
             from ..invocation_sdk import backend
         except ImportError:  # the Agent SDK is not there, which may be why it was not started
-            from ..occasions import billing
+            from ..accounts import money
 
-            env = {**dict(spec.extra_env), **billing.child_env(spec.settings_home, spec.billing_token)}
+            env = {**dict(spec.extra_env), **money.child_env(spec.settings_home, spec.billing_token)}
             return payer({**os.environ, **env}, resolve(spec.settings_home, spec.surface).provider)
         return payer({**os.environ, **backend.CliSessionPolicy(spec).env()})
-    except ProviderRefused:  # only Bedrock is ever refused
-        return "bedrock"
+    except ProviderRefused:
+        return "bedrock" if resolve(spec.settings_home, spec.surface).provider == "bedrock" else "unknown"
     except Exception:  # noqa: BLE001 -- the refusal counts, whoever would have paid
         return "unknown"
 
@@ -123,22 +123,22 @@ def estimated(model: str | None, counts: Mapping[str, int | None], turns: int | 
     """What *counts* cost on an API key by self-learn's own list, and its date.
     None when no price is known, something needed is missing, or the price
     goes by the length of each prompt and only the sum of several is known."""
-    from ..occasions import billing
+    from ..accounts import prices
 
     if model is None or counts["input_tokens"] is None or counts["output_tokens"] is None:
         return None, None
     five, hour, other = (counts[n] or 0 for n in ("cache_write_5m", "cache_write_1h", "cache_write_other"))
     prompt = counts["input_tokens"] + five + hour + other + (counts["cache_read"] or 0)
-    if turns != 1 and prompt > billing.long_prompt(model):
+    if turns != 1 and prompt > prices.long_prompt(model):
         return None, None
     try:
-        usd = billing.estimate(model, {
+        usd = prices.estimate(model, {
             "input_tokens": counts["input_tokens"], "output_tokens": counts["output_tokens"],
             "cache_read_input_tokens": counts["cache_read"] or 0, "cache_creation_input_tokens": five + hour + other,
             "cache_creation": {"ephemeral_5m_input_tokens": five}})
     except ValueError:
         return None, None
-    return usd, billing.PRICES_OF
+    return usd, prices.PRICES_OF
 
 
 def _to_estimate(base: Any) -> list[tuple[float, str | None, str, int]]:
@@ -444,6 +444,15 @@ class Call:
             if self.own_run:
                 self.run.ended_at = datetime.now(timezone.utc)
                 self.run.status = "ok" if row["ending"] == "answered" else "failed"
+        from ..accounts import keys
+
+        # A provider can echo text in the session, model or sign-in fields.
+        for name in ("model_asked", "key_source", "claude_session_id", "goes_on_with"):
+            if isinstance(row.get(name), str):
+                row[name] = keys.clean(row[name])
+        for model in models or ():
+            if isinstance(model.get("model"), str):
+                model["model"] = keys.clean(model["model"])
         db.save(self.home, [
             ("runs", _of(self.run)), ("calls", row),
             *(("call_models", {"call_id": self.id, "slot": n, **m}) for n, m in enumerate(models or ())),

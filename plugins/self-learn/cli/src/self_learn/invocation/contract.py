@@ -489,8 +489,8 @@ class SessionSpec:
     #: defaulted; it sits before `resume_session_id` so the ask lane's
     #: pin on the last two fields still holds.
     model: str | None = None
-    #: S-263: the `occasions.billing.Token` that let this occasions
-    #: call through: who pays for it. The seam asks `billing` for the key, so
+    #: S-263: the `accounts.money.Token` that let this occasions
+    #: call through: who pays for it. The seam asks `money` for the key, so
     #: a spec never holds it. `None` -- every other producer -- is the plan
     #: login.
     billing_token: Any = None

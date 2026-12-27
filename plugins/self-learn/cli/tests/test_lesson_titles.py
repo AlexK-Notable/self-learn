@@ -833,3 +833,13 @@ def test_report_size_refusal_uses_second_attempt_for_both_ends(home, monkeypatch
     assert short.startswith(text[:1000]) and short.endswith(text[-1000:])
     assert len(short) < len(text) and "characters omitted" in short
     assert "missing" in retry.doctrine
+
+
+def test_held_key_is_refused_as_title_content(home, monkeypatch):
+    from self_learn.accounts import keys
+
+    report_id = sample_report(home)
+    monkeypatch.setattr(keys, "_held", {keys.OPENAI: "blue folders"})
+    backend = use_fake(monkeypatch, Text(ANSWER))
+    reason = job.backfill(home, reports=True, limit=1)["skipped"][report_id]
+    assert "held" in reason and "Subscription" not in reason and not backend.specs

@@ -1255,6 +1255,9 @@ def _spawn_window(home: Path, *, no_push: bool = False) -> int:
     env = dict(os.environ)
     if no_push:
         env[NO_PUSH_ENV] = "1"
+    from self_learn.accounts import keys
+
+    keys.child(env, embed=False)
     env[FOLLOWON_DEPTH_ENV] = str(depth + 1)
     if os.name == "nt":
         # The same command, cwd, environment and log, detached the Windows

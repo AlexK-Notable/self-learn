@@ -52,7 +52,7 @@ from ..invocation.contract import (
     SessionSpec,
     ToolReply,
 )
-from ..occasions import billing
+from ..accounts import keys, money, payer, prices
 from ..sdksession import policy as sdk_policy
 from ..sdksession import result as sdk_result
 from ..sdksession import session as sdk_session_lib
@@ -227,6 +227,8 @@ class SdkOutcome(Outcome):
     #: S-263: the HTTP status of the API error that ended the
     #: session, when Claude Code gives one.
     api_status: int | None = None
+    first_refusal: bool = False
+    spend_refusal: bool = False
     #: 2026-09-27 (fail-state audit finding 4): what kind of failure a
     #: failed call was -- ``transient``, ``safeguard``, ``environment``,
     #: ``content`` or ``unclassified`` (`invocation.failure_class`); ``None``
@@ -408,12 +410,34 @@ class CliSessionPolicy:
         # The producer's own variables (`SessionSpec.extra_env`, 2026-09-24:
         # the steward's and the overseer's auto-memory switch), then the
         # provider's, which win on a clash. `provider_env` is still called
-        # at most once (`OP16`): not for a call `billing` let through, which
+        # at most once (`OP16`): not for a call `money` let through, which
         # settled the provider then. Last, who pays (S-263): no API
         # key reaches a session that was not booked for it.
         token = self._spec.billing_token
-        return {**dict(self._spec.extra_env), **({} if token else provider_env(self._spec)),
-                **billing.child_env(self._spec.settings_home, token)}
+        spec = self._spec
+        # Library callers can reach the SDK without the command entry point.
+        # Hold the same names before its separate version check starts.
+        if token is None and spec.surface != "ask":
+            keys.hold()
+        supplied = {} if token else provider_env(spec)
+        extra = {**dict(spec.extra_env), **supplied}
+        over = money.child_env(spec.settings_home, token, extra_env=extra)
+        if token is None and spec.surface != "ask":
+            if payer.other_sign_in(spec.settings_home):
+                if exported := keys.get(keys.EXPORTED):
+                    over[keys.EXPORTED] = exported
+            else:
+                for name in (keys.EXPORTED, "ANTHROPIC_AUTH_TOKEN"):
+                    if name in extra or name in os.environ:
+                        over[name] = ""
+                from .. import ask
+
+                final = {**os.environ, **extra, **over}
+                if supplied.get("CLAUDE_CODE_USE_BEDROCK") == "1":
+                    final.pop("CLAUDE_CODE_USE_BEDROCK", None)
+                if reason := ask.billing_route(final):
+                    raise provider.ProviderRefused(reason)
+        return {**extra, **over}
 
     def cache_dir(self) -> Path:
         return worker.cache_dir()
@@ -745,7 +769,7 @@ def _build_options(spec: SessionSpec, events: EventLog) -> ClaudeAgentOptions:
 
 
 def _format(template: str, spec: SessionSpec, **kwargs: object) -> str:
-    return template.format(label=spec.label, **kwargs)
+    return keys.clean(template.format(label=spec.label, **kwargs))
 
 
 def _stdout_for(spec: SessionSpec, text: str) -> str:
@@ -790,26 +814,36 @@ def _outcome(
     usage_session: dict[str, int] | None = None,
     usage: dict[str, Any] | None = None,
     api_status: int | None = None,
+    first_refusal: bool = False,
 ) -> SdkOutcome:
     return SdkOutcome(
         failure_class=_failure_class.classify(failure, detail, result_subtype),
         ok=ok,
         rc=rc,
-        stdout=stdout,
-        detail=detail,
+        stdout=keys.clean(stdout),
+        detail=keys.clean(detail),
         failure=failure,
-        exc=exc,
-        tool_events=tuple(events.tool_events),
-        denials=tuple(events.denials),
+        exc=RuntimeError(keys.clean(str(exc))) if exc and keys.clean(str(exc)) != str(exc) else exc,
+        first_refusal=first_refusal,
+        spend_refusal=_failure_class.is_spend_refusal(detail),
+        tool_events=tuple(keys.cleaned(events.tool_events)),
+        denials=tuple(keys.cleaned(events.denials)),
         cost_usd=cost_usd,
         turns=turns,
-        session_id=session_id,
-        result_subtype=result_subtype,
+        session_id=keys.cleaned(session_id),
+        result_subtype=keys.cleaned(result_subtype),
         usage_first_response=events.first_usage,
         usage_session=usage_session,
         usage=usage,
         api_status=api_status,
     )
+
+
+def _confirmed_zero(usage: dict[str, Any] | None) -> bool:
+    try:
+        return usage is not None and not any(prices.tokens(usage, strict=True))
+    except ValueError:
+        return False
 
 
 def _map_result_message(
@@ -840,6 +874,8 @@ def _map_result_message(
         # §2.2a's skeleton-identical (1.000) pair -- the ONE mechanism
         # this unit found written twice, now moved verbatim.
         detail = sdk_result.reduce_result_error(result_message)
+        status = getattr(result_message, "api_error_status", None)
+        status = status if type(status) is int else None
         subtype = getattr(result_message, "subtype", None)
         assert templates.exited is not None  # T-c: worker/miner/analyst all carry this leg
         spec.log(
@@ -858,7 +894,11 @@ def _map_result_message(
             result_subtype=subtype if isinstance(subtype, str) else None,
             usage_session=usage_session,
             usage=usage,
-            api_status=getattr(result_message, "api_error_status", None),
+            api_status=status,
+            first_refusal=(status is not None and 400 <= status < 500 and not last_assistant_text
+                           and not any((events.first_usage or {}).values()) and not getattr(events, "heard_reply", False)
+                           and not cost_usd and type(turns) is int and turns in (0, 1)
+                           and _confirmed_zero(usage)),
         )
 
     return _outcome(
@@ -916,6 +956,7 @@ class _EventRelay:
     def __init__(self, spec: SessionSpec) -> None:
         self._spec = spec
         self._broken = False
+        self._cleaner = keys.Stream()
         self._own: frozenset[str] = (
             frozenset(spec.mcp_toolset.qualified_names) if spec.mcp_toolset is not None else frozenset()
         )
@@ -931,7 +972,7 @@ class _EventRelay:
         if callback is None or self._broken:
             return
         try:
-            callback(event)
+            callback(event if event.get("ev") == "delta" else keys.cleaned(event))
         except Exception as exc:  # noqa: BLE001 -- a streaming consumer never ends a session
             self._broken = True
             self._spec.log(f"run: sdk backend: on_event raised {type(exc).__name__}; streaming stopped")
@@ -951,9 +992,15 @@ class _EventRelay:
                     text = "\n\n" + text
                 self._break_pending = False
                 self._text_relayed = True
-                self._emit({"ev": "delta", "text": text})
+                if safe := self._cleaner.feed(text):
+                    self._emit({"ev": "delta", "text": safe})
+
+    def flush(self) -> None:
+        if safe := self._cleaner.feed("", final=True):
+            self._emit({"ev": "delta", "text": safe})
 
     def tool_use(self, tool_use_id: str, name: str, tool_input: object) -> None:
+        self.flush()
         self._names[tool_use_id] = name
         self._break_pending = True
         self._emit({"ev": "tool", "name": name, "target": _event_target(tool_input)})
@@ -1044,10 +1091,18 @@ async def _run_session(
             if isinstance(noted, str) and noted:
                 note_session_id(noted)
         if isinstance(message, AssistantMessage):
-            events.note_first_usage(_cache_usage(getattr(message, "usage", None)))
-            last_assistant_text = "".join(
-                block.text for block in message.content if isinstance(block, TextBlock)
-            )
+            usage = getattr(message, "usage", None)
+            if getattr(message, "model", None) == "<synthetic>":
+                # Claude Code presents its own API diagnostic as an assistant
+                # message. It neither answers the request nor erases a reply.
+                if usage and not _confirmed_zero(_token_counts(usage)):
+                    setattr(events, "heard_reply", True)
+            else:
+                setattr(events, "heard_reply", True)
+                events.note_first_usage(_cache_usage(usage))
+                last_assistant_text = "".join(
+                    block.text for block in message.content if isinstance(block, TextBlock)
+                )
             for block in message.content:
                 if isinstance(block, ToolUseBlock):
                     events.add_tool_use(block.id, block.name, block.input)
@@ -1065,12 +1120,57 @@ async def _run_session(
                             relay.tool_result(block.tool_use_id, bool(block.is_error), block.content)
         elif isinstance(message, ResultMessage):
             final = message
-        elif relay is not None and isinstance(message, StreamEvent):
-            relay.stream(message)
+        elif isinstance(message, StreamEvent):
+            if isinstance(message.event, dict) and message.event.get("type") in ("message_start", "content_block_delta"):
+                setattr(events, "heard_reply", True)
+            if relay is not None:
+                relay.stream(message)
         # `O-drain` -- every other message type (StreamEvent, SystemMessage,
         # HookEventMessage, RateLimitEvent, Task*...) is tolerated by
         # skipping, never raised.
+    if relay is not None:
+        relay.flush()
     return final, last_assistant_text
+
+
+def _check_launch(spec: SessionSpec, options: ClaudeAgentOptions) -> None:
+    """Check the actual options that will be handed to the SDK."""
+    from .. import ask
+    from ..accounts.errors import CallFailed
+
+    home = spec.settings_home
+    token = spec.billing_token
+    env = {**os.environ, **options.env}
+    account = "plan"
+    if token is not None:
+        if _paid(spec):
+            size = len(spec.prompt.encode()) + len((spec.doctrine or "").encode())
+            if spec.append_system_prompt_file:
+                size += spec.append_system_prompt_file.stat().st_size
+            if (token.model != options.model or spec.surface != "ask" or spec.max_turns != 1
+                    or spec.transcript_group != "occasions" or spec.containment.allowed_tools
+                    or spec.mcp_toolset or size > token.size):
+                raise provider.ProviderRefused("The session does not match the booking.")
+            account = money.CLAUDE
+        if why := payer.by_name(home, env, _paid(spec)):
+            raise provider.ProviderRefused(why)
+    elif spec.surface != "ask" and payer.other_sign_in(home):
+        return
+    elif spec.surface != "ask" and options.env.get("CLAUDE_CODE_USE_BEDROCK") == "1" and (
+            provider.resolve(home, spec.surface).provider == "bedrock"):
+        account = "bedrock"
+    elif spec.surface == "ask" and spec.max_turns == 1:
+        if why := payer.by_name(home, env, False):
+            raise provider.ProviderRefused(why)
+    elif why := ask.billing_route(env):
+        raise provider.ProviderRefused(why)
+    if why := payer.check(home, str(options.cli_path) if options.cli_path else None, env, account):
+        raise provider.ProviderRefused(why)
+    if _paid(spec):
+        try:
+            money.take(token, account)
+        except CallFailed as exc:
+            raise provider.ProviderRefused(str(exc)) from None
 
 
 async def _drive(spec: SessionSpec, call: usage_record.Call | None = None) -> SdkOutcome:
@@ -1078,6 +1178,8 @@ async def _drive(spec: SessionSpec, call: usage_record.Call | None = None) -> Sd
         # S-180: a log that cannot fail a session (start-up, the
         # sweep, teardown and containment lines all go through it).
         spec = _dataclass_replace(spec, log=_windows_containment.safe_log(spec.log))
+    original_log = spec.log
+    spec = _dataclass_replace(spec, log=lambda line: original_log(keys.clean(line)))
     events = EventLog()
     run_id = new_run_id()
     surface = spec.surface
@@ -1089,7 +1191,11 @@ async def _drive(spec: SessionSpec, call: usage_record.Call | None = None) -> Sd
         lifecycle.sweep_orphans(surface, spec.log)
 
     try:
+        if keys.contains(spec.prompt) or keys.contains(spec.doctrine or ""):
+            return _outcome(ok=False, rc=None, stdout="", detail=keys.HELD, failure="exit",
+                            result_subtype="held-key", events=events)
         options = _build_options(spec, events)
+        _check_launch(spec, options)
     except (CharterPatternUnsupported, brief_file.BriefFileError) as exc:
         # `C-7`/`CH7` -- the session never starts: no `ClaudeSDKClient` is
         # ever constructed. FW-108/M-1 (gate r1): this handler renders the
@@ -1251,12 +1357,14 @@ async def _drive(spec: SessionSpec, call: usage_record.Call | None = None) -> Sd
             cwd=spec.cwd,
         )
         try:
+            events.tool_events[:] = keys.cleaned(events.tool_events)
+            events.denials[:] = keys.cleaned(events.denials)
             write_event_log(
                 surface,
                 run_id,
                 meta={
                     "surface": surface,
-                    "model_observations": model_observations,
+                    "model_observations": keys.cleaned(model_observations),
                     "run_id": run_id,
                     "session_id": outcome.session_id if outcome is not None else None,
                     "cost_usd": outcome.cost_usd if outcome is not None else None,
@@ -1296,9 +1404,9 @@ async def _drive(spec: SessionSpec, call: usage_record.Call | None = None) -> Sd
     # `_outcome(...)` call correctly leaves `child_pid` at the
     # dataclass's own `None` default instead of reaching this line.
     return _dataclass_replace(outcome, child_pid=child_pid, transcript=transcript,
-        init_models=tuple(m for kind, m in model_observations if kind == "init"),
-        assistant_models=tuple(m for kind, m in model_observations if kind == "assistant"),
-        review_messages=tuple(review_messages))
+        init_models=tuple(keys.cleaned(m) for kind, m in model_observations if kind == "init"),
+        assistant_models=tuple(keys.cleaned(m) for kind, m in model_observations if kind == "assistant"),
+        review_messages=tuple(keys.cleaned(review_messages)))
 
 
 # --------------------------------------------------------------- SdkBackend
@@ -1324,6 +1432,8 @@ class SdkBackend:
             outcome = run_sync(lambda: _drive(spec, call))
         except BaseException as exc:
             call.finish(raised=exc)
+            if isinstance(exc, Exception) and (_paid(spec) or keys.clean(str(exc)) != str(exc)):
+                raise RuntimeError(keys.clean(str(exc))) from None
             raise
         call.finish(outcome)
         return outcome
