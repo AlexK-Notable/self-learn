@@ -765,7 +765,7 @@ job's ledger commit carries `By: maintenance`, so the overseer's hand-step
 census (S-105) counts it as a job's act, not a shell's. The job never calls a
 model.
 
-**Tool changes on registered hooks** *(S-NEXT-hook, §7.4)*. Daily
+**Tool changes on registered hooks** *(S-300, §7.4)*. Daily
 maintenance also checks the registrations of live hooks, even on a day
 when no script needs recompiling. After any regeneration and placement,
 it checks each mismatch again under the ledger lock. It uses the same
@@ -2206,7 +2206,7 @@ the overseer's path — each step produces its own receipt line:
    applies here exactly as it does to the delivery-instrumentation work
    that row names.
 
-**Changing the tools** *(S-NEXT-hook)*. With registration enabled,
+**Changing the tools** *(S-300)*. With registration enabled,
 a correction that changes the matcher or event checks for a conflict
 during preview and again before committing the reroute, including a return
 from another destination. An event change requires deactivating the old

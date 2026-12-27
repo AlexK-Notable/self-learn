@@ -407,7 +407,7 @@ old retry to become a new observation. Exact retained keys are the audit trail.
   or the same truthful "already absent"/"left untouched" string when
   nothing changed. When activation inserts or moves a registration,
   `hook-activated` stores the event name in `registered_event` and the
-  exact matcher string in `registered_matcher` (S-NEXT-hook). Older entries
+  exact matcher string in `registered_matcher` (S-300). Older entries
   and calls that leave settings untouched omit both fields.
   Each entry also records where it was written: `platform`
   (`linux` or `windows`, S-203), `machine` (telemetry's machine name, to
