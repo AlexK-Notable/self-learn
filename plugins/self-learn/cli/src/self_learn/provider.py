@@ -984,6 +984,10 @@ def _parse_model_cli_floors(raw: str) -> tuple[dict[str, str], list[str]]:
     return floors, malformed
 
 
+def _retired_surfaces(home: Path | str) -> tuple[str, ...]:
+    return () if settings.worker_enabled(home) else ("worker", "worker-repair")
+
+
 def _selected_model_floors(
     home: Path | str,
 ) -> tuple[list[tuple[str, str, str]], list[str]]:
@@ -998,7 +1002,10 @@ def _selected_model_floors(
     floors, malformed = _parse_model_cli_floors(raw or "")
     selected: list[tuple[str, str, str]] = []
     if floors:
+        retired = _retired_surfaces(home)
         for surface in SURFACES:
+            if surface in retired:
+                continue
             model = model_for(surface, home=home)
             floor = floors.get(model)
             if floor is not None:
@@ -1498,7 +1505,10 @@ def preflight(home: Path | str) -> list[Row]:
     rows.extend(_rollout_rows(resolutions, home))
 
     # The ask agent refuses to run on Bedrock before opening a session.
+    retired = _retired_surfaces(home)
     for surface in SURFACES:
+        if surface in retired:
+            continue
         res = resolutions[surface]
         if res.provider != "bedrock" or surface == "ask":
             continue
@@ -1654,7 +1664,12 @@ def _credentials_row(
 
 def _models_rows(resolutions: dict[str, ProviderResolution], home: Path | str) -> list[Row]:
     rows: list[Row] = []
+    retired = _retired_surfaces(home)
     for surface in SURFACES:
+        if surface in retired:
+            detail = f"{surface}: {settings.DRAFTING_RETIRED}"
+            rows.append(Row(name="models", verdict="SKIP", detail=detail, surface=surface))
+            continue
         res = resolutions[surface]
         if res.provider == "bedrock" and surface == "ask":
             rows.append(Row(name="models", verdict="SKIP",
@@ -1715,7 +1730,13 @@ def _env_rows(
     re-deriving them."""
     rows: list[Row] = []
     details: dict[str, str] = {}
+    retired = _retired_surfaces(home)
     for surface in SURFACES:
+        if surface in retired:
+            detail = f"{surface}: {settings.DRAFTING_RETIRED}"
+            rows.append(Row(name="env", verdict="SKIP", detail=detail, surface=surface))
+            details[surface] = detail
+            continue
         res = resolutions[surface]
         if res.provider == "bedrock" and surface == "ask":
             detail = "ask: subscription only — Bedrock environment does not apply"

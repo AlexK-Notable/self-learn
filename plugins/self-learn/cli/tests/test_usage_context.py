@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from drafting_rollback import drafting_enabled  # noqa: F401
 import ast
 import dataclasses
 import threading
@@ -216,7 +217,7 @@ def _entry(module, inner, call):
     _entry(script_box, "platform_problem", lambda h: ("scripts", lambda: skill_scripts.review(h, "s-1", note="n"))),
     _entry(index_cli.LessonIndex, "open", lambda h: ("index", lambda: index_cli._build(h, SimpleNamespace(no_embed=True)))),
 ])
-def test_each_job_opens_its_run(tmp_path, monkeypatch, module, inner, call):
+def test_each_job_opens_its_run(drafting_enabled, tmp_path, monkeypatch, module, inner, call):
     seen = []
 
     def stop(*_a, **_k):
@@ -239,7 +240,7 @@ def test_the_mine_says_who_started_it(tmp_path, monkeypatch, trigger, who):
     assert (seen[0].started_by, seen[0].status, seen[0].own_id) == (who, "idle", "r1")
 
 
-def test_a_worker_that_waits_for_a_window_was_started_by_other_work(tmp_path, monkeypatch):
+def test_a_worker_that_waits_for_a_window_was_started_by_other_work(drafting_enabled, tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(worker, "_run_job", lambda *_a, **_k: seen.append(usage.current()) or worker.RunResult("idle"))
     worker.run(tmp_path, coalesce=True)

@@ -8,6 +8,7 @@ the placeholder table; `MD6` enforces the boundary over both test files.
 
 from __future__ import annotations
 
+from drafting_rollback import drafting_enabled  # noqa: F401
 import shutil
 import subprocess
 import sys
@@ -580,7 +581,7 @@ def test_dc5_region_row(monkeypatch, capsys, _home):
     assert line.startswith("SKIP")
 
 
-def test_dc6_id_shapes_and_doc_i_gating(monkeypatch, capsys, _home):
+def test_dc6_id_shapes_and_doc_i_gating(drafting_enabled, monkeypatch, capsys, _home):
     # every model unset -> every surface's model_for() returns the alias
     # (Mod-3/MD4). U-flip flipped worker/worker-repair/miner-reader's
     # default to sdk alongside the analyst's (U-sdka), so the three
@@ -624,7 +625,7 @@ def test_dc6_id_shapes_and_doc_i_gating(monkeypatch, capsys, _home):
             assert r.verdict == "SKIP"
 
 
-def test_dc7_ambient_bedrock_key_warns_under_anthropic(monkeypatch, _home):
+def test_dc7_ambient_bedrock_key_warns_under_anthropic(drafting_enabled, monkeypatch, _home):
     monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
     rows = provider.preflight(_home)
     env_rows = [r for r in rows if r.name == "env"]
@@ -902,7 +903,7 @@ def test_dc13_argv_byte_pinned_and_degrades_to_skip(monkeypatch):
     assert recorded
 
 
-def test_dc14_env_row_per_surface_and_catches_refusal(monkeypatch, capsys, _home):
+def test_dc14_env_row_per_surface_and_catches_refusal(drafting_enabled, monkeypatch, capsys, _home):
     _write_provider_yaml(
         _home,
         name="bedrock",
