@@ -1,9 +1,67 @@
 """Even an allowed read root covering the cache cannot disclose private conversations."""
 
 import asyncio
+from pathlib import Path
+
+import pytest
 
 from self_learn.primitives import names
 from self_learn_ui.engine.charter import build_can_use_tool
+
+
+def check_spellings(decide, public, cache, allowed):
+    def check(tool, args, expected, unclear=False):
+        result = asyncio.run(decide(tool, args, None))
+        assert result.behavior == ("allow" if expected else "deny"), (tool, args, result)
+        if unclear:
+            assert "plain absolute path" in result.message
+
+    def refuse(raw):
+        check("Grep", {"path": raw, "pattern": "word"}, False, True)
+        check("Read", {"file_path": raw}, False, True)
+        check("Glob", {"path": raw, "pattern": "*.md"}, False, True)
+        check("Glob", {"path": str(public.parent), "pattern": raw}, False, True)
+        check("Grep", {"path": str(public.parent), "pattern": "word", "glob": raw}, False, True)
+        for tool in ("Write", "Edit"):
+            check(tool, {"file_path": raw}, False, True)
+
+    for target in (
+        cache / "accounts/samples/x.json",
+        cache / "accounts/trials/t.json",
+        cache / "sessions/copy.jsonl",
+        public,
+    ):
+        for tool in ("Read", "Grep", "Glob"):
+            args = {"file_path": str(target)} if tool == "Read" else {"path": str(target), "pattern": "word"}
+            check(tool, args, target == public and tool in allowed)
+        short = "~/" + target.relative_to(Path.home()).as_posix()
+        for raw in (short, f" {target}", f"{target} ", f" {target} ", f" {short} "):
+            refuse(raw)
+    for raw in ("~", "~another/file", "$HOME/private", "${DIR}/file", "%USERPROFILE%/file", "  "):
+        refuse(raw)
+    check("Grep", {"path": str(public), "pattern": "word$"}, "Grep" in allowed)
+
+
+@pytest.mark.parametrize("bucket", [False, True])
+def test_chat_spellings(tmp_path, monkeypatch, bucket):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    home = tmp_path / "ledger"
+    home.mkdir()
+    monkeypatch.chdir(home)
+    public = home / "public.md"
+    public.write_text("word")
+    cache = names.home_cache_for(names.cache_root(), home)
+    decide = build_can_use_tool(
+        self_learn_home=home,
+        bucket_root=home / "user",
+        record_id="lrn-12345678",
+        canon_read_roots_fn=lambda: (),
+        zero_write=bucket,
+    )
+    check_spellings(decide, public, cache, ("Read", "Grep", "Glob"))
+    args = {"path": str(home), "pattern": str(public)}
+    assert asyncio.run(decide("Glob", args, None)).behavior == "deny"
 
 
 def test_chat_private_paths(tmp_path, monkeypatch):
@@ -30,3 +88,16 @@ def test_chat_private_paths(tmp_path, monkeypatch):
         assert not allowed("Grep", cache)
         request = {"path": str(home), "pattern": str(cache / "accounts" / "**" / "*.json")}
         assert type(asyncio.run(decide("Glob", request, None))).__name__ == "PermissionResultDeny"
+
+
+def test_record_write_scope_is_unchanged(tmp_path):
+    decide = build_can_use_tool(
+        self_learn_home=tmp_path,
+        bucket_root=tmp_path / "user",
+        record_id="lrn-12345678",
+        canon_read_roots_fn=lambda: (),
+    )
+    for tool in ("Write", "Edit"):
+        for folder, verdict in (("proposals", "allow"), ("elsewhere", "deny")):
+            args = {"file_path": str(tmp_path / "user" / folder / "lrn-12345678.yaml")}
+            assert asyncio.run(decide(tool, args, None)).behavior == verdict

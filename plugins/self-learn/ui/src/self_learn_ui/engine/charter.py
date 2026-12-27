@@ -55,6 +55,7 @@ from claude_agent_sdk import (
 )
 
 from self_learn.sdksession.toolpaths import TARGET_PATH_KEYS as _PATH_KEYS
+from self_learn.sdksession.toolpaths import ambiguous_path
 from self_learn.sdksession.toolpaths import extract_target_path as _extract_target_path
 
 from ..doctrine import plugin_references_dir
@@ -220,6 +221,13 @@ def build_can_use_tool(
         tool_input: dict[str, Any],
         context: ToolPermissionContext,
     ) -> PermissionResultAllow | PermissionResultDeny:
+        if tool_name in _READ_TOOLS or tool_name in ("Write", "Edit", "NotebookRead", "NotebookEdit"):
+            # Grep's search expression is text. Only its file filter carries a path.
+            pattern_key = {"Glob": "pattern", "Grep": "glob"}.get(tool_name)
+            if ambiguous_path(tool_input, pattern_key):
+                return PermissionResultDeny(
+                    message=f"Give {tool_name} a plain absolute path without surrounding whitespace, ~ or variables."
+                )
         if tool_name in allowed_exact:
             return PermissionResultAllow()
         if zero_write and tool_name in ("Write", "Edit", "NotebookEdit"):
