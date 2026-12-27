@@ -202,16 +202,22 @@ def test_short_key_never_written(home, monkeypatch):
         call.answer(home, name="n", doctrine="instruction Q!~", prompt="ok", job="reader")
 
 
-@pytest.mark.parametrize("surface", ["miner-reader", "steward", "overseer"])
-def test_extra_credentials_never_pay_for_background(home, surface):
-    from self_learn.provider import ProviderRefused
+def _agent_session(home, surface, **changes):
+    from self_learn.invocation import containment_for
 
-    spec = replace(_spec("analyst", home=home), surface=surface, extra_env={"ANTHROPIC_API_KEY": "extra"})
-    try:
-        env = backend.CliSessionPolicy(spec).env()
-    except ProviderRefused:
-        return
-    assert not env.get("ANTHROPIC_API_KEY")
+    containment = containment_for(surface, home=home, stage_dir=home) if surface != "miner-reader" else None
+    spec = _spec(surface, home=home, containment=containment)
+    return backend.SdkBackend().write_session(replace(spec, **changes))
+
+
+@pytest.mark.parametrize("surface", ["miner-reader", "steward", "overseer"])
+def test_extra_credentials_never_pay_for_background(home, surface, launches):
+    extra = {"ANTHROPIC_API_KEY": "extra", "ANTHROPIC_AUTH_TOKEN": "auth"}
+    result = _agent_session(home, surface, extra_env=tuple(extra.items()))
+    assert result.ok, result.detail
+    check, child = launches.take()
+    assert check["version_check"] and not child["version_check"]
+    assert all(row["ANTHROPIC_API_KEY"] == "none" and not row["login token"] for row in [check, child])
 
 
 @pytest.mark.parametrize(
@@ -277,6 +283,14 @@ def test_uncertain_login(home, monkeypatch, status):
     assert row.verdict == "WARN" and "confirm" in row.detail
     monkeypatch.setattr(payer, "auth_status", lambda *a: {"authMethod": "claude.ai", "apiProvider": "firstParty"})
     assert payer.check(home, "claude", {}, "plan", force=True) is None
+    # Confirming the login cannot resolve the other, paid check.
+    assert "key" in payer.warning(home)
+    monkeypatch.setattr(
+        payer,
+        "auth_status",
+        lambda *a: {"authMethod": "api_key", "apiProvider": "firstParty", "apiKeySource": "ANTHROPIC_API_KEY"},
+    )
+    assert payer.check(home, "claude", {"ANTHROPIC_API_KEY": "x"}, "anthropic-key", force=True) is None
     assert not notices.all_notices(home)
 
 
@@ -296,9 +310,9 @@ def test_transcript_and_metadata(loaded, launches):
 def test_short_splits_and_public_prefix(monkeypatch):
     from self_learn.accounts import keys
 
-    monkeypatch.setattr(keys, "_held", {keys.ANTHROPIC: "sk-ant-" + "R4u71Gmqp", keys.OPENAI: "~5!"})
-    assert keys.clean("sk-ant-") == "sk-ant-"
-    for value in ("~5!", "R4u71", "71Gmqp", "sk-ant-" + "R4u71Gmqp"):
+    monkeypatch.setattr(keys, "_held", {keys.ANTHROPIC: "sk-ant-api03-" + "R4u71Gmqp", keys.OPENAI: "~5!"})
+    assert keys.clean("sk-ant-api03-") == "sk-ant-api03-"
+    for value in ("~5!", "R4u71", "71Gmqp", "sk-ant-api03-" + "R4u71Gmqp"):
         stream = keys.Stream()
         result = "".join(stream.feed(c) for c in "abc " + value) + stream.feed("", final=True)
         assert result == "abc [key]"
@@ -370,12 +384,45 @@ def test_other_sign_in_is_explicit(home, monkeypatch, launches):
         assert rows[-1][keys.EXPORTED] == expected
 
 
-def test_embedding_redirect(loaded):
-    import urllib.request
+def test_embedding_redirect(loaded, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
 
-    redirect = gemini._NoRedirect()
-    request = urllib.request.Request("https://example.invalid/", data=b"{}", headers={"x-goog-api-key": "fake"})
-    assert redirect.redirect_request(request, None, 302, "found", {}, "https://other.invalid/") is None
+    requests = []
+
+    class Redirect(BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests.append((self.path, self.headers.get("x-goog-api-key")))
+            self.send_response(302)
+            self.send_header("Location", "/elsewhere")
+            self.end_headers()
+
+        def do_GET(self):
+            requests.append((self.path, self.headers.get("x-goog-api-key")))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    # Route the embedding client exclusively to the loopback server.
+    with HTTPServer(("127.0.0.1", 0), Redirect) as server:
+        monkeypatch.setattr(gemini, "_ENDPOINT", f"http://127.0.0.1:{server.server_port}/embed")
+        monkeypatch.setenv("no_proxy", "*")
+        monkeypatch.setattr(gemini, "PYTEST_MARKER", "SELF_LEARN_LOCAL_REDIRECT_TEST")
+        thread = Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            try:
+                gemini.GeminiEmbedder(rpm=0)._http_post("batchEmbedContents", {}, 2)
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 302
+                exc.close()
+        finally:
+            server.shutdown()
+            thread.join()
+    assert requests == [("/embed", VALUES[NAMES[2]])]
 
 
 def test_explicit_bedrock(home, launches):
@@ -449,3 +496,126 @@ def test_one_booking_cannot_launch_twice(home, launches, monkeypatch):
     monkeypatch.setattr(ask, "summary_session", twice)
     assert spawn_once(home).text
     assert len([row for row in launches.take() if not row["version_check"]]) == 1
+
+
+@pytest.mark.parametrize("prefix", ["sk-ant-api03-", "sk-proj-", "sk-svcacct-", "sk-admin-", "AIzaSy"])
+def test_public_prefix_never_changes_words(home, monkeypatch, prefix):
+    from self_learn.accounts import keys
+
+    secret = "R4u71Gmqp" * 5
+    monkeypatch.setattr(keys, "_held", {keys.ANTHROPIC: prefix + secret})
+    words = "rest-api assistant-authored important-and-urgent claude-agent-api " + prefix + secret[:4]
+    text = words + " " + secret[2:7] + " end"
+    expected = words + " [key] end"
+    spec = _spec("analyst", home=home)
+    message = ResultMessage(
+        subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id="s", result=text
+    )
+    outcome = backend._map_result_message(spec, message, "", LOG_TEMPLATES["analyst"], EventLog())
+    assert outcome.stdout == expected
+    assert keys.clean(text) == expected
+    stream = keys.Stream()
+    assert "".join(stream.feed(c) for c in text) + stream.feed("", final=True) == expected
+    assert keys.clean(prefix + secret) == "[key]"
+
+
+def test_unknown_prefix_has_no_exception(monkeypatch):
+    from self_learn.accounts import keys
+
+    monkeypatch.setattr(keys, "_held", {keys.GEMINI: "AIzaOtherExample"})
+    assert keys.clean("AIzaO") == "[key]"
+
+
+def test_paid_timeout_warns_and_recovers(home, monkeypatch):
+    from self_learn import provider, notices
+    from self_learn.accounts import payer, money, keys
+    from self_learn.accounts.errors import CallFailed
+
+    clock = [100]
+    probes = []
+
+    def probe(*a):
+        probes.append(clock[0])
+        if len(probes) == 1:
+            raise TimeoutError()
+        return {"apiProvider": "firstParty", "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}
+
+    configure(home, route="api", reader_enabled=True)
+    monkeypatch.setenv(keys.ANTHROPIC, OURS)
+    monkeypatch.setattr(payer, "_now", lambda: clock[0])
+    monkeypatch.setattr(payer, "auth_status", probe)
+    for clock[0] in (100, 399):
+        with pytest.raises(CallFailed):
+            money.reserve(home, "reader", "sonnet", 10, NOW)
+    assert probes == [100]
+    row = provider._reader_billing_row(home)
+    assert row.verdict == "WARN" and "TimeoutError" in row.detail and "key" in row.detail
+    assert len(notices.all_notices(home)) == 1
+    clock[0] = 401
+    assert money.reserve(home, "reader", "sonnet", 10, NOW)
+    assert probes == [100, 401] and not payer.warning(home)
+
+
+@pytest.mark.parametrize("answer", [TimeoutError(), {}, {"apiProvider": "future"}])
+def test_explicit_bedrock_uncertain_still_runs(home, launches, monkeypatch, answer):
+    from test_provider import _sdk_resolution
+    from self_learn.accounts import payer
+    from self_learn import provider
+
+    _sdk_resolution(home)
+
+    def probe(*a):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(payer, "auth_status", probe)
+    assert session(home).ok and launches.take()
+    row = provider._reader_billing_row(home)
+    assert row.verdict == "WARN" and "Bedrock" in row.detail
+
+
+def test_explicit_bedrock_other_confirmed_provider_held(home, launches, monkeypatch):
+    from test_provider import _sdk_resolution
+    from self_learn.accounts import payer
+
+    _sdk_resolution(home)
+    monkeypatch.setattr(payer, "auth_status", lambda *a: {"apiProvider": "firstParty", "authMethod": "claude.ai"})
+    assert not session(home).ok and not launches.take()
+
+
+def test_held_exported_key_is_in_the_settings_sentence(home, monkeypatch):
+    from self_learn import ask
+    from self_learn.accounts import keys
+
+    monkeypatch.setenv(keys.EXPORTED, "fake-secret")
+    keys.hold()
+    assert "your Claude plan" in ask.who_pays(home, by="service")
+    (home / "config.yaml").write_text("accounts:\n  other_sign_in: true\n")
+    sentence = ask.who_pays(home, by="service")
+    assert keys.EXPORTED in sentence and "fake-secret" not in sentence and "use your Claude plan" not in sentence
+    assert "agent jobs" in sentence and "all calls" not in sentence
+    assert keys.EXPORTED not in ask.who_pays(home, by="web-ui")
+
+
+@pytest.mark.parametrize("surface", ["steward", "overseer"])
+def test_held_key_is_content_in_agent_job(home, launches, monkeypatch, surface):
+    from self_learn.accounts import keys
+
+    monkeypatch.setattr(keys, "_held", {keys.OPENAI: "ok_text"})
+    result = _agent_session(home, surface)
+    assert not launches.take()
+    assert result.result_subtype == "held-key" and result.failure_class == "content" and "held" in result.detail
+
+
+def test_portrait_counts_held_key_as_text(home, monkeypatch):
+    from self_learn.accounts import keys
+    from self_learn.portrait import reader
+    import json
+
+    monkeypatch.setattr(keys, "_held", {keys.OPENAI: "made-up-text-key"})
+    turn = reader.words.Turn("u", "s", 1, "2026-12-01T00:00:00Z", "demo", "made-up-text-key", None, "")
+    monkeypatch.setattr(reader.words, "turns", lambda *a, **kw: [turn])
+    done = reader.read(home)
+    assert "held" in done["problem"] and "subscription" not in done["problem"]
+    assert json.loads(reader._tries_path(home).read_text()) == {"u": 1}

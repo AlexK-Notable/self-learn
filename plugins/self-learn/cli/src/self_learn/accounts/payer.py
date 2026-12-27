@@ -110,9 +110,62 @@ def _probe(cli: str | None, env: Mapping[str, str], deadline: float | None) -> d
         return {"error": type(exc).__name__}
 
 
-def _status(
-    home: Path | str, cli: str | None, env: Mapping[str, str], force: bool, deadline: float | None
-) -> dict[str, Any]:
+def _decision(row: Mapping[str, Any], env: Mapping[str, str], account: str) -> tuple[str | None, bool]:
+    """Return a reason to hold, if any, and whether the status was conclusive."""
+    method, provider, source = (row.get(k) for k in _FIELDS)
+    if account == "anthropic-key":
+        if (method, provider, source) == ("api_key", "firstParty", "ANTHROPIC_API_KEY"):
+            return None, True
+        return _UNKNOWN + " on the API key.", False
+    if account == "bedrock":
+        if provider == "bedrock":
+            return None, True
+        if provider in ("firstParty", "vertex", "foundry", "mantle", "anthropicAws", "anthropicGoogleCloud"):
+            return "Claude Code selected a provider other than Amazon Bedrock.", True
+        return None, False
+    other = (
+        "apiKeySource" in row
+        or method in ("api_key", "api_key_helper", "third_party")
+        or method == "oauth_token"
+        and not env.get("CLAUDE_CODE_OAUTH_TOKEN")
+    )
+    clear = other or method == "none" or provider == "firstParty" and method in ("claude.ai", "oauth_token")
+    return _OTHER if other else None, clear
+
+
+def _notice(home: Path | str, data: Mapping[str, Any]) -> None:
+    """One notice, including when a login check follows an unresolved key check."""
+    from .. import ask
+
+    project = ask.checkout_root() or home
+    pending = {
+        r["uncertain"]: r
+        for r in data.values()
+        if isinstance(r, dict) and r.get("uncertain") in ("anthropic-key", "plan", "bedrock")
+    }
+    if not pending:
+        notices.clear_health(home, project=project, key="claude-payer")
+        return
+    labels = {"anthropic-key": "API key held", "plan": "login jobs continue", "bedrock": "Bedrock jobs continue"}
+    # Show the paid failure first, since that is the one which stops work.
+    row = pending.get("anthropic-key") or next(iter(pending.values()))
+    got = ", ".join(f"{k}={keys.clean(str(row[k]))[:40]}" for k in (*_FIELDS, "error") if k in row)
+    text = "Could not confirm who pays. " + ", ".join(labels[k] for k in labels if k in pending)
+    detail = f"{text}. Received {got or 'no recognised fields'}."
+    notices.set_health(
+        home, project=project, key="claude-payer", text=detail if not notices.text_problem(detail) else text + "."
+    )
+
+
+def check(
+    home: Path | str,
+    cli: str | None,
+    env: Mapping[str, str],
+    account: str,
+    *,
+    deadline: float | None = None,
+    force: bool = False,
+) -> str | None:
     target = path(home)
     lock = target.with_suffix(".lock")
     slot = _slot(env)
@@ -127,66 +180,30 @@ def _status(
             except (OSError, ValueError, RecursionError):
                 data = {}
             row = data.get(slot)
-            if (
-                not force
-                and isinstance(row, dict)
-                and type(row.get("at")) in (float, int)
-                and 0 <= _now() - row["at"] < 14400
-            ):
-                return row
+            if not force and isinstance(row, dict) and type(row.get("at")) in (float, int):
+                reason, clear = _decision(row, env, account)
+                if 0 <= _now() - row["at"] < (14400 if clear else 300):
+                    return reason
             if not cli:
                 # No cli_path means the SDK chooses its own bundled binary.
                 from .. import provider
 
                 cli = provider.resolve_cli_choice(home).sdk_default
-            row = {"at": _now(), **_probe(cli, env, deadline)}
+            row = {**_probe(cli, env, deadline), "at": _now()}
+            reason, clear = _decision(row, env, account)
+            if not clear:
+                row["uncertain"] = account
             data[slot] = row
             try:
                 fsops.private_write(target, json.dumps(data))
             except OSError:
                 # A failure to cache must not turn a definite answer into permission.
                 pass
-            return row
+            _notice(home, data)
+            return reason
     except (OSError, ValueError, OverflowError, RecursionError) as exc:
-        return {"error": type(exc).__name__}
-
-
-def check(
-    home: Path | str,
-    cli: str | None,
-    env: Mapping[str, str],
-    account: str,
-    *,
-    deadline: float | None = None,
-    force: bool = False,
-) -> str | None:
-    from .. import ask
-
-    row = _status(home, cli, env, force, deadline)
-    method, provider, source = (row.get(k) for k in _FIELDS)
-    if account == "anthropic-key":
-        if (method, provider, source) == ("api_key", "firstParty", "ANTHROPIC_API_KEY"):
-            return None
-        return _UNKNOWN + " on the API key."
-    if account == "bedrock":
-        return None if provider == "bedrock" else "Claude Code did not confirm Amazon Bedrock."
-    other = (
-        "apiKeySource" in row
-        or method in ("api_key", "api_key_helper", "third_party")
-        or method == "oauth_token"
-        and not env.get("CLAUDE_CODE_OAUTH_TOKEN")
-    )
-    clear = other or method == "none" or provider == "firstParty" and method in ("claude.ai", "oauth_token")
-    project = ask.checkout_root() or home
-    if clear:
-        notices.clear_health(home, project=project, key="claude-payer")
-    else:
-        got = ", ".join(f"{k}={keys.clean(str(row[k]))[:40]}" for k in (*_FIELDS, "error") if k in row)
-        text = f"Could not confirm who pays for Claude Code. Jobs continue. Received {got or 'no recognised fields'}."
-        if notices.text_problem(text):
-            text = _UNKNOWN + ". Jobs continue. The status could not be displayed."
-        notices.set_health(home, project=project, key="claude-payer", text=text)
-    return _OTHER if other else None
+        _notice(home, {slot: {"uncertain": account, "error": type(exc).__name__}})
+        return _decision({}, env, account)[0]
 
 
 def startup(home: Path | str) -> None:
