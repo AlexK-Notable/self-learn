@@ -3985,12 +3985,13 @@ def _run_session_engine(
         # never move the cursor beyond the first unsaved part. A partial
         # cursor must not carry the full file size (walk skips equal sizes).
         progress: dict[str, int] = {}
-        # A page review already has a durable first answer. Only a reply
-        # or a content failure spends another night on its missing pages.
+        # A page review already has a durable first answer. A night when
+        # no model could be reached does not count towards giving up; a
+        # reply or any failure the text itself may cause does.
         eligible = [(s, results[p.session_id], halt) for s, p, halt in to_call
                     if p.session_id in results and (p.review or results[p.session_id].status == "ok")]
         for original, res, halt in sorted(eligible, key=lambda row: row[1].plan.retry_of is None):
-            if res.plan.review and not res.call.ok and res.call.failure_class != "content":
+            if res.plan.review and not res.call.ok and res.call.failure_class in ("environment", "transient"):
                 continue
             sid = original.session_id
             key = res.plan.session_id

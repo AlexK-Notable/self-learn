@@ -198,7 +198,8 @@ def test_outages_do_not_spend_page_review_nights(home, root, monkeypatch, detail
     assert cursor(path)["lines"] == 6 and not journal_last()["unopened"]
 
 
-def test_content_failures_spend_page_review_nights(home, root, monkeypatch):
+@pytest.mark.parametrize("failure_class", ["content", "safeguard", "unclassified"])
+def test_content_failures_spend_page_review_nights(home, root, monkeypatch, failure_class):
     import time
 
     path = sample(root)
@@ -212,7 +213,7 @@ def test_content_failures_spend_page_review_nights(home, root, monkeypatch):
             invoke(spec.mcp_toolset, "open_stretch", after_turn=1)
             return FakeOutcome(True, answer(), cost_usd=0.01)
         invoke(spec.mcp_toolset, "open_stretch", after_turn=2)
-        return FakeOutcome(False, failure="exit", failure_class="content")
+        return FakeOutcome(False, failure="exit", failure_class=failure_class)
 
     monkeypatch.setattr(miner, "_session_call", call)
     for day in (0, 1, 2):
