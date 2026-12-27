@@ -1401,10 +1401,10 @@ def test_windows_activation_requires_its_own_exact_registration(win, monkeypatch
     before = win.snapshot()
     real = hook_activation._render_settings
 
-    def losing(data, bom, crlf):
+    def losing(data, bom, crlf, **style):
         kept = json.loads(json.dumps(data))
         kept["hooks"]["PreToolUse"] = kept["hooks"]["PreToolUse"][:1]  # the foreign entry only
-        return real(kept, bom, crlf)
+        return real(kept, bom, crlf, **style)
 
     monkeypatch.setattr(hook_activation, "_render_settings", losing)
     rc, _, err = win.code("hook", "activate", RID, "--no-push")
@@ -1428,3 +1428,24 @@ def test_windows_interrupted_warning_placement_recovers_script_and_rule(win, mon
     assert script.read_bytes().replace(b"\r\n", b"\n") == script_for_hook(RID, TRIGGER, WARN).encode()
     assert win.rule(RID).read_bytes() == _current_rule(win)
     assert hook_pending.read(win.ledger) == {}
+
+
+@windows
+def test_maintenance_moves_an_owned_matcher_and_updates_its_rule(win, monkeypatch):
+    from self_learn import config, maintenance
+
+    win.seed(RID, WARN, WARN_EXAMPLES)
+    _seed_settings(win, crlf=True, bom=True)
+    win.run("hook", "activate", RID, "--no-push")
+    assert _settings(win)["hooks"]["PostToolUse"][0]["matcher"] == "Edit|Write"
+    wider = {**WARN, "tools": ["Edit", "Write", "Bash"]}
+    verbs.reroute(win.ledger, RID, dest="hook", by="steward", no_push=True, hook_input={
+        "rationale": "Watch shell commands too.", "hook": wider, "examples": WARN_EXAMPLES,
+    })
+    monkeypatch.setattr(config, "hook_activation_enabled", lambda home: True)
+    result = maintenance.run(win.ledger, win.root / "maintenance")
+    assert result.hooks_rematched == [RID], result.hooks_refused
+    assert _settings(win)["hooks"]["PostToolUse"] == [
+        {"matcher": "Edit|Write|Bash|PowerShell", "hooks": [_entry(win, RID, "warn")]}
+    ]
+    assert win.doctor()[0] is selfcheck.Verdict.PASS

@@ -41,8 +41,12 @@ state alone.
 Before that it makes the day's checked copy of the usage database
 (``usage.db.snapshot``), which the backups take instead of the live file.
 
-What it writes. That copy; the ledger only through ``recompile`` (which takes its own
-locks), and one cache file, ``<cache>/maintenance/recompile.json``: when the
+Registration checks also run on days with no scripts to regenerate.
+They move an owned handler only through the locked activation verb and
+record the changed lessons in ``hooks_rematched``.
+
+What it writes. That copy, the ledger through ``recompile`` and
+``hook_activate``, the Claude settings with a backup, and one cache file, ``<cache>/maintenance/recompile.json``: when the
 last attempt began, the targets it found, the ones it recorded and the ones
 it could not, with why. ``--selftest`` reads that file to say what is left,
 and stops telling a person to run ``recompile`` while the host process runs
@@ -116,6 +120,7 @@ class MaintenanceResult:
     #: placed.
     hooks_pending: dict[str, str] = field(default_factory=dict)
     hooks_placed: list[str] = field(default_factory=list)
+    hooks_rematched: list[str] = field(default_factory=list)
 
 
 def state_path(cache_dir: Path) -> Path:
@@ -165,6 +170,46 @@ def is_due(home: Path | str, cache_dir: Path, now: float) -> bool:
 def _clip(text: str) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= _REASON_LIMIT else text[: _REASON_LIMIT - 3] + "..."
+
+
+def _rematch(home: Path, registrations: dict[str, dict], refused: dict[str, str],
+             pending: Mapping[str, str]) -> list[str]:
+    """Select from one settings snapshot. Each activation checks again
+    under lock and cannot create a missing registration or placement."""
+    from . import hook_activation, selfcheck, verbs
+
+    moved = []
+    if not registrations:
+        return moved
+    folder = selfcheck.claude_runtime_dir()
+    _, data, problem, _, _ = hook_activation._read_settings_style(folder / "settings.json")
+    for rid, meta in registrations.items():
+        if rid in refused or rid in pending:
+            continue
+        try:
+            if problem:
+                raise verbs.VerbError(problem)
+            if not hook_activation.needs_rematch(data, meta, folder):
+                continue
+            verbs.hook_activate(home, rid, rematch_only=True, no_push=True, note=COMMIT_NOTE)
+        except Exception as exc:  # one hand edit must not stop another repair
+            # Never put a matched secret in the cache or log.
+            refused[rid] = (verbs.WARN_HOOK_RECORD_SECRET if isinstance(exc, verbs.SecretRefusal)
+                            else _clip(str(exc)))
+            print(f"serve: maintenance left {rid} — {refused[rid]}", file=sys.stderr)
+        else:
+            moved.append(rid)
+            print(f"serve: maintenance updated the tool matcher for {rid}", file=sys.stderr)
+    return moved
+
+
+def _publish(home: Path, head_before: str | None) -> None:
+    from . import verbs
+
+    try:
+        verbs.publish_after_run(home, head_before)
+    except Exception as exc:  # noqa: BLE001 -- the next push publishes it
+        print(f"serve: maintenance recompile could not push — {_clip(str(exc))}", file=sys.stderr)
 
 
 def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> MaintenanceResult:
@@ -228,16 +273,22 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
             file=sys.stderr,
         )
     if not found and not stale and not unplaced:
+        head = verbs.ledger_head(home) if plan.registrations else None
+        moved = _rematch(home, plan.registrations, hooks_left, {})
         state: dict[str, Any] = {
-            "last_attempt_at": stamp, "status": "ran" if markers else "idle", "targets": [],
+            "last_attempt_at": stamp, "status": "ran" if markers or moved else "idle", "targets": [],
             "recorded": [], "refused": {},
         }
+        if moved:
+            state["hooks_rematched"] = moved
+            _publish(home, head)
         if hooks_left:
             state["hooks_refused"] = hooks_left
         if plan.error:
             state.update(status="failed", error=_clip(plan.error))
         _store_state(cache_dir, state)
-        return MaintenanceResult(state["status"], hooks_refused=hooks_left, error=state.get("error"))
+        return MaintenanceResult(state["status"], hooks_refused=hooks_left,
+                                 hooks_rematched=moved, error=state.get("error"))
     ids = list(dict.fromkeys(
         [*(rid for rids in found.values() for rid in rids), *stale, *unplaced]
     ))
@@ -255,10 +306,6 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
         })
         print(f"serve: maintenance recompile failed — {error}", file=sys.stderr)
         return MaintenanceResult("failed", targets=targets, error=error)
-    try:
-        verbs.publish_after_run(home, head_before)
-    except Exception as exc:  # noqa: BLE001 -- the next push publishes it
-        print(f"serve: maintenance recompile could not push — {_clip(str(exc))}", file=sys.stderr)
     skipped = {str(e.target): _clip(e.skipped) for e in result.entries if e.skipped}
     # What is still unrecorded after the run decides "recorded": a target the
     # recompile skipped, or one whose record it could not write, stays.
@@ -324,6 +371,10 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
             "write left pending — " + ", ".join(placed),
             file=sys.stderr,
         )
+    moved = _rematch(home, plan.registrations, hooks_left, pending)
+    if moved:
+        state["hooks_rematched"] = moved
+    _publish(home, head_before)
     if hooks_left:
         state["hooks_refused"] = hooks_left
     if plan.error:
@@ -342,7 +393,7 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
         state["status"], targets=targets, recorded=recorded, refused=refused, recompile=result,
         error=state.get("error"),
         hooks_regenerated=regenerated, hooks_refused=hooks_left,
-        hooks_pending=pending, hooks_placed=placed,
+        hooks_pending=pending, hooks_placed=placed, hooks_rematched=moved,
     )
 
 
