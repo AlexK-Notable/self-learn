@@ -500,16 +500,19 @@ def _other_events_for(data: dict, event: str, command: str) -> list[str]:
 
 def _written_matcher(path: Path, record: Record, meta: dict, claude_dir: Path,
                      handler: dict) -> str | None:
-    """Walk back to the last actual settings write here. Each reroute saved
-    the block it replaced, so even across several failed corrections the
-    block at that write is known. An idempotent check never takes ownership.
+    """Use the last settings write here. For older activations only, walk
+    displaced routes back within the same resolution. A fresh route after
+    reopening need not have saved the previous routing block.
     """
     from . import os_fit
 
     block = (record.routing or {}).get("hook")
     for row in reversed(record.history):
         event = row.get("event")
-        if event == "routing":
+        if event == "resolution":
+            block = None
+            continue
+        if event == "routing" and block is not None:
             routing = row.get("routing")
             if not isinstance(routing, dict) or routing.get("destination") != "hook":
                 return None
@@ -524,10 +527,15 @@ def _written_matcher(path: Path, record: Record, meta: dict, claude_dir: Path,
             ("activation is delegated", "registration left unchanged")
         ):
             continue
-        if (not isinstance(block, dict) or block.get("script_path") != meta.get("script_path")
-                or hook_event(block) != hook_event(meta) or not block.get("tools")):
-            return None
-        matcher = _matcher(block)
+        if "registered_matcher" in row or "registered_event" in row:
+            matcher = row.get("registered_matcher")
+            if not isinstance(matcher, str) or row.get("registered_event") != hook_event(meta):
+                return None
+        else:
+            if (not isinstance(block, dict) or block.get("script_path") != meta.get("script_path")
+                    or hook_event(block) != hook_event(meta) or not block.get("tools")):
+                return None
+            matcher = _matcher(block)
         if note == "settings.json created — no prior file to back up":
             # No backup path identifies the profile. The commit that added
             # the creation note also recorded the exact command it inserted.
@@ -539,7 +547,7 @@ def _written_matcher(path: Path, record: Record, meta: dict, claude_dir: Path,
             )
             entry = json.dumps({"matcher": matcher, "hooks": [handler]}, sort_keys=True)
             if not receipts or not any(
-                line.startswith(f"registered: inserted the {hook_event(block)} entry for ")
+                line.startswith(f"registered: inserted the {hook_event(meta)} entry for ")
                 and f": {entry} (script " in line for line in receipts[0].splitlines()
             ):
                 return None

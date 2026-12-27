@@ -3611,7 +3611,15 @@ def _hook_commit_or_undo(
         from . import os_fit
 
         installation = os_fit.this_installation()
+        registration = {}
+        if (event == "hook-activated" and result.progress is not None
+                and result.progress.settings_written and result.hook_registered_entry):
+            registration = {
+                "registered_matcher": json.loads(result.hook_registered_entry)["matcher"],
+                "registered_event": hook_event((record.routing or {})["hook"]),
+            }
         record.append_history(event, {
+            **registration,
             "note": result.backup_note, os_fit.PLATFORM_KEY: os_fit.this_platform(),
             os_fit.MACHINE_KEY: telemetry.actor(),
             **({os_fit.INSTALLATION_KEY: installation} if installation is not None else {}),
