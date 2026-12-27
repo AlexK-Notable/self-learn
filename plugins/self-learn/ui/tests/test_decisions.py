@@ -7,8 +7,11 @@ from self_learn_ui import ledger
 from self_learn_ui.runner import FakeRunner, RunResult
 from test_inbox import HX, Reads, _doc, make_client
 
-TODAY = str(date.today())
-YESTERDAY = str(date.today() - timedelta(days=1))
+# One reading of the clock for the whole file: a run that passes midnight
+# must not give the fake reads a range whose two ends are a day apart.
+_TODAY = date.today()
+TODAY = str(_TODAY)
+YESTERDAY = str(_TODAY - timedelta(days=1))
 RUN = "run-000000ad0000"
 RUN_KIND = "decided.steward-run"
 EVENT = "att-000000000001"
@@ -49,7 +52,7 @@ class DecisionReads:
             raise ledger.ReadFailed("sample read failed")
         rows = [r for r in self.rows if (day == "all" or r["day"] == (day or TODAY))
                 and (not kind or r["kind"] == kind)]
-        return dict(range={"from": start or str(date.today() - timedelta(days=20)), "to": end or TODAY},
+        return dict(range={"from": start or str(_TODAY - timedelta(days=20)), "to": end or TODAY},
                     day=day or TODAY, days=[dict(date=d, total=sum(r["day"] == d for r in self.rows))
                                               for d in dict.fromkeys(r["day"] for r in self.rows)],
                     kinds=list(dict.fromkeys(r["kind"] for r in self.rows)),
@@ -113,7 +116,7 @@ def test_directory_filters_use_real_kinds_counts_and_destinations(decision_clien
     assert DAILY[0][1] not in all_days
     assert "Next page" in all_days
 
-    history = client.get(f"/decisions?from={date.today() - timedelta(days=29)}&to={TODAY}").text
+    history = client.get(f"/decisions?from={_TODAY - timedelta(days=29)}&to={TODAY}").text
     assert "11 records over 30 days" in history and "Latest 21 days" in history
 
     reads.restarted = True
