@@ -352,6 +352,8 @@ class _Checker:
         return name[len("agent-") : -len(".jsonl")] if name.startswith("agent-") else None
 
     def inside(self, ref: refs.Ref) -> bool:
+        if self.spine.only_turns is not None and self.turn(ref) not in self.spine.only_turns:
+            return False
         if ref.subagent_file is None:
             return self.spine.first_line <= ref.line <= self.spine.last_line
         launch = self.spine.subagents.get(self._subagent_id(ref) or "")

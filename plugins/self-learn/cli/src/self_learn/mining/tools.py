@@ -178,6 +178,7 @@ class SessionTools:
         # Immutable SQLite images may cross threads; live connections never do.
         self._logs: dict[str, tuple[list[dict | None], bytes]] = {}
         self._lock = threading.Lock()
+        self._summaries: dict[str, tuple[str, str]] = {}
         self._pages: dict[int, list[str]] = {}
         self._entries: Sequence[dict | None] | None = None
         self.opened: set[tuple[int, int]] = set()
@@ -223,6 +224,29 @@ class SessionTools:
             _log.error("%s failed unexpectedly (%s)", name, type(exc).__name__)
             return ToolReply(redact(f"{name}: data unavailable")[0], is_error=True)
 
+    def _summary(self, sid: str) -> tuple[str, str]:
+        """Planning needs the first prompt and last report alone. Leave
+        the full log and search index to an actual search_subagent call."""
+        if sid not in self._summaries:
+            first = None
+            report = ""
+            try:
+                for line in transcript_lines.iter_file(self.subagents[sid]):
+                    e = refs._entry(line)
+                    if not e:
+                        continue
+                    at = epoch(e.get("timestamp"))
+                    if self.end_ts is not None and at is not None and at > self.end_ts:
+                        break
+                    if e.get("type") == "user" and first is None:
+                        first = raw(e)
+                    if e.get("type") == "assistant" and any(b.get("type") == "text" for b in blocks(e)):
+                        report = raw(e)
+            except (OSError, UnicodeError):
+                report = "(log unavailable)"
+            self._summaries[sid] = (first or "", report)
+        return self._summaries[sid]
+
     def _log(self, sid: str) -> tuple[list[dict | None], bytes]:
         with self._lock:
             if sid not in self._logs:
@@ -266,17 +290,17 @@ class SessionTools:
                     continue
                 matches = []
                 for sid in self.subagents:
-                    logs, _ = self._log(sid)
-                    first = next((raw(x) for x in logs if x and x.get("type") == "user"), "")
+                    first, _ = self._summary(sid)
                     if first == prompt:
                         matches.append(sid)
                 if len(matches) == 1:
                     links[b.get("id")] = matches[0]
         return links
 
-    def prepare(self, entries: Sequence[dict | None], turns: Sequence[int]) -> None:
+    def prepare(self, entries: Sequence[dict | None], turns: Sequence[int], first: int = 1) -> None:
         """Index the exact snapshot the outline describes, before serving pages."""
         self._turns = turns
+        self._first = first
         self._results = {
             b["tool_use_id"]: (n, b)
             for n, e in enumerate(entries, 1) if e and e.get("type") == "user"
@@ -305,7 +329,10 @@ class SessionTools:
         end = turns[after_turn] - 1 if after_turn < len(turns) else len(entries)
         links, results = self._links, self._results
         lines = []
+        boundary = None
         for n in range(start + 1, end + 1):
+            if n == self._first:
+                boundary = len(lines)
             e = entries[n - 1]
             if not e:
                 continue
@@ -341,15 +368,17 @@ class SessionTools:
                     lines.append(f"L{n} TOOL {name}: {detail} → {outcome}")
                     if b.get("id") in links:
                         sid = links[b["id"]]
-                        logs, _ = self._log(sid)
-                        report = next((raw(x) for x in reversed(logs) if x and x.get("type") == "assistant" and any(z.get("type") == "text" for z in blocks(x))), "")
+                        _, report = self._summary(sid)
                         brief = display(str(inp.get('prompt', '')))[:600]
                         lines.append(f"L{n} SUBAGENT {sid}: brief {brief} … report {clip(report, 603)}")
         # Redact before paging. Repeat the physical line and speaker on
         # every fragment of a message longer than a page.
         chunks: list[list[str]] = [[]]
         size = 0
-        for line in lines:
+        for index, line in enumerate(lines):
+            if index == boundary and chunks[-1]:
+                chunks.append([])
+                size = 0
             label, sep, body = display(line).partition(": ")
             prefix = label + sep
             width = 23700 - len(prefix)

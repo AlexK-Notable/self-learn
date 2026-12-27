@@ -49,7 +49,7 @@ import traceback
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, cast
@@ -425,6 +425,7 @@ class SessionSlice:
     #: Why :func:`digest_transcript` halted this session (one of the
     #: ``HALT_*`` reasons), for the run's log; None while it is not halted.
     halt_reason: str | None = None
+    continuing: bool = False  # previous read split an exchange at this cursor
 
 
 def _cursors_path() -> Path:
@@ -811,6 +812,7 @@ def walk(since: str | None = None) -> list[SessionSlice]:
                 start_line=start,
                 lines=lines[start:],
                 stat_size=size,
+                continuing=start > 0 and cursors.get(str(path), {}).get("size") == 0,
             )
         )
     return slices
@@ -3819,7 +3821,8 @@ def _run_session_engine(
             try:
                 plan = engine_mod.plan_session(
                     s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=judged,
-                    spine_tokens=cfg.spine_tokens, index=index,
+                    spine_tokens=cfg.spine_tokens, index=index, read_tokens=cfg.read_tokens,
+                    max_parts=cfg.max_sessions - len(to_call), continuing=s.continuing,
                     records=mining_flags.for_session(home, s.session_id, records),
                     # a preview's tools read its own copy of the index, never the live file
                     index_file=(index.path if index is not None else folder.path / "copies" / "no-index")
@@ -3833,10 +3836,18 @@ def _run_session_engine(
             if plan.skip is not None:
                 processed.append((s, hp.halt))
             else:
-                to_call.append((s, plan, hp.halt))
-                plan_judged[plan.session_id] = judged
-                if plan.spine is not None:
-                    claimed |= plan.spine.moment_uuids
+                plans.extend(plan.parts)
+                end = s.start_line + (len(s.lines) if hp.end is None else hp.end)
+                for part in [plan, *plan.parts]:
+                    assert part.spine is not None
+                    to_call.append((s, part, hp.halt and part.spine.last_line == end))
+                    plan_judged[part.session_id] = judged
+                    claimed |= part.spine.moment_uuids
+                    judged = judged | part.spine.moment_uuids
+                final = (plan.parts or [plan])[-1].spine
+                if final and final.last_line < end:
+                    deferred += 1
+                    over += 1
     finally:
         if index is not None:
             index.close()
@@ -3894,10 +3905,23 @@ def _run_session_engine(
                 disallowed_tools=READER_DISALLOWED_TOOLS, log=log, sweep=not preview, model=model,
             )
 
-        calls, stopped = engine_mod.call_sessions(
-            [plan for _s, plan, _h in to_call], make_spec=make_spec, call=_session_call,
-            parallel=cfg.parallel, max_usd=cfg.max_usd,
+        calls, stopped, retries = engine_mod.read_sessions(
+            [plan for _s, plan, _h in to_call], folder=folder, make_spec=make_spec, call=_session_call,
+            parallel=cfg.parallel, max_usd=cfg.max_usd, max_sessions=cfg.max_sessions,
         )
+        sources_by_id = {p.session_id: s for s, p, _ in to_call}
+        unopened = [{"session": s.session_id, "turn": k, "pages": list(ns)}
+                    for s, p, _ in to_call if calls[p.session_id].started
+                    for k, ns in p.missing().items()]
+        jbase["unopened"] = summary["unopened"] = unopened
+        for retry in retries:
+            assert retry.retry_of is not None
+            plans.append(retry)
+            to_call.append((sources_by_id[retry.retry_of], retry, False))
+            plan_judged[retry.session_id] = plan_judged[retry.retry_of]
+        if retries:
+            usage.limit("miner.max_sessions_per_run", 0, len(to_call), left=over,
+                        value=cfg.max_sessions, home=home)
         usage.limit("miner.max_run_usd", 0, sum(rec.counted_usd for rec in calls.values() if rec.started),
                     left=sum(not rec.started for rec in calls.values()), value=cfg.max_usd, home=home)
         usage.limit("miner.parallel", 0, min(len(to_call), cfg.parallel), reached=len(to_call) > cfg.parallel, value=cfg.parallel, home=home)
@@ -3931,21 +3955,37 @@ def _run_session_engine(
     uuid_info.setdefault("added", 0)
     if not preview:
         today = datetime.now(timezone.utc).date()
-        for s, res, halt in ok:
-            sid = s.session_id
+        # A later part may succeed across a gap. Save its lessons, but
+        # never move the cursor beyond the first unsaved part. A partial
+        # cursor must not carry the full file size (walk skips equal sizes).
+        progress: dict[str, int] = {}
+        for original, res, halt in ok:
+            sid = original.session_id
+            key = res.plan.session_id
             spine = res.plan.spine
+            assert spine is not None
+            upto = progress.get(sid, original.start_line)
+            if not res.plan.retry_of and spine.first_line == upto + 1:
+                upto = spine.last_line
+            else:
+                halt = False
+            s = original
+            if not halt and upto < s.start_line + len(s.lines):
+                s = replace(original, lines=s.lines[:upto - s.start_line], stat_size=0)
             # the spine's moments, but not those it showed as judged: a
             # moment another session of this run claimed reaches the store
             # only through that claimer's own save (a cited one too)
-            judged = plan_judged.get(sid, snapshot)
+            judged = plan_judged.get(key, snapshot)
             others = judged - snapshot
-            learn = ((spine.moment_uuids - judged) if spine is not None else frozenset()) | (
-                check_mod.cited_uuids(res.checked) - others
-            )
+            # A second look only covers the missed pages. If the original
+            # was malformed or could not be saved it still needs a full read.
+            learn = check_mod.cited_uuids(res.checked) - others
+            if not res.plan.retry_of:
+                learn |= spine.moment_uuids - judged
             try:
-                saved[sid] = mining_waiting.save(
+                saved[key] = mining_waiting.save(
                     mdir, session=sid, transcript=str(s.path), run_id=run_id, method_version=method_version,
-                    halted=halt, cwd=_slice_cwd(s),
+                    halted=halt, cwd=_slice_cwd(original),
                     cursor={"lines": s.start_line + len(s.lines), "size": s.stat_size, "halt": bool(halt),
                             "line_format": transcript_lines.FORMAT},
                     learn=learn, checked=res.checked, tasks=res.tasks if tasks_on else (),
@@ -3955,9 +3995,10 @@ def _run_session_engine(
                 continue
             try:
                 uuid_info["added"] += store.add(learn, today)
-                saved[sid].learned = True
+                saved[key].learned = True
             except Exception:  # noqa: BLE001 -- sqlite3.Error: the answer is kept and teaches it next run
                 uuid_info["add_failed"] = uuid_info.get("add_failed", 0) + 1
+            progress[sid] = upto
             _advance_cursors([(s, halt)])
             for drop in res.checked["drops"]:
                 _outcome(result, f"transcript:{sid}", "dropped-check", reason=drop["reason"], item=drop["item"])
@@ -3978,11 +4019,13 @@ def _run_session_engine(
     if not preview and calling:
         run_wide = bool(earlier or saved) and not report.drained
         for s, plan, _halt in to_call:
+            if plan.retry_of:
+                continue
             res = results.get(plan.session_id)
             key = str(s.path)
             if res is None:
                 continue  # not started (the runaway guard): no verdict
-            if s.session_id in saved:
+            if plan.session_id in saved:
                 failing.cleared(key)
             elif run_wide:
                 continue
@@ -4417,14 +4460,15 @@ def backfill_tasks(
                 try:
                     plan = engine_mod.plan_session(
                         s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=frozenset(),
-                        spine_tokens=cfg.spine_tokens, index=index, records=records,
+                        spine_tokens=cfg.spine_tokens, index=index, records=records, read_tokens=cfg.read_tokens,
+                        max_parts=max_sessions - len(plans),
                         index_file=index.path if index is not None else folder.path / "copies" / "no-index",
                     )
                 except engine_mod.IncompleteProvenance:
                     log(f"backfill {run_id}: deferred a session because sender evidence was unavailable")
                     continue
                 if plan.skip is None:
-                    plans.append((s, plan))
+                    plans.extend((s, p) for p in [plan, *plan.parts])
         finally:
             if index is not None:
                 index.close()
@@ -4444,10 +4488,12 @@ def backfill_tasks(
 
         for _s, plan in plans:
             engine_mod.save_plan(folder, plan)
-        calls, stopped = engine_mod.call_sessions(
-            [p for _s, p in plans], make_spec=make_spec, call=call, parallel=cfg.parallel,
-            max_usd=cfg.max_usd if max_usd is None else max_usd,
+        calls, stopped, retries = engine_mod.read_sessions(
+            [p for _s, p in plans], folder=folder, make_spec=make_spec, call=call, parallel=cfg.parallel,
+            max_usd=cfg.max_usd if max_usd is None else max_usd, max_sessions=max_sessions,
         )
+        sources_by_id = {p.session_id: s for s, p in plans}
+        plans.extend((sources_by_id[p.retry_of], p) for p in retries if p.retry_of)
         roots = list(dict.fromkeys([root, *refs.transcript_roots(home)]))
         store = mining_tasks.Store.load(
             folder.path / "tasks.json" if dry_run else mining_tasks.store_path(miner_dir())
@@ -4469,7 +4515,7 @@ def backfill_tasks(
             if res.status != "ok":
                 failed += 1
                 continue
-            store.add(res.tasks, session=plan.session_id, transcript=str(s.path), cwd=_slice_cwd(s), run_id=run_id)
+            store.add(res.tasks, session=s.session_id, transcript=str(s.path), cwd=_slice_cwd(s), run_id=run_id)
         new_keys = [k for k in store.items if k not in before]
         store.save()
         cap = store.remaining(settings.resolve_int(home, "miner.tasks_per_night")) if file_cap is None else file_cap

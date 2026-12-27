@@ -1,4 +1,4 @@
-"""The session engine: one model call per session (new-miner plan §1, §3;
+"""The session engine: one read per part, with a follow-up for missed pages (new-miner plan §1, §3;
 unit R2).
 
 ``miner.run`` owns the run: its lock, the cursors, the sweeps, the ledger
@@ -60,6 +60,7 @@ __all__ = [
     "RunFolder",
     "SessionResult",
     "call_sessions",
+    "read_sessions",
     "check_session",
     "flag_body",
     "plan_session",
@@ -106,6 +107,7 @@ class EngineSettings:
     spine_tokens: int = spine_mod.DEFAULT_SPINE_TOKENS
     max_sessions: int = 30
     max_usd: float = 8.0
+    read_tokens: int = 250_000
 
     @classmethod
     def resolve(cls, home: Path | str) -> "EngineSettings":
@@ -114,6 +116,7 @@ class EngineSettings:
         return cls(
             parallel=min(PARALLEL_MAX, max(1, settings.resolve_int(home, "miner.parallel"))),
             spine_tokens=max(SPINE_TOKENS_MIN, settings.resolve_int(home, "miner.spine_tokens")),
+            read_tokens=settings.resolve_int(home, "miner.read_tokens"),
             max_sessions=max(1, settings.resolve_int(home, "miner.max_sessions_per_run")),
             max_usd=settings.resolve_float(home, "miner.max_run_usd"),
         )
@@ -322,6 +325,22 @@ class Plan:
     toolset: invocation.McpToolset | None = None
     flag_mode: str | None = None
     flag_note: str | None = None
+    # session_id is the run-folder key. The spine always holds the true
+    # transcript id, even for a second part or a follow-up.
+    reader: tools_mod.SessionTools | None = None
+    required: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    read_tokens: int = 0
+    request: str = field(default_factory=usage.new_request)
+    attempt: int = 1
+    retry_of: str | None = None
+    parts: list[Plan] = field(default_factory=list)
+
+    def missing(self) -> dict[int, tuple[int, ...]]:
+        if self.reader is None:
+            return {}
+        opened = self.reader.opened
+        return {k: left for k, pages in self.required.items()
+                if (left := tuple(n for n in pages if (k, n) not in opened))}
 
 
 def _first_cwd(entries: Sequence[dict[str, Any] | None]) -> str | None:
@@ -349,6 +368,9 @@ def plan_session(
     records: Mapping[str, tuple[Any, Record]],
     provider: Any = None,
     index_file: Path | None = None,
+    read_tokens: int = 250_000,
+    max_parts: int = 30,
+    continuing: bool = False,
 ) -> Plan:
     """Plan one ``miner.SessionSlice`` (``start_line``, ``len(lines)``),
     cut at ``end`` = ``miner.halt_point(s).end`` (relative to the slice's
@@ -370,19 +392,95 @@ def plan_session(
                                  for entry in session.entries[:last]):
         raise IncompleteProvenance()
     reason = spine_mod.skip_reason(session, first, last, judged_uuids=judged_uuids, sent=sent)
-    if reason is not None:
+    if reason is not None and not (continuing and reason == "nothing-new"):
         plan.skip = reason
         return plan
     flags, plan.flag_mode, plan.flag_note = _flags(session, first, last, home, sent, index, records, provider)
-    plan.spine = spine_mod.build_spine(
-        session, first, last, sent=sent, judged_uuids=judged_uuids, spine_tokens=spine_tokens, flags=flags
+
+    def part(lo: int, hi: int) -> Plan:
+        # Flags for later stretches cannot appear before their turn.
+        turns = contract.typed_turn_lines(session.entries[:hi], sent=sent)
+        start_turn = contract.turn_of(turns, lo)
+        sp = spine_mod.build_spine(
+            session, lo, hi, sent=sent, judged_uuids=judged_uuids, spine_tokens=spine_tokens,
+            flags=[f for f in flags if start_turn <= f.turn <= len(turns)],
+            continuing=continuing or lo > first,
+        )
+        reader = tools_mod.SessionTools(
+            session.path, {sid: session.subagent_dir / f"agent-{sid}.jsonl" for sid in sp.subagents},
+            hi, home, sent=sent, end_ts=sp.end_ts, index_file=index_file,
+            **({} if provider is None else {"provider": provider}),
+        )
+        reader.prepare(session.entries[:hi], sp.typed_lines, lo)
+        required = {}
+        for turn in sp.required:
+            pages = reader.pages(turn)
+            # In a continued stretch the old pages stay available as context.
+            numbers = tuple(n for n, page in enumerate(pages, 1)
+                            if any(int(m) >= lo for m in re.findall(r"^L(\d+) ", page, re.M)))
+            if numbers:
+                required[turn] = numbers
+        if any(ns[0] > 1 for ns in required.values()):
+            sp = _instructions(sp, required, retry=False)
+        size = _read_size(sp, reader, required)
+        key = session.session_id + (f"~L{lo}" if lo != first else "")
+        return dataclasses.replace(plan, session_id=key, spine=sp, reader=reader, required=required,
+                                   read_tokens=size, toolset=reader.toolset(),
+                                   request=usage.new_request())
+
+    pending = [(first, last)]
+    ready: list[Plan] = []
+    while pending and len(ready) < max_parts:
+        lo, hi = pending.pop()
+        current = part(lo, hi)
+        sp = current.spine
+        assert sp is not None
+        if lo == first and hi == last:
+            usage.limit("miner.read_tokens", current.read_tokens, item=session.session_id, value=read_tokens,
+                        reached=current.read_tokens > read_tokens, home=home)
+        if current.read_tokens > read_tokens:
+            # Prefer a complete exchange. Within a single long exchange
+            # split before a later assistant message, never inside a row.
+            work = [n for n in range(lo, hi + 1) if (e := session.entries[n - 1])
+                    and e.get("type") == "assistant"
+                    and any(b.get("type") in ("text", "tool_use") for b in refs._blocks(e))]
+            # Never spend a call on the metadata before the first turn.
+            earliest = min([*work, *(n for n in sp.typed_lines if n >= lo)], default=hi)
+            cuts = [n for n in sp.typed_lines if earliest < n <= hi] or work[1:]
+            if cuts:
+                cut = cuts[(len(cuts) - 1) // 2]
+                pending.extend([(cut, hi), (lo, cut - 1)])
+                continue
+        ready.append(current)
+    ready[0].parts = ready[1:]
+    return ready[0]
+
+
+def _read_size(sp: Spine, reader: tools_mod.SessionTools, required: Mapping[int, tuple[int, ...]]) -> int:
+    return sp.tokens_est + sum(
+        spine_mod.estimate_tokens(reader.pages(turn)[n - 1])
+        for turn, numbers in required.items() for n in numbers
     )
-    subagents = {sid: session.subagent_dir / f"agent-{sid}.jsonl" for sid in plan.spine.subagents}
-    plan.toolset = tools_mod.build_toolset(
-        session.path, subagents, last, home, sent=sent, end_ts=plan.spine.end_ts, index_file=index_file,
-        **({} if provider is None else {"provider": provider}),
-    )
-    return plan
+
+
+def _instructions(sp: Spine, required: Mapping[int, tuple[int, ...]], *, retry: bool) -> Spine:
+    pages = "; ".join(f"T{k} pages " + ",".join(map(str, ns)) for k, ns in required.items())
+    text = sp.text
+    if retry:
+        # Only generated headings start at column zero. A quoted instruction
+        # in the session cannot add another turn to this follow-up.
+        header, *body = text.splitlines()
+        lines = [header, *body[:3]]
+        turn = 0
+        for line in body[3:]:
+            if match := re.match(r"T(\d+) · L", line):
+                turn = int(match[1])
+            if turn in required:
+                lines.append(line)
+        text = "\n".join(lines) + "\nFollow-up. Judge only these missed pages. Do not repeat earlier findings.\n"
+    text += f"Open only these pages before answering: {pages}.\n"
+    return dataclasses.replace(sp, text=text, tokens_est=spine_mod.estimate_tokens(text), required=tuple(required),
+                               only_turns=tuple(required) if retry else None)
 
 
 def _flags(
@@ -452,7 +550,7 @@ def session_spec(
         mcp_toolset=plan.toolset,
         sidecar_key=f"{run_id}-{k}",
         skip_orphan_sweep=k != 0 or not sweep,
-        usage=usage.Tag("mine.read-session", items=1),
+        usage=usage.Tag("mine.read-session", items=1, request=plan.request, attempt=plan.attempt),
     )
 
 
@@ -540,15 +638,23 @@ def _one_call(
     spec = make_spec(plan, k)
     costs: list[float] = []
     outcome: Any = None
+    reader = getattr(plan, "reader", None)
+    followup = getattr(plan, "retry_of", None)
     for attempt in (1, 2):
+        if reader and not followup:
+            reader.opened.clear()
+        before = set(reader.opened) if reader else set()
         outcome = call(spec)
         rec.attempts = attempt
         info = _attempt(outcome)
+        if reader:
+            info["opened"] = sorted(reader.opened - before)
+            info["transcript"] = getattr(outcome, "transcript", None)
         rec.attempt_log.append(info)
         rec.assistant_models += tuple(getattr(outcome, "assistant_models", ()) or ())
         if info["cost_usd"] is not None:
             costs.append(float(info["cost_usd"]))
-        if info["ok"] or info["failure_class"] != "transient" or attempt == 2:
+        if info["ok"] or info["failure_class"] != "transient" or attempt == 2 or followup:
             break
         spec = usage.again(dataclasses.replace(spec, skip_orphan_sweep=True))
     rec.ok = bool(getattr(outcome, "ok", False))
@@ -591,6 +697,7 @@ def call_sessions(
     call: Callable[[Any], Any],
     parallel: int,
     max_usd: float,
+    offset: int = 0,
 ) -> tuple[dict[str, CallRecord], bool]:
     """Call every plan (plan §3.5): the first alone, the rest through a pool
     of ``parallel``. Before each call starts, the runaway guard: no call
@@ -606,7 +713,7 @@ def call_sessions(
     def tripped(in_flight: int) -> bool:
         return spent + in_flight * HEAVY_CALL_USD >= max_usd
 
-    k = 0
+    k = offset
     if queue:
         first = queue.pop(0)
         if tripped(0):
@@ -645,6 +752,40 @@ def call_sessions(
                 with lock:
                     spent += rec.counted_usd
     return out, stopped
+
+
+def read_sessions(
+    plans: list[Plan], *, folder: RunFolder, make_spec: Callable[[Plan, int], invocation.SessionSpec],
+    call: Callable[[Any], Any], parallel: int, max_usd: float, max_sessions: int,
+) -> tuple[dict[str, CallRecord], bool, list[Plan]]:
+    """One follow-up for missed pages, after accounting for all first reads.
+    Never overwrite an answer, even if a later read fails."""
+    calls, stopped = call_sessions(plans, make_spec=make_spec, call=call, parallel=parallel, max_usd=max_usd)
+    remaining = max_usd - sum(rec.counted_usd for rec in calls.values() if rec.started)
+    retries: list[Plan] = []
+    for plan in plans:
+        rec = calls[plan.session_id]
+        if not rec.ok or not plan.spine or not (missing := plan.missing()):
+            continue
+        if len(plans) + len(retries) >= max_sessions:
+            break
+        if stopped or remaining <= 0:
+            stopped = True
+            break
+        assert plan.reader is not None
+        sp = _instructions(plan.spine, missing, retry=True)
+        retry = dataclasses.replace(
+            plan, session_id=plan.session_id + "~retry", retry_of=plan.session_id, parts=[],
+            spine=sp, required=missing, read_tokens=_read_size(sp, plan.reader, missing),
+            attempt=rec.attempts + 1,
+        )
+        retries.append(retry)
+        save_plan(folder, retry)
+    if retries:
+        more, stopped = call_sessions(retries, make_spec=make_spec, call=call, parallel=parallel,
+                                      max_usd=remaining, offset=len(plans))
+        calls.update(more)
+    return calls, stopped, retries
 
 
 # ------------------------------------------------------------------- checks
@@ -727,7 +868,10 @@ def save_plan(folder: RunFolder, plan: Plan) -> None:
     folder.put_json(
         f"plans/{plan.session_id}.json",
         {
-            "session": plan.session_id,
+            "session": sp.session.session_id,
+            "required_pages": plan.required,
+            "read_tokens_est": plan.read_tokens,
+            "retry_of": plan.retry_of,
             "file": plan.file,
             "judged": {"first_line": sp.first_line, "last_line": sp.last_line,
                        "first_turn": sp.first_turn, "last_turn": sp.last_turn},
@@ -809,6 +953,8 @@ def run_record(
             "charter_denials": 0,
             "duration_secs": 0.0,
         }
+        if plan.spine and plan.session_id != plan.spine.session.session_id:
+            row["source_session"] = plan.spine.session.session_id
         if plan.skip is not None:
             skipped[plan.skip] = skipped.get(plan.skip, 0) + 1
         else:

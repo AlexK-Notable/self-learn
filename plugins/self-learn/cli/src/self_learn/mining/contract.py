@@ -753,7 +753,7 @@ UUID_STORE_STATES: tuple[str, ...] = ("ok", "locked", "rebuilt", "damaged")
 #: Keys the session engine adds to a session row, each optional.
 SESSION_ROW_OPTIONAL_KEYS: tuple[str, ...] = (
     "flag_mode", "flag_note", "flags", "spine_tokens_est", "over_budget", "quote_redacted",
-    "cut_to_limit", "error", "saved",
+    "cut_to_limit", "error", "saved", "source_session",
 )
 #: Why a called session failed (``error``): its call, or the checker.
 SESSION_ERRORS: tuple[str, ...] = ("call", "checker-error")
@@ -829,6 +829,11 @@ def _session_row_extras(v: _V, sp: str, so: dict[str, Any]) -> None:
         v.boolean(_join(sp, "over_budget"), so["over_budget"])
     if "error" in so:
         v.enum(_join(sp, "error"), so["error"], SESSION_ERRORS, nullable=True)
+    if "source_session" in so:
+        src = so["source_session"]
+        if (not isinstance(src, str) or not src or not isinstance(so.get("session"), str)
+                or not re.fullmatch(re.escape(src) + r"(?:~L[1-9][0-9]*(?:~retry)?|~retry)", so["session"])):
+            v.err(_join(sp, "source_session"), "does not match read id")
     if "saved" in so:
         v.boolean(_join(sp, "saved"), so["saved"])
 
@@ -979,6 +984,7 @@ def load_run(run_dir: Path | str) -> tuple[Run, dict[str, Checked]]:
     errs = [f"run.json: {m}" for m in validate_run(run)]
     if errs:
         raise ContractError(errs)
+    sources = {r["session"]: r.get("source_session", r["session"]) for r in run["sessions"]}
     outs: dict[str, Checked] = {}
     out_dir = base / "out"
     for p in sorted(out_dir.glob("*.json")) if out_dir.is_dir() else []:
@@ -987,7 +993,7 @@ def load_run(run_dir: Path | str) -> tuple[Run, dict[str, Checked]]:
         errs.extend(f"{label}: {m}" for m in validate_checked_output(obj))
         if errs:
             continue
-        if obj["session"]["id"] != p.stem:
+        if obj["session"]["id"] != sources.get(p.stem, p.stem):
             errs.append(f"{label}: session.id does not match the file name")
             continue
         outs[p.stem] = obj

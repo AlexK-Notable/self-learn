@@ -380,6 +380,7 @@ class Spine:
     #: a subagent's log is cut there. None when no entry carries a time.
     end_ts: float | None = None
 
+    only_turns: tuple[int, ...] | None = None
     required: tuple[int, ...] = ()  #: stretches with hidden work to open
     typed_spans: dict[int, tuple[str, ...]] = field(default_factory=dict)
 
@@ -429,11 +430,15 @@ class _Hidden:
     chars: int = 0
     pieces: list[_Piece] = field(default_factory=list)
 
+    @property
+    def has_work(self) -> bool:
+        return bool(self.messages or self.calls or self.results or any(p.text != p.full for p in self.pieces))
+
     def render(self) -> str:
         cut = [p for p in self.pieces if p.text != p.full]
         count = self.messages + len(cut)
         if not (count or self.calls or self.results):
-            return ""
+            return f"HIDDEN T{self.turn}: none"
         size = self.chars + sum(max(0, len(p.full) - len(p.text)) for p in cut)
         return (f"{'OPEN' if self.new else 'HIDDEN'} T{self.turn}: {count} messages, "
                 f"{self.calls} calls, {self.results} results, ~{size} chars")
@@ -601,6 +606,7 @@ def build_spine(
     judged_uuids: Container[str] = frozenset(),
     spine_tokens: int = DEFAULT_SPINE_TOKENS,
     flags: Sequence[SpineFlag] = (),
+    continuing: bool = False,
 ) -> Spine:
     """Render the spine of ``session`` judged over lines ``first_line`` to
     ``last_line`` (1-based, inclusive; the session is shown from line 1 to
@@ -608,8 +614,9 @@ def build_spine(
 
     A typed turn is new when its line is judged and its uuid is not in
     ``judged_uuids``; a stretch when its typed turn is new or one of its
-    judged lines holds assistant text whose uuid is not (tool rows, relays
-    and agent-written turns alone never make a stretch new). ``sent`` is the run's sends (``refs.sent_index``):
+    judged lines holds assistant text whose uuid is not. Continuing a split
+    stretch keeps it new even when only tool rows remain. ``sent`` is the
+    run's sends (``refs.sent_index``):
     without it, only tagged and accepted-suggestion turns are recognised as
     agent-written. Over ``spine_tokens`` (estimated, :func:`estimate_tokens`)
     the spine shortens, in this order and until it fits: agent messages of
@@ -654,9 +661,10 @@ def build_spine(
     stretch_lines = [range(bounds[k] + 1, bounds[k + 1]) for k in range(len(typed) + 1)]
     new_turns = tuple(k for k, line in enumerate(typed, 1) if fresh(line))
     # a stretch is new when its typed turn or some assistant text in it is:
-    # tool rows, relays and agent-written turns alone never make it new
+    # a split stretch also stays new through its tool-only tail
     stretch_new = tuple(
-        (k in new_turns) or any(fresh_text(i) for i in r) for k, r in enumerate(stretch_lines)
+        (k in new_turns) or (continuing and first_line in r) or any(fresh_text(i) for i in r)
+        for k, r in enumerate(stretch_lines)
     )
 
     # -- header
@@ -751,7 +759,7 @@ def build_spine(
             )
 
     def render() -> str:
-        return "\n".join(text for x in out if (text := x if isinstance(x, str) else x.render())) + "\n"
+        return "\n".join(x if isinstance(x, str) else x.render() for x in out) + "\n"
 
     budget_chars = math.floor(spine_tokens * CHARS_PER_TOKEN)
     text = render()
@@ -772,7 +780,10 @@ def build_spine(
                     item.short = True
                     total -= before - len(item.render())
                 else:
+                    hint = hidden[item.stretch]
+                    before = len(hint.render())
                     total -= item.shorten(keep)
+                    total += len(hint.render()) - before
         text = render()
     tokens = estimate_tokens(text)
     moments = _moment_uuids(session, first_line, last_line, typed)
@@ -782,7 +793,7 @@ def build_spine(
         first_line=first_line,
         last_line=last_line,
         typed_lines=typed, typed_spans=spans,
-        required=tuple(h.turn for h in hidden if h.new and h.render()),
+        required=tuple(h.turn for h in hidden if h.new and h.has_work),
         new_turns=new_turns,
         stretch_new=stretch_new,
         subagents=subagents,
