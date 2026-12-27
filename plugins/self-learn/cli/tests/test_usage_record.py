@@ -364,3 +364,12 @@ def test_a_job_made_up_for_after_midnight_counts_for_the_evening_before(home, mo
 def test_nothing_is_read_from_a_database_that_is_not_there(home):
     with pytest.raises(sqlite3.OperationalError):
         db.read_only(home)
+
+
+def test_the_findings_run_id_is_a_run_id_of_its_job():
+    """The nightly reading hands on its findings run's id, which starts with ``frun-``."""
+    from self_learn.usage import shape
+
+    fits = shape.RULES["runs"]["own_id"]
+    assert fits("frun-0a1b2c3d") and fits("run-0a1b2c3d") and fits("0a1b2c3d")
+    assert not fits("grun-0a1b2c3d") and not fits("frun-")

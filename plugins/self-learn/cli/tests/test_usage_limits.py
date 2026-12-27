@@ -183,8 +183,9 @@ def test_a_session_says_how_near_its_steps_and_its_price_came(home, monkeypatch)
     drive(monkeypatch, spec_of(home), reply(), result(num_turns=7))
     drive(monkeypatch, spec_of(home), reply(), result(num_turns=41, is_error=True, subtype="error_max_turns"))
     found = checks(home, "limit_name, value, used_after, reached, left_undone, call_id IS NOT NULL")
-    assert found == [("sdk.max_turns.ask", 40, 7, 0, 0, 1), ("sdk.max_budget_usd", 2, 0.5, 0, 0, 1),
-                     ("sdk.max_turns.ask", 40, 41, 1, 1, 1), ("sdk.max_budget_usd", 2, 0.5, 0, 0, 1)]
+    # One reply each: the seven tool results of the first are not seven of the forty.
+    assert found == [("sdk.max_turns.ask", 40, 1, 0, 0, 1), ("sdk.max_budget_usd", 2, 0.5, 0, 0, 1),
+                     ("sdk.max_turns.ask", 40, 40, 1, 1, 1), ("sdk.max_budget_usd", 2, 0.5, 0, 0, 1)]
 
 
 def test_a_review_counts_its_steps_by_lesson_and_a_one_step_session_has_no_limit(home):
@@ -195,7 +196,8 @@ def test_a_review_counts_its_steps_by_lesson_and_a_one_step_session_has_no_limit
     assert _bounds(of("steward", 300), options) == {"steward.turns_per_lesson": (300, 3)}  # type: ignore[arg-type]
     assert _bounds(of("ask", 1), options) == {}  # type: ignore[arg-type]
     call = record.Call.of(usage.Tag("steward.decide", items=3), home)
-    call.bounds, call.result = {"steward.turns_per_lesson": (300, 3)}, result(num_turns=120)
+    call.bounds, call.result = {"steward.turns_per_lesson": (300, 3)}, result(num_turns=500)
+    call.replies = {f"msg-{n}": ("claude-opus-5-6", {}) for n in range(120)}
     (_, row), = call._bounded()
     assert (row["value"], row["used_after"], row["value_from"]) == (100, 40, "default")
 

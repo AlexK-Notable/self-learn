@@ -194,7 +194,7 @@ _MODEL = _like(
 
 RULES: dict[str, dict[str, Rule]] = {
     "runs": {
-        "id": _ID, "job": _one_of(*JOBS), "own_id": _like(r"(?:run-)?[0-9a-f]{8,32}"), "parent_run_id": _ID,
+        "id": _ID, "job": _one_of(*JOBS), "own_id": _like(r"(?:f?run-)?[0-9a-f]{8,32}"), "parent_run_id": _ID,
         "started_by": _one_of(*STARTERS), "work_date": _DAY, "started_at": _TIME, "ended_at": _TIME,
         "ending": _one_of(*ENDINGS), "job_status": lambda v: isinstance(v, str) and (v in STATUSES or bool(_EXIT.fullmatch(v))),
         "pid": count, "import_id": count,

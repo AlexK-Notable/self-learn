@@ -424,13 +424,20 @@ class Call:
 
     def _bounded(self) -> list[db.Row]:
         """Where it stood against the settings that bound it, once it is over.
-        Claude Code says itself which one stopped it."""
+        Claude Code says itself which one stopped it. A turn limit stops a
+        session on the model's replies, so those are what is counted: the
+        `num_turns` Claude Code reports goes up with every tool result, and
+        a session with many tool calls in a reply passes the limit's number
+        there without ever reaching the limit (README, 2026-09-20)."""
         rows: list[db.Row] = []
         subtype = getattr(self.result, "subtype", None)
         for name, (value, of) in self.bounds.items():
             money = name.endswith("_usd")
-            used = _dollars(getattr(self.result, "total_cost_usd", None)) if money else getattr(self.result, "num_turns", None)
             stopped = subtype == ("error_max_budget_usd" if money else "error_max_turns")
+            if money:
+                used = _dollars(getattr(self.result, "total_cost_usd", None))
+            else:
+                used = value if stopped else len(self.replies) or None
             rows.append(("limit_checks", limits.row(
                 self.run, name, None if used is None else 0, None if used is None else used / of, value=value / of,
                 left=int(stopped), left_as="dropped", call_id=self.id, home=self.home)))
