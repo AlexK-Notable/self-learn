@@ -157,7 +157,7 @@ def test_a_placement_failing_on_two_sweeps_is_named_and_one_is_not(env, tmp_path
         _placement_row(B, "@reach", SWEEP_3),
     ])
     row = health.premise_facts(env.ledger, cache_dir=cache, now=NOW)
-    assert row["failing_placements"] == [f"{A}@reach"]
+    assert [f["placement"] for f in row["failing_placements"]] == [f"{A}@reach"]
 
 
 def test_a_probe_reason_that_trips_the_secret_scan_is_withheld(env, tmp_path):

@@ -128,7 +128,13 @@ def reference_read_verdict(gathered: dict[str, Any]) -> dict[str, Any]:
 
 
 def surface_reach(gathered: dict[str, Any]) -> dict[str, Any]:
-    return {"kind": "surface-reach", "value": gathered.get("surface_reach", "unavailable")}
+    value = gathered.get("surface_reach", "unavailable")
+    if isinstance(value, dict) and isinstance(value.get("rows"), list):
+        # Preserve the report's totals (including unknowns) and observation
+        # counts. A reachable lesson can still have a delivery gap.
+        exceptions = [r for r in value["rows"] if r.get("state") != "reachable" or r.get("delivery_gap")]
+        value = {**value, "rows": exceptions}
+    return {"kind": "surface-reach", "value": value}
 
 
 def recurrence_suspects(gathered: dict[str, Any]) -> dict[str, Any]:
@@ -741,6 +747,22 @@ def premise_refreshes(
     return out
 
 
+def _placement_where(record: Record, reading: dict) -> str:
+    """A measured block path when known, otherwise the current routed place."""
+    if reading.get("group"):
+        return str(reading["group"])
+    route = record.routing or {}
+    target = route.get("destination")
+    if target == "claude-md":
+        target = {"rules": f"rules/{route.get('rules_topic')}.md",
+                  "local": "CLAUDE.local.md"}.get(route.get("variant"), "CLAUDE.md")
+    elif target == "skill-md":
+        target = "SKILL.md"
+    elif target == "new-skill":
+        target = f"{route.get('new_skill')}/SKILL.md"
+    return f"{record.scope} — {target}"
+
+
 def premise_facts(
     home: Path | str, *, cache_dir: Path | None = None, now: datetime | None = None,
     head: str | None = None,
@@ -783,7 +805,7 @@ def premise_facts(
         row["unparseable_records"] = unparseable
         row["without_premises"] = sum(1 for _bucket, rec in placed if rec.premises is None)
         broken: list[dict[str, str]] = []
-        failing: list[str] = []
+        failing: list[dict[str, str]] = []
         unmeasurable = 0
         for _bucket, rec in placed:
             for premise in rec.premises or []:
@@ -806,7 +828,15 @@ def premise_facts(
                 if judged.verdict == premises.VERDICT_UNAVAILABLE:
                     unmeasurable += 1
                 elif judged.verdict == premises.VERDICT_MOVED and judged.confirmed:
-                    failing.append(f"{rec.id}{pid}")
+                    latest = rows_[-1]
+                    failing.append({
+                        "placement": f"{rec.id}{pid}",
+                        "where": _staged_reason(_placement_where(rec, latest), limit=500),
+                        "failed_check": premise_sweep._PLACEMENT_CLAIMS[pid],
+                        "reason": _staged_reason(premise_sweep._reading_words(latest), limit=300),
+                        "since": _staged_reason(judged.since),
+                        "last_observed": _staged_reason(latest.get("observed_at") or latest["sweep"]),
+                    })
         row["broken_probes"] = broken
         row["failing_placements"] = failing
         row["unmeasurable_placements"] = unmeasurable
@@ -850,10 +880,10 @@ def _rotation_facts(home: Path, *, now: datetime | None = None) -> dict[str, Any
     }
 
 
-def _staged_reason(raw: Any) -> str:
+def _staged_reason(raw: Any, *, limit: int = 100) -> str:
     """A probe's reason as staged: one short line, and withheld whole when the
     secret scan matches it (a probe's error text can echo what it read)."""
-    text = _one_line(str(raw or ""), 100)
+    text = _one_line(str(raw or ""), limit)
     hits = scan.scan(text)
     return f"(withheld: the secret scan matched {hits[0].rule})" if hits else text
 
@@ -955,6 +985,7 @@ def gather(home: Path | str) -> list[dict[str, Any]]:
     # between them is listed by the next run, never skipped by both.
     census_head = report.ledger_head(resolved)
     return [
+        {"kind": "open-followups", "value": gathered.get("open_followups", "unavailable")},
         context_budget_crowding(gathered),
         reference_read_verdict(gathered),
         surface_reach(gathered),

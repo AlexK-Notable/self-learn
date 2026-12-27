@@ -676,12 +676,17 @@ def _write_stage(stage_dir: Path, path: Path, text: str) -> None:
     fsops.atomic_write(path, text)
 
 
-def _yaml_text(data: Any) -> str:
+def _yaml_text(data: Any, *, compact: bool = False) -> str:
     import io
 
     stream = io.StringIO()
     yaml = YAML()
-    yaml.default_flow_style = False
+    if compact:
+        # Inline scalar-only rows while keeping section headings searchable.
+        yaml.default_flow_style = None
+        yaml.width = 400
+    else:
+        yaml.default_flow_style = False
     yaml.dump(data, stream)
     return stream.getvalue()
 
@@ -926,9 +931,13 @@ resolved -- say so and move on rather than treating it as an error.
 A parked case whose parked_reason is ledger-refused means the steward decided the lesson and the
 ledger refused its line for a reason only a person or a different decision can fix; the case
 quotes the ledger's words.
-health.yaml's catalogue_health also holds four rows the runner measured from the ledger and its
-history, and you report on each. premise-check: how many placed lessons record no premises yet,
-written probes with no reading on three sweeps in a row, placement premises that are failing, and
+Read catalogue_health first in health.yaml. Review open-followups, including old ones, and say
+which still need attention. surface-reach has counts by destination and only exceptions in rows:
+unreachable, unmeasurable, or reachable with a delivery_gap (no observed delivery). Unknown counts
+are not zero. Use lessons/ for individual placements. The remaining conditions are under facts.
+Report on each of the following rows. premise-check: how many placed lessons record no premises yet,
+written probes with no reading on three sweeps in a row, failing_placements (use each failed_check,
+where, reason and since from the sweep, checking last_observed against the current lesson), and
 the baselines the premise sweep re-recorded this week by code alone (no model, no decision); say
 under Catalogue health which of these needs a person, and read the week's code-only refreshes as
 you would a decision. A list in that row is empty when the sweep has not run as well as when
@@ -1940,15 +1949,14 @@ def _full_inputs(
     if scan.scan(projects_text):
         projects_text = "projects: []\n"  # an input file's hit would refuse the run
     _write_stage(stage, stage / PROJECTS_FILE, projects_text)
+    # The catalogue carries reach and follow-ups once. Individual placements
+    # are already in lessons/. Leave the shared conditions feed intact.
+    omitted = {"report.routed_live", "report.surface_reach", "report.open_followups"}
+    facts = [asdict(item) for item in conditions.feed(home) if item.key not in omitted]
     _write_stage(
         stage,
         stage / "health.yaml",
-        _yaml_text(
-            {
-                "facts": [asdict(item) for item in conditions.feed(home)],
-                "catalogue_health": health.gather(home),
-            }
-        ),
+        _yaml_text({"catalogue_health": health.gather(home), "facts": facts}, compact=True),
     )
 
 
