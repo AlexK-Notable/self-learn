@@ -1579,7 +1579,7 @@ whether or not a call may be made. Then it cuts the new work into pieces
 (`pieces.refresh`), brings the record of what each agent was shown up to date, settles what is due to be read
 (`reader.rank`), reads it (while `occasions.reader_enabled` is on), searches for
 the quiet lessons (weekly, while `occasions.search_enabled` is on), looks again
-at what went badly (`checker.run`), records the rest as `fire` events
+at trouble and unclear results (`checker.run`), records the rest as `fire` events
 (`land.run`, 11) and clears out old work, except what a saved answer or an
 unchecked finding still speaks of. An error in one part is recorded and
 the other parts still run; standard error gets its type, file and line, never
@@ -1599,7 +1599,10 @@ in §13.2, with the month's pieces as the corpus. Work that nobody read within
 `occasions.wait_days` (default 7) is `expired`, and counts as due and unread.
 
 **A call.** Newest work first, `occasions.pieces_per_call` pieces a call and at
-most `occasions.calls_per_night` calls. The method
+most `occasions.calls_per_night` calls. At the defaults that is 45 groups of
+40, up to 1,800 pieces a night. Select untried pieces before retries,
+newest first within each group. A tool call keeps up to 2,000 redacted
+characters and a row with a tool call has the same limit. The method
 (`references/occasions-method.md`, versioned like `miner-method.md`), the output
 shape and the user and skill lessons are the instructions, the same bytes for
 every call of a run, so the prompt cache serves them after the first call, which
@@ -1617,8 +1620,8 @@ An item that fails, or whose text cannot be written down, is dropped and counted
 The time and the uuid are those of the line's own entry, kept with the text when
 it was cut, so a transcript that changes or goes away changes nothing; a uuid
 counts only in the shape Claude Code writes. Presence comes from the record of what
-that agent was shown (11). None of them comes from the model. `followed` and `unclear` are
-ready to record; `ignored` and `problem` wait for the second look.
+that agent was shown (11). None of them comes from the model. Only `followed` is
+ready to record immediately. The others wait for the second look.
 
 **What survives a failure.** A checked answer is saved before anything is made of
 it, so a run cut off after that finishes from the saved answer and does not ask
@@ -1644,14 +1647,22 @@ same payer (the plan login or the key) would pay for is not asked in that run.
 nothing had to be asked, `held` when something outside stopped it before any was,
 and `failed` otherwise.
 
-**The second look.** `occasions/checker.py` sends every `ignored` or `problem`
-finding, whoever made it, to another agent: the lesson in full, the piece, its
-neighbours in the same file, and the claim. It is not told whether the lesson
-had been shown, nor who found the moment. It says first whether the situation
+**The second look** *(S-NEXT-a4)*. For `ignored`, `problem` and `unclear`,
+`occasions/checker.py` gives another agent the lesson in full and the claim.
+Reopen the piece and neighbours from the original transcript, verifying
+physical rows against stored times, row keys and the redacted excerpts.
+Send only whole redacted text, tool calls and results. If needed to fit
+150,000 characters, keep only the cited row with the claim and lesson.
+A missing, mismatched or oversized cited row leaves the finding
+`cannot-tell` without spending a call (`unavailable`). The checker does not learn whether the lesson
+had been shown or who found the moment. It says first whether the situation
 came up, then how it ended. A finding whose situation came up is recorded as
-checked, with the ending it gives (`unclear` when the log does not show one); one
-whose situation did not come up, or where it cannot tell, is never recorded. Two
-different answers about one finding decide nothing, and it is asked again. The
+checked, with the ending it gives (`unclear` when the log does not show one).
+An explicit no is `refuted`. A `cannot-tell` answer has its own terminal
+status and count (`cannot_tell`). Neither goes to the ledger or the reader
+accuracy counts. An undecided finding leaves a lesson eligible for search,
+and prevents a claim that the lesson never came up (02 §3a.10b).
+Two different answers about one finding decide nothing, and it is asked again. The
 oldest findings go first, in at most `occasions.calls_per_night` calls a night,
 apart from the reader's. A finding whose check has failed for seven days is recorded as `unclear` and
 unchecked.
@@ -1687,7 +1698,13 @@ A manual search applies any saved answers and continues with the current
 queue. It has the same effect on the schedule.
 
 Search the month's work after placement, including skipped, failed and
-expired pieces. Exclude duplicates. For a project lesson, use only work in
+expired pieces. Exclude duplicates. Remove self-learn sessions from
+the cache, including their search candidates, hits and vectors. Use the
+miner's opening test and the private work folders of jobs that predate
+recognizable openings. A saved search lists candidates for the whole call.
+Repeat eligible lessons from an affected call unless already searched
+again. Preserve genuine hits. This repair makes the search due on the next
+run, ahead of ordinary rotation and within the usual limits. For a project lesson, use only work in
 that registered project, as the reader does. Without eligible work there is
 no finished search. Rank the pieces by keywords, by similarity to the
 trigger (the fact for a knowledge lesson) as a query, and by similarity
@@ -1714,7 +1731,7 @@ words on the cited line. Save the checked answer before code determines
 presence or records findings and completion. A line outside the time window
 counts as judged without a finding. A missing or invalid judgement leaves
 that lesson unfinished, as does a set of answers all saying they cannot tell.
-An ignored lesson or visible problem awaits the second check. A finding
+Ignored lessons, visible problems and unclear results await the second check. A finding
 the reader missed in work it already read counts
 toward the estimate of missed occasions. Searching never changes read coverage.
 
