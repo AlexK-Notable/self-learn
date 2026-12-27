@@ -57,12 +57,12 @@ GROUPS: tuple[Group, ...] = (
     Group("asked", "Answers and chats you start",
           "Self-learn does this work only when you ask it something.", False),
     Group("accounts", "Who pays for model calls",
-          "Self-learn sends short jobs such as titles and reading your conversations to these accounts in order, "
-          "each up to its monthly limit. OpenAI keeps what it is sent for up to 30 days to look for abuse, longer if a law requires "
-          "it or to prevent harm, and does not train on it unless data sharing was switched on in your OpenAI account. "
-          "Google keeps it for 55 days for the same purpose and may hold parts of it for up to a day to answer faster. "
-          "It does not train on it when the key belongs to a paid project. From an unpaid one it may use it, and people "
-          "may read it.", False),
+          "By default, Claude answers every short job. Self-learn sends a short job to OpenAI or Google only "
+          "after you run a trial and approve that company’s model for the job. OpenAI keeps what you send for up "
+          "to 30 days to look for abuse, longer if the law requires it or to prevent harm. OpenAI does not train "
+          "on it unless you turn on data sharing. Google keeps it for 55 days for the same purpose and may hold "
+          "parts of it for up to a day to answer faster. Google does not train on it when the key belongs to a "
+          "paid project. For an unpaid project, Google may use the text for training and people may read it.", False),
     Group("models", "Which model does what",
           "A model name such as sonnet or opus, or a full model id.", False),
     Group("attention", "How it gets your attention", "", False),
@@ -191,24 +191,25 @@ _TABLE: dict[str, Plain] = {
         "tokens for it."),
     # ----------------------------------------------------------- occasions
     "accounts.order": _p("accounts", "Order of accounts",
-        "Self-learn asks these accounts in order to write titles, read conversations and do other short jobs. "
-        "If one fails or reaches its limit, self-learn tries the next. Calls on an API key can cost money. "
-        "An account you leave out is never used. "
-        "With only “plan” they stay on your Claude plan. The overnight agents keep their own sign-in and finding "
-        "lessons by meaning has its own limit. Anthropic usage credits can cost extra after the plan runs out "
-        "if you enabled them. No limit here covers those credits.", cost="yes"),
+        "Self-learn asks these accounts in order to write titles, read conversations at night and do other "
+        "short jobs. Self-learn skips accounts you leave out and tries the next when one fails or reaches its "
+        "limit. With only “plan”, Claude answers these jobs on your plan. API providers can charge for calls "
+        "on a key. Anthropic can charge for usage credits after your plan runs out if you enabled them. "
+        "Self-learn cannot limit those credits.", cost="yes"),
     "accounts.opened": _p("accounts", "Jobs tried on other models",
-        "A job goes to OpenAI or Google only after you approve its answers in a trial. "
-        "Use accounts trial to compare answers, then config set with --note to record your judgment. "
-        "Each entry names the job, model and trial. An API key can then be charged. Empty keeps all jobs on Claude.", cost="yes"),
+        "You choose which short jobs OpenAI or Google may answer after you compare trial answers with "
+        "Claude’s. A trial sends up to 30 recorded exchanges containing your conversations to the company you "
+        "name and costs money on that key. You record your judgement when you approve the model for the job. "
+        "If you leave this empty, Claude answers all short jobs.", cost="yes"),
     "accounts.gemini_paid_project": _p("accounts", "The Gemini key belongs to a paid project",
         "Self-learn can ask Google for answers only after you confirm in Google AI Studio that billing is on "
         "for the API key’s project. Finding lessons by meaning is separate. Switch this off before changing the key "
         "and on again only after checking its new project.", cost="yes"),
     "accounts.other_sign_in": _p("accounts", "Overnight jobs without a Claude plan",
-        "The overnight jobs run on your Claude plan only and wait when something else would be charged. Switch "
-        "this on if you have no plan and sign in to Claude Code with an API key, a Console account or a cloud. "
-        "That then pays for them, and self-learn sets no limit.", cost="yes"),
+        "Self-learn uses your Claude plan login for the nightly search of your sessions for lessons, the "
+        "nightly decisions about lessons and the weekly review. These three jobs wait if another account would "
+        "pay. Short jobs follow the order above. If you have no plan, you can switch this on to let an API "
+        "key, Console account or cloud pay for the three jobs. Self-learn sets no limit on those charges.", cost="yes"),
     "accounts.openai_monthly_usd": _p("accounts", "Monthly limit for the OpenAI key",
         "The most self-learn may charge to your OpenAI key in one calendar month (UTC), by its own estimate. "
         "At the limit its work goes to the next account. With 0 it never uses the key. A limit set at OpenAI "
@@ -514,7 +515,9 @@ _TABLE: dict[str, Plain] = {
         "time, which makes pages and commands slower. Off does not delete what was kept: to start it over, delete "
         "the files under the cache folder's self-learn/records."),
     "sdk.capture_sessions": _p("advanced", "Keep session copies",
-        "Keep a copy of each model session's transcript in the cache, with summarised thinking."),
+        "Self-learn keeps a copy of each model session’s transcript with summarised thinking. While this is "
+        "on, self-learn also keeps the newest 30 exchanges of each kind of short job on this machine for 30 "
+        "days so you can compare answers in trials."),
     "sdk.event_logs": _p("advanced", "Tool logs kept per job", "How many tool-event log files are kept for each kind of job."),
     "sdk.cli_path": _p("advanced", "Claude Code program", "The Claude Code program to run. Empty: see the next setting."),
     "sdk.prefer_installed_cli": _p("advanced", "Use the installed Claude Code",

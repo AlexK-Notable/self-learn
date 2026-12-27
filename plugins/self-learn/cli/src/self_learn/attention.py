@@ -1169,7 +1169,7 @@ def _hold_fix(cause: str) -> str | None:
 
 def _hold_key(cause: str) -> str | None:
     fix = _hold_fix(cause)
-    if fix in (failure_class.LOGIN_FIX, failure_class.API_KEY_FIX):
+    if fix in (failure_class.LOGIN_FIX, failure_class.API_KEY_FIX, failure_class.DEDICATED_KEY_FIX):
         return "credentials"
     if fix is not None and "credit" in fix:
         return "money"
@@ -1202,6 +1202,9 @@ def _src_holds(home: Path, ctx: "_Ctx") -> list[dict]:
             else "self-learn's model calls are held: the account needs credit"
         )
         options = [dict(o) for o in KINDS[kind].options]
+        if fix == failure_class.DEDICATED_KEY_FIX:
+            title = "Check the Anthropic key in the host service environment"
+            options = []
         if key == "money":
             reason = _billing_reason()
             for option in options:

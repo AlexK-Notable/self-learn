@@ -381,3 +381,79 @@ def test_real_trial_survives_a_waiting_file_but_no_other_job_can_try(home, monke
     assert not db.waiting(home)
     assert rows(home, "step,payer,ending FROM calls WHERE job='trials'") == [(STEP, "openai", "answered")]
     assert set_open(entry(trial_id(home)), *NOTE) == 0
+
+
+def test_empty_opened_closes_without_a_judgement(home, monkeypatch, web):
+    capture(home, monkeypatch)
+    web[0].append(OK)
+    assert trial() == 0
+    assert set_open(entry(trial_id(home)), *NOTE) == 0
+    assert set_open("") == 0
+    assert not (folder(home) / "approved.json").exists()
+    Sessions(home, monkeypatch, said())
+    assert ask_one(home).account == "plan"
+
+
+@pytest.mark.parametrize("which", ["SIGINT", "SIGTERM"])
+def test_stopped_trial_keeps_completed_answers(home, monkeypatch, web, capsys, which):
+    import signal
+
+    capture(home, monkeypatch, 3)
+    web[0].extend([OK, OK])
+    previous = signal.getsignal(getattr(signal, which))
+    snapshots = []
+    real = https.open_response
+
+    @contextmanager
+    def interrupt(*args):
+        if len(web[1]) == 2:
+            snapshots.extend(json.loads(p.read_text()) for p in (folder(home) / "trials").glob("*.json"))
+            # Never deliver a terminating signal to pytest without the product handler.
+            handler = signal.getsignal(getattr(signal, which))
+            assert callable(handler) and handler is not previous
+            signal.raise_signal(getattr(signal, which))
+        with real(*args) as response:
+            yield response
+
+    monkeypatch.setattr(https, "open_response", interrupt)
+    assert trial() == (130 if which == "SIGINT" else 143)
+    assert signal.getsignal(getattr(signal, which)) is previous
+    assert len(snapshots) == 1 and [x["reply"] for x in snapshots[0]["exchanges"]] == ["hello", "hello"]
+    run, ending, ended = rows(home, "id,ending,ended_at FROM runs WHERE job='trials'")[0]
+    assert ending == "interrupted" and ended
+    saved = json.loads((folder(home) / "trials" / f"{run}.json").read_text())
+    assert saved["exchanges"][2]["failure"] == "interrupted" and saved["interrupted"]
+    assert "cut short" in capsys.readouterr().out
+    assert set_open(entry(run), *NOTE) == 0
+    assert "cut short" in capsys.readouterr().out
+
+
+def test_unknown_family_cannot_spoil_the_batch(home, monkeypatch, web):
+    capture(home, monkeypatch)
+    Sessions(home, monkeypatch, said())
+    assert ask_one(home, model="unlisted", prompt="No tier").account == "plan"
+    web[0].append(OK)
+    assert trial() == 0
+    assert len(web[1]) == 1 and "No tier" not in json.dumps(web[1])
+
+
+def test_stop_during_save_finishes_it_and_prevents_the_next_send(home, monkeypatch, web):
+    import signal
+    from self_learn.accounts import exchanges
+
+    capture(home, monkeypatch, 2)
+    web[0].extend([OK, OK])
+    real = exchanges.save
+    original = signal.getsignal(signal.SIGTERM)
+
+    def stopped(*args):
+        if signal.getsignal(signal.SIGTERM) is not original:
+            signal.raise_signal(signal.SIGTERM)
+        return real(*args)
+
+    monkeypatch.setattr(exchanges, "save", stopped)
+    assert trial() == 143 and len(web[1]) == 1
+    run, ending = rows(home, "id,ending FROM runs WHERE job='trials'")[0]
+    assert ending == "interrupted"
+    saved = json.loads((folder(home) / "trials" / f"{run}.json").read_text())
+    assert saved["interrupted"] and saved["exchanges"][0]["reply"] == "hello"

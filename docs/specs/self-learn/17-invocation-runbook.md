@@ -296,7 +296,8 @@ refused tool. The ask session allows `Read`, `Glob` and its own tools. Its read
 roots are the ledger, self-learn's cache, the self-learn checkout, the
 registered projects' canon read roots, `~/.claude/CLAUDE.md`, `~/.claude/rules/`,
 `~/.claude/hooks/` and the packet's kept `look_at` paths; `~/.claude/settings.json`
-is never one. Its denied paths are `<cache>/sessions` and every
+is never one. Its denied paths include the private cache paths in `primitives.names` (sessions, accounts
+and the original reader spending record) and every
 `attention_packet.SECRET_DENY` path; its denied names are `SECRET_DENY.names`.
 Grep is refused because the charter judges a Grep by its root, never by the
 files it reads. (2) The charter, as above. (3) Its own tools (MCP server
@@ -488,14 +489,19 @@ kept prompts to just that model. Choose `--count 1` for a single exchange, or `-
 This costs real money. An agent needs a standing grant, a reason with `--note` and the owner's agreed
 ceiling with `--max-usd`. A person can set the same ceiling. Retries count their full bookings.
 
-Read the private comparison at the path printed by the trial. Failures are listed alongside successes.
+Read the private comparison at the path printed by the trial. Self-learn saves it after each exchange.
+Ctrl-C or SIGTERM leaves the completed answers in place. The confirmation identifies an interrupted trial.
 To approve, set `accounts.opened` to the complete comma-separated list of
 `step:tier=account:model@trial` entries with `--note` explaining the judgement. A trial run must have answered
 at least once for that exact combination. A typed or copied setting alone grants no approval.
 
 **Seeing it.** `self-learn doctor accounts` shows keys present on the host, spending records, rests,
-approved steps and the accounts available to each step. It refreshes `accounts/payer.cache` without sending
-a notice. If the host alone has a key it reports the age of the saved answer or where to check again.
+approved jobs and the accounts each job would use. Jobs that would use the same accounts in the same
+order share a line. Each job with no available account has its own warning.
+It refreshes `accounts/payer.cache` without sending
+a notice. It compares each approval with the trial record. If the host alone has a key, the report
+keeps it in the order and says when the host last confirmed it. A missing, unclear or refused answer warns.
+Clear the list to close all approvals without a judgement.
 The heartbeat contains presence flags only. The host's other variables may still change what happens on a call.
 `usage status` adds counts of requests answered and passed on. The plan figure compares API prices.
 The limits and the existing Anthropic record are in 02 §§3a.18 and 3a.22.

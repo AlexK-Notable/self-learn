@@ -394,8 +394,8 @@ def read_roots(home: Path, look_at: list[str] | tuple[str, ...] = ()) -> tuple[s
 
 
 def read_denied(home: Path) -> tuple[str, ...]:
-    """Other runs' kept sessions, and every :data:`SECRET_DENY` path."""
-    return (str(attention.cache_dir(home) / "sessions"), *attention_packet.deny_paths(home))
+    """Private cache paths and every :data:`SECRET_DENY` path."""
+    return attention_packet.deny_paths(home)
 
 
 class _Fence:

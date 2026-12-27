@@ -773,8 +773,9 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
             with reserved(lambda: count_call(done, calls)):
                 found = as_json(answer(home, request=request, task="user_distiller", name=f"misses-{int(time.time()):x}-{done['calls']}",
                                    doctrine=TASK + distil.HOW + RULE, prompt=prompt, timeout=TIMEOUT))
-        except CallsUsed:
-            return asked, None
+        except CallsUsed as exc:
+            done["problem"] = exc.last_problem or done["problem"]
+            return asked, exc.last_problem
         except CallFailed as exc:
             if exc.environment:
                 done.update(problem=str(exc), stopped=True)
@@ -789,12 +790,15 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
         heard: dict[str, dict] = {}
         unheard: set[str] = set()
         ended: list[str] = []
+        problems: list[str] = []
         for a in [g for g in good if g["case"]]:
             if case := challenge.hear(home, {"cases": [a["case"]]}, containers, known, f"{int(time.time()):x}-{done['calls'] + 1}", ended,
-                                      beside=heard.values(), before=lambda: count_call(done, calls)):
+                                      problems=problems, beside=heard.values(), before=lambda: count_call(done, calls)):
                 heard[a["id"]] = case[0]
             else:
                 unheard.add(a["id"])  # nothing the next try could put right
+        if problems:
+            failed = problems[0]
         if ended:
             done["unheard"] = ended[0]
         ready = [g for g in good if g["id"] not in unheard]

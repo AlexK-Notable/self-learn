@@ -56,7 +56,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from . import invocation, ledger_ops, prompt_platform, provider, settings, usage
-from .primitives import chrono
+from .primitives import chrono, names
 from .ledger_ops import (
     LedgerOpsError,
     ProposalError,
@@ -270,7 +270,7 @@ def analyze(
         cwd=home,
         timeout=timeout,
         containment=invocation.containment_for(
-            "analyst", allowed_tools=ANALYST_ALLOWED_TOOLS
+            "analyst", allowed_tools=ANALYST_ALLOWED_TOOLS, private_paths=names.private_cache_paths(home)
         ),
         log=lambda _msg: None,
         doctrine=doctrine_text,

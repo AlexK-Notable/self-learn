@@ -90,7 +90,7 @@ from . import (
 from .hosts import HostsError, host_mode, host_slug, load_hosts
 from .ledger import Bucket, discover_buckets
 from .ledger_ops import find_record_path
-from .primitives import chrono, fsops
+from .primitives import chrono, fsops, names
 from .records import Record, RecordError
 
 __all__ = [
@@ -211,14 +211,8 @@ def default_cache_dir(home: Path | str) -> Path:
 
 
 def fenced_roots(home: Path | str) -> tuple[str, ...]:
-    """S-113: the directories no premise probe of this
-    ledger reads or stats -- the kept copies of model sessions,
-    ``<cache>/sessions/`` (the steward's ``Containment.read_denied``, by
-    the same resolver, without creating the cache). The steward's tool
-    honours the session's own fence; the sweep and the ``premises`` sheet
-    verb's apply-time probes honour this, so a premise the steward writes
-    cannot read another run's session on a later night either."""
-    return (str(default_cache_dir(home) / "sessions"),)
+    """The same private paths as the steward's own premise tool, without creating the cache."""
+    return names.private_cache_paths(home)
 
 
 def observations_path(cache_dir: Path) -> Path:

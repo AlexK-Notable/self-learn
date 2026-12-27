@@ -2776,8 +2776,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     home = resolve_home()
     if args.doctor_command == "accounts":
         from .accounts import display
-        for verdict, name, detail in display.doctor_rows(home):
-            print(f"doctor: {verdict} {name} — {detail}")
+
+        for line in display.doctor_lines(home):
+            print(line)
         return EXIT_OK
     from . import hook_pending, skill_scripts
     for issue in hook_pending.problems(home):

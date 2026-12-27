@@ -4334,6 +4334,7 @@ def _run_job(
                                 allowed_tools=ALLOWED_TOOLS,
                                 disallowed_tools=DISALLOWED_TOOLS,
                                 home=home,
+                                private_paths=names.private_cache_paths(home),
                                 stage_dir=stage_dir(),
                                 stage_on=stage_on,
                                 enforce=_enforce_scope(),
@@ -4494,6 +4495,7 @@ def _run_job(
                                     "worker-repair",
                                     allowed_tools=ALLOWED_TOOLS,
                                     disallowed_tools=DISALLOWED_TOOLS,
+                                    private_paths=names.private_cache_paths(home),
                                     write_exact=tuple(
                                         str(p) for p in repair_eligible_paths
                                     ),

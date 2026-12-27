@@ -58,6 +58,8 @@ def tag_for(name: str) -> usage.Tag:
 class CallsUsed(Exception):
     """End this job's work when it cannot afford the next send."""
 
+    last_problem: str | None = None
+
 
 def counted(done: dict, limit: int | None):
     """Reserve one send against the job's remaining calls."""

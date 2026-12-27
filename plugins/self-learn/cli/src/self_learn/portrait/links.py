@@ -635,7 +635,8 @@ def refresh(home: Path, *, clock: Callable[[], float] | None = None, say: Callab
                                             subject=f"self-learn: user-model {len(good)} conclusions sorted"))
             before, state = state, now(home, user_model.show(home)["containers"])
             ask = [c for c in wrong if c in state.due and _words(state.conclusions[c]) == _words(before.conclusions[c])]
-    except CallsUsed:
+    except CallsUsed as exc:
+        done["problem"] = exc.last_problem or done["problem"]
         usage.limit("user_model.sorting_calls_per_night", left=len(ask), home=home)
     except CallFailed as exc:
         done.update(problem=str(exc), stopped=True)
