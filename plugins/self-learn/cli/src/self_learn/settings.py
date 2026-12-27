@@ -3358,23 +3358,23 @@ def config_set(
     from .accounts import approvals
     proof = None
     if name == "accounts.opened":
-        proof, lines = approvals.verify(home,final,note)
+        proof, lines = approvals.verify(home, final, note)
         if confirmations is not None:
             confirmations.extend(lines)
     if is_set and type(current_value) is type(final) and current_value == final:
         if proof is not None:
-            approvals.publish(home,proof)
+            approvals.publish(home, proof, note=note)
         return setting
 
     message = f"self-learn: config set {name}={final!r}"
     with intents.ledger_write(home) as recovered:  # S-62: checks for a pre-existing STOP first
         intents.announce_recovered(recovered)
         if proof is not None:
-            approvals.publish(home,[])
+            approvals.publish(home, [])
         path = config.set_leaf(home, setting.config_section, setting.config_key, final)
         _commit_or_half_written(home, [path], message, note)
         if proof is not None:
-            approvals.publish(home,proof)
+            approvals.publish(home, proof, note=note)
     return setting
 
 
@@ -3445,9 +3445,9 @@ def config_unset(home: Path | str, name: str, *, note: str | None = None) -> tup
     message = f"self-learn: config unset {name}"
     with intents.ledger_write(home) as recovered:  # S-62: checks for a pre-existing STOP first
         intents.announce_recovered(recovered)
-        if name=="accounts.opened":
+        if name == "accounts.opened":
             from .accounts import approvals
-            approvals.publish(home,[])
+            approvals.publish(home, [])
         removed = config.unset_leaf(home, setting.config_section, setting.config_key)
         if not removed:
             # Raced away between the pre-flight read and the lock (another

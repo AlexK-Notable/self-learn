@@ -2848,10 +2848,10 @@ def _cmd_config_get(args: argparse.Namespace, home: Path) -> int:
 
 def _cmd_config_set(args: argparse.Namespace, home: Path) -> int:
     confirmations: list[str] = []
-    if args.name=="accounts.opened":
-        setting = settings.config_set(home,args.name,args.value,note=args.note,confirmations=confirmations)
+    if args.name == "accounts.opened":
+        setting = settings.config_set(home, args.name, args.value, note=args.note, confirmations=confirmations)
         for line in confirmations:
-            print(line,file=sys.stderr if args.as_json else sys.stdout)
+            print(line, file=sys.stderr if args.as_json else sys.stdout)
     else:
         setting = settings.config_set(home, args.name, args.value, note=args.note)
     for account, limit in money.LIMITS.items():
@@ -6224,10 +6224,10 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.command == "accounts":
         from .accounts import trials
-        home=resolve_home()
+        home = resolve_home()
         if (code := _home_gate(home)) is not None:
             return code
-        return trials.run(home,args)
+        return trials.run(home, args)
 
     if args.command == "usage":
         if args.usage_command not in ("status", "import"):

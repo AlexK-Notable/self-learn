@@ -13,7 +13,7 @@ from typing import NamedTuple
 from ..primitives import fsops
 from ..usage import db
 from ..usage.context import ONE_TURN
-from . import money, prices
+from . import keys, money, prices
 
 
 class Entry(NamedTuple):
@@ -96,14 +96,15 @@ def _path(home: Path) -> Path:
     return money._host_cache(home) / "accounts" / "approved.json"
 
 
-def publish(home: Path, entries: list[Entry]) -> None:
+def publish(home: Path, entries: list[Entry], *, note: str | None = None) -> None:
     from ..settings import InvalidSettingValueError
 
     path = _path(home)
     try:
         if entries:
             fsops.ensure_private_parent(path.parent)
-            fsops.private_write(path, json.dumps([entry._asdict() for entry in entries]))
+            proof = dict(note=keys.clean(note or ""), entries=[entry._asdict() for entry in entries])
+            fsops.private_write(path, json.dumps(proof))
         else:
             path.unlink(missing_ok=True)
     except OSError:
@@ -117,6 +118,14 @@ def opened(home: Path, value: object) -> list[Entry]:
     entries = parse(value)
     if entries:
         path = _path(home)
-        if path.is_symlink() or json.loads(path.read_bytes()) != [entry._asdict() for entry in entries]:
+        if path.is_symlink():
+            raise ValueError
+        proof = json.loads(path.read_bytes())
+        if (
+            not isinstance(proof, dict)
+            or not isinstance(proof.get("note"), str)
+            or not proof["note"].strip()
+            or proof.get("entries") != [entry._asdict() for entry in entries]
+        ):
             raise ValueError
     return entries

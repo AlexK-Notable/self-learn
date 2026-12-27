@@ -66,16 +66,35 @@ def test_sample_readers_are_confined_to_trial():
     from self_learn import accounts
 
     root = Path(accounts.__file__).parent.parent
-    uses = set()
-    for f in root.rglob("*.py"):
-        tree = ast.parse(f.read_bytes())
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Constant) and n.value == "samples":
-                uses.add(f.relative_to(root).as_posix())
-    assert uses == {"accounts/exchanges.py"}
-    for f in root.rglob("*.py"):
-        if f.name != "trials.py":
-            assert "exchanges.select(" not in f.read_text(encoding="utf8")
+    ui = root.parents[2] / "ui/src/self_learn_ui"
+    assert ui.is_dir()
+    paths, callers, readers = set(), set(), set()
+    for package in (root, ui):
+        for file in package.rglob("*.py"):
+            tree = ast.parse(file.read_bytes())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and node.value == "samples":
+                    paths.add(file)
+                if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("exchanges"):
+                    if any(name.name in {"select", "*"} for name in node.names):
+                        callers.add(file)
+                if isinstance(node, ast.Attribute) and node.attr == "select":
+                    if ast.unparse(node.value).split(".")[-1] == "exchanges":
+                        callers.add(file)
+            if file == root / "accounts/exchanges.py":
+                for func in tree.body:
+                    if isinstance(func, ast.FunctionDef):
+                        for node in ast.walk(func):
+                            if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] in {
+                                "open",
+                                "open_regular",
+                                "read_text",
+                                "read_bytes",
+                            }:
+                                readers.add(func.name)
+    assert paths == {root / "accounts/exchanges.py"}
+    assert callers == {root / "accounts/trials.py"}
+    assert readers == {"select"}
 
 
 @pytest.fixture
@@ -281,3 +300,84 @@ def test_failed_or_wrong_model_alone_never_proves_a_route(home, monkeypatch, web
         web[0].append(response)
         assert trial() != 0 and set_open(entry(trial_id(home)), *NOTE) != 0
     assert not (home / "config.yaml").exists() and not (folder(home) / "approved.json").exists()
+
+
+def test_sample_bodies_opened_only_by_explicit_trial(home, monkeypatch, web):
+    import builtins
+    from self_learn.accounts import exchanges
+
+    capture(home, monkeypatch)
+    root = folder(home) / "samples"
+    reads = []
+
+    def watch(opener):
+        def watched(path, *args, **kwargs):
+            mode = args[0] if args else kwargs.get("flags", kwargs.get("mode", "r"))
+            if isinstance(path, (str, Path)) and root in Path(path).parents and Path(path).suffix == ".json":
+                reading = mode & os.O_ACCMODE != os.O_WRONLY if isinstance(mode, int) else "r" in mode or "+" in mode
+                if reading:
+                    reads.append(Path(path))
+            return opener(path, *args, **kwargs)
+
+        return watched
+
+    for module in (io, builtins, os):
+        monkeypatch.setattr(module, "open", watch(module.open))
+    capture(home, monkeypatch)
+    exchanges.prune(home)
+    assert cli.main(["doctor", "accounts"]) == 0
+    assert cli.main(["usage", "status"]) == 0
+    assert cli.config_rows(home)
+    assert not reads
+    web[0].append(OK)
+    assert trial("--count", "1") == 0
+    assert reads == [max((root / STEP).glob("*.json"))]
+
+
+def test_gemini_trial_only_sends_the_question_to_the_named_model(home, monkeypatch, web):
+    from test_accounts_clients import start, complete, GG
+
+    capture(home, monkeypatch)
+    config(home, "gemini,plan", gemini_paid_project=True)
+    web[0].append((200, [start("New reply"), complete("gemini", GG)], {}))
+    assert trial(on="gemini:" + GOOGLE) == 0
+    (request,) = web[1]
+    assert request["model"] == GOOGLE and request["input"] == "Question 0"
+    assert request["system_instruction"] == "return JSON" and request["store"] is False
+    assert "Earlier answer" not in json.dumps(request)
+    assert rows(home, "payer,ending FROM calls WHERE job='trials'") == [("gemini", "answered")]
+    assert not (folder(home) / "approved.json").exists()
+
+
+def test_reissuing_an_approval_keeps_the_judgement_even_if_setting_is_unchanged(home, monkeypatch, web):
+    capture(home, monkeypatch)
+    web[0].append(OK)
+    assert trial() == 0
+    setting = entry(trial_id(home))
+    assert set_open(setting, *NOTE) == 0
+    proof = folder(home) / "approved.json"
+    proof.unlink()
+    why = "After another comparison I accept both readings."
+    assert set_open(setting, "--note", why) == 0
+    assert why in proof.read_text()
+
+
+def test_real_trial_survives_a_waiting_file_but_no_other_job_can_try(home, monkeypatch, web):
+    from self_learn.accounts import route
+    from self_learn.accounts.errors import CallFailed
+    from self_learn.usage import db
+    from test_usage_db import _busy
+
+    capture(home, monkeypatch)
+    with usage.run("occasions", home=home), pytest.raises(CallFailed, match="Only an accounts trial"):
+        ask_one(home, trial=route.Trial("openai", OPEN, None))
+    assert not web[1]
+    web[0].append(OK)
+    monkeypatch.setattr(db, "DEADLINE_SECS", 0.15)
+    with _busy(home):
+        assert trial() == 0
+        assert db.waiting(home)
+    db.drain(home)
+    assert not db.waiting(home)
+    assert rows(home, "step,payer,ending FROM calls WHERE job='trials'") == [(STEP, "openai", "answered")]
+    assert set_open(entry(trial_id(home)), *NOTE) == 0
