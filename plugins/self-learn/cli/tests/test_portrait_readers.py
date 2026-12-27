@@ -61,3 +61,14 @@ def test_rethink_shortens_old_uncited_moments_first(home, monkeypatch):
     assert all(i in evidence for i in ids) and len(evidence) <= 970
     assert "bind it properly 1" in evidence and "old setting" not in evidence.splitlines()[0]
     assert "old setting" in evidence.splitlines()[-1]
+
+
+def test_frames_keep_earlier_recommendations_among_substantial_updates(home, monkeypatch):
+    write(home, S1, *linked(typed("Cloth or vellum?", AT, "first"), said("I recommend vellum."),
+                            *(said("Still working. " + "checking " * 42) for _ in range(80)),
+                            *(said("Checking.") for _ in range(30)),
+                            said("What do you think?"), typed("HIDDEN", AT, "answer")))
+    sent = predicting(monkeypatch)
+    m = {"ref": f"transcript:{S1}#L1", "uuid": "answer", "id": "m"}
+    assert framing.frame(home, [m], "today")[0]["m"].text
+    assert "I recommend vellum." in sent["frame"][1]

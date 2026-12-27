@@ -432,7 +432,12 @@ def _lead(talk: _Talk, at: int | None, sure: bool) -> str:
         if piece:
             # The last question stays. Earlier personal turns come first,
             # then reports and questions, then brief updates (newest first).
-            priority.append(0 if not parts else 1 if owner else 2 if len(piece) >= 800 or "?" in piece else 3)
+            if owner:
+                # The first answer to an earlier turn can be a very
+                # short recommendation, followed by many progress notes.
+                priority[-1] = min(priority[-1], 2)
+            report = len(piece) >= 800 or "?" in piece
+            priority.append(0 if not parts else 1 if owner else 2 if report else 3)
             parts.append(_clip(piece, LEAD_CHARS, include_mark=True))
     if not parts and not sure:
         raise Lost
