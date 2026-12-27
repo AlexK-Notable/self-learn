@@ -7701,11 +7701,13 @@ one-turn calls alone:
 
 | In the environment | Closes |
 |---|---|
-| any `CLAUDE_CODE_USE_…` that names a provider (Bedrock, Vertex, Foundry, Mantle, Anthropic on AWS or on Google Cloud; a new one too: all but the PowerShell tool's) | both Claude accounts |
+| `CLAUDE_CODE_USE_BEDROCK`, `…_VERTEX`, `…_FOUNDRY`, `…_MANTLE`, `…_ANTHROPIC_AWS`, `…_ANTHROPIC_GOOGLE_CLOUD`, and any other `CLAUDE_CODE_USE_…` that is switched on, except `CLAUDE_CODE_USE_POWERSHELL_TOOL`, which names no provider | both Claude accounts |
 | `ANTHROPIC_BASE_URL` or any `ANTHROPIC_…_BASE_URL`; `CLAUDE_CODE_EXTRA_BODY`; a sign-in line in `ANTHROPIC_CUSTOM_HEADERS` | both |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE`, or the federation names | the plan; on the key they are replaced or emptied |
+| `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` | the plan; on the key the first is ours and the second is emptied, as today |
+| `ANTHROPIC_PROFILE`, or `ANTHROPIC_FEDERATION_RULE_ID` together with `ANTHROPIC_ORGANIZATION_ID` | the plan; on the key they stay as they are, since the key comes before them |
 
-(`code.claude.com/docs/en/env-vars.md` and `…/authentication.md`, read 2026-12-26.)
+(`code.claude.com/docs/en/env-vars.md` and `…/authentication.md`, read 2026-12-26.) A sign-in name is never blanked where
+that is not needed: Anthropic's page on federation says that an empty one can still hold its place in the order.
 
 #### The one call
 
@@ -7803,12 +7805,19 @@ model's page; `ai.google.dev/gemini-api/docs/pricing.md.txt`, `…/caching.md.tx
 | JSON | `text.format: {type: "json_object"}` when `wants_json` and the instructions contain the word "JSON", which OpenAI demands; decided before sending | plain text; the job's own check decides |
 | Cache | `prompt_cache_options: {mode: "explicit"}` with no breakpoint: nothing is written, every token at the input rate | `cache_control: {mode: "off"}` |
 | Text of the answer | `response.output_text.delta` | for each step of type `model_output`, by its index: the text in `step.start`, then its `step.delta`s of type `text`; thought steps are left out |
+| A refusal | `response.refusal.delta`, or `response.incomplete` with the reason `content_filter` | an `error` with one of Google's blocked codes, such as `safety` or `spii` |
+| Cut off | `response.incomplete` with the reason `max_output_tokens` | `interaction.completed` with the status `incomplete` |
 | The end | `response.completed`; `response.incomplete`, `response.failed`, `error` | `interaction.completed` with its `status`, which carries no text; `error` |
 
 - **Thinking is paid for as output at both.** OpenAI's `output_tokens` contains it. For Gemini, output is
   `total_output_tokens` plus `total_thought_tokens`.
-- **Input.** OpenAI's `input_tokens` and Gemini's `total_input_tokens` contain the cached tokens, OpenAI's also the
-  written ones. The client takes them out before it fills the five counts.
+- **Input.** OpenAI's `input_tokens` and Gemini's `total_input_tokens` contain the cached tokens
+  (`input_tokens_details.cached_tokens`, `total_cached_tokens`), OpenAI's also the written ones
+  (`input_tokens_details.cache_write_tokens`). The client takes them out before it fills the five counts. Google reports
+  no count of written tokens, and with the cache off there are none.
+- **The counts agree** when `total_tokens` is input plus output, at Gemini plus `total_thought_tokens` and
+  `total_tool_use_tokens` too. Google may leave a count out: a missing `total_cached_tokens` is taken as none, which costs
+  more and never less, and any other gap shows in the sum.
 
 #### The month's money
 
@@ -8073,9 +8082,10 @@ settings` and the first save of a new usage database work.
 3. **Trials and what is shown.** The kept exchanges, `accounts trial`, `usage/report.py`, `doctor accounts`, and
    §§3a.17, 3a.18, 3a.21, 17 §1d and 09 §4.2 brought up to date. Until it lands, `accounts.opened` can only be empty.
 
-**Known limits, not built for.** Commands the web UI starts have only the Gemini key, so they use the plan. A login that
-is missing altogether may leave Claude Code with a profile that `ant auth login` wrote, which then pays. A failed OpenAI
-request keeps its booking though it may have cost nothing.
+**Known limits, not built for.** Commands the web UI starts have only the Gemini key, so they use the plan. A failed OpenAI
+request keeps its booking though it may have cost nothing. Three sign-ins that no variable shows can pay in place of the
+plan, as they can today: an active federation profile in Anthropic's configuration folder, which comes before the login;
+a profile that `ant auth login` wrote, when the login no longer works; and an API key that Claude Code's own `/login` saved.
 
 ## 4. Managed sections (the compile targets' contract)
 
