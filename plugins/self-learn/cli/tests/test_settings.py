@@ -15,7 +15,6 @@ precedent): `env`, `sdk_fake_worker`, `seed_pending`, `_defect_script`,
 
 from __future__ import annotations
 
-from drafting_rollback import drafting_enabled  # noqa: F401
 import json
 import os
 import subprocess

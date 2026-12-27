@@ -10,7 +10,6 @@ per this repo's fail-open discipline: a check that cannot distinguish
 
 from __future__ import annotations
 
-from drafting_rollback import drafting_suite  # noqa: F401
 import math
 from pathlib import Path
 

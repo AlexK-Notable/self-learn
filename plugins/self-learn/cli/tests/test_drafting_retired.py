@@ -141,3 +141,16 @@ def test_nightly_comparison_reads_each_routed_record_once(tmp_path, monkeypatch)
     assert seen == [rid]
     assert {e["origin"] for e in telemetry.read_events(home)
             if e.get("basis") == "title-token-overlap"} == {"lrn-0000bbbb", "lrn-0000cccc"}
+
+
+def test_route_without_a_proposal_needs_a_destination(tmp_path, monkeypatch, capsys):
+    import test_route_cli
+
+    env = test_route_cli.Env(tmp_path)
+    monkeypatch.setenv("SELF_LEARN_HOME", str(env.home))
+    record = test_route_cli.seed_pending(env)
+    assert cli.main(["route", record.id]) == 1
+    refusal = capsys.readouterr().err
+    assert "no proposal" in refusal and "name a destination" in refusal and "--dest" in refusal
+    assert env.pending(record.id).is_file()
+    assert not env.resolved(record.id).exists()

@@ -33,7 +33,6 @@ criterion needs a NEW discriminator: the corroborator's own logic
 
 from __future__ import annotations
 
-from drafting_rollback import drafting_suite  # noqa: F401
 import ast
 import subprocess
 import sys

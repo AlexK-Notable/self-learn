@@ -6,7 +6,6 @@ sandboxes under pytest tmpdirs (support.make_env), no mocks, no contact
 with the real ~/.self-learn, ~/repos/claude-skills, or ~/.claude.
 """
 
-from drafting_rollback import drafting_enabled  # noqa: F401
 import json
 import os
 import subprocess

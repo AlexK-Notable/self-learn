@@ -19,7 +19,6 @@ collide with.
 
 from __future__ import annotations
 
-from drafting_rollback import drafting_suite  # noqa: F401
 from self_learn import intents, worker
 from support import commit_all, git, make_env
 

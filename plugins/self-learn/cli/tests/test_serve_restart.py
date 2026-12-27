@@ -11,7 +11,6 @@ from types import SimpleNamespace
 import pytest
 
 import _test_platform as requires
-from drafting_rollback import drafting_enabled
 from self_learn import cli, serve, worker
 
 
@@ -64,7 +63,7 @@ def test_request_during_real_tick_waits_for_all_jobs(host, monkeypatch, drafting
         serve._consider_restart(home, cache, watch, pid=1, tick_secs=60)
         assert (cache / "serve.restart").exists()
         assert calls == []
-        return SimpleNamespace(landed=["fixture"])
+        return SimpleNamespace(status="ok", landed=["fixture"])
 
     def worker_job():
         events.append("worker")

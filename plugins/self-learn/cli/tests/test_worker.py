@@ -7,7 +7,6 @@ files per a test-provided script; `claude-skills-sync` is a sandbox stub.
 All cache state is XDG-redirected; the ledger is a sandbox git repo.
 """
 
-from drafting_rollback import drafting_suite  # noqa: F401
 import json
 import os
 import shutil

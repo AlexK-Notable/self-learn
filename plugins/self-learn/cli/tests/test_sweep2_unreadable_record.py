@@ -13,7 +13,6 @@ where the reader has a channel for it, named.
 
 from __future__ import annotations
 
-from drafting_rollback import drafting_enabled  # noqa: F401
 import pytest
 
 from self_learn import import_common, miner, verbs, worker

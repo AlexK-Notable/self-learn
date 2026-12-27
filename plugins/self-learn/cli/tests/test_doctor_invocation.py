@@ -8,7 +8,6 @@ the placeholder table; `MD6` enforces the boundary over both test files.
 
 from __future__ import annotations
 
-from drafting_rollback import drafting_enabled  # noqa: F401
 import shutil
 import subprocess
 import sys

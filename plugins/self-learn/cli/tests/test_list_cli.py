@@ -1,7 +1,6 @@
 """CLI `list` / `status` wiring (T3): pinned --json shapes (08 §1 `--json`
 stubs pin incl. the G-3 hardening), defer hiding, unanalyzed counts."""
 
-from drafting_rollback import drafting_enabled  # noqa: F401
 import json
 
 import pytest

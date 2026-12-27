@@ -844,10 +844,7 @@ def test_route_cli_no_proposal_no_dest_exits_1(env, capsys):
     record = seed_pending(env)
     rc = cli.main(["route", record.id])
     assert rc == 1
-    refusal = capsys.readouterr().err
-    assert "no proposal" in refusal and "name a destination" in refusal and "--dest" in refusal
-    assert env.pending(record.id).is_file()
-    assert not env.resolved(record.id).exists()
+    assert "no proposal" in capsys.readouterr().err
 
 
 def test_route_cli_bare_new_skill_exits_1_naming_the_recipe(env, capsys):

@@ -29,7 +29,6 @@ without a nested CLI call or a lock).
 
 from __future__ import annotations
 
-from drafting_rollback import drafting_suite  # noqa: F401
 import copy
 import inspect
 import io

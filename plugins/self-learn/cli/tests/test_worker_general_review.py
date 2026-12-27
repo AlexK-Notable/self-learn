@@ -1,6 +1,5 @@
 """Regression cases from the general review of the worker run path."""
 
-from drafting_rollback import drafting_suite  # noqa: F401
 import pytest
 
 from self_learn import worker

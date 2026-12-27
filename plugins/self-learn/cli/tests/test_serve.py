@@ -14,7 +14,6 @@ fixture `test_invocation_sdk.py` uses for the CLI backend's own tests.
 
 from __future__ import annotations
 
-from drafting_rollback import drafting_suite  # noqa: F401
 import ast
 import asyncio
 import json

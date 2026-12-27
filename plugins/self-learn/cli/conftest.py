@@ -88,3 +88,30 @@ def enable_sender_rebuild(_disable_sender_rebuild, tmp_path):
         patch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "transcripts"))
         patch.setattr(Listener, "warm_if_due", _disable_sender_rebuild)
         yield
+
+
+@pytest.fixture
+def drafting_enabled():
+    """Exercise the worker's rollback for this test and its children."""
+    from self_learn import settings
+
+    with settings.override("worker.enabled", True):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _drafting_contracts(request):
+    """The existing end-to-end worker suites exercise enabled drafting.
+
+    ARM5 protects entire files, including their fixture imports. Leave
+    those files unchanged. Other suites opt in per test where needed.
+    """
+    if request.path.name in {
+        "test_attrib.py", "test_composer.py", "test_invocation.py",
+        "test_invocation_sdk.py", "test_repair.py", "test_worker.py",
+        "test_worker_contract.py", "test_worker_general_review.py",
+        "test_worker_spawn_handshake.py", "test_worker_stop_fold_r2.py",
+        "test_serve.py", "test_u_corrob.py", "test_windows_background_e2e.py",
+        "test_windows_followon.py", "test_windows_serve.py",
+    }:
+        request.getfixturevalue("drafting_enabled")

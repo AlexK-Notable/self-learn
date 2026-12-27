@@ -30,7 +30,6 @@ since both live inside pinned files.
 
 from __future__ import annotations
 
-from drafting_rollback import drafting_enabled  # noqa: F401
 from pathlib import Path
 
 from claude_agent_sdk import ClaudeSDKClient

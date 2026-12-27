@@ -17,7 +17,6 @@ test. Every other criterion has a named test below.
 
 from __future__ import annotations
 
-from drafting_rollback import drafting_suite  # noqa: F401
 import ast
 import hashlib
 import inspect

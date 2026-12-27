@@ -23,7 +23,6 @@ the "neither old nor new state is resolvable" stop case).
 
 from __future__ import annotations
 
-from drafting_rollback import drafting_enabled  # noqa: F401
 import json
 import os
 import shutil

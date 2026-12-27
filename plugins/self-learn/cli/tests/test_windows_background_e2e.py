@@ -39,7 +39,6 @@ were checked, and every task a test registers is removed by its own name.
 
 from __future__ import annotations
 
-from drafting_rollback import drafting_suite  # noqa: F401
 import json
 import os
 import subprocess
