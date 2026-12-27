@@ -448,6 +448,7 @@ string is built from exactly these three parts, in this order:
 
 ```
 <R> of <N> verified reachable by configuration; <U> UNMEASURABLE; <X> UNREACHABLE
+  (<record id>: <reason> — <detail>[; …])
   (unmeasurable: <reason>[, <reason>…][ — <resolved claude_dir>])
 ```
 
@@ -456,8 +457,9 @@ string is built from exactly these three parts, in this order:
   result with the delivery summary and ids of rules with gaps (11 §5).
   Delivery never changes the configuration verdict or health status.
 - `; <U> UNMEASURABLE` is present iff `U > 0`; `; <X> UNREACHABLE` iff
-  `X > 0`.
-- **The parenthetical names the DISTINCT `unmeasurable` reasons actually
+  `X > 0`. Each unreachable lesson follows that count with its id, reason
+  and explanation (S-NEXT-hook).
+- **The unmeasurable parenthetical names the DISTINCT `unmeasurable` reasons actually
   present**, sorted, comma-separated — never a bare directory.
 - **The resolved `claude_dir` is appended only when a `claude-dir-absent`
   or `settings-unparseable` reason is among them** — in a sandbox that is

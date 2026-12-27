@@ -765,6 +765,19 @@ job's ledger commit carries `By: maintenance`, so the overseer's hand-step
 census (S-105) counts it as a job's act, not a shell's. The job never calls a
 model.
 
+**Tool changes on registered hooks** *(S-NEXT-hook, §7.4)*. Daily
+maintenance also checks the registrations of live hooks, even on a day
+when no script needs recompiling. After any regeneration and placement,
+it checks each mismatch again under the ledger lock. It uses the same
+activation checks and backup as a sheet, with two extra requirements.
+The link or rule and the registration must still exist, and
+`overseer.hook_activation` must be on. The job never switches a hook on.
+It skips scripts whose placement failed or remains pending. It names
+each repair (`hooks_rematched`) and each refusal with its reason
+(`hooks_refused`) in the cache and log. A refusal leaves other work free
+to run. The next daily attempt checks again. A current matcher costs no
+write to settings or the ledger.
+
 **Empty markers in a file git tracks** *(S-275, amending
 S-271)*. A plain host's retirement still takes the lesson out under
 S-89 and records the resulting section as before. A full or targeted
@@ -2190,6 +2203,25 @@ the overseer's path — each step produces its own receipt line:
    `FW-154`'s rule that delivery is never inferred from a file existing
    applies here exactly as it does to the delivery-instrumentation work
    that row names.
+
+**Changing the tools** *(S-NEXT-hook)*. For a hook corrected in place,
+the preview and apply check for a conflicting registration before committing
+the reroute. With registration enabled, activation repeats the check against
+the settings bytes it will back up. It may move just one unchanged handler
+under the same event from the matcher self-learn last wrote for that script.
+Sibling handlers stay under their own matcher. Removing the old entry and
+adding the new one happen in one settings replacement, with the usual replay,
+read-back and undo. The settings file keeps its indentation, line endings
+and any UTF-8 byte-order mark.
+
+The proof comes from §2 of 02. Walk history backwards to the most recent
+activation that wrote settings here (a backup path or a newly created
+file). When the activation created the file, the command in the original
+commit receipt must also match this profile. Each displaced routing
+restores the tools in force at that point. An already-present or delegated receipt proves no write. A deactivation
+ends ownership. A missing proof, different matcher, changed handler,
+duplicate or wrong event prevents the move. The Windows matcher includes
+each shell tool's companion as usual.
 
 **The receipt.** One mechanism for either caller: the verb's own ledger
 write records a `hook-activated`/`hook-deactivated` history entry on the
