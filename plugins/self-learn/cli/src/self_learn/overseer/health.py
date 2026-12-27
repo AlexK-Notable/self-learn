@@ -755,7 +755,7 @@ def _placement_where(record: Record, reading: dict) -> str:
     target = route.get("destination")
     if target == "claude-md":
         target = {"rules": f"rules/{route.get('rules_topic')}.md",
-                  "local": "CLAUDE.local.md"}.get(route.get("variant"), "CLAUDE.md")
+                  "local": "CLAUDE.local.md"}.get(route.get("variant") or "", "CLAUDE.md")
     elif target == "skill-md":
         target = "SKILL.md"
     elif target == "new-skill":
