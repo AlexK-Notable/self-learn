@@ -381,3 +381,14 @@ def test_real_trial_survives_a_waiting_file_but_no_other_job_can_try(home, monke
     assert not db.waiting(home)
     assert rows(home, "step,payer,ending FROM calls WHERE job='trials'") == [(STEP, "openai", "answered")]
     assert set_open(entry(trial_id(home)), *NOTE) == 0
+
+
+def test_empty_opened_closes_without_a_judgement(home, monkeypatch, web):
+    capture(home, monkeypatch)
+    web[0].append(OK)
+    assert trial() == 0
+    assert set_open(entry(trial_id(home)), *NOTE) == 0
+    assert set_open("") == 0
+    assert not (folder(home) / "approved.json").exists()
+    Sessions(home, monkeypatch, said())
+    assert ask_one(home).account == "plan"

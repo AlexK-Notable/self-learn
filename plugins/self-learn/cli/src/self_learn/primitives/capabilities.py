@@ -40,7 +40,7 @@ REQUIRES = {
     **dict.fromkeys("init host teach show list".split(), frozenset()),
     **dict.fromkeys((
         "bucket canary case config confirm-held confirm-recurrence defer "
-        "dismiss-suspect followup grant index link note notice occasions proposal provenance push "
+        "dismiss-suspect followup grant index link note notice accounts occasions proposal provenance push "
         "read reclassify reconcile reconsider rehome reject reopen report rescope "
         "revise select sentinel statement status supersede telemetry title undefer usage user-model"
     ).split(), _L),
@@ -65,7 +65,7 @@ REQUIRES = {
     **dict.fromkeys(("hook activate", "hook deactivate"), frozenset({"canon", "hooks"})),
     **dict.fromkeys(("followup done", "followup add"), _L),
     "provenance warm": _L,
-    **dict.fromkeys(("usage status", "usage import", "doctor usage"), _L),
+    **dict.fromkeys(("usage status", "usage import", "doctor usage", "accounts trial"), _L),
     "premises check": frozenset({"sdk"}),
     **dict.fromkeys(("notice list", "notice done"), _L),
     **dict.fromkeys(("telemetry note", "telemetry flush", "telemetry read-observed"), _L),
@@ -120,6 +120,7 @@ REQUIRES = {
     "occasions status": _L,
     # Both read past sessions with a model.
     **dict.fromkeys(("occasions read", "occasions search"), frozenset({"ledger", "sdk"})),
+    "doctor accounts": frozenset({"ledger", "sdk"}),
     "doctor settings": _L,
     **dict.fromkeys(("doctor invocation", "doctor miner", "doctor premises"), frozenset({"sdk"})),
     **dict.fromkeys(("config get", "config set", "config unset"), _L),

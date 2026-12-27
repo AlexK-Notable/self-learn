@@ -57,6 +57,8 @@ def verify(home: Path, value: object, note: str | None) -> tuple[list[Entry], li
     from ..settings import InvalidSettingValueError
     from .trials import summary
 
+    if value == "":
+        return [], []
     if not note or not note.strip():
         raise InvalidSettingValueError("accounts.opened needs --note saying how you judged the answers.")
     entries = parse(value)
