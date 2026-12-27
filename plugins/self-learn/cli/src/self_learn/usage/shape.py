@@ -69,6 +69,7 @@ LIMITS: dict[str, Limit] = {
     "miner.cap_max": Limit("lessons", "run", "lessons"),
     "miner.cap_per_session": Limit("lessons", "session", "lessons"),
     "miner.pending_gate": Limit("lessons", "moment", "sessions"),
+    "miner.read_tokens": Limit("tokens", "item", "sessions"),
     "miner.spine_tokens": Limit("tokens", "item", "sessions"),
     "miner.tasks_per_night": Limit("tasks", "night", "tasks"),
     "miner.tasks_checked_per_night": Limit("tasks", "night", "tasks"),

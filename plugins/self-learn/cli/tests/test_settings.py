@@ -74,8 +74,9 @@ def _default_value(setting: settings.Setting) -> object:
 def _two_numbers(setting: settings.Setting) -> tuple[object, object]:
     """Two numbers that the entry's own `validate` takes as they are, and
     that are not its default: 999 and 111 where it has no highest value,
-    smaller ones where it has (S-290)."""
-    numbers = [int(n) if setting.kind == "int" else float(n) for n in (999, 111, 2, 5, 4)]
+    smaller ones for tight ceilings and larger ones for token budgets."""
+    candidates = (999, 111, 2, 5, 4, 10_000, 20_000)
+    numbers = [int(n) if setting.kind == "int" else float(n) for n in candidates]
     first, second, *_ = [n for n in numbers if n != _default_value(setting)
                          and (setting.validate is None or setting.validate(n) == n)]
     return first, second

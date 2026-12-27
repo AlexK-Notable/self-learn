@@ -124,7 +124,7 @@ _TABLE: dict[str, Plain] = {
     "miner.tasks_enabled": _p("runs", "Keep track of unfinished work",
         "While reading sessions overnight, also note work a session said it would do or found and left undone. Two days later it checks later sessions and your znote tracker, and files what is still undone there as an idea."),
     "miner.engine": _p("runs", "How sessions are read",
-        "One model call per session, with tools to read it. The older all-sessions-in-one-digest way was retired on 2026-11-12; an old setting naming it reads as this."),
+        "Self-learn reads long sessions in parts and asks again about work it missed. The older all-sessions-in-one-digest way was retired on 2026-11-12; an old setting naming it reads as this."),
     "serve.restart_on_new_code": _p("runs", "Restart on new code",
         "Restart the background service between jobs when the self-learn code on disk has changed."),
     "serve.reads": _p("advanced", "Background service answers the pages",
@@ -134,7 +134,7 @@ _TABLE: dict[str, Plain] = {
     # ------------------------------------------------------------- nightly
     "miner.max_sessions_per_run": _p("nightly", "Sessions read in one night",
         "Each night self-learn reads the Claude Code sessions you finished and writes down the lessons in them. "
-        "Self-learn reads at most this many sessions in one night and leaves the rest for the next night. With a "
+        "Each part of a long session and each second look counts toward this total. With a "
         "higher number self-learn catches up sooner after a busy day."),
     "miner.max_run_usd": _p("nightly", "Most one night's reading may use",
         "Self-learn opens no more sessions once the night's reading for lessons has used this much, counted at API "
@@ -172,6 +172,11 @@ _TABLE: dict[str, Plain] = {
         "checks self-learn drops that piece of work, and you find nothing about it in your tracker, so with more "
         "tries fewer are lost this way. When self-learn answers that the work should be filed but did not search "
         "first, that check is not counted, and self-learn checks the work again another night."),
+    "miner.read_tokens": _p("nightly", "Session size before reading in parts",
+        "Self-learn counts the outline and the work it needs to open, in tokens (words or pieces of words). "
+        "Above this estimate it tries to read in parts so a summary is less likely to replace the details. "
+        "If the outline alone reaches this size, it keeps the read together because every part needs the outline. "
+        "Smaller parts can mean more calls and leave more sessions for another night."),
     "miner.spine_tokens": _p("nightly", "Session size before shortening",
         "When a session is longer than this many tokens (a token is a word or a piece of one), self-learn shortens "
         "what the agent wrote before reading the session for lessons. Self-learn never shortens your own words and "

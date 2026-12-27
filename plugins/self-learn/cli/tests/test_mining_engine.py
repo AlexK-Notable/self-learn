@@ -193,6 +193,17 @@ class Backend:
         try:
             if self.delay:
                 time.sleep(self.delay)
+            # This fake models a complete reading. Tests of missed pages
+            # drive the same handlers explicitly in test_mining_read_parts.
+            from test_mining_tools import invoke
+            for turn in re.findall(r"^OPEN T(\d+):", spec.prompt, re.M):
+                page = 1
+                while True:
+                    reply = invoke(spec.mcp_toolset, "open_stretch", after_turn=int(turn), page=page)
+                    assert not reply.is_error
+                    if reply.text.splitlines()[-1].startswith("end of stretch"):
+                        break
+                    page += 1
             answer = self.answers.get(sid, self.default or output())
             if isinstance(answer, list):
                 return answer[min(n, len(answer) - 1)]
@@ -283,7 +294,7 @@ def test_e1_the_shared_instructions_are_method_passage_and_schema_byte_identical
     assert lesson_writing.extract(text) == lesson_writing.text()
     tail = text.split(f"=== OUTPUT SCHEMA ({contract.MODEL_CONTRACT}) ===\n", 1)[1]
     assert json.loads(tail) == contract.model_output_json_schema()
-    assert engine.shared_instructions() == (text, "3")
+    assert engine.shared_instructions() == (text, "5")
 
 
 # ===================================================================== E2
@@ -657,7 +668,7 @@ def test_e8_the_journal_row_keeps_every_old_key_and_adds_the_new(home, root, bac
     run(home)
     row = journal_last()
     assert OLD_JOURNAL_KEYS <= set(row)
-    assert row["engine"] == "session" and row["sessions_called"] == 1 and row["method_version"] == "3"
+    assert row["engine"] == "session" and row["sessions_called"] == 1 and row["method_version"] == "5"
     assert row["drops"] == {"quote-not-found": 1, "no-evidence": 1}
     assert {"origin": f"transcript:{sid}", "outcome": "dropped-check", "reason": "quote-not-found",
             "item": "L1.evidence[0]"} in row["outcomes"]

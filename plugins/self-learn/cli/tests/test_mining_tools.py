@@ -98,8 +98,8 @@ def test_t1_definitions_pin():
 def test_method_pin_and_required_parts():
     path = Path(__file__).resolve().parents[2] / "skills/self-learn/references/miner-method.md"
     method = path.read_text(encoding="utf-8")
-    assert hashlib.sha256(method.encode()).hexdigest() == "c0367bd2d8d357e592c059e947457dc04c2a9328deceda713a0ee2de64f94b37"
-    assert method.startswith("<!-- method-version: 3 -->")
+    assert hashlib.sha256(method.encode()).hexdigest() == "4a33da4998575a8a8128fc415441eb1e57df4425feb3ff2373606868e109c8ef"
+    assert method.startswith("<!-- method-version: 5 -->")
     for text in ("within this session", "verification.how", "incident_cost.text", "## Context",
                  "AGENT-WRITTEN", "bad-brief", "left-brief", "unchecked-report", "FLAG",
                  "suspected-compliance", "suspected-violation", "cannot-tell", "each one line",
@@ -116,15 +116,15 @@ def test_t2_stretch_pages_physical_lines_and_judged_end(tmp_path, home):
     path.write_text(path.read_text().replace("\nnull\n", "\n{malformed JSON\n"))
     first = invoke(ts, "open_stretch", after_turn=1)
     assert not first.is_error and "L3 AGENT: message-0:" in first.text and "tail" in first.text
-    assert "page 1 of 3" in first.text
-    pages = [first] + [invoke(ts, "open_stretch", after_turn=1, page=p) for p in (2, 3)]
+    assert "page 1 of 5" in first.text
+    pages = [first] + [invoke(ts, "open_stretch", after_turn=1, page=p) for p in (2, 3, 4, 5)]
     assert all(len(p.text) <= 24000 and not p.is_error for p in pages)
     assert "end of stretch (T2 at L18)" in pages[-1].text
     assert "L17 AGENT: message-14" in pages[-1].text
     last = invoke(ts, "open_stretch", after_turn=2)
     assert last.text == "end of stretch (end of judged range)"
     assert invoke(ts, "open_stretch", after_turn=3).is_error
-    assert invoke(ts, "open_stretch", after_turn=1, page=4).is_error
+    assert invoke(ts, "open_stretch", after_turn=1, page=6).is_error
 
 
 @pytest.mark.parametrize("name,args", [

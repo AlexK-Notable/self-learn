@@ -4273,7 +4273,9 @@ judged-uuid store** (`mining/spine.py`, `mining/check.py`, `mining/uuids.py`).
   read as a `T<k>` or `YOU:` line. A typed turn is new when its line is
   judged and the judged-uuid store lacks its uuid; a stretch is new when its
   typed turn is new or it holds judged assistant text the store lacks (tool
-  rows, relays and agent-written turns alone never make a stretch new).
+  rows, relays and agent-written turns alone do not start a new stretch).
+  S-NEXT-a1 keeps a split stretch new through the rest of its work, even
+  when only tool rows remain. See 12 §13.3 for the OPEN and HIDDEN lines.
   Over `miner.spine_tokens` (estimated as `ceil(chars / 2.5)`) the spine
   shortens mined stretches' agent messages to 400 + 400 characters (longest
   first), then mined stretches' facts to their first part, then new
@@ -4293,8 +4295,10 @@ judged-uuid store** (`mining/spine.py`, `mining/check.py`, `mining/uuids.py`).
   `YOU:` inside an agent message) are `quote-not-found`; a ` ⏎ ` the spine
   showed for a line break is read back as one before a quote is matched,
   unless the quote matches the entry as written; a `correction` or `standing-preference` with no
-  evidence item of role `user` is `no-user-evidence` (role `agent` is not
-  `user`); a Trigger, Instruction or Fact with more than one non-empty line
+  evidence item of role `user` or quote inside an interactive typed span
+  (S-NEXT-a1) is `no-user-evidence`. The span's ref keeps its structural
+  `tool_result` role. An agent’s turn never counts as user evidence.
+  A Trigger, Instruction or Fact with more than one non-empty line
   is `multi-line-loaded-text`. A subagent pointer must name a log the spine
   listed, and a line of it written after the judged end's time is
   `out-of-range`. A second sighting of one record citing a moment an earlier
@@ -4411,6 +4415,12 @@ a night is `ok`, `stopped-ceiling` (the runaway guard stopped calls) or
 `family` and `family_held`, and `families_over_limit`: the contract refuses
 each.
 
+S-NEXT-a1 records one row and one set of files per read. A later part
+adds `~L<first_line>` to the key, and a second look adds `~retry`.
+For such keys the row also carries `source_session`, the original id
+used in checked output, refs and waiting answers. Each plan lists its
+required pages and each call's attempt log records the pages served.
+
 `totals` equals what the sessions say (`called`, `skipped` by reason,
 `not_run`), and `load_run` checks the folder against itself: one out file
 per called session and no other, each file's `run_id`, `mode` and `status`
@@ -4469,16 +4479,34 @@ repair. A later change to `miner-output/1` or to this contract must keep
 reading files written under the earlier version, or migrate them. An item
 with `failures` ≥ 3 is stuck.
 
-**Typed turns.** `has_typed_turn_marker(entries)` (some `user` row carries an
-`origin` object or a `promptSource` key), `typed_turn_lines(entries)` (the
-1-based physical lines whose `refs.role_of` is `user` and whose entry text is
-not blank; `entries` keeps one slot per line, `None` for a line that is not a
-JSON object) and `turn_of(typed_lines, line)` (typed turns at or before the
-line) are the one definition of a session's `T<k>`, used by the engine's
-spine and by the comparison harness. A turn an agent wrote (role `agent`,
-rule 10) is not a typed turn; `typed_turn_lines(entries, sent=…)` takes the sends
-(`refs.sent_index`) for rule 10's third sign; the engine and the comparison
-harness (`compare.scan_file`, one sweep of the roots it resolves against) pass them.
+**Typed turns (S-NEXT-a1).** `has_typed_turn_marker(entries)` looks for a
+`user` row with an `origin` object or a `promptSource` key. The spine and
+comparison harness use `typed_turn_lines(entries, sent=…)` for the 1-based
+physical lines of the person's turns. Each line gets a slot, even a bad
+row (`None`). `turn_of(typed_lines, line)` counts turns at or before a line.
+Both readers pass the sender index for rule 10. Agent-written messages
+remain outside that count.
+
+`typed_turns` supplies those lines and their unredacted spans. It includes
+nonblank text of role `user`, free text and notes in a matched question
+form, and the recorded reason for a user rejection. Multiple fields on
+one row make one turn. The outline labels the question separately
+before each group of free words. The checker compares the displayed
+quote with the redacted span before replacing sensitive stored quotes.
+Clicked options, SDK answers and ordinary tool errors do not qualify.
+Occasions shows CLICKED labels read from the matched answer with the
+same parser as portrait, or REFUSED beside the free words.
+
+**Page reviews (S-NEXT-a1).** The per-file cursor and a waiting
+answer's cursor can also carry `page_reviews`. Each entry records
+`first` and `last` (inclusive physical lines of the incomplete part),
+`through` (including any consecutive completed parts beyond it), `pages`
+(turn to outstanding one-based page numbers), `previous` (redacted
+findings), `nights` and `night` (count and most recent local date).
+`fingerprint` is the SHA-256 of the transcript lines through that end
+joined by newlines. A cursor without this optional list has no saved page
+requests. See 12 §13 for the three-night limit and the `given_up` journal
+entries, which use the same session, turn and page fields as `unopened`.
 
 **What each field is for.** `shape` — the rubric's four shapes; a
 `correction` or a `standing-preference` needs user evidence (amended by R1a,

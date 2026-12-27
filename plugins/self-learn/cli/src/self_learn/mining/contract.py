@@ -93,7 +93,7 @@ __all__ = [
     "load_run",
     "model_output_json_schema",
     "turn_of",
-    "typed_turn_lines",
+    "typed_turn_lines", "typed_turns", "refusal_words", "clicked_labels",
     "validate_checked_output",
     "validate_model_output",
     "validate_model_task",
@@ -753,7 +753,7 @@ UUID_STORE_STATES: tuple[str, ...] = ("ok", "locked", "rebuilt", "damaged")
 #: Keys the session engine adds to a session row, each optional.
 SESSION_ROW_OPTIONAL_KEYS: tuple[str, ...] = (
     "flag_mode", "flag_note", "flags", "spine_tokens_est", "over_budget", "quote_redacted",
-    "cut_to_limit", "error", "saved",
+    "cut_to_limit", "error", "saved", "source_session",
 )
 #: Why a called session failed (``error``): its call, or the checker.
 SESSION_ERRORS: tuple[str, ...] = ("call", "checker-error")
@@ -829,6 +829,11 @@ def _session_row_extras(v: _V, sp: str, so: dict[str, Any]) -> None:
         v.boolean(_join(sp, "over_budget"), so["over_budget"])
     if "error" in so:
         v.enum(_join(sp, "error"), so["error"], SESSION_ERRORS, nullable=True)
+    if "source_session" in so:
+        src = so["source_session"]
+        if (not isinstance(src, str) or not src or not isinstance(so.get("session"), str)
+                or not re.fullmatch(re.escape(src) + r"(?:~L[1-9][0-9]*(?:~retry)?|~retry)", so["session"])):
+            v.err(_join(sp, "source_session"), "does not match read id")
     if "saved" in so:
         v.boolean(_join(sp, "saved"), so["saved"])
 
@@ -979,6 +984,7 @@ def load_run(run_dir: Path | str) -> tuple[Run, dict[str, Checked]]:
     errs = [f"run.json: {m}" for m in validate_run(run)]
     if errs:
         raise ContractError(errs)
+    sources = {r["session"]: r.get("source_session", r["session"]) for r in run["sessions"]}
     outs: dict[str, Checked] = {}
     out_dir = base / "out"
     for p in sorted(out_dir.glob("*.json")) if out_dir.is_dir() else []:
@@ -987,7 +993,7 @@ def load_run(run_dir: Path | str) -> tuple[Run, dict[str, Checked]]:
         errs.extend(f"{label}: {m}" for m in validate_checked_output(obj))
         if errs:
             continue
-        if obj["session"]["id"] != p.stem:
+        if obj["session"]["id"] != sources.get(p.stem, p.stem):
             errs.append(f"{label}: session.id does not match the file name")
             continue
         outs[p.stem] = obj
@@ -1042,23 +1048,134 @@ def has_typed_turn_marker(entries: Sequence[dict[str, Any] | None]) -> bool:
     return False
 
 
+def _interactive(e: dict) -> bool:
+    origin = e.get("origin")
+    return (e.get("type") == "user" and not refs.is_sdk(e) and not e.get("isSidechain")
+            and not e.get("isMeta") and not e.get("isCompactSummary") and e.get("promptSource") != "system"
+            and (not isinstance(origin, dict) or origin.get("kind") == "human"))
+
+
+def refusal_words(e: dict, sent: provenance.SentIndex | None) -> str:
+    """Only the separately recorded reason, never text scraped from an error."""
+    text = e.get("userFeedback")
+    if (_interactive(e) and e.get("toolDenialKind") == "user-rejected" and e.get("holdsPersonsWords") is not False
+            and isinstance(text, str) and text.strip() and not provenance.agent_written(e, text, sent)
+            and any(b.get("type") == "tool_result" and b.get("is_error") is True
+                    and text in refs._result_text(b) for b in refs._blocks(e))):
+        return text
+    return ""
+
+
+def clicked_labels(answer: str, question: dict) -> list[str]:
+    """The labels in a recorded answer. Read as `statements._free_answer`
+    reads what is left after them, so nothing typed is taken for a click."""
+    from .. import statements
+
+    labels = [o["label"] for o in question.get("options") or [] if o["label"]]
+    names = {}
+    for label in labels:
+        for name in (label, statements._displayed_label(label)):  # noqa: SLF001
+            names.setdefault(name, label)
+            names.setdefault(json.dumps(name, ensure_ascii=False), label)
+    if question.get("multiSelect") is not True:
+        return [names[answer]] if answer in names else []
+    ways: list[tuple[int, list[str]]] = [(0, [])]
+    seen: set[int] = set()
+    best: tuple[int, list[str]] = (len(answer) + 1, [])
+    while ways:
+        offset, taken = ways.pop()
+        if offset in seen:
+            continue
+        seen.add(offset)
+        rest = answer[offset:]
+        if rest in names:
+            return [*taken, names[rest]]
+        ways += [(offset + len(n) + 2, [*taken, names[n]]) for n in names if rest.startswith(n + ", ")]
+        best = min(best, (len(rest), taken), key=lambda way: way[0])
+    return best[1]
+
+
+def _answer(e: dict, calls: dict[str, dict], sent: provenance.SentIndex | None,
+            clicked: list[str] | None) -> tuple[tuple[str, str], ...]:
+    """Pairs of question and typed span. An empty question marks a refusal."""
+    from .. import statements
+
+    if not _interactive(e):
+        return ()
+    if reason := refusal_words(e, sent):
+        return (("", reason),)
+    result = e.get("toolUseResult")
+    if not isinstance(result, dict) or "afkTimeoutMs" in result:
+        return ()
+    for block in refs._blocks(e):
+        if block.get("type") != "tool_result" or block.get("is_error"):
+            continue
+        call = calls.get(str(block.get("tool_use_id")))
+        if call is None or any(k in call for k in ("answers", "annotations", "response", "followUp")):
+            continue
+        asked = statements._question_signature(call.get("questions"))
+        if not asked or asked != statements._question_signature(result.get("questions")):
+            continue
+        fields = []
+        for q in call["questions"]:
+            key = q["question"]
+            answers, notes = result.get("answers"), result.get("annotations")
+            answer = answers.get(key) if isinstance(answers, dict) else None
+            if isinstance(answer, str):
+                fields.append((key, statements._free_answer(answer, q)))
+                if clicked is not None:
+                    clicked.extend(clicked_labels(answer, q))
+            note = notes.get(key) if isinstance(notes, dict) else None
+            if isinstance(note, dict):
+                fields.append((key, note.get("notes")))
+        fields.append((" / ".join(q["question"] for q in call["questions"]), result.get("response")))
+        return tuple((key, t) for key, t in fields if isinstance(t, str) and t.strip()
+                     and t not in ("(notes only)", "(Image attached)", "__other__")
+                     and not provenance.agent_written(e, t, sent))
+    return ()
+
+
+def typed_turns(
+    entries: Sequence[dict[str, Any] | None], sent: provenance.SentIndex | None = None, *,
+    questions: dict[int, tuple[str, ...]] | None = None,
+    clicks: dict[int, tuple[str, ...]] | None = None,
+) -> dict[int, tuple[str, ...]]:
+    """Physical lines and unredacted typed spans. One interactive result is
+    one turn, even when the person filled in several fields."""
+    interactive = not any(e and refs.is_sdk(e) for e in entries)
+    calls: dict[str, dict] = {}
+    turns: dict[int, tuple[str, ...]] = {}
+    for i, e in enumerate(entries, 1):
+        if not e:
+            continue
+        role = refs.role_of(e, sent=sent)
+        if role == "user":
+            text = refs._raw_text(e)
+            if text.strip():
+                turns[i] = (text,)
+        elif interactive and role == "assistant":
+            for b in refs._blocks(e):
+                if (b.get("type") == "tool_use" and b.get("name") == "AskUserQuestion"
+                        and isinstance(b.get("id"), str) and isinstance(b.get("input"), dict)):
+                    calls[b["id"]] = b["input"]
+        elif interactive and role == "tool_result":
+            labels = [] if clicks is not None else None
+            fields = _answer(e, calls, sent, labels)
+            if clicks is not None and labels:
+                clicks[i] = tuple(labels)
+            if not fields:
+                continue
+            turns[i] = tuple(text for _, text in fields)
+            if questions is not None and fields[0][0]:
+                questions[i] = tuple(key for key, _ in fields)
+    return turns
+
+
 def typed_turn_lines(
     entries: Sequence[dict[str, Any] | None], sent: provenance.SentIndex | None = None
 ) -> list[int]:
-    """The 1-based physical lines of the typed turns: entries whose
-    ``refs.role_of`` is ``user`` and whose entry text is not blank. ``entries``
-    keeps one slot per line (``None`` for a non-object line), so a line number
-    is the slot's position plus one. This is the one definition of ``T<k>``.
-    A turn an agent wrote (role ``agent``, ``refs`` rule 10) is not a typed
-    turn; pass ``sent`` (``refs.sent_index``) for rule 10's third sign, the
-    one that covers untagged history."""
-    lines: list[int] = []
-    for i, e in enumerate(entries, 1):
-        if not isinstance(e, dict) or refs.role_of(e, sent=sent) != "user":
-            continue
-        if refs._raw_text(e).strip():  # pyright: ignore[reportPrivateUsage]
-            lines.append(i)
-    return lines
+    """One-based physical lines of the typed turns, in T-number order."""
+    return list(typed_turns(entries, sent))
 
 
 def turn_of(typed_lines: Sequence[int], line: int) -> int:
