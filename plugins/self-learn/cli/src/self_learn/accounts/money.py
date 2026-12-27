@@ -44,10 +44,6 @@ def _setting(home: Path | str) -> str:
     return cast(str, settings.resolve_setting(home, settings.by_name("occasions.route"))[0])
 
 
-def route(home: Path | str, job: str | None) -> str:
-    return _setting(home) if job in _API_JOBS else "subscription"
-
-
 @dataclass(frozen=True)
 class Token:
     """One call that was let through: who pays, and the model it runs on.
@@ -61,6 +57,7 @@ class Token:
     price: prices.Price | None = None
     home: str = ""
     size: int = 0
+    finish_by: float | None = None
 
 
 _booked: dict[str, Token] = {}
@@ -186,8 +183,8 @@ def refused_words(detail: str) -> str:
     said = " ".join(detail.split())
     said = keys.clean(said)
     said = redact(re.sub(r"\bsk-\S+", "[key]", said))[0]
-    return "Anthropic refused a call on the API key, so this run stops here. It said: " + (
-        said[:297] + "..." if len(said) > 300 else said or "nothing"
+    return "Anthropic refused a call on the API key. It said: " + (
+        said[:247] + "..." if len(said) > 250 else said or "nothing"
     )
 
 
@@ -305,9 +302,26 @@ def status(home: Path | str, now: datetime) -> dict[str, Any]:
         usd: float | None = _counted(_row(_read(_path(home)), _month(now)))
     except _UNREADABLE:
         usd = None
-    why = _refusal(home, "reader", now, env=env, present=present)
+    from .route import policy
+
+    rules = policy(Path(home))
+    model = cast(str, settings.resolve_setting(home, settings.by_name("models.occasions"))[0])
+    selected, why = "closed", "No Claude account is available in the order."
+    for account in rules.order:
+        if account == CLAUDE and rules.occasions != "subscription":
+            mode = "api"
+        elif account == "plan":
+            mode = "subscription"
+        else:
+            continue
+        why = _refusal(home, "reader", now, env=env, present=present, setting=mode, model=model)
+        if why is None and rests.active(home, account, model, now.timestamp()):
+            why = "This account is resting."
+        if why is None:
+            selected = mode
+            break
     return {
-        "route": route(home, "reader"),
+        "route": selected,
         "key_present": present,
         "month": _month(now),
         "usd": usd,
@@ -321,8 +335,9 @@ def sentence(home: Path | str, now: datetime) -> str:
     """:func:`status` in plain words."""
     now_ = status(home, now)
     spent = "an unknown amount" if now_["usd"] is None else f"about ${now_['usd']:.2f}"
+    selected = {"api": "the API key", "subscription": "the plan login", "closed": "no account"}
     text = (
-        f"In use: {'the API key' if now_['route'] == 'api' else 'the plan login'}. "
+        f"In use: {selected[now_['route']]}. "
         f"API key present: {'yes' if now_['key_present'] else 'no'}. "
         f"Spent on the key this month: {spent} of ${now_['cap']:.2f}."
     )
@@ -380,6 +395,7 @@ def reserve(
     account: str | None = None,
     extra_env: Mapping[str, str] | None = None,
     deadline: float | None = None,
+    finish_by: float | None = None,
 ) -> Token:
     """Book all possible requests. Size counts UTF-8 bytes, including the brief."""
     from .. import provider
@@ -389,41 +405,44 @@ def reserve(
         account = CLAUDE if setting == "api" and job in _API_JOBS else "plan"
     paid = account != "plan"
     if paid and (account not in LIMITS or not keys.get(keys.ACCOUNT[account])):
-        raise CallFailed(_NO_KEY if account == CLAUDE else "The account has no API key.", environment=True)
+        raise CallFailed(_NO_KEY if account == CLAUDE else "The account has no API key.", environment=True, reason="no-key")
     if account in ("plan", CLAUDE):
         env = {**os.environ, **(extra_env or {})}
         final = {**env, **_overlay(env, paid, setting == "api")}
         why = payer.by_name(home, final, paid)
         if why is None:
             why = payer.check(home, provider.resolve_cli_choice(home).path, final, account, deadline=deadline)
+            if why:
+                raise CallFailed(why, environment=True, reason="payer-unknown" if paid else "would-bill")
         if why:
-            raise CallFailed(why, environment=True)
+            raise CallFailed(why, environment=True, reason="would-bill")
     if not paid:
-        return Token(_month(now), secrets.token_hex(8), "subscription", model, account, home=str(home))
+        return Token(_month(now), secrets.token_hex(8), "subscription", model, account, home=str(home), finish_by=finish_by)
     try:
         price = prices.price(model, now)
         if account != price.account:
             raise ValueError
         worst = price.worst(size)
     except ValueError:
-        raise CallFailed(f"No price is known for the model {model} on {account}.", environment=True) from None
-    token = Token(_month(now), secrets.token_hex(8), "api", price.model, account, price, str(home), size)
+        raise CallFailed(f"No price is known for the model {model} on {account}.", environment=True, reason="no-price") from None
+    token = Token(_month(now), secrets.token_hex(8), "api", price.model, account, price, str(home), size, finish_by)
     try:
         with _changing(home, account, deadline) as data:
             if deadline is not None and time.monotonic() >= deadline:
                 raise CallFailed("The time for starting the call ran out.", environment=True)
             row = _row(data, token.month)
             if why := _spent(home, row, by_hand=by_hand, more=worst, account=account):
-                raise CallFailed(why, environment=True)
+                held = row.get("provider_limit") and not by_hand
+                raise CallFailed(why, environment=True, reason="provider-limit" if held else "limit")
             if by_hand and row.get("provider_limit") and (run := usage.current()):
                 with _manual_lock:
                     if account in run.retried_accounts:
-                        raise CallFailed(_provider_spent(row["provider_limit"], account), environment=True)
+                        raise CallFailed(_provider_spent(row["provider_limit"], account), environment=True, reason="provider-limit")
                     run.retried_accounts.add(account)
             row["open"][token.id] = worst
     except _UNREADABLE:
         raise CallFailed(
-            _NO_RECORD if account == CLAUDE else f"Cannot read or save the {account} spending record.", environment=True
+            _NO_RECORD if account == CLAUDE else f"Cannot read or save the {account} spending record.", environment=True, reason="record"
         ) from None
     _booked[token.id] = token
     return token
@@ -466,13 +485,13 @@ def settle(
     except (ValueError, TypeError, OverflowError):
         if paid:
             try:
-                with _changing(home, token.account) as data:
+                with _changing(home, token.account, token.finish_by) as data:
                     _keep(_row(data, token.month), token, now, reason)
             except _UNREADABLE:
                 pass
         return None
     try:
-        with _changing(home, token.account) as data:
+        with _changing(home, token.account, token.finish_by) as data:
             row = _row(data, token.month)
             if paid and (token.id in row.get("kept", {}) or row["open"].pop(token.id, None) is None):
                 return None
@@ -491,7 +510,7 @@ def release(home: Path | str, token: Token) -> float | None:
     _booked.pop(token.id, None)
     if token.route == "api":
         try:
-            with _changing(home, token.account) as data:
+            with _changing(home, token.account, token.finish_by) as data:
                 row = _row(data, token.month)
                 if token.id not in row.get("kept", {}):
                     row["open"].pop(token.id, None)
@@ -507,7 +526,7 @@ def note_provider_limit(
     _booked.pop(token.id, None)
     day = now.astimezone(timezone.utc).date().isoformat()
     try:
-        with _changing(home, token.account) as data:
+        with _changing(home, token.account, token.finish_by) as data:
             row = _row(data, token.month)
             if refund and token.id not in row.get("kept", {}):
                 row["open"].pop(token.id, None)

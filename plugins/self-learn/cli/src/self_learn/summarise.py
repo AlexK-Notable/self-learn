@@ -28,10 +28,8 @@ spend a second call on the same text. While the ledger is STOPPED the
 summary waits in ``<cache>/summaries/pending/`` and the next save moves it
 in; reads see it meanwhile.
 
-**One call, no tools, subscription only.** One seam session on the ``ask``
-surface (``ask.summary_session``), one turn, no tools, on the model in
-``models.summary`` (default ``sonnet``), refused with exit 4 before any
-spawn when its final environment would bill money (``ask.spec_billing``).
+**One request, no tools.** The router asks for a summary with the model in
+``models.summary`` (default ``sonnet``). Exit 4 means no account could take it.
 The report goes to the model with every secret-scan hit redacted
 (``ask.redact``): real weekly reports carry full SHA-256 hashes, which the
 scan's high-entropy rule flags (2 of 11 on this machine, 2026-11-01), so a
@@ -69,7 +67,8 @@ from typing import IO, Any, TextIO
 from . import ask, attention, attention_packet, gitops, intents, invocation, settings, usage, workspace
 from .ledger import resolve_home
 from .primitives import chrono, fsops, locks
-from .usage import record as usage_record
+from .accounts import route
+from .accounts.errors import CallFailed
 
 __all__ = [
     "KINDS",
@@ -473,7 +472,7 @@ def _undo(home: Path, before: dict[Path, bytes | None]) -> None:
 
 
 class _HashLock:
-    """At most one model call per report text: a non-blocking ``flock`` in
+    """At most one summary request per report text, using a non-blocking ``flock`` in
     the cache."""
 
     def __init__(self, home: Path | str, kind: str, sha256: str) -> None:
@@ -631,18 +630,6 @@ def _run(home: Path, target: str, *, again: bool, stream: bool, out: TextIO, err
         skip_orphan_sweep=True, model=model, on_event=emitter.on_event,
         usage=usage.Tag("summaries.write", items=1),
     )
-    from .accounts import keys
-
-    if keys.contains(spec.prompt) or keys.contains(spec.doctrine or ""):
-        usage_record.refused(spec)
-        return _fail(emitter, err, "secret", keys.HELD, EXIT_FAILED)
-    reason = ask.spec_billing(spec)
-    if reason is not None:
-        usage_record.refused(spec)
-        return _fail(emitter, err, "money",
-                     f"not summarised: {reason}. Nothing was sent; summaries run only on your "
-                     "Claude subscription", EXIT_MONEY)
-
     lock = _HashLock(home, kind, src.sha256)
     if not lock.acquire():
         return _fail(emitter, err, "busy", "a summary of this report is already being written",
@@ -657,10 +644,23 @@ def _run(home: Path, target: str, *, again: bool, stream: bool, out: TextIO, err
         call_started = _clock()
         try:
             with _term_raises():
-                from .invocation_sdk import lifecycle
-
-                lifecycle.sweep_orphan("ask", sidecar, log_lines.append)
-                outcome = ask.summary_session(spec)
+                result = route.answer(home, route.Ask.session(spec, by_hand=True))
+        except CallFailed as error:
+            code, exit_code, text, fix = "failed", EXIT_FAILED, str(error), None
+            if error.environment:
+                exit_code, fix = EXIT_MONEY, error.fix
+                code = {"would-bill": "money", "no-login": "login", "refused-key": "login",
+                        "busy": "busy", "out-of-usage": "out-of-usage"}.get(error.reason or "", "failed")
+            elif error.reason == "held-key":
+                code = "secret"
+            elif error.outcome is not None and not getattr(error.outcome, "ok", False):
+                code, exit_code, text, fix = ask._failure(error.outcome, home)
+                text = _failure_words(code, text, timeout)
+            if error.sent:
+                _journal(home, {"at": chrono.now_iso(), "kind": kind, "ref": src.ref,
+                                "sha256": src.sha256, "model": model, "outcome": code,
+                                "cost_usd": error.cost_usd, "duration_secs": round(_clock() - call_started, 3)})
+            return _fail(emitter, err, code, text, exit_code, fix=fix)
         except _Interrupted:
             _journal(home, {"at": chrono.now_iso(), "kind": kind, "ref": src.ref,
                             "sha256": src.sha256, "model": model, "outcome": "stopped",
@@ -669,21 +669,14 @@ def _run(home: Path, target: str, *, again: bool, stream: bool, out: TextIO, err
             return _fail(emitter, err, "interrupted", "stopped before the summary was written",
                          EXIT_INTERRUPTED)
         duration = round(_clock() - call_started, 3)
-        cost = getattr(outcome, "cost_usd", None)
-        cost = float(cost) if isinstance(cost, (int, float)) else None
+        model, cost, outcome = result.model, result.cost_usd, result.outcome
         row = {"at": chrono.now_iso(), "kind": kind, "ref": src.ref, "sha256": src.sha256,
                "model": model, "cost_usd": cost, "duration_secs": duration}
-        if not getattr(outcome, "ok", False):
-            code, exit_code, text, fix = ask._failure(outcome, home)  # noqa: SLF001
-            text = _failure_words(code, text, timeout)
-            _journal(home, {**row, "outcome": code})
-            return _fail(emitter, err, code, text, exit_code, fix=fix)
         emitter.finish_text()
-        raw = (getattr(outcome, "stdout", "") or "").strip()
-        if not raw:
-            _journal(home, {**row, "outcome": "empty"})
-            return _fail(emitter, err, "failed", "the model wrote nothing", EXIT_FAILED)
+        raw = result.text
         rule = workspace.secret_rule(raw)
+        if result.used:
+            result.used(rule is None)
         if rule is not None:
             _journal(home, {**row, "outcome": "secret"})
             return _fail(emitter, err, "secret",
@@ -718,7 +711,7 @@ def _run(home: Path, target: str, *, again: bool, stream: bool, out: TextIO, err
 def add_parser(subparsers) -> argparse.ArgumentParser:
     parser = subparsers.add_parser(
         "summarise",
-        help="a short summary of one report, saved against its exact text (one model call at most)",
+        help="a short summary of one report, saved against its exact text (one request, with retries)",
     )
     parser.add_argument("target", metavar="KIND:REF",
                         help="overseer-report:<YYYY-MM-DD|latest> or inbox-item:<att-id>")

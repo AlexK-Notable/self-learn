@@ -149,15 +149,6 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 print(f"{type(exc).__name__} at {Path(last.filename).name}:{last.lineno}", file=sys.stderr)
             return done[name]
 
-        stopped: set[str] = set()
-
-        def asking(name: str, step: Callable[[], Any]) -> None:
-            """A part that calls the model, unless whoever pays for it
-            already turned an earlier part away."""
-            payer = money.route(home, name)
-            if payer not in stopped and (part(name, step) or {}).get("stopped"):
-                stopped.add(payer)
-
         def weekly(store: Store) -> dict[str, Any] | None:
             return search.run(home, store, at, calls, by_hand) if by_hand or _search_is_due(home, store, at) else None
 
@@ -170,10 +161,10 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 part("shown", lambda: _sweep(home))
                 part("ranked", lambda: reader.rank(home, store, at))
                 if only == "read" or not by_hand and _on(home, "occasions.reader_enabled"):
-                    asking("reader", lambda: reader.run(home, store, at, calls, by_hand))
+                    part("reader", lambda: reader.run(home, store, at, calls, by_hand))
                 if only != "read":
-                    asking("search", lambda: weekly(store))
-                asking("checker", lambda: checker.run(home, store, at, calls, by_hand))
+                    part("search", lambda: weekly(store))
+                part("checker", lambda: checker.run(home, store, at, calls, by_hand))
                 part("landed", lambda: land.run(home, store, at))
                 part("pruned", lambda: store.prune(at))
                 part("waiting", lambda: len(store.pieces(states=["new", "waiting", "failed"])))
@@ -274,11 +265,12 @@ def status(home: Path, now: float | None = None) -> dict[str, Any]:
     and what it costs. Writes nothing."""
     at = _utc(time.time() if now is None else now)
     counts = storing.coverage(home, now=at)
+    billing = money.status(home, at)
     return {
         "reader_enabled": _on(home, "occasions.reader_enabled"), "search_enabled": _on(home, "occasions.search_enabled"),
-        "route": settings.resolve_setting(home, settings.by_name("occasions.route"))[0],
+        "route": billing["route"],
         "coverage": None if counts is None else vars(counts), "embedding": spend.status(home, at),
-        "runs": runs(home, 5)[::-1], "api": money.status(home, at),
+        "runs": runs(home, 5)[::-1], "api": billing,
     }
 
 
@@ -290,6 +282,7 @@ def describe(status: dict[str, Any]) -> str:
 
     out = [f"The nightly reader is {'on' if status['reader_enabled'] else 'off'}. "
            f"The weekly search is {'on' if status['search_enabled'] else 'off'}.",
+           "The reader is waiting for an account." if status["route"] == "closed" else
            "The reader is paid for by " + ("an API key." if status["route"] == "api" else "the Claude plan login.")]
     if (seen := status["coverage"]) is None:
         out.append("No work has been looked at yet.")

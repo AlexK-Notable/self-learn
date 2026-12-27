@@ -29,7 +29,7 @@ from typing import Any, NamedTuple
 from .. import intents, settings, usage, user_model
 from ..primitives import chrono, fsops
 from . import challenge, moments, voice
-from .call import CallFailed, answer, as_json, cache_dir
+from .call import CallsUsed, reserved, counted, CallFailed, answer, as_json, cache_dir
 
 ID_RE = re.compile(r"^tie-[0-9a-f]{8}$")
 HOWS = ("supports", "limits")
@@ -600,12 +600,26 @@ def refresh(home: Path, *, clock: Callable[[], float] | None = None, say: Callab
     ask = waits[:settings.resolve_int(home, "user_model.sorted_per_night")]
     usage.limit("user_model.sorted_per_night", 0, len(ask), left=len(waits) - len(ask), home=home)
     wrong: dict[str, list[str]] = {}
+    request = usage.Tag("user-model.links")
+
+    def book():
+        before = _stored(home, "sortings.json")
+        if not _reserve(home, clock()):
+            raise CallsUsed
+        back = counted(done, None)
+
+        def undo():
+            back()
+            _store(home, "sortings.json", before or [])
+
+        return undo
+
     try:
-        while ask and done["calls"] < _calls(home) and _reserve(home, clock()):
-            done["calls"] += 1
+        while ask and done["calls"] < _calls(home):
             failed: str | None = None
             try:
-                found = as_json(answer(home, task="user_distiller", name=f"links-{stamp}-{done['calls']}", doctrine=SORT,
+                with reserved(book):
+                    found = as_json(answer(home, request=request, task="user_distiller", name=f"links-{stamp}-{done['calls']}", doctrine=SORT,
                                        prompt=_prompt(state, ask, wrong), timeout=TIMEOUT)).get("conclusions")
                 if not isinstance(found, list):
                     raise CallFailed("The answer held no list of conclusions.")
@@ -621,8 +635,12 @@ def refresh(home: Path, *, clock: Callable[[], float] | None = None, say: Callab
                                             subject=f"self-learn: user-model {len(good)} conclusions sorted"))
             before, state = state, now(home, user_model.show(home)["containers"])
             ask = [c for c in wrong if c in state.due and _words(state.conclusions[c]) == _words(before.conclusions[c])]
+    except CallsUsed:
+        usage.limit("user_model.sorting_calls_per_night", left=len(ask), home=home)
     except CallFailed as exc:
         done.update(problem=str(exc), stopped=True)
+        if exc.fix:
+            done["fix"] = exc.fix
     else:
         if ask:  # nothing else ends it with some left
             usage.limit("user_model.sorting_calls_per_night", left=len(ask), home=home)

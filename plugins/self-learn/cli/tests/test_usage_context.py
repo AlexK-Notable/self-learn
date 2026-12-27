@@ -288,8 +288,7 @@ def test_carry_takes_the_run_into_threads_that_run_at_once_and_nothing_else():
     assert actors == [None] * 3
 
 
-def test_the_occasions_calls_keep_the_run_and_count_their_tries(monkeypatch):
-    monkeypatch.setattr(answers, "PAUSE_SECS", 0)
+def test_the_occasions_pool_keeps_the_run_and_leaves_retries_to_the_router():
     tries = []
 
     def work(look):
@@ -301,7 +300,7 @@ def test_the_occasions_calls_keep_the_run_and_count_their_tries(monkeypatch):
         answers.ask_all([1], ask, lambda *_a: True, parallel=2)
 
     run, seen = _in_a_run(work)
-    assert [r for r, _s in seen] == [run, run] and tries == [1, 2]
+    assert [r for r, _s in seen] == [run] and tries == [1]
 
 
 def test_the_predictions_keep_the_run():

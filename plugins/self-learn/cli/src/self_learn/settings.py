@@ -580,6 +580,22 @@ def _try_override(home: Path | str, setting: Setting) -> tuple[SettingValue, str
     return None
 
 
+ACCOUNT_ORDER = "anthropic-key, openai, plan, gemini"
+
+
+def _opened_ok(value: object) -> bool:
+    from .accounts import approvals
+    return approvals.valid(value)
+
+
+def account_order(value: object) -> tuple[str, ...]:
+    if not isinstance(value, str):
+        return ()
+    names = tuple(n.strip() for n in value.split(","))
+    known = ACCOUNT_ORDER.split(", ")
+    return names if len(set(names)) == len(names) and all(n in known for n in names) else ()
+
+
 #: Limits on real money (`_spending_limit`).
 _SPENDING_LIMITS = frozenset({"occasions.embed_monthly_usd", "occasions.api_monthly_usd",
                               "accounts.openai_monthly_usd", "accounts.gemini_monthly_usd"})
@@ -1295,10 +1311,10 @@ REGISTRY: tuple[Setting, ...] = (
         "search each week for lessons that have not come up", tier="C", override_channel=False,
     ),
     Setting(
-        "occasions.route", None, "occasions", "route", "str", "subscription",
-        "pay for these model calls with the Claude subscription or Anthropic API credits",
-        validate=lambda v: v if v in ("subscription", "api") else "subscription",
-        accepts=lambda v: v in ("subscription", "api"), accepts_hint="subscription or api",
+        "occasions.route", None, "occasions", "route", "str", "auto",
+        "where to run the search for lesson use",
+        validate=lambda v: v if v in ("auto", "subscription", "api") else "subscription",
+        accepts=lambda v: v in ("auto", "subscription", "api"), accepts_hint="auto or subscription",
         tier="C", override_channel=False,
     ),
     Setting(
@@ -1306,6 +1322,24 @@ REGISTRY: tuple[Setting, ...] = (
         "monthly limit in US dollars for search embeddings (0 turns them off)",
         validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
         validate_hint="must be finite and at least zero", tier="C", override_channel=False,
+    ),
+    Setting(
+        "accounts.order", None, "accounts", "order", "str", ACCOUNT_ORDER,
+        "accounts to ask in order for short model jobs",
+        validate=lambda v: v if account_order(v) else "plan",
+        accepts=lambda v: bool(account_order(v)), accepts_hint="one or more accounts, each once: " + ACCOUNT_ORDER,
+        tier="C", override_channel=False,
+    ),
+    Setting(
+        "accounts.opened", None, "accounts", "opened", "str", "",
+        "short jobs approved for other models after a trial",
+        validate=lambda v: v if _opened_ok(v) else "",
+        accepts=_opened_ok, accepts_hint="use step:tier=account:model@trial, once per step, tier and account",
+        tier="C", override_channel=False,
+    ),
+    Setting(
+        "accounts.gemini_paid_project", None, "accounts", "gemini_paid_project", "bool", False,
+        "the Google project for this key has billing enabled", tier="C", override_channel=False,
     ),
     Setting(
         "accounts.other_sign_in", None, "accounts", "other_sign_in", "bool", False,
@@ -1326,7 +1360,7 @@ REGISTRY: tuple[Setting, ...] = (
     # S-263. Real money: what the nightly reader may spend on the API key.
     Setting(
         "occasions.api_monthly_usd", None, "occasions", "api_monthly_usd", "float", 200.0,
-        "monthly limit in US dollars for the nightly reader on the API key (0 allows no calls)",
+        "monthly limit in US dollars for the Anthropic key (0 allows no calls)",
         validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
         validate_hint="must be finite and at least zero", tier="C", override_channel=False,
     ),
@@ -2650,19 +2684,17 @@ def _fold_note(home: Path | str, setting: Setting, source: str) -> str | None:
 
 def _now_line(home: Path | str, setting: Setting) -> str | None:
     """What a setting comes to right now, where its value alone does not say:
-    for `occasions.route`, the route in use and this month's estimate; for
+    for `accounts.order`, the route in use and this month's estimate; for
     `provider.name`, who pays, as the process that answers would start a session."""
     if setting.name == "provider.name":
         from . import ask, reads  # deferred: they import this module
 
         return ask.who_pays(home, by="service" if reads.answering.get() else "command")
-    if setting.name != "occasions.route":
+    if setting.name != "accounts.order":
         return None
-    from datetime import datetime, timezone
+    from .accounts import display
 
-    from .accounts import money  # deferred: it imports this module
-
-    return money.sentence(home, datetime.now(timezone.utc))
+    return display.now_line(Path(home))
 
 
 def preflight(home: Path | str) -> list[SettingRow]:
@@ -3195,7 +3227,8 @@ def _plain_scalar(value: object) -> object:
 
 
 def config_set(
-    home: Path | str, name: str, raw_value: str, *, note: str | None = None
+    home: Path | str, name: str, raw_value: str, *, note: str | None = None,
+    confirmations: list[str] | None = None,
 ) -> Setting:
     """`self-learn config set <name> <value>`'s backing function:
     validate `raw_value` THROUGH the registry's own parser and
@@ -3322,14 +3355,26 @@ def config_set(
     # otherwise reintroduce for every float-kind setting).
     is_set, current_value = config.present(home, setting.config_section, setting.config_key)
     current_value = _plain_scalar(current_value)
+    from .accounts import approvals
+    proof = None
+    if name == "accounts.opened":
+        proof, lines = approvals.verify(home, final, note)
+        if confirmations is not None:
+            confirmations.extend(lines)
     if is_set and type(current_value) is type(final) and current_value == final:
+        if proof is not None:
+            approvals.publish(home, proof, note=note)
         return setting
 
     message = f"self-learn: config set {name}={final!r}"
     with intents.ledger_write(home) as recovered:  # S-62: checks for a pre-existing STOP first
         intents.announce_recovered(recovered)
+        if proof is not None:
+            approvals.publish(home, [])
         path = config.set_leaf(home, setting.config_section, setting.config_key, final)
         _commit_or_half_written(home, [path], message, note)
+        if proof is not None:
+            approvals.publish(home, proof, note=note)
     return setting
 
 
@@ -3400,6 +3445,9 @@ def config_unset(home: Path | str, name: str, *, note: str | None = None) -> tup
     message = f"self-learn: config unset {name}"
     with intents.ledger_write(home) as recovered:  # S-62: checks for a pre-existing STOP first
         intents.announce_recovered(recovered)
+        if name == "accounts.opened":
+            from .accounts import approvals
+            approvals.publish(home, [])
         removed = config.unset_leaf(home, setting.config_section, setting.config_key)
         if not removed:
             # Raced away between the pre-flight read and the lock (another

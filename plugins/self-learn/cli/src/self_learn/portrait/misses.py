@@ -34,7 +34,7 @@ from .. import settings, usage, user_model
 from ..primitives import chrono, fsops
 from ..scan import scan as secret_scan
 from . import challenge, fit, foresight, moments, outcomes, places, view, voice
-from .call import CallFailed, answer, as_json, cache_dir
+from .call import CallsUsed, reserved, counted as count_call, CallFailed, answer, as_json, cache_dir
 
 TIMEOUT = 900.0
 #: Misses in one session: few enough that each is read as a case of its own.
@@ -743,6 +743,7 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
     the last call failed, if one did."""
     from . import discuss, distil
 
+    request = usage.Tag("user-model.misses")
     asked: Counter[str] = Counter()
     settled: dict[str, dict] = {}
     left, again = [r["moment"] for r in batch], ""
@@ -765,16 +766,20 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
         while cut and attempt == 1 and len(put) > 1:  # the rest has its turn after this
             put = put[:-1]
             prompt, cut = _prompt(home, put, containers, known, hold, hearings, again)
-        done["calls"] += 1
         found, faults = None, {}
         good: list[dict] = []
         failed = None
         try:
-            found = as_json(answer(home, task="user_distiller", name=f"misses-{int(time.time()):x}-{done['calls']}",
+            with reserved(lambda: count_call(done, calls)):
+                found = as_json(answer(home, request=request, task="user_distiller", name=f"misses-{int(time.time()):x}-{done['calls']}",
                                    doctrine=TASK + distil.HOW + RULE, prompt=prompt, timeout=TIMEOUT))
+        except CallsUsed:
+            return asked, None
         except CallFailed as exc:
             if exc.environment:
                 done.update(problem=str(exc), stopped=True)
+                if exc.fix:
+                    done["fix"] = exc.fix
                 return asked, None
             failed = str(exc)
             faults = {r["moment"]: [failed] for r in put}
@@ -785,9 +790,8 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
         unheard: set[str] = set()
         ended: list[str] = []
         for a in [g for g in good if g["case"]]:
-            done["calls"] += 1  # counted before it is sent: a hearing that fails was made all the same
-            if case := challenge.hear(home, {"cases": [a["case"]]}, containers, known, f"{int(time.time()):x}-{done['calls']}", ended,
-                                         beside=heard.values()):
+            if case := challenge.hear(home, {"cases": [a["case"]]}, containers, known, f"{int(time.time()):x}-{done['calls'] + 1}", ended,
+                                      beside=heard.values(), before=lambda: count_call(done, calls)):
                 heard[a["id"]] = case[0]
             else:
                 unheard.add(a["id"])  # nothing the next try could put right

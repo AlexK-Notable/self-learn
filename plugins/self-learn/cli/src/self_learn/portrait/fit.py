@@ -26,7 +26,7 @@ from .. import settings, usage, user_model
 from ..primitives import fsops
 from ..scan import scan as secret_scan
 from . import foresight, moments, voice
-from .call import CallFailed, answer, as_json, cache_dir
+from .call import CallsUsed, reserved, counted, CallFailed, answer, as_json, cache_dir
 
 KEYS = ("acted_on", "acted_against")
 PHRASE_MAX = 160
@@ -478,8 +478,12 @@ def refresh(home: Path, *, only: set[str] | None = None, calls: int | None = Non
                 break
             if line := describe(done):
                 say(line)
+    except CallsUsed:
+        pass  # Leave the batch waiting. Other jobs still have their own calls.
     except CallFailed as exc:  # no login or no quota: every other call would fail the same way
         done.update(problem=str(exc), stopped=True)
+        if exc.fix:
+            done["fix"] = exc.fix
     stock = _Stock(home)
     finished = finished and not stock.waiting()  # they may have opened a draft just now
     if finished:
@@ -532,6 +536,7 @@ def _work(home: Path, step: _Step, batch: list[str], done: dict[str, Any], calls
     wrong: dict[str, list[str]] = {}  # with the last answer about each
     asked: dict[str, int] = {}
     halves = _halves(home)
+    request = usage.Tag(f"user-model.{step.name}")
     while True:
         stock = _Stock(home)
         due = stock.due(step, batch)
@@ -563,10 +568,10 @@ def _work(home: Path, step: _Step, batch: list[str], done: dict[str, Any], calls
             if again := _each_once(wrong, ask):
                 parts.append("YOUR LAST ANSWER COULD NOT ALL BE USED. What is above is what is left:\n"
                              + "\n".join(f"- {w}" for w in again[:40]))
-            done["calls"] += 1
             failed = None
             try:
-                found = as_json(answer(home, task=step.task, name=f"{step.name}-{stamp}-{done['calls']}", doctrine=step.doctrine,
+                with reserved(lambda: counted(done, calls)):
+                    found = as_json(answer(home, request=request, task=step.task, name=f"{step.name}-{stamp}-{done['calls']}", doctrine=step.doctrine,
                                        prompt="\n\n".join([*parts, step.doctrine]), timeout=TIMEOUT)).get(step.holds)
                 if not isinstance(found, list):
                     raise CallFailed(f"The answer held no list of {step.holds}.")

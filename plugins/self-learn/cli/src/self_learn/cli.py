@@ -1401,6 +1401,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_grant_parser(sub)
     _add_user_model_parser(sub)
     _add_occasions_parser(sub)
+    from .accounts import trials
+    trials.parser(sub)
     usage_p = sub.add_parser("usage", help="the record of what self-learn's model work uses (02 §3a.21)")
     usage_sub = usage_p.add_subparsers(dest="usage_command", metavar="<verb>")
     usage_status = usage_sub.add_parser(
@@ -1461,6 +1463,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="the premise check: written probes that are broken, placement "
         "premises failing, lessons with no premises yet, when the sweep last ran",
     )
+    doctor_sub.add_parser("accounts", help="who can answer each short job, limits, rests and approvals")
     doctor_sub.add_parser(
         "usage", help="the usage database: what is recorded, and what is missing from it",
     )
@@ -2771,6 +2774,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     or locks; enforcement belongs to recompile and maintenance.
     A pristine home with no script index still requires no lock — `Doc-c`)."""
     home = resolve_home()
+    if args.doctor_command == "accounts":
+        from .accounts import display
+        for verdict, name, detail in display.doctor_rows(home):
+            print(f"doctor: {verdict} {name} — {detail}")
+        return EXIT_OK
     from . import hook_pending, skill_scripts
     for issue in hook_pending.problems(home):
         print("doctor: FAIL hook-placement: " + issue)
@@ -2839,7 +2847,13 @@ def _cmd_config_get(args: argparse.Namespace, home: Path) -> int:
 
 
 def _cmd_config_set(args: argparse.Namespace, home: Path) -> int:
-    setting = settings.config_set(home, args.name, args.value, note=args.note)
+    confirmations: list[str] = []
+    if args.name == "accounts.opened":
+        setting = settings.config_set(home, args.name, args.value, note=args.note, confirmations=confirmations)
+        for line in confirmations:
+            print(line, file=sys.stderr if args.as_json else sys.stdout)
+    else:
+        setting = settings.config_set(home, args.name, args.value, note=args.note)
     for account, limit in money.LIMITS.items():
         if setting.name == limit:
             money.forget_provider_limit(home, account)
@@ -6207,6 +6221,13 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.command == "occasions":
         return _cmd_occasions(args)
+
+    if args.command == "accounts":
+        from .accounts import trials
+        home = resolve_home()
+        if (code := _home_gate(home)) is not None:
+            return code
+        return trials.run(home, args)
 
     if args.command == "usage":
         if args.usage_command not in ("status", "import"):

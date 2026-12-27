@@ -2025,7 +2025,10 @@ def run_one_job(
             _jobs_in_flight -= 1
     # Keep the scheduler's observed times. A returned job may itself report a
     # hold or a partial result, so "finished" alone is not a success verdict.
+    from .invocation import failure_class
+    fix = record.result.get("fix") if job.name == "user-model" and isinstance(record.result, dict) else None
     _append_serve_journal(cache_dir, {
+        **({"fix": fix} if fix in failure_class.ROUTED_FIXES else {}),
         "status": "job-finished", "job": job.name, "ok": record.ok,
         "started_at": record.started_at, "finished_at": record.finished_at,
         "result": (record.result.get("status") if isinstance(record.result, dict)

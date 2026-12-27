@@ -37,7 +37,7 @@ from ..primitives import chrono, fsops, locks
 from ..scan import scan as secret_scan
 from . import findings, moments, voice
 from . import page as model_page
-from .call import SESSION_OPENING, CallFailed, answer, as_json, cache_dir
+from .call import reserved, SESSION_OPENING, CallFailed, answer, as_json, cache_dir
 from .findings_types import Stock
 
 #: Findings on the page, and how many more than there are places for may be offered.
@@ -1092,6 +1092,7 @@ class _Run:
         self.id = "frun-" + uuid.uuid4().hex[:8]
         self.spent = _Bookings(home)
         self.calls = 0
+        self.writing = usage.Tag("user-model.findings-write")
         self.had: int | None = None       #: the calls that were left when it first asked
         self.chars: dict[str, int] = {}
 
@@ -1113,23 +1114,35 @@ class _Run:
         size = len(doctrine) + len(SESSION_OPENING) + 2 + len(prompt)
         if size > LIMITS[which]:
             raise TooLong(f"{size:,} characters to send, and {LIMITS[which]:,} are allowed")
-        if self.left() < 1:
-            raise self.no_calls(1)
-        back = self.spent.book({self.kind: SPAN, **({"writes": WEEK} if stores else {})})
-        before = self.calls, dict(self.chars)
-        self.calls += 1
-        self.spent.calls_left(self.kind)  # it notes how many that makes, as this does for the week
-        if stores:
-            self.spent.writes_left()
-        self.chars[which] = self.chars.get(which, 0) + size
-        try:
-            return as_json(answer(self.home, task=TASKS[which], name=f"findings-{which}-{int(time.time()):x}-{self.calls}",
-                                  doctrine=doctrine, prompt=prompt, timeout=TIMEOUTS[which]), pairs=_once)
-        except Exception as exc:
-            if getattr(exc, "sent", True) is False:
+        start = self.calls
+        if which == "write":
+            self.writing = usage.Tag("user-model.findings-write")
+        request = self.writing if which in ("write", "repair") else None
+
+        def book():
+            if self.left() < 1:
+                raise self.no_calls(1)
+            writing = stores and self.calls == start
+            back = self.spent.book({self.kind: SPAN, **({"writes": WEEK} if writing else {})})
+            before = self.calls, dict(self.chars)
+            self.calls += 1
+            self.spent.calls_left(self.kind)
+            if writing:
+                self.spent.writes_left()
+            self.chars[which] = self.chars.get(which, 0) + size
+
+            def undo():
                 back()
                 self.calls, self.chars = before
-            if isinstance(exc, CallFailed) and exc.environment:
+
+            return undo
+
+        try:
+            with reserved(book):
+                return as_json(answer(self.home, task=TASKS[which], name=f"findings-{which}-{int(time.time()):x}-{self.calls}",
+                                      doctrine=doctrine, prompt=prompt, timeout=TIMEOUTS[which], request=request), pairs=_once)
+        except CallFailed as exc:
+            if exc.environment:
                 raise Stop("no_model", str(exc)) from exc
             raise
 

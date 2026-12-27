@@ -89,7 +89,6 @@ from claude_agent_sdk import (
     tool,
 )
 
-from self_learn.accounts import keys, money, payer
 from self_learn.sdksession import ladder as sdk_ladder
 from self_learn.sdksession import policy as sdk_policy
 from self_learn.sdksession import result as sdk_result
@@ -150,6 +149,8 @@ class _ForwardSdkLogToUiLog(logging.Handler):
     """
 
     def emit(self, record: logging.LogRecord) -> None:
+        from self_learn.accounts import keys
+
         try:
             uilog.log(keys.clean(f"sdk[{record.name}]: {record.getMessage()}"))
         except Exception:  # pragma: no cover - logging must never raise
@@ -251,6 +252,8 @@ class SdkPaneEngine(PaneEngine):
         """The rule of the inbox's Ask (C8): it runs on the subscription or not
         at all. What it lets through is kept: the settings may change before the
         start, and the session gets the very options that were looked at."""
+        from self_learn.accounts import keys, payer
+
         from self_learn import ask
 
         self._approved, options = None, self._build_options(ctx)
@@ -289,6 +292,8 @@ class SdkPaneEngine(PaneEngine):
                 yield event
 
     async def send(self, text: str) -> AsyncIterator[PaneEvent]:
+        from self_learn.accounts import keys
+
         if keys.contains(text):
             raise ChatRefused("The message contains a held API key. Nothing was sent.")
         if self._client is None:
@@ -310,6 +315,8 @@ class SdkPaneEngine(PaneEngine):
                 yield event
 
     async def interrupt(self) -> None:
+        from self_learn.accounts import keys
+
         if self._client is None or not self._session_active:
             return  # no-op: nothing running (never started, or already ended)
         # ONE Esc-anchored deadline (review F2): every wait below derives
@@ -407,6 +414,8 @@ class SdkPaneEngine(PaneEngine):
         # charter's allow-rule matches the fully-qualified name EXACTLY.
         # `allowed_tools` stays [] (footgun B) — T-B(6) proves the call
         # routes through the callback on the resolved SDK version.
+        from self_learn.accounts import money
+
         mcp_servers: dict[str, Any] = {}
         extra_allowed: tuple[str, ...] = ()
         if ctx.propose_handler is not None:
@@ -514,6 +523,8 @@ class SdkPaneEngine(PaneEngine):
         )
 
     async def _drain(self) -> AsyncIterator[PaneEvent]:
+        from self_learn.accounts import keys
+
         assert self._client is not None
         self._session_active = True
         # `session.SdkSession` (spec Sec 4.2) -- does nothing except call
@@ -580,6 +591,8 @@ class SdkPaneEngine(PaneEngine):
         return []
 
     def _map_assistant(self, message: AssistantMessage) -> list[PaneEvent]:
+        from self_learn.accounts import keys
+
         events: list[PaneEvent] = []
         for block in message.content:
             if isinstance(block, ToolUseBlock):
@@ -610,6 +623,8 @@ class SdkPaneEngine(PaneEngine):
         # reduction itself moved; this engine still decides WHEN to
         # apply it (only on an errored result) and what to DO with the
         # string (`Result.error`, vs the CLI's log template).
+        from self_learn.accounts import keys
+
         error: str | None = None
         if message.is_error:
             error = keys.clean(sdk_result.reduce_result_error(message))

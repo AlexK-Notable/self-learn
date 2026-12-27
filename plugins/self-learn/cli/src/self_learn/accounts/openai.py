@@ -104,6 +104,7 @@ def send(
     wants_json: bool,
     deadline: float,
     on_event: Callable[[dict], None] | None = None,
+    on_send: Callable[[], None] | None = None,
 ) -> https.Reply:
     if len(instructions.encode()) + len(prompt.encode()) > token.size:
         raise CallFailed("The request exceeds its booking.")
@@ -129,4 +130,5 @@ def send(
         body,
         deadline,
         "openai",
+        on_send,
     )

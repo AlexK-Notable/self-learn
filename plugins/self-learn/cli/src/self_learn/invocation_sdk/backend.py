@@ -10,6 +10,7 @@ import `claude_agent_sdk` (the client and message types), `..invocation`
 from __future__ import annotations
 
 import asyncio
+import time
 import contextlib
 import os
 import re
@@ -437,6 +438,10 @@ class CliSessionPolicy:
                     final.pop("CLAUDE_CODE_USE_BEDROCK", None)
                 if reason := ask.billing_route(final):
                     raise provider.ProviderRefused(reason)
+        if spec.no_tools:
+            over.update(CLAUDE_CODE_MAX_RETRIES="0", CLAUDE_CODE_RETRY_WATCHDOG="",
+                        CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK="1", CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK="1",
+                        CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK="1")
         return {**extra, **over}
 
     def cache_dir(self) -> Path:
@@ -640,7 +645,7 @@ def options_kwargs(spec: SessionSpec, events: EventLog | None = None) -> dict[st
         kwargs["tools"] = []
         kwargs["mcp_servers"] = {toolset.server: _build_mcp_server(toolset)}
 
-    if spec.transcript_group == "occasions":
+    if spec.no_tools:
         if "tools" not in supported or toolset is not None:
             raise ValueError("Cannot run without tools.")
         kwargs["tools"] = []
@@ -1056,6 +1061,8 @@ async def _run_session(
         )
 
     if call is not None:
+        if spec.routed_call is not None:
+            call.begin()
         call.sent = True
     await session.query(spec.prompt)
 
@@ -1148,7 +1155,7 @@ def _check_launch(spec: SessionSpec, options: ClaudeAgentOptions) -> None:
             if spec.append_system_prompt_file:
                 size += spec.append_system_prompt_file.stat().st_size
             if (token.model != options.model or spec.surface != "ask" or spec.max_turns != 1
-                    or spec.transcript_group != "occasions" or spec.containment.allowed_tools
+                    or not spec.no_tools or spec.containment.allowed_tools
                     or spec.mcp_toolset or size > token.size):
                 raise provider.ProviderRefused("The session does not match the booking.")
             account = money.CLAUDE
@@ -1164,7 +1171,7 @@ def _check_launch(spec: SessionSpec, options: ClaudeAgentOptions) -> None:
             raise provider.ProviderRefused(why)
     elif why := ask.billing_route(env):
         raise provider.ProviderRefused(why)
-    if why := payer.check(home, str(options.cli_path) if options.cli_path else None, env, account):
+    if why := payer.check(home, str(options.cli_path) if options.cli_path else None, env, account, deadline=spec.start_deadline):
         raise provider.ProviderRefused(why)
     if _paid(spec):
         try:
@@ -1196,6 +1203,8 @@ async def _drive(spec: SessionSpec, call: usage_record.Call | None = None) -> Sd
                             result_subtype="held-key", events=events)
         options = _build_options(spec, events)
         _check_launch(spec, options)
+        if spec.start_deadline is not None and time.monotonic() >= spec.start_deadline:
+            return _outcome(ok=False, rc=None, stdout="", detail="", failure="timeout", events=events)
     except (CharterPatternUnsupported, brief_file.BriefFileError) as exc:
         # `C-7`/`CH7` -- the session never starts: no `ClaudeSDKClient` is
         # ever constructed. FW-108/M-1 (gate r1): this handler renders the
@@ -1223,7 +1232,8 @@ async def _drive(spec: SessionSpec, call: usage_record.Call | None = None) -> Sd
         )
 
     if call is not None:
-        call.launch(options.model, options.env, resumes=options.resume, bounds=_bounds(spec, options))
+        if spec.routed_call is None:
+            call.launch(options.model, options.env, resumes=options.resume, bounds=_bounds(spec, options))
     client = ClaudeSDKClient(options=options)
     if os.name == "nt":
         # S-180: the one place every CLI model-backed command passes
@@ -1427,6 +1437,9 @@ class SdkBackend:
         return self._run(spec)
 
     def _run(self, spec: SessionSpec) -> Outcome:
+        if spec.routed_call is not None:
+            spec.routed_call.tracks_send = True
+            return run_sync(lambda: _drive(spec, spec.routed_call))
         call = usage_record.call(spec.usage, spec.settings_home, model_asked=spec.model, prompt_chars=len(spec.prompt))
         try:
             outcome = run_sync(lambda: _drive(spec, call))

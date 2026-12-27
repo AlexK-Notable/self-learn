@@ -1,0 +1,383 @@
+"""The only way a kept conversation may leave this machine is an explicit trial."""
+
+# ruff: noqa: F401,F811
+import json
+import io
+import os
+import time
+from pathlib import Path
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import pytest
+from test_accounts_route import ask_one, rows, Sessions, said, failed, home, private, OK, OPEN, GOOGLE, BUSY, config
+
+from self_learn import cli, settings, usage
+from self_learn.accounts import keys, money, https, prices
+
+STEP = "occasions.read"
+SECRET = "ghp_" + "uR7PtB4x2" * 4
+
+
+def folder(home):
+    return money._host_cache(home) / "accounts"
+
+
+def capture(home, monkeypatch, count=1):
+    Sessions(home, monkeypatch, *(said("Earlier answer " + str(i)) for i in range(count)))
+    for i in range(count):
+        ask_one(home, prompt=f"Question {i}")
+
+
+def test_kept_newest_private_cleaned_and_expiring(home, monkeypatch):
+    capture(home, monkeypatch, 31)
+    samples = folder(home) / "samples" / STEP
+    files = sorted(samples.glob("*.json"))
+    assert len(files) == 30
+    assert {json.loads(p.read_text())["prompt"] for p in files} == {f"Question {n}" for n in range(1, 31)}
+    if os.name != "nt":
+        assert not samples.stat().st_mode & 0o077
+        assert all(not p.stat().st_mode & 0o077 for p in files)
+    monkeypatch.setenv(keys.OPENAI, "synthetic-value")
+    Sessions(home, monkeypatch, said("echo synth"))
+    ask_one(home)
+    assert "synth" not in "".join(p.read_text() for p in samples.glob("*.json"))
+    from self_learn.accounts import exchanges
+
+    now = time.time()
+    exchanges.prune(home, now=now + 30 * 86400 + 1)
+    assert not list(samples.glob("*.json"))
+
+
+def test_no_sensitive_sample_or_capture_when_off(home, monkeypatch):
+    session = Sessions(home, monkeypatch, said(), said(), said(SECRET))
+    ask_one(home, prompt=SECRET)
+    ask_one(home, instructions=SECRET)
+    ask_one(home)
+    assert session.specs[0].prompt == SECRET
+    monkeypatch.setenv("SELF_LEARN_SDK_CAPTURE_SESSIONS", "0")
+    ask_one_disabled = Sessions(home, monkeypatch, said())
+    ask_one(home)
+    assert ask_one_disabled.specs and not list((folder(home) / "samples").rglob("*.json"))
+
+
+def test_sample_readers_are_confined_to_trial():
+    import ast
+    from self_learn import accounts
+
+    root = Path(accounts.__file__).parent.parent
+    ui = root.parents[2] / "ui/src/self_learn_ui"
+    assert ui.is_dir()
+    paths, callers, readers = set(), set(), set()
+    for package in (root, ui):
+        for file in package.rglob("*.py"):
+            tree = ast.parse(file.read_bytes())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and node.value == "samples":
+                    paths.add(file)
+                if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("exchanges"):
+                    if any(name.name in {"select", "*"} for name in node.names):
+                        callers.add(file)
+                if isinstance(node, ast.Attribute) and node.attr == "select":
+                    if ast.unparse(node.value).split(".")[-1] == "exchanges":
+                        callers.add(file)
+            if file == root / "accounts/exchanges.py":
+                for func in tree.body:
+                    if isinstance(func, ast.FunctionDef):
+                        for node in ast.walk(func):
+                            if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] in {
+                                "open",
+                                "open_regular",
+                                "read_text",
+                                "read_bytes",
+                            }:
+                                readers.add(func.name)
+    assert paths == {root / "accounts/exchanges.py"}
+    assert callers == {root / "accounts/trials.py"}
+    assert readers == {"select"}
+
+
+@pytest.fixture
+def web(home, monkeypatch):
+    monkeypatch.setattr(settings, "agent_caller", lambda: False)
+    monkeypatch.setenv(keys.OPENAI, "madeup-api-credential")
+    monkeypatch.setenv(keys.GEMINI, "madeup-gemini-credential")
+    from self_learn.accounts import route
+
+    monkeypatch.setattr(route, "_sleep", lambda _: None)
+    responses, requests = [], []
+
+    @contextmanager
+    def send(url, headers, body, deadline, reply):
+        requests.append(body)
+        reply.sent = True
+        status, events, headers = responses.pop(0)
+        stream = io.BytesIO(
+            (
+                "".join("data: " + json.dumps(e) + "\n\n" for e in events) if status == 200 else json.dumps(events)
+            ).encode()
+        )
+        yield SimpleNamespace(status=status, headers=headers, read=stream.read, readline=stream.readline)
+
+    monkeypatch.setattr(https, "open_response", send)
+    return responses, requests
+
+
+def trial(*args, on="openai:" + OPEN):
+    return cli.main(["accounts", "trial", STEP, "--on", on, *args])
+
+
+def test_trial_defaults_to_five_only_named_model_no_reference_in_prompt(home, monkeypatch, web, capsys):
+    capture(home, monkeypatch, 6)
+    web[0].extend([OK] * 5)
+    assert trial() == 0
+    assert [body["input"][1]["content"] for body in web[1]] == [f"Question {i}" for i in range(5, 0, -1)]
+    assert "Earlier answer" not in json.dumps(web[1])
+    assert all(
+        b["model"] == OPEN and b["input"][0] == dict(role="developer", content="return JSON") and "tools" not in b
+        for b in web[1]
+    )
+    assert (
+        rows(home, "job,step,payer,ending FROM calls WHERE job='trials'")
+        == [("trials", STEP, "openai", "answered")] * 5
+    )
+    (run,) = rows(home, "id FROM runs WHERE job='trials'")
+    file = folder(home) / "trials" / f"{run[0]}.json"
+    assert "Earlier answer 5" in file.read_text() and "hello" in file.read_text()
+    if os.name != "nt":
+        assert file.stat().st_mode & 0o077 == 0
+    assert not (home / "config.yaml").exists() and not (folder(home) / "approved.json").exists()
+    assert "5 answered" in capsys.readouterr().out
+    from self_learn.accounts import exchanges
+
+    exchanges.prune(home, now=time.time() + 31 * 86400)
+    assert not file.exists()
+
+
+@pytest.mark.parametrize("why", ["outside", "off", "limit", "blocked", "unknown", "rest", "subscription"])
+def test_trial_never_falls_back(home, monkeypatch, web, why):
+    capture(home, monkeypatch)
+    sentinel = Sessions(home, monkeypatch, said())
+    if why == "outside":
+        config(home, "plan")
+    if why == "subscription":
+        (home / "config.yaml").write_text("occasions:\n  route: subscription\n")
+    if why == "limit":
+        config(home, "openai,plan", openai_monthly_usd=0)
+    if why == "rest":
+        from self_learn.accounts import rests
+
+        rests.leave(home, "openai", "busy", time.time() + 60)
+    if why == "blocked":
+        web[0].append((200, [{"type": "response.refusal.delta"}], {}))
+    if why == "unknown":
+        web[0].append((400, {"error": {"code": "new-code"}}, {}))
+    assert trial(on=("gemini:" + GOOGLE if why == "off" else "openai:" + OPEN)) != 0
+    assert not sentinel.specs and len(web[1]) == int(why in ("blocked", "unknown"))
+    assert not (folder(home) / "approved.json").exists()
+    assert rows(home, "ending FROM calls WHERE job='trials'") == [("failed" if web[1] else "not-started",)]
+
+
+@pytest.mark.parametrize("retry", [True, False])
+def test_trial_limits_even_refunded_or_settled_bookings(home, monkeypatch, web, capsys, retry):
+    capture(home, monkeypatch, 2)
+    web[0].extend([BUSY if retry else OK, OK])
+    amount = prices.worst(OPEN, len("return JSONQuestion 1"))
+    assert trial("--max-usd", str(amount)) != 0
+    assert len(web[1]) == 1 and "--max-usd" in capsys.readouterr().out
+
+
+def test_agent_requires_standing_grant_note_and_bound(home, monkeypatch, web):
+    from self_learn import grants
+
+    capture(home, monkeypatch)
+    monkeypatch.setattr(settings, "agent_caller", lambda: True)
+    note = ["--note", "Compare two readings"]
+    cap = ["--max-usd", "1"]
+    assert trial(*note, *cap) != 0
+    monkeypatch.setattr(grants, "active", lambda _: SimpleNamespace(statement="stmt-fiction", verbatim="A grant"))
+    assert trial(*note) != 0 and trial(*cap) != 0
+    assert not web[1]
+    web[0].append(OK)
+    assert trial(*note, *cap) == 0 and len(web[1]) == 1
+
+
+def test_trial_file_validates_all_before_send_and_rescans(home, monkeypatch, web, tmp_path):
+    capture(home, monkeypatch)
+    saved = json.loads(next((folder(home) / "samples" / STEP).glob("*.json")).read_text())
+    p = tmp_path / "trial"
+    for bad in [
+        dict(saved, step="talk.fix"),
+        dict(saved, tier="none"),
+        dict(saved, prompt=SECRET),
+        dict(saved, instructions=keys.get(keys.OPENAI)),
+        dict(saved, options={"wants_json": "yes"}),
+    ]:
+        p.write_text(json.dumps([saved, bad]))
+        assert trial("--file", str(p)) != 0
+        assert not web[1]
+    for value in [saved, [saved]]:
+        p.write_text(json.dumps(value))
+        web[0].append(OK)
+        assert trial("--file", str(p)) == 0
+    assert len(web[1]) == 2
+
+
+@pytest.mark.parametrize(
+    "flags", [("--max-usd", "nan"), ("--max-usd", "inf"), ("--max-usd", "-1"), ("--count", "31"), ("--count", "0")]
+)
+def test_invalid_bounds_never_send(home, monkeypatch, web, flags):
+    capture(home, monkeypatch)
+    assert trial(*flags) != 0 and not web[1]
+
+
+def set_open(value, *args):
+    return cli.main(["config", "set", "accounts.opened", value, *args])
+
+
+def trial_id(home):
+    return rows(home, "id FROM runs WHERE job='trials'")[-1][0]
+
+
+def entry(run, step=STEP, level="standard", model=OPEN):
+    return f"{step}:{level}=openai:{model}@{run}"
+
+
+NOTE = ["--note", "I compared both answers and accepted this model."]
+
+
+def test_opening_requires_judgement_and_exact_evidence(home, monkeypatch, web, capsys):
+    capture(home, monkeypatch, 2)
+    web[0].extend([OK, (400, {"error": {"code": "invalid_request"}}, {})])
+    assert trial() != 0
+    run = trial_id(home)
+    text = capsys.readouterr().out
+    assert "1 answered, 1 failed" in text and "bad-request" in text
+    assert "bad-request" in (folder(home) / "trials" / f"{run}.json").read_text()
+    yes = entry(run)
+    assert set_open(yes) != 0
+    for bad in [
+        entry("b" * 32),
+        entry(run, step="talk.question"),
+        entry(run, level="small"),
+        entry(run, model="gpt-6-luna"),
+        entry(run, step="mine.read"),
+        yes + "," + yes,
+        yes + ",bogus",
+        yes.replace("openai", "gemini"),
+    ]:
+        assert set_open(bad, *NOTE) != 0
+        assert not (home / "config.yaml").exists() and not (folder(home) / "approved.json").exists()
+    assert set_open(yes, *NOTE) == 0
+    text = capsys.readouterr().out
+    assert "1 answered, 1 failed" in text and "bad-request" in text
+    proof = folder(home) / "approved.json"
+    if os.name != "nt":
+        assert not proof.stat().st_mode & 0o077
+    web[0].append(OK)
+    assert ask_one(home).account == "openai"
+    original = proof.read_bytes()
+    for altered in [b"{}", original.replace(run.encode(), b"0" * 32), b"broken"]:
+        proof.write_bytes(altered)
+        Sessions(home, monkeypatch, said())
+        assert ask_one(home).account == "plan"
+    proof.unlink()
+    assert set_open(yes, *NOTE) == 0
+    assert proof.exists()
+    assert cli.main(["config", "unset", "accounts.opened"]) == 0
+    config(home, "openai,plan", opened=yes)
+    Sessions(home, monkeypatch, said())
+    assert ask_one(home).account == "plan"
+
+
+def test_failed_or_wrong_model_alone_never_proves_a_route(home, monkeypatch, web):
+    import copy
+
+    capture(home, monkeypatch)
+    wrong = copy.deepcopy(OK)
+    wrong[1][-1]["response"]["model"] = "gpt-6-luna"
+    for response in [wrong, (400, {}, {})]:
+        web[0].append(response)
+        assert trial() != 0 and set_open(entry(trial_id(home)), *NOTE) != 0
+    assert not (home / "config.yaml").exists() and not (folder(home) / "approved.json").exists()
+
+
+def test_sample_bodies_opened_only_by_explicit_trial(home, monkeypatch, web):
+    import builtins
+    from self_learn.accounts import exchanges
+
+    capture(home, monkeypatch)
+    root = folder(home) / "samples"
+    reads = []
+
+    def watch(opener):
+        def watched(path, *args, **kwargs):
+            mode = args[0] if args else kwargs.get("flags", kwargs.get("mode", "r"))
+            if isinstance(path, (str, Path)) and root in Path(path).parents and Path(path).suffix == ".json":
+                reading = mode & os.O_ACCMODE != os.O_WRONLY if isinstance(mode, int) else "r" in mode or "+" in mode
+                if reading:
+                    reads.append(Path(path))
+            return opener(path, *args, **kwargs)
+
+        return watched
+
+    for module in (io, builtins, os):
+        monkeypatch.setattr(module, "open", watch(module.open))
+    capture(home, monkeypatch)
+    exchanges.prune(home)
+    assert cli.main(["doctor", "accounts"]) == 0
+    assert cli.main(["usage", "status"]) == 0
+    assert cli.config_rows(home)
+    assert not reads
+    web[0].append(OK)
+    assert trial("--count", "1") == 0
+    assert reads == [max((root / STEP).glob("*.json"))]
+
+
+def test_gemini_trial_only_sends_the_question_to_the_named_model(home, monkeypatch, web):
+    from test_accounts_clients import start, complete, GG
+
+    capture(home, monkeypatch)
+    config(home, "gemini,plan", gemini_paid_project=True)
+    web[0].append((200, [start("New reply"), complete("gemini", GG)], {}))
+    assert trial(on="gemini:" + GOOGLE) == 0
+    (request,) = web[1]
+    assert request["model"] == GOOGLE and request["input"] == "Question 0"
+    assert request["system_instruction"] == "return JSON" and request["store"] is False
+    assert "Earlier answer" not in json.dumps(request)
+    assert rows(home, "payer,ending FROM calls WHERE job='trials'") == [("gemini", "answered")]
+    assert not (folder(home) / "approved.json").exists()
+
+
+def test_reissuing_an_approval_keeps_the_judgement_even_if_setting_is_unchanged(home, monkeypatch, web):
+    capture(home, monkeypatch)
+    web[0].append(OK)
+    assert trial() == 0
+    setting = entry(trial_id(home))
+    assert set_open(setting, *NOTE) == 0
+    proof = folder(home) / "approved.json"
+    proof.unlink()
+    why = "After another comparison I accept both readings."
+    assert set_open(setting, "--note", why) == 0
+    assert why in proof.read_text()
+
+
+def test_real_trial_survives_a_waiting_file_but_no_other_job_can_try(home, monkeypatch, web):
+    from self_learn.accounts import route
+    from self_learn.accounts.errors import CallFailed
+    from self_learn.usage import db
+    from test_usage_db import _busy
+
+    capture(home, monkeypatch)
+    with usage.run("occasions", home=home), pytest.raises(CallFailed, match="Only an accounts trial"):
+        ask_one(home, trial=route.Trial("openai", OPEN, None))
+    assert not web[1]
+    web[0].append(OK)
+    monkeypatch.setattr(db, "DEADLINE_SECS", 0.15)
+    with _busy(home):
+        assert trial() == 0
+        assert db.waiting(home)
+    db.drain(home)
+    assert not db.waiting(home)
+    assert rows(home, "step,payer,ending FROM calls WHERE job='trials'") == [(STEP, "openai", "answered")]
+    assert set_open(entry(trial_id(home)), *NOTE) == 0

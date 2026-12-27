@@ -190,6 +190,8 @@ def run(home: Path | str, cache_dir: Path, *, now: float | None = None) -> Maint
         print(f"serve: maintenance could not copy the usage database ({type(exc).__name__})", file=sys.stderr)
     for notice in skill_scripts.audit(home):
         print("serve: maintenance " + notice, file=sys.stderr)
+    from .accounts import exchanges
+    exchanges.prune(home, now=now)
     script_box.prune(cache_dir, now=now)
     # Empty tracked sections need no compiler, ledger write or retry record.
     markers = empty_markers.check(home, remove=True)

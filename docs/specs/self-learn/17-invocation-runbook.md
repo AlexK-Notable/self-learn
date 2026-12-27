@@ -409,14 +409,15 @@ files. Its prompt opens `self-learn summary session for <kind>:<ref>.`, a
 `miner.SELF_PROMPT_HEADERS` entry. With a summary saved for the report's exact
 text (02 §3a.13) and no `--again`, it makes no session at all.
 
-### 1d. Who pays: the API key for the nightly reader *(S-263)*
+### 1d. Who pays for short jobs *(S-263, S-NEXT-b)*
 
-*02 §3a.22 is the design that lets more jobs use the key. What this section measured of Claude Code holds for them too.*
+The You page, occasions, titles and summaries try accounts in `accounts.order` (02 §3a.22).
+The default order is `anthropic-key, openai, plan, gemini`. Only Claude can answer until a trial is approved.
+Set the order to `plan` to keep these jobs on the login. For occasions alone choose
+`occasions.route: subscription`. Both `auto` and the older `api` use the order.
 
-The nightly reader and its second look run on the dedicated key when `occasions.route` is `api`.
-`money.reserve` decides the account before each occasions call. `SessionSpec.billing_token` carries the full model
-and the rates. The seam checks the child's final environment again, including caller overrides. A booking allows
-one launch. The other jobs use the plan unless explicitly configured otherwise (02 §3a.22).
+Each paid attempt needs its own booking. A Claude session's `SessionSpec.billing_token` carries the full
+model and rates. The seam checks the final child environment, including caller overrides, before launch.
 
 Check the sign-in against `claude auth status --json` at host startup and after four hours. Retry an unclear answer
 after five minutes. The API key must be confirmed. For the plan and explicitly chosen Bedrock, only a definite other
@@ -424,7 +425,7 @@ payer holds sessions. An unclear status raises one notice and a warning, even wh
 User-enabled Claude usage credits may cost extra even on the plan.
 
 **The variable.** The key is read from `SELF_LEARN_ANTHROPIC_API_KEY` in the
-environment of the process that runs the reader, normally the host service, and
+environment of the process running the job, normally the host service, and
 from nowhere else. It has its own name because Claude Code prefers an exported
 `ANTHROPIC_API_KEY` to the login, so the standard name would move every job to
 the key. An `ANTHROPIC_API_KEY` found there is never taken as the reader's.
@@ -434,8 +435,8 @@ in `CliSessionPolicy.env`, and by the web UI's pane engine):
 
 | Session | `ANTHROPIC_API_KEY` |
 |---|---|
-| reader or re-checker, route `api` | the key; a second token or login in the environment is emptied |
-| the same with no key set, or not booked | no session starts: `ProviderRefused`, an environment failure. It never falls back to the login |
+| booked one-turn job on `anthropic-key` | the dedicated key, with a second token or login emptied |
+| no key or no booking | no key session starts. The router may try the next account. |
 | background agent with `accounts.other_sign_in` enabled | the person's exported key, if any, without a self-learn limit |
 | all others | no key |
 
@@ -451,7 +452,8 @@ the priced model, so an alias setting of Claude Code cannot change it;
 was 5,942); no retries and no other model, so a pace limit or an overload comes
 back as a passing failure and a spent limit ends after one request to the model;
 and `CLAUDE_CODE_SKIP_PROMPT_HISTORY`, so Claude Code writes no transcript. The seam
-keeps no copy of such a session and drops what the child prints to stderr.
+drops the child's stderr. With `sdk.capture_sessions` on, self-learn keeps its own private exchange after
+a Claude answer that passed the secret check. It keeps the newest 30 per step for up to 30 days.
 Measured 2026-12-24 with Claude Code 2.1.358 and a closed-off stand-in at the API's
 own address: one request to the model for each refusal, overload and lost reply.
 Claude Code can ask up to three more times for a cut-off answer. The booking covers all four requests.
@@ -462,7 +464,7 @@ Only an unsent session or a proven first-request 4xx returns it. A stop for lack
 `mine kick` receive the selected embedding key as `GEMINI_API_KEY` only.
 
 **When Anthropic refuses the key for want of money**, the failure is `environment`,
-so nothing retries it, and `failure_class.is_spend_refusal` tells it from the rest.
+so the key stops for the month and the next account may answer. `failure_class.is_spend_refusal` tells it from the rest.
 Claude Code's words for each (measured the same way, from the errors Anthropic
 documents):
 
@@ -475,19 +477,28 @@ documents):
 
 An ordinary rate limit is also a 429 and stays `transient`.
 
-Anthropic does not document what it says when a limit on one key is reached. So on
-the key, any other 4xx (`failure_class.is_refused_call`, from the result's
-`api_error_status` or the status in its text) ends that run too, unless the work sent
-was too long or the call was a matter of pace. The sentence quotes what Anthropic
-said, clipped and with every run of five or more characters of the key taken out. It does not stop the month: the next night
-tries again.
+A 401 or 403 on the key rests it for 24 hours. Other 4xx refusals of the key itself rest it for an hour and
+let the router try the next account. A pace failure can be tried once more. An unknown Claude
+failure ends that request. See the full failure table in 02 §3a.22.
 
-**Seeing it.** `self-learn doctor` has a `reader-billing` row: the route, whether there
-is a key (yes or no), the month's estimate against the limit, and why the reader
-would not run. It is a WARN only while the reader is switched on. A shell usually
-has no key, so the running host says in its heartbeat (`api_key: true`) that it has
-one, and `doctor` reads that. It cannot see the host's other variables: a base URL
-set there is found only when the run refuses. The limit and its record are in 02 §3a.18.
+**Compare before opening.** `SELF_LEARN_OPENAI_API_KEY` and `SELF_LEARN_GEMINI_API_KEY` are the dedicated
+answer keys. Confirm billing before switching on `accounts.gemini_paid_project` and switch it off before changing
+that key. Keep all key values out of settings. `accounts trial STEP --on ACCOUNT:MODEL` sends the five newest
+kept prompts to just that model. Choose `--count 1` for a single exchange, or `--file F` for saved JSON.
+This costs real money. An agent needs a standing grant, a reason with `--note` and the owner's agreed
+ceiling with `--max-usd`. A person can set the same ceiling. Retries count their full bookings.
+
+Read the private comparison at the path printed by the trial. Failures are listed alongside successes.
+To approve, set `accounts.opened` to the complete comma-separated list of
+`step:tier=account:model@trial` entries with `--note` explaining the judgement. A trial run must have answered
+at least once for that exact combination. A typed or copied setting alone grants no approval.
+
+**Seeing it.** `self-learn doctor accounts` shows keys present on the host, spending records, rests,
+approved steps and the accounts available to each step. It refreshes `accounts/payer.cache` without sending
+a notice. If the host alone has a key it reports the age of the saved answer or where to check again.
+The heartbeat contains presence flags only. The host's other variables may still change what happens on a call.
+`usage status` adds counts of requests answered and passed on. The plan figure compares API prices.
+The limits and the existing Anthropic record are in 02 §§3a.18 and 3a.22.
 
 ## 2. The `[sdk]` extra is no longer optional
 

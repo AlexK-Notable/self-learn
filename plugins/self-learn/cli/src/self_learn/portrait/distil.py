@@ -761,9 +761,10 @@ def distil(home: Path, *, upto: str | None = None, calls: int | None = None) -> 
     wrong: list[str] = []
     left_out: list[str] = []
     tries = settings.resolve_int(home, "user_model.rethink_tries")
+    request = usage.Tag("user-model.distil")
     for attempt in range(1, tries + 1):
         usage.limit("user_model.rethink_tries", attempt - 1, attempt, value=tries, home=home)
-        text = answer(home, task="user_distiller", name=f"distil-{stamp}-{attempt}", doctrine=DOCTRINE,
+        text = answer(home, task="user_distiller", name=f"distil-{stamp}-{attempt}", doctrine=DOCTRINE, request=request,
                       prompt=prompt, timeout=TIMEOUT)
         try:
             proposed = as_json(text)

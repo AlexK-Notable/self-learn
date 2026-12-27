@@ -1989,6 +1989,11 @@ pattern; no client-side markdown dependency).
   record body, proposal + diff if present, target canon excerpt (the
   same excerpt rule as the worker prompt pin, 08 §7) — rides in the
   first user message, never in the system prompt.
+- **Accounts** (S-NEXT-b, 02 §3a.22). The pane has tools and stays outside the one-turn order.
+  Web commands receive no answer keys. Only `mine kick` passes the embedding key on to a detached run.
+  Settings groups all eight controls under **Who pays for model calls**. The host reports key presence
+  without values. The current line compares each month's estimates with the limits and labels the plan
+  figure as the cost of equivalent API calls. These tier C settings are read-only on the page.
 - **Only on the subscription** (S-290): the rule of the inbox's Ask (C8,
   `ask.env_billing`) is asked before a chat starts (`PaneEngine.refusal`). With
   an API key or token in the environment it would start with, or another provider

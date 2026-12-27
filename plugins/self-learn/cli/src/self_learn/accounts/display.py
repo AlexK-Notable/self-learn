@@ -1,0 +1,355 @@
+"""Read-only account views. The doctor also refreshes Claude's saved payer answer."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from ruamel.yaml import YAMLError
+
+from .. import config, settings
+from ..primitives import yamlio
+from ..usage import db
+from ..usage.context import ONE_TURN
+from . import approvals, keys, money, payer, prices, rests, route
+
+LABELS = {money.CLAUDE: "Anthropic", "openai": "OpenAI", "plan": "Claude plan", "gemini": "Gemini"}
+
+
+def month(home: Path, now: datetime, *, counts: bool = False) -> dict[str, dict[str, Any]]:
+    key = money._month(now)
+    result: dict[str, dict[str, Any]] = {}
+    for account in LABELS:
+        item = result[account] = dict(month=key, usd=0.0, limit=None, answered=0, went_on=0)
+        if account == "plan":
+            continue
+        item["limit"] = money._cap(home, account)
+        path = money._path(home, account)
+        try:
+            data = money._read(path)
+            row = money._row(data, key)
+            item["usd"] = money._counted(row)
+            item["provider_limit"] = row.get("provider_limit")
+            item["kept"] = [v for v in row.get("kept", {}).values() if isinstance(v, dict)]
+        except money._UNREADABLE:
+            item["usd"] = None
+        try:
+            item["created"] = datetime.fromisoformat(path.with_suffix(".made").read_text(encoding="utf-8")).isoformat()
+        except (OSError, ValueError):
+            item["created"] = None
+    if not db.path(home).exists():
+        return result
+    try:
+        with closing(db.read_only(home)) as base:
+            plan = base.execute(
+                """SELECT sum(m.estimated_usd), count(distinct CASE WHEN m.estimated_usd IS NULL THEN c.id END)
+                FROM calls c LEFT JOIN call_models m ON m.call_id=c.id WHERE c.payer='plan'
+                AND c.started_at LIKE ? AND c.ending!='not-started'""",
+                (key + "-%",),
+            ).fetchone()
+            result["plan"].update(usd=plan[0] if plan[1] else plan[0] or 0.0, missing=plan[1])
+            if counts and base.execute("PRAGMA user_version").fetchone()[0] >= 2:
+                for account, answered, onward in base.execute(
+                    """
+                    WITH sent AS (
+                       SELECT request_id,account,max(result='answered') AS answered,max(seq) AS last_send
+                       FROM call_routes WHERE at LIKE ? AND result!='skipped' GROUP BY request_id,account
+                    ), requests AS (SELECT request_id,max(last_send) AS last FROM sent GROUP BY request_id)
+                    SELECT account,sum(answered),sum(answered=0 AND last>last_send)
+                    FROM sent JOIN requests USING(request_id) GROUP BY account
+                """,
+                    (key + "-%",),
+                ):
+                    if account in result:
+                        result[account].update(answered=answered, went_on=onward)
+    except sqlite3.Error:
+        result["plan"]["usd"] = None
+        for item in result.values():
+            item.update(answered=None, went_on=None)
+    return result
+
+
+def estimate(account: str, item: dict[str, Any]) -> str:
+    dollars = "unknown" if item["usd"] is None else f"${item['usd']:.2f}"
+    if account == "plan":
+        missing = item.get("missing", 0)
+        noun = "call" if missing == 1 else "calls"
+        gap = f" ({missing} {noun} without a full estimate)" if missing else ""
+        if item["usd"] is None:
+            comparison = "The cost of plan calls at API prices is unknown"
+        else:
+            subject = "Priced plan calls" if missing else "Plan calls"
+            comparison = f"{subject} would have cost about {dollars} at API prices"
+        return f"{comparison}{gap}. This is only a comparison. No charge or limit is shown."
+    return f"{LABELS[account]} estimate {dollars} of ${item['limit']:.2f}."
+
+
+def presence(home: Path) -> dict[str, bool]:
+    from .. import serve
+
+    folder = money._host_cache(home)
+    beat = serve.read_heartbeat(folder) or {}
+    if beat.get("pid") != os.getpid() and serve.host_is_alive(folder):
+        names = beat.get("keys")
+        if not isinstance(names, dict):
+            names = {keys.ANTHROPIC: beat.get("api_key")}
+    else:
+        names = keys.presence()
+    return {account: names.get(name) is True for account, name in keys.ACCOUNT.items()}
+
+
+def _settings(home: Path) -> tuple[list[str], list[approvals.Entry]]:
+    bad: list[str] = []
+    entries = []
+    try:
+        path = config.config_path(home)
+        try:
+            doc = yamlio.load_text(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            if path.is_symlink():
+                raise
+            return [], []
+        if doc is None:
+            return [], []
+        if not isinstance(doc, dict):
+            raise ValueError
+        for name in (
+            "accounts.order",
+            "accounts.opened",
+            "accounts.gemini_paid_project",
+            "accounts.other_sign_in",
+            "occasions.route",
+            *money.LIMITS.values(),
+        ):
+            group, key = name.split(".")
+            section = doc.get(group, {})
+            if not isinstance(section, dict):
+                bad.append(name)
+                continue
+            if key not in section:
+                continue
+            val = section[key]
+            if name == "accounts.opened":
+                try:
+                    entries = approvals.opened(home, val)
+                except (OSError, ValueError, RecursionError):
+                    bad.append(name)
+                continue
+            if name in money.LIMITS.values():
+                valid = isinstance(val, (int, float)) and not isinstance(val, bool) and 0 <= val < math.inf
+            elif name == "accounts.order":
+                valid = bool(settings.account_order(val))
+            elif name == "occasions.route":
+                valid = val in ("subscription", "auto", "api")
+            else:
+                valid = type(val) is bool
+            if not valid:
+                bad.append(name)
+    except (YAMLError, ValueError, TypeError, OSError, RecursionError, OverflowError):
+        bad.append("config.yaml")
+    return bad, entries
+
+
+def _model_setting(step: str) -> str:
+    job, part = step.split(".")
+    if job == "titles":
+        return "title"
+    if job == "summaries":
+        return "summary"
+    if job == "occasions":
+        return "occasions"
+    if part in (
+        "read",
+        "frame",
+        "compare",
+        "fit",
+        "told",
+        "sort",
+        "retell",
+        "findings-rows",
+        "findings-text",
+        "outcomes",
+    ):
+        return "user_reader"
+    return "user_distiller"
+
+
+def _routes(
+    home: Path,
+    rules: route.Policy,
+    entries: list[approvals.Entry],
+    funds: dict[str, dict[str, Any]],
+    held: dict[str, str],
+    now: datetime,
+) -> tuple[dict[str, list[str]], dict[str, str]]:
+    options: dict[str, list[str]] = {}
+    reasons = dict(held)
+    models = {}
+    cheapest: dict[str, float] = {}
+    for step in sorted(ONE_TURN):
+        task = _model_setting(step)
+        if task not in models:
+            models[task] = str(settings.resolve_setting(home, settings.by_name("models." + task))[0])
+        model = models[task]
+        tier = prices.tier(model)
+        options[step] = []
+        for account in rules.order:
+            if account in held:
+                continue
+            if step.startswith("occasions.") and rules.occasions == "subscription" and account != "plan":
+                reasons.setdefault(account, "The search stays on the plan.")
+                continue
+            chosen = model
+            if account in ("openai", "gemini"):
+                found = next((e.model for e in entries if e[:3] == (step, tier, account)), None)
+                if not found:
+                    reasons.setdefault(account, "No matching trial approval.")
+                    continue
+                chosen = found
+            if rests.active(home, account, chosen, now.timestamp()):
+                reasons[account] = "Resting."
+                continue
+            if account != "plan":
+                item = funds[account]
+                try:
+                    minimum = prices.worst(chosen, 0, now)
+                except ValueError:
+                    reasons[account] = "No price."
+                    continue
+                if item["usd"] is None or item.get("provider_limit") or item["usd"] + minimum > item["limit"]:
+                    reasons[step] = f"{account} — one call could cost ${minimum:.2f}."
+                    minimum = cheapest[account] = min(cheapest.get(account, minimum), minimum)
+                    reasons[account] = (
+                        "Cannot read the spending record."
+                        if item["usd"] is None
+                        else "The provider stopped spending this month."
+                        if item.get("provider_limit")
+                        else f"Even one call could cost ${minimum:.2f}. Raise the limit only if you want to spend more."
+                    )
+                    continue
+            options[step].append(account)
+    return options, reasons
+
+
+def now_line(home: Path) -> str:
+    now = datetime.now(timezone.utc)
+    funds = month(home, now)
+    present = presence(home)
+    rules = route.policy(home)
+    _, entries = _settings(home)
+    held = {a: "no key" for a, v in present.items() if not v}
+    if not rules.google:
+        held["gemini"] = "paid project not confirmed"
+    options, _ = _routes(home, rules, entries, funds, held, now)
+    order = ", ".join(options["occasions.read"]) or "none available"
+    host_keys = ", ".join(LABELS[a] for a, has in present.items() if has) or "none"
+    return " ".join(
+        [
+            f"Host keys — {host_keys}. Reader order with the current keys and limits — {order}. This month (UTC).",
+            *(estimate(a, item) for a, item in funds.items()),
+        ]
+    )
+
+
+def _check(home: Path, account: str) -> tuple[str | None, str, bool]:
+    from .. import provider
+
+    paid = account == money.CLAUDE
+    env = {**os.environ, **money._overlay(os.environ, paid, money._setting(home) == "api")}
+    if reason := payer.by_name(home, env, paid):
+        return reason, reason, True
+    remote = paid and not env.get(keys.EXPORTED)
+    prefix = ""
+    if remote:
+        env[keys.EXPORTED] = "present"
+        row, age = payer.saved(home, env)
+        reason, clear = payer._decision(row, env, account)
+        if not row or age >= (14400 if clear else 300):
+            text = "No fresh host answer is available from this shell. Run doctor accounts where the host key is set."
+            return text, text, True
+        prefix = f"Using the host’s saved answer from {age} seconds ago. "
+    else:
+        reason = payer.check(home, provider.resolve_cli_choice(home).path, env, account, force=True, notify=False)
+        row, _ = payer.saved(home, env)
+        _, clear = payer._decision(row, env, account)
+    if row.get("authMethod") == "none":
+        reason = "Sign in to Claude Code."
+    if not clear:
+        got = ", ".join(f"{k}={row[k]}" for k in (*payer._FIELDS, "error") if k in row) or "no recognised fields"
+        return reason, prefix + f"Could not confirm who pays ({got}). Check Claude Code sign-in.", True
+    return reason, prefix + (reason or "Payer confirmed."), bool(reason)
+
+
+def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
+    now = datetime.now(timezone.utc)
+    funds = month(home, now)
+    present = presence(home)
+    rules = route.policy(home)
+    bad, entries = _settings(home)
+    rows = [
+        ("WARN", name, "Invalid or unreadable setting or missing approval. Check it with config get.") for name in bad
+    ]
+    held = {a: f"The host has no {keys.ACCOUNT[a]}." for a, has in present.items() if not has}
+    if not rules.google and present["gemini"]:
+        held["gemini"] = "Confirm the paid project before using Google."
+    payers = {}
+    for account in ("plan", money.CLAUDE):
+        if account not in held:
+            reason, text, warn = _check(home, account)
+            payers[account] = (text, warn)
+            if reason:
+                held[account] = reason
+    if warning_text := payer.warning(home):
+        rows.append(("WARN", "payer", warning_text))
+    options, reasons = _routes(home, rules, entries, funds, held, now)
+    active = {account for order in options.values() for account in order}
+    current = rests._read(rests._path(home))
+    for account, item in funds.items():
+        detail = []
+        warning = False
+        if account != "plan":
+            detail.append("Host key present." if present[account] else "No host key.")
+        if account in payers:
+            text, warning = payers[account]
+            detail.append(text)
+        detail.append(estimate(account, item))
+        detail.append(
+            f"Spending record since {item.get('created') or 'unknown'}."
+            if account != "plan"
+            else "No monthly spending record for the plan."
+        )
+        if item.get("provider_limit"):
+            detail.append(f"Spending stopped by provider on {item['provider_limit']}.")
+        for kept in item.get("kept", []):
+            detail.append(f"Booking kept on {kept.get('at')} ({kept.get('reason')}).")
+        resting = [
+            f"{r.model or 'account'} ({r.reason})" + route._when(r.until)
+            for r in current
+            if r.account == account and r.until > now.timestamp()
+        ]
+        detail.append("Resting — " + ", ".join(resting) + "." if resting else "No rest.")
+        if account in ("openai", "gemini"):
+            opened = [f"{e.step}:{e.tier} on {e.model} ({e.run})" for e in entries if e.account == account]
+            detail.append("Opened — " + (", ".join(opened) or "none") + ".")
+        if account not in rules.order:
+            detail.append("Outside the order.")
+        elif account not in active:
+            warning = warning or present.get(account, True) or len(rules.order) == 1
+            if account != "plan" and not present[account] and item["usd"]:
+                warning = True
+                detail.append("This key was used this month. Calls go on to the next account if available.")
+            if reasons.get(account) not in detail:
+                detail.append(reasons.get(account, "No available step."))
+        rows.append(("WARN" if warning else "OK", account, keys.clean(" ".join(detail))))
+    for step, order in options.items():
+        detail = " → ".join(order) or "No account can take this step."
+        if not order and step in reasons:
+            detail += " " + reasons[step]
+        rows.append(("OK" if order else "WARN", step, detail))
+    return rows

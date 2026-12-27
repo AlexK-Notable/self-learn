@@ -57,8 +57,8 @@ GROUPS: tuple[Group, ...] = (
     Group("asked", "Answers and chats you start",
           "Self-learn does this work only when you ask it something.", False),
     Group("accounts", "Who pays for model calls",
-          "These limits are for short jobs such as titles and reading your conversations. No job uses OpenAI or Gemini "
-          "for answers yet. OpenAI keeps what it is sent for up to 30 days to look for abuse, longer if a law requires "
+          "Self-learn sends short jobs such as titles and reading your conversations to these accounts in order, "
+          "each up to its monthly limit. OpenAI keeps what it is sent for up to 30 days to look for abuse, longer if a law requires "
           "it or to prevent harm, and does not train on it unless data sharing was switched on in your OpenAI account. "
           "Google keeps it for 55 days for the same purpose and may hold parts of it for up to a day to answer faster. "
           "It does not train on it when the key belongs to a paid project. From an unpaid one it may use it, and people "
@@ -190,6 +190,21 @@ _TABLE: dict[str, Plain] = {
         "can look up what was cut. With a higher number self-learn sees more of a long session at once and uses more "
         "tokens for it."),
     # ----------------------------------------------------------- occasions
+    "accounts.order": _p("accounts", "Order of accounts",
+        "Self-learn asks these accounts in order to write titles, read conversations and do other short jobs. "
+        "If one fails or reaches its limit, self-learn tries the next. Calls on an API key can cost money. "
+        "An account you leave out is never used. "
+        "With only “plan” they stay on your Claude plan. The overnight agents keep their own sign-in and finding "
+        "lessons by meaning has its own limit. Anthropic usage credits can cost extra after the plan runs out "
+        "if you enabled them. No limit here covers those credits.", cost="yes"),
+    "accounts.opened": _p("accounts", "Jobs tried on other models",
+        "A job goes to OpenAI or Google only after you approve its answers in a trial. "
+        "Use accounts trial to compare answers, then config set with --note to record your judgment. "
+        "Each entry names the job, model and trial. An API key can then be charged. Empty keeps all jobs on Claude.", cost="yes"),
+    "accounts.gemini_paid_project": _p("accounts", "The Gemini key belongs to a paid project",
+        "Self-learn can ask Google for answers only after you confirm in Google AI Studio that billing is on "
+        "for the API key’s project. Finding lessons by meaning is separate. Switch this off before changing the key "
+        "and on again only after checking its new project.", cost="yes"),
     "accounts.other_sign_in": _p("accounts", "Overnight jobs without a Claude plan",
         "The overnight jobs run on your Claude plan only and wait when something else would be charged. Switch "
         "this on if you have no plan and sign in to Claude Code with an API key, a Console account or a cloud. "
@@ -203,17 +218,13 @@ _TABLE: dict[str, Plain] = {
         "estimate. At the limit its work goes to the next account. With 0 it never uses the key for answers. "
         "A limit set at Google itself is the safest stop. The weekly search’s embeddings have a limit of their own.",
         cost="yes"),
-    "occasions.route": _p("occasions", "How the nightly reader is paid for",
-        "Each night self-learn reads what your agents did, notes where one of your lessons applied, and checks what "
-        "went wrong there. With “subscription” this uses your Claude plan. With “api” Anthropic charges your API key, "
-        "up to the monthly API limit. The weekly search always uses your Claude plan.",
-        cost="may"),
-    "occasions.api_monthly_usd": _p("occasions", "Monthly API limit for the nightly reader",
-        "The most self-learn may charge to your Anthropic API key in one calendar month (UTC) for reading what your "
-        "agents did, by self-learn's own estimate. Self-learn charges the key only when “How the nightly reader is "
-        "paid for” is “api”. At the limit self-learn stops that reading until the next month, and work that waits too "
-        "long in the meantime is never read; 0 allows no charge.",
-        cost="may"),
+    "occasions.route": _p("accounts", "Where the search for lesson use runs",
+        "Self-learn reads work and checks where lessons applied. With “auto” it asks the accounts in order. "
+        "With “subscription” it stays on your Claude plan. The old value “api” means “auto”. An API key can be charged in auto mode.", cost="yes"),
+    "occasions.api_monthly_usd": _p("accounts", "Monthly limit for the Anthropic key",
+        "This limits what self-learn may charge to your Anthropic key for all short jobs in one calendar month "
+        "(UTC), by its own estimate. At the limit it goes to the next account. With 0 it never uses this key. "
+        "A limit at Anthropic itself is the safest stop.", cost="yes"),
     "occasions.embed_monthly_usd": _p("occasions", "Monthly search embedding limit",
         "The most the weekly search may spend in one calendar month (UTC) on embeddings, which let self-learn find "
         "work that means the same as a lesson in other words. Google charges your Gemini key for them. At the limit "
@@ -225,34 +236,33 @@ _TABLE: dict[str, Plain] = {
         "went. At 40 pieces per call, 45 calls read up to 1,800 pieces a night and 12 calls read up to 480. "
         "The newest work goes first. By default self-learn gives up on work it hasn't read within 7 days. "
         "A busy day may need a higher limit. "
-        "Self-learn can make as many calls again to check findings. These calls are charged to your API key when “How "
-        "the nightly reader is paid for” is “api”.",
+        "Self-learn can make as many calls again to check findings. These calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),
     "occasions.pieces_per_call": _p("occasions", "Pieces of work in one group",
         "When self-learn looks for places where a lesson applied, it reads this many pieces of your agents' work "
         "together. With a higher number self-learn gets through more work each night, and has more to keep in view at "
-        "once. These calls are charged to your API key when “How the nightly reader is paid for” is “api”.",
+        "once. These calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),
     "occasions.wait_days": _p("occasions", "Days a piece of work waits to be read",
         "When self-learn looks for places where a lesson applied, it reads the newest work first. Self-learn never "
         "reads work that has waited longer than this many days, so what that work shows about your lessons is lost. A "
-        "higher number, up to 30, gives quiet nights more time to catch up. These calls are charged to your API key "
-        "when “How the nightly reader is paid for” is “api”.",
+        "higher number, up to 30, gives quiet nights more time to catch up. These calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),
     "occasions.checks_per_call": _p("occasions", "Reported problems checked together",
         "When self-learn notes that an agent ignored a lesson or ran into the trouble the lesson warns of, it looks a "
         "second time before changing the lesson. Self-learn checks at most this many such notes in one call and puts "
         "the rest into the next call; a higher number takes fewer calls and gives each note less attention. These "
-        "calls are charged to your API key when “How the nightly reader is paid for” is “api”.",
+        "calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),
     "occasions.search_calls": _p("occasions", "Groups checked in the weekly search",
         "Once a week self-learn searches the last month of work for lessons that nobody has seen apply, so that a "
         "useful lesson is not taken for a useless one. Self-learn checks at most this many groups of possible places, "
-        "and lessons left out come first the next week."),
+        "and lessons left out come first the next week. This number limits calls for judging (each retry "
+        "or move to another account counts as one), and wording the searches may take as many calls again."),
     "occasions.parallel": _p("occasions", "Groups of work read at once",
         "Self-learn reads and searches this many groups of your agents' work at the same time, eight at most, when "
         "looking for places where a lesson applied. With a lower number this takes longer and leaves nothing out. "
-        "These calls are charged to your API key when “How the nightly reader is paid for” is “api”.",
+        "These calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),
     # ----------------------------------------------------------------- you
     "user_model.stretches_per_night": _p("you", "Stretches of conversation read in one night",
@@ -439,7 +449,7 @@ _TABLE: dict[str, Plain] = {
     "models.summary": _p("models", "Summaries", "The model that writes a summary when you click Summarise this."),
     "occasions.reader_enabled": _p("runs", "Find when lessons applied",
         "Read each night what your agents did, and note where the situation of a lesson came up and how it went. "
-        "This is charged to your API key when “How the nightly reader is paid for” is “api”.", cost="may"),
+        "This is paid for by the accounts in order. Calls on an API key can cost money.", cost="may"),
     "occasions.search_enabled": _p("runs", "Look for lessons not seen lately",
         "Once a week, search the last month of work for the lessons whose situation has not been seen to come up. "
         "Google charges for the embeddings this uses, up to the monthly search embedding limit.", cost="may"),
@@ -447,7 +457,7 @@ _TABLE: dict[str, Plain] = {
         "How many seconds to wait for each answer when looking for where a lesson applied."),
     "models.occasions": _p("models", "When lessons applied",
         "The model that reads your agents' work, searches it and checks what was found. Reading and checking are "
-        "charged to your API key when “How the nightly reader is paid for” is “api”.", cost="may"),
+        "paid for by the accounts in order. Calls on an API key can cost money.", cost="may"),
     "user_model.enabled": _p("runs", "Getting to know you", "Read your new conversations each night and keep what self-learn knows about you current."),
     "models.user_reader": _p("models", "Reading your conversations", "The model that finds the moments that say something about you."),
     "models.user_distiller": _p("models", "Understanding how you decide", "The model that works out how you decide and answers your questions on the You page."),

@@ -1,11 +1,11 @@
-"""One model answer for the portrait's jobs, on the subscription only."""
+"""One model answer for the portrait's jobs, through the accounts in order."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import time
+from contextlib import contextmanager
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +14,7 @@ from typing import Any, cast
 from ..accounts.errors import CallFailed
 from .. import ask, attention_packet, gitops, invocation, job_days, settings, usage
 from ..primitives import chrono, locks, names
-from ..usage import record as usage_record
+from ..accounts import route
 
 #: How the prompt of every session started here begins, so that neither the
 #: miner nor the occasions reader takes it for work (`miner.SELF_PROMPT_HEADERS`).
@@ -49,21 +49,59 @@ def tag_for(name: str) -> usage.Tag:
     else:
         step = f"user-model.{first}"
     tag = usage.Tag(step if step in usage.STEPS else first)
-    same, _, last = name.rpartition("-")
+    last = name.rpartition("-")[2]
     if first == "distil" and last.isdigit():  # `distil` asks again under the same name with the next number
-        return replace(tag, attempt=int(last), request=hashlib.md5(same.encode(), usedforsecurity=False).hexdigest())
+        return replace(tag, attempt=int(last))
     return tag
 
 
+class CallsUsed(Exception):
+    """End this job's work when it cannot afford the next send."""
+
+
+def counted(done: dict, limit: int | None):
+    """Reserve one send against the job's remaining calls."""
+    if limit is not None and done["calls"] >= limit:
+        raise CallsUsed
+    done["calls"] += 1
+
+    def undo():
+        done["calls"] -= 1
+
+    return undo
+
+
+@contextmanager
+def reserved(take: route.Before):
+    """Book before entering the job's session seam, even if interrupted
+    there. The router claims that booking once and takes another per retry."""
+    back = take()
+    claimed = False
+
+    def claim():
+        nonlocal claimed
+        if claimed:
+            return take()
+        claimed = True
+        return back
+
+    with route.allowance(claim):
+        try:
+            yield
+        except BaseException as exc:
+            if not claimed and back and getattr(exc, "sent", True) is False:
+                back()
+            raise
+
+
 def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, timeout: float,
-           on_event: Callable[[dict], None] | None = None) -> str:
+           on_event: Callable[[dict], None] | None = None, before_send: route.Before | None = None,
+           request: usage.Tag | None = None) -> str:
     """The model's answer to *prompt*. *task* is the ``models.*`` setting
     that picks the model; *name* keeps parallel calls apart; *on_event* is
     given the answer as it is written."""
     if locks.held_here(gitops.commit_lock_path(home)):
         raise RuntimeError("a model call must not hold the ledger lock")
-    from ..invocation import failure_class
-    from ..invocation_sdk import lifecycle
 
     try:
         work = cache_dir(home) / "work"
@@ -80,16 +118,8 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
             sidecar_key="portrait-" + name, skip_orphan_sweep=True, on_event=on_event,
             usage=tag_for(name),
         )
-        from ..accounts import keys
-
-        if keys.contains(spec.prompt) or keys.contains(spec.doctrine or ""):
-            usage_record.refused(spec)
-            raise CallFailed(keys.HELD)
-        refused = ask.spec_billing(spec)
-        if refused is not None:
-            usage_record.refused(spec)
-            raise CallFailed(f"It runs only on a Claude subscription: {refused}", environment=True)
-        lifecycle.sweep_orphan("ask", "portrait-" + name, spec.log)
+        if request:
+            spec = replace(spec, usage=replace(request, step=tag_for(name).step))
     except OSError as exc:
         failed = CallFailed(f"The session could not be prepared: {exc}", environment=True)
         failed.sent = False
@@ -98,22 +128,20 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
         setattr(exc, "sent", False)
         raise
     started = time.monotonic()
-    outcome: Any = ask.summary_session(spec)
-    ok = bool(getattr(outcome, "ok", False))
-    row = {"at": chrono.now_iso(), "name": name, "model": chosen, "ok": ok,
-           **job_days.models(chosen, outcome),
-           "cost_usd": getattr(outcome, "cost_usd", None),
-           "duration_secs": round(time.monotonic() - started, 1)}
-    _journal(home, row)
-    text = str(getattr(outcome, "stdout", "") or "").strip()
-    if not ok:
-        if getattr(outcome, "failure", None) == "timeout":
-            raise CallFailed(f"The model did not answer within {timeout:g} seconds.")
-        raise CallFailed(ask._failure(outcome, home)[2],  # noqa: SLF001
-                         environment=failure_class.outcome_class(outcome) == "environment")
-    if not text:
-        raise CallFailed("The model answered with nothing.")
-    return text
+    outcome: Any = None
+    try:
+        run = usage.current()
+        by_hand = run is None or run.started_by in ("person", "agent")
+        outcome = route.answer(home, route.Ask.session(spec, by_hand=by_hand, before_send=before_send))
+        return outcome.text
+    except CallFailed as exc:
+        outcome = exc
+        raise
+    finally:
+        if outcome is not None and outcome.sent:
+            _journal(home, {"at": chrono.now_iso(), "name": name, "model": getattr(outcome, "model", chosen),
+                            "ok": isinstance(outcome, route.Answer), **job_days.models(chosen, outcome.outcome),
+                            "cost_usd": outcome.cost_usd, "duration_secs": round(time.monotonic() - started, 1)})
 
 
 _FENCED = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.S)
