@@ -2208,12 +2208,15 @@ the overseer's path — each step produces its own receipt line:
 
 **Changing the tools** *(S-NEXT-hook)*. With registration enabled,
 a correction that changes the matcher or event checks for a conflict
-during preview and again before committing the reroute. An event change
-requires deactivating the old registration first. When only the script
-changes, placement and replay can still succeed with an edited registration
-or unreadable settings. The sheet records the correction as applied and
-reports that it left the registration alone. With registration off, the
-correction places the guard without reading settings.
+during preview and again before committing the reroute, including a return
+from another destination. An event change requires deactivating the old
+registration first. A script-only correction also moves a proven earlier
+entry if it still needs updating. It leaves a hand edit alone and reports
+it. With unreadable settings, the correction can proceed only with evidence
+of a registration in this profile. Otherwise activation fails for retry.
+A warning that settings were left alone preserves the previous registration
+status. With registration off, the correction places the guard without
+reading settings.
 
 Activation checks the bytes it will back up. It may move just one unchanged
 handler under the same event from the matcher self-learn last wrote for
@@ -2221,15 +2224,17 @@ that script. Sibling handlers stay under their own matcher. Removing the
 old entry and adding the new one happen in one settings replacement, with
 the usual replay, read-back and undo. The settings file keeps its indentation,
 line endings and any UTF-8 byte-order mark. With no indentation to follow,
-use two spaces.
+use two spaces. If a commit fails without advancing HEAD and the settings
+change is undone, restore the record and its staged version too. Otherwise
+reconciliation could commit a matcher the guard no longer uses.
 
 Use the last `hook-activated` write here (02 §2), with its
 `registered_event` and `registered_matcher`. The backup path identifies
 the profile. For a newly created file, the command in the original commit
 receipt must match this profile. For older writes without these fields,
-walk displaced routings back to recover the tools. Stop inferring at a
-`resolution` entry because a fresh route after reopening can replace the
-old block without saving it. Verification, delegation and leaving settings
+walk displaced routings back to recover the tools. A `resolution` entry or
+a spell at another destination breaks that inference. Keep looking for a
+stored event and matcher. Verification, delegation and leaving settings
 alone prove no write. Deactivation ends ownership. A missing proof, different
 matcher, changed handler, duplicate or wrong event prevents a move. On
 Windows the exact handler under the earlier Bash matcher is also recognized
