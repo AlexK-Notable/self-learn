@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from .. import ask, miner, provenance, refs, statements
+from ..mining.contract import refusal_words
 from . import moments
 
 #: What is shown of one long turn, and of the agent's message before it. All
@@ -185,7 +186,7 @@ class _Talk:
             kept = bool(calls or _said(entry))
         elif kind in ("user", "attachment"):
             kept = (not any(b.get("type") == "tool_result" for b in refs._blocks(entry))  # noqa: SLF001
-                    or self.answered(entry) is not None)
+                    or self.answered(entry) is not None or bool(refusal_words(entry, self.sent)))
         row = _Row(entry if kept else None, *self.before(entry))
         if isinstance(entry.get("uuid"), str):
             self.places[entry["uuid"]] = len(self.rows)
@@ -216,6 +217,8 @@ class _Talk:
         role = refs.role_of(entry, sent=self.sent)
         if role == "user":
             return *_typing(refs._raw_text(entry)), None, ""  # noqa: SLF001
+        if role == "tool_result" and not self.sdk and (reason := refusal_words(entry, self.sent)):
+            return *_typing(reason), None, ""
         found = self.answered(entry) if role == "tool_result" else None
         if found is None:
             return "", (), None, ""

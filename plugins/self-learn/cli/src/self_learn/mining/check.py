@@ -516,7 +516,12 @@ class _Checker:
         evidence, ev_refs = self.evidence(lid, lesson["evidence"])
         if not self.whole(lid, ev_refs):
             return None
-        if lesson["shape"] in USER_SHAPES and not any(r.role == "user" for r in ev_refs):
+        if lesson["shape"] in USER_SHAPES and not any(
+            r.role == "user" or (r.role == "tool_result" and not r.subagent_file
+                                 and any(_shown_match(ev["quote"], text)
+                                         for text in self.spine.typed_spans.get(r.line, ())))
+            for ev, r in zip(evidence, ev_refs)
+        ):
             self.drop(lid, "no-user-evidence", f"a {lesson['shape']} needs a turn the person typed")
             return None
 

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import miner, provenance, refs, rule_evidence, skill_loads, transcript_lines
-from ..mining import discovery, sources, spine, tools
+from ..mining import contract, discovery, sources, spine, tools
 from ..primitives import chrono, names
 
 _SETTLE_SECONDS = 15 * 60
@@ -85,6 +85,7 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
     cutoff, until = (now - timedelta(days=30)).timestamp(), now.timestamp()
     # Who sent what was written after this run began may not be known yet.
     entries = [None if e and (spine.epoch(e.get("timestamp")) or 0) > until else e for e in entries]
+    turns = {} if agent else contract.typed_turns(entries, sent)
     kind = "subagent"
     if agent is None:
         if not sent.complete and any(e and refs.needs_sender_retry(e, sent) for e in entries):
@@ -139,7 +140,7 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
         when = spine.epoch(stamp)
         if when is None or when < cutoff:
             continue
-        typed = refs.role_of(entry, in_subagent_file=bool(agent), sent=sent) == "user"
+        typed = n in turns
         if entry["type"] == "attachment" and not typed:
             continue
         uid = miner._ref_uuid(entry) or _digest([source, n, entry])
@@ -149,7 +150,11 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
         if source in seen or uid in keys:
             flush()
             continue
-        text = _SURROGATE.sub("�", _text(entry, typed))
+        if typed and refs.role_of(entry, sent=sent) == "tool_result":
+            shown = "USER " + tools.clip(" ".join(turns[n]), 900)
+        else:
+            shown = _text(entry, typed)
+        text = _SURROGATE.sub("�", shown)
         if not text:
             continue
         line = f"L{n} {text}"

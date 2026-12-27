@@ -93,7 +93,7 @@ __all__ = [
     "load_run",
     "model_output_json_schema",
     "turn_of",
-    "typed_turn_lines",
+    "typed_turn_lines", "typed_turns", "refusal_words",
     "validate_checked_output",
     "validate_model_output",
     "validate_model_task",
@@ -1042,23 +1042,91 @@ def has_typed_turn_marker(entries: Sequence[dict[str, Any] | None]) -> bool:
     return False
 
 
+def _interactive(e: dict) -> bool:
+    origin = e.get("origin")
+    return (e.get("type") == "user" and not refs.is_sdk(e) and not e.get("isSidechain")
+            and not e.get("isMeta") and not e.get("isCompactSummary") and e.get("promptSource") != "system"
+            and (not isinstance(origin, dict) or origin.get("kind") == "human"))
+
+
+def refusal_words(e: dict, sent: provenance.SentIndex | None) -> str:
+    """Only the separately recorded reason, never text scraped from an error."""
+    text = e.get("userFeedback")
+    if (_interactive(e) and e.get("toolDenialKind") == "user-rejected" and e.get("holdsPersonsWords") is not False
+            and isinstance(text, str) and text.strip() and not provenance.agent_written(e, text, sent)
+            and any(b.get("type") == "tool_result" and b.get("is_error") is True
+                    and text in refs._result_text(b) for b in refs._blocks(e))):
+        return text
+    return ""
+
+
+def _answer(e: dict, calls: dict[str, dict], sent: provenance.SentIndex | None) -> tuple[str, ...]:
+    from .. import statements
+
+    if not _interactive(e):
+        return ()
+    if reason := refusal_words(e, sent):
+        return (reason,)
+    result = e.get("toolUseResult")
+    if not isinstance(result, dict) or "afkTimeoutMs" in result:
+        return ()
+    for block in refs._blocks(e):
+        if block.get("type") != "tool_result" or block.get("is_error"):
+            continue
+        call = calls.get(str(block.get("tool_use_id")))
+        if call is None or any(k in call for k in ("answers", "annotations", "response", "followUp")):
+            continue
+        asked = statements._question_signature(call.get("questions"))
+        if not asked or asked != statements._question_signature(result.get("questions")):
+            continue
+        fields = []
+        for q in call["questions"]:
+            key = q["question"]
+            answers, notes = result.get("answers"), result.get("annotations")
+            answer = answers.get(key) if isinstance(answers, dict) else None
+            if isinstance(answer, str):
+                fields.append(statements._free_answer(answer, q))
+            note = notes.get(key) if isinstance(notes, dict) else None
+            if isinstance(note, dict):
+                fields.append(note.get("notes"))
+        fields.append(result.get("response"))
+        return tuple(t for t in fields if isinstance(t, str) and t.strip()
+                     and t not in ("(notes only)", "(Image attached)", "__other__")
+                     and not provenance.agent_written(e, t, sent))
+    return ()
+
+
+def typed_turns(
+    entries: Sequence[dict[str, Any] | None], sent: provenance.SentIndex | None = None
+) -> dict[int, tuple[str, ...]]:
+    """Physical lines and unredacted typed spans. One interactive result is
+    one turn, even when the person filled in several fields."""
+    interactive = not any(e and refs.is_sdk(e) for e in entries)
+    calls: dict[str, dict] = {}
+    turns: dict[int, tuple[str, ...]] = {}
+    for i, e in enumerate(entries, 1):
+        if not e:
+            continue
+        role = refs.role_of(e, sent=sent)
+        if role == "user":
+            text = refs._raw_text(e)
+            if text.strip():
+                turns[i] = (text,)
+        elif interactive and role == "assistant":
+            for b in refs._blocks(e):
+                if (b.get("type") == "tool_use" and b.get("name") == "AskUserQuestion"
+                        and isinstance(b.get("id"), str) and isinstance(b.get("input"), dict)):
+                    calls[b["id"]] = b["input"]
+        elif interactive and role == "tool_result" and (fields := _answer(e, calls, sent)):
+            turns[i] = fields
+    return turns
+
+
 def typed_turn_lines(
     entries: Sequence[dict[str, Any] | None], sent: provenance.SentIndex | None = None
 ) -> list[int]:
-    """The 1-based physical lines of the typed turns: entries whose
-    ``refs.role_of`` is ``user`` and whose entry text is not blank. ``entries``
-    keeps one slot per line (``None`` for a non-object line), so a line number
-    is the slot's position plus one. This is the one definition of ``T<k>``.
-    A turn an agent wrote (role ``agent``, ``refs`` rule 10) is not a typed
-    turn; pass ``sent`` (``refs.sent_index``) for rule 10's third sign, the
-    one that covers untagged history."""
-    lines: list[int] = []
-    for i, e in enumerate(entries, 1):
-        if not isinstance(e, dict) or refs.role_of(e, sent=sent) != "user":
-            continue
-        if refs._raw_text(e).strip():  # pyright: ignore[reportPrivateUsage]
-            lines.append(i)
-    return lines
+    """One-based physical lines of the typed turns, in T-number order."""
+    return list(typed_turns(entries, sent))
 
 
 def turn_of(typed_lines: Sequence[int], line: int) -> int:

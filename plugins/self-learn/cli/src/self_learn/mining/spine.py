@@ -379,6 +379,8 @@ class Spine:
     #: a subagent's log is cut there. None when no entry carries a time.
     end_ts: float | None = None
 
+    typed_spans: dict[int, tuple[str, ...]] = field(default_factory=dict)
+
     @property
     def first_turn(self) -> int | None:
         return self.new_turns[0] if self.new_turns else None
@@ -600,7 +602,8 @@ def build_spine(
         )
     red = _Redactor()
     entries = session.entries[:last_line]
-    typed = tuple(contract.typed_turn_lines(entries, sent=sent))
+    spans = contract.typed_turns(entries, sent=sent)
+    typed = tuple(spans)
     end_ts = _end_ts(entries)
     subagents = {
         sid: at
@@ -667,7 +670,7 @@ def build_spine(
             assert e is not None
             state = "new" if k in new_turns else "already mined"
             out.append(f"T{k} · L{line} · {state}")
-            out.append("YOU: " + indent_typed(red.raw(refs._raw_text(e))))  # pyright: ignore[reportPrivateUsage]
+            out.append("YOU: " + indent_typed(red.raw("\n".join(spans[line]))))
         new = stretch_new[k]
         shown: list[Any] = []
         relays: list[_Piece] = []
@@ -740,7 +743,7 @@ def build_spine(
         session=session,
         first_line=first_line,
         last_line=last_line,
-        typed_lines=typed,
+        typed_lines=typed, typed_spans=spans,
         new_turns=new_turns,
         stretch_new=stretch_new,
         subagents=subagents,
