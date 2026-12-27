@@ -22,6 +22,7 @@ from ..primitives import chrono
 from ..scan import redact
 from . import SEARCH_CLUE_OPENING, SEARCH_JUDGE_OPENING, answers, call, reader, spend, states
 from .answers import Tally
+from .pieces import own_sessions, remove_own
 from .store import Search
 
 _TOP = 5
@@ -57,7 +58,7 @@ def is_due(home, store, now) -> bool:
     enabled, _ = settings.resolve_setting(home, settings.by_name("occasions.search_enabled"))
     # Allow the seventh nightly slot to open a few hours earlier.
     last = chrono.to_dt(store.meta(_ATTEMPT))
-    return bool(enabled) and (last is None or now >= last + timedelta(days=6, hours=12))
+    return bool(enabled) and (last is None or now >= last + timedelta(days=6, hours=12) or bool(own_sessions(store)))
 
 
 @dataclass
@@ -77,7 +78,7 @@ def _plan(home, store, now, pieces, limit, live):
     seen = {}
     for row in store.occasions(since=since):
         at = chrono.to_dt(row.at)
-        if row.status != "refuted" and at and since <= at <= now:
+        if row.status in ("needs-check", "ready", "landed") and at and since <= at <= now:
             seen[row.lesson] = max(at, seen.get(row.lesson, at))
     previous = store.searches()
     quiet = []
@@ -93,13 +94,14 @@ def _plan(home, store, now, pieces, limit, live):
         # stays ahead of successes from that same run.
         retry = tried is not None and (last is None or tried > last)
         when = tried if retry else last
-        quiet.append((when.timestamp() if when else -math.inf, not retry, rid, placed, sha))
+        again = store.meta(f"search-again:{rid}")
+        quiet.append((not again, when.timestamp() if when else -math.inf, not retry, rid, placed, sha))
 
     all_ids = {p.id for p, _ in pieces}
     oldest = min(at for _, at in pieces)
     batches, batch, pairs = [], {}, 0
     left = 0
-    for n, (_, _, rid, placed, sha) in enumerate(sorted(quiet)):
+    for n, (_, _, _, rid, placed, sha) in enumerate(sorted(quiet)):
         bucket, record = live.buckets[rid], live.records[rid]
         eligible = all_ids
         if placed >= oldest or bucket.scope == "project":
@@ -138,9 +140,23 @@ def _apply(home, store, saved, lessons, now):
                 for item in hits if item["piece_id"] in pieces and item["lesson"] in lessons.records]
         added = store.add_occasions(rows, now=now)
     held = lessons.unreadable.intersection(hit["lesson"] for hit in hits)
+    if hits:
+        undecided = {(o.lesson, o.piece_id) for o in store.occasions(status="cannot-tell")}
+        held_back = {hit["lesson"] for hit in hits if (hit["lesson"], hit["piece_id"]) in undecided}
+    else:
+        held_back = set()
     for row in checked.get("finished", []):
-        if row["lesson"] not in held:
+        rid = row["lesson"]
+        if rid in held:
+            continue
+        if rid in held_back:
+            # A repeated undecided hit proves neither presence nor absence.
+            # Give older searches their turn before trying this lesson again.
+            store.set_meta(f"search-tried:{rid}:{row['text_sha']}", row["at"])
+        else:
             store.save_search(Search(**row))
+        if store.meta("search-again:" + rid):
+            store.set_meta("search-again:" + rid, "")
     if not held:
         store.mark_answer_landed(saved["call"])
     return added
@@ -415,6 +431,7 @@ def _judge(home, store, now, batches, ranked, pieces, live, result, by_hand):
 
 def run(home, store, now, calls=None, by_hand=False) -> dict:
     """Run now. The host checks is_due first, a person may ask at any time."""
+    remove_own(store)
     now = now.astimezone(timezone.utc)
     limit = settings.resolve_int(home, "occasions.search_calls") if calls is None else calls
     result: dict = Tally().report() | dict(

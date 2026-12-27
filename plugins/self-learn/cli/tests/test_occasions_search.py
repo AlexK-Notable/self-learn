@@ -424,7 +424,7 @@ def test_a_search_cut_off_is_finished_the_next_night_though_none_is_due(home, mo
         assert job.run(home, NOW.timestamp())["status"] == "failed"
     done = job.run(home, (NOW + timedelta(days=2)).timestamp())
     assert done["search"] is None and done["left_search"]["found"] == 1 and done["landed"] == 1 and len(fake.prompts) == 2
-    assert "Finished what an earlier run had left: 1 moment when a lesson applied." in done["said"]
+    assert "Finished what an earlier run had left: 1 possible moment." in done["said"]
 
 
 def test_a_refused_search_is_held_and_still_says_how_it_ranked(home, db, monkeypatch):

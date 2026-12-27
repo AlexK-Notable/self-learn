@@ -5403,6 +5403,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   `reason` is the first of these that holds: `no-placement-date` (no usable
   placement date, so nothing can be counted), `came-up-earlier` (a shorter
   window was asked for, and it came up earlier in the last 30 days),
+  `cannot-tell` (a second look could not establish whether the lesson applied
+  within the current placement and the last 30 days, S-NEXT-a4),
   `found-not-counted` (the last search found a moment and none is counted, which
   stands until the next search), `nothing-recorded`, `reader-off`,
   `too-little-read`, `files-held` (some transcripts could not be read yet, so
@@ -6597,9 +6599,13 @@ from and the times it did not hold.
   While a retry is pending, committed reading rows record `turn_ids` to avoid
   replaying resumed or forked copies.
 - **What the reader sees** *(S-264, `portrait/words.py`)*. Beside each turn, the
-  agent's last message before it, whole up to 8,000 characters (a longer one loses
-  its middle and says so), and, where they were answering a question form, by picking
-  or by typing instead, every question with each option's label, description and
+  agent's messages in order, up to 8,000 characters including separators and
+  cut marks. Go back to the previous reply once there is an agent message.
+  Consecutive replies can answer the same report without reopening its form.
+  Keep the newest message first. Spend the remaining space on earlier
+  messages sharing words with the reply, then longer messages. Mark gaps
+  and cuts. If no earlier message is visible, say only that. Where they answer a question form by picking
+  or by typing instead, show every question with each option's label, description and
   preview, as the agent put them. A form over 12,000 characters has its longest texts cut, each with a mark, and keeps
   every question and option. What came before a turn is found by the row each row
   names (`parentUuid`, or `logicalParentUuid` past a compaction), so a stretch they rewound is not taken for it.
@@ -6611,7 +6617,13 @@ from and the times it did not hold.
   guesser comes from a session of its own for each decision, shown the
   conversation up to the agent's last words before the reply, at most 24,000
   characters, by the same links, so that nothing of the reply, of a stretch they
-  rewound, or of what came later is in it. Where the rows do not say what the reply follows, it is
+  rewound, or of what came later is in it. Reserve space for the last agent
+  turn and an earlier report in the latest exchange. Prefer substantial
+  messages, questions and first responses. Keep a short first recommendation
+  alongside the report when both fit in 8,000 characters. Give the remaining
+  space to the person's earlier turns before other reports
+  and brief updates, newest first within each group. Count omitted messages
+  by speaker and present the excerpts in their original order. Where the rows do not say what the reply follows, it is
   not tested. The guess, too, is made one decision a call. The row keeps those words as its `situation` and
   has `blind: true`; a row without `blind` is from before this, was worded by the reader,
   and counts as not blind. Each session also says its part to the person: the wording one the decision, the guessing
@@ -6633,8 +6645,18 @@ from and the times it did not hold.
   anything, the run goes on and then ends as failed, with that as its problem.
 - **Foresight.** Decisions newer than what the model learned are guessed from
   the model first; a second session compares (`same | partly | different`). It is given the
-  reader's `did` with the person's `quote` and what they `picked` beside it, and goes by those
-  two where they differ; the guesser is given none of the three.
+  reader's `did`, the person's reply and what they `picked`. The reply and click
+  take precedence. Only after guessing, the comparison and the miss review
+  reopen the transcript by session and turn UUID under the usual authorship,
+  paste and redaction rules. Beyond 4,000 characters keep the beginning and
+  end of the reply with a mark giving the number of characters omitted. If unavailable the saved
+  excerpt is marked incomplete. No extra copy of the reply goes into the ledger.
+- **Rethink evidence** *(S-NEXT-a4)*. Keep moments cited on either side of
+  current entries whole. To fit 560,000 characters, omit the situation from
+  older uncited moments first, marking the gap. If still too long, share the
+  remaining room among those rows, shortening the long ones and counting
+  omissions when even a short entry cannot fit.
+- **Prediction record.**
   *(S-264.)* A row also keeps `from` (the entries the guess went by, at most three; `[]` when it said there were
   none; absent when it did not say, or named only what does not exist), `topic` (a short heading) and, for a miss,
   `outcome`, below. Older rows get the heading later. Where `from` is absent, the entries that `because` plainly says the
@@ -7214,7 +7236,7 @@ rebuilding the pieces database. An interrupted write leaves the intended
 monthly totals for the next call to finish. If the totals cannot be verified,
 embedding stops.
 
-The positive tier A settings are `occasions.calls_per_night` (12, for the
+The positive tier A settings are `occasions.calls_per_night` (45, for the
 reader, and at most as many again for the second look),
 `occasions.pieces_per_call` (40), `occasions.search_calls` (6 per week),
 `occasions.parallel` (4, used within 1–8), `occasions.timeout_secs` (900

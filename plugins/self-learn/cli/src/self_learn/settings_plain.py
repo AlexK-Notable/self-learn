@@ -195,8 +195,10 @@ _TABLE: dict[str, Plain] = {
         cost="yes"),
     "occasions.calls_per_night": _p("occasions", "Groups of work read in one night",
         "Each night self-learn reads what your agents did and notes where one of your lessons applied and how that "
-        "went. Self-learn reads at most this many groups of work in one night, may use as many calls again to check "
-        "what went wrong, and leaves the rest for the next night. These calls are charged to your API key when “How "
+        "went. At 40 pieces per call, 45 calls read up to 1,800 pieces a night and 12 calls read up to 480. "
+        "The newest work goes first. By default self-learn gives up on work it hasn't read within 7 days. "
+        "A busy day may need a higher limit. "
+        "Self-learn can make as many calls again to check findings. These calls are charged to your API key when “How "
         "the nightly reader is paid for” is “api”.",
         cost="may"),
     "occasions.pieces_per_call": _p("occasions", "Pieces of work in one group",

@@ -298,7 +298,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
     that bears on the cases had to be left out for that. *hearings* is how many
     cases against what is settled can still be heard, *again* what was wrong
     the last time."""
-    from . import distil
+    from . import distil, words as conversation
     from .discuss import _near
 
     entries, theirs, doc, stands = by_id(containers), _theirs(containers, hold), view.portrait(home), view.standing(containers)
@@ -330,6 +330,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
         about = " ".join([settled["text"], *(f"{r.get('situation')} {r.get('did')}" for r in put)])
         told.update({m["id"]: m for m in _near(about, since, set(told), SINCE)})
 
+    replies = conversation.replies(home, (known[i] for i in asked if i in known))
     told_cases = []
     for row in put:
         lines = foresight.went_by(row)
@@ -340,6 +341,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
             "", f"CASE {row['moment']}, {str(row.get('at'))[:10]}" + (f": {_clip(row['topic'], 120)}" if row.get("topic") else ""),
             *(f"  {label}: {_clip(row.get(key) or '(not written down)', 2500 if key == 'did' else 1500)}" for label, key in (
                 ("being decided", "situation"), (guessed, "guessed"), ("because", "because"), (did, "did"))),
+            replies.get(row["moment"], ""),
             f"  {'on this case: ' if _reversed(row) else 'how it compared: ' + row['verdict'] + '. '}{_clip(row.get('why'), 1500)}",
             "  the lines it went by: " + ("not written down" if lines is None else ", ".join(i for i in lines if i in entries) or "none")
             + ("" if lines is None or isinstance(row.get("from"), list) else " (worked out from its reason)"),

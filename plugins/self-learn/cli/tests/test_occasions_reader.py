@@ -553,8 +553,8 @@ def test_the_second_look_decides_without_knowing_who_was_told(desk):
         rows = {row.piece_id: row for row in db.occasions()}
         assert [(rows[i].status, rows[i].result, rows[i].checked) for i in ids] == [
             ("ready", "problem", True), ("ready", "problem", True), ("ready", "followed", True), ("ready", "unclear", True),
-            ("refuted", "ignored", True), ("refuted", "ignored", True)]
-        assert [done[k] for k in ("calls", "usable", "checked", "confirmed", "changed", "refuted")] == [1, 1, 6, 1, 3, 2]
+            ("refuted", "ignored", True), ("cannot-tell", "ignored", True)]
+        assert [done[k] for k in ("calls", "usable", "checked", "confirmed", "changed", "refuted", "cannot_tell")] == [1, 1, 6, 1, 3, 1, 1]
         assert all(row.presence == "absent" for row in rows.values())
         assert checker.run(desk.home, db, NOW)["calls"] == 0
     spec, = model.specs
@@ -665,7 +665,7 @@ def test_a_night_from_the_logs_to_the_ledger(desk, search, monkeypatch):
     assert done["status"] == "ok" and not search.ran and len(model.specs) == 2
     assert sorted((e["result"], e["checked"], e["presence"]) for e in fires(desk.home)) == [
         ("followed", False, "present"), ("ignored", True, "present")]
-    assert done["said"][0] == "Read 3 pieces of work in 1 call and found 3 moments when a lesson applied."
+    assert done["said"][0] == "Read 3 pieces of work in 1 call and reported 3 possible moments."
     assert "Recorded 2 moments." in done["said"]
     kept = job.runs(desk.home, 5)[-1]
     assert kept["reader"]["usage"] == {} and "cost_usd" in kept["reader"] and "paint" not in json.dumps(kept)

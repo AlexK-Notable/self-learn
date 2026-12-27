@@ -116,6 +116,12 @@ class Summary:
         except (sqlite3.Error, OSError):
             return {}
 
+    @cached_property
+    def _undecided(self) -> dict[str, datetime]:
+        from . import store
+
+        return store.undecided(self.home, since=self.now - timedelta(days=WINDOW_DAYS), now=self.now)
+
     def _counted(self, record: Record, days: int | None = None) -> list[tuple[datetime, dict]]:
         """This lesson's occasions since its current placement, without those
         somebody looked at and set aside as mistaken."""
@@ -206,6 +212,8 @@ class Summary:
         if self._counted(record, WINDOW_DAYS):
             return "came-up-earlier"
         search = self._search(record)
+        if (uncertain := self._undecided.get(record.id)) and uncertain >= placed:
+            return "cannot-tell"
         if search is not None and search.found:
             return "found-not-counted"
         read = self._read(WINDOW_DAYS)
@@ -229,6 +237,7 @@ class Summary:
             return f"Looked for in {WINDOW_DAYS} days of work, did not come up."
         if row["reason"]:
             plain = {
+                "cannot-tell": "Self-learn could not tell whether this lesson came up.",
                 "no-placement-date": "We do not know when this lesson was put in place, so its moments cannot be "
                                      "counted.",
                 "came-up-earlier": f"Did not come up in {self.days} days, but it did earlier in the last "

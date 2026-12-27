@@ -54,7 +54,7 @@ def stand_in(monkeypatch, coverage=None, searches=None, reader=True) -> dict:
             return value
         return ask
 
-    store = SimpleNamespace(coverage=answer("coverage", coverage), searches=answer("searches", searches or {}))
+    store = SimpleNamespace(undecided=lambda *a, **kw: {}, coverage=answer("coverage", coverage), searches=answer("searches", searches or {}))
     spend = SimpleNamespace(status=lambda home, now: {"stopped": False})
     for name, module in (("store", store), ("spend", spend)):
         monkeypatch.setitem(sys.modules, f"self_learn.occasions.{name}", module)
