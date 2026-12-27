@@ -19,7 +19,7 @@ from ruamel.yaml import YAML
 from .. import conditions, gitops, report, scan, settings, skill_loads, telemetry
 from .. import notices as project_notices
 from ..always_loaded import is_always_loaded
-from ..ledger import discover_buckets
+from ..ledger import Bucket, discover_buckets
 from ..primitives import chrono
 from ..records import Record, RecordError, is_replacement
 
@@ -747,7 +747,7 @@ def premise_refreshes(
     return out
 
 
-def _placement_where(record: Record, reading: dict) -> str:
+def _placement_where(bucket: Bucket, record: Record, reading: dict) -> str:
     """A measured block path when known, otherwise the current routed place."""
     if reading.get("group"):
         return str(reading["group"])
@@ -760,7 +760,8 @@ def _placement_where(record: Record, reading: dict) -> str:
         target = "SKILL.md"
     elif target == "new-skill":
         target = f"{route.get('new_skill')}/SKILL.md"
-    return f"{record.scope} — {target}"
+    scope = f"project {bucket.name}" if bucket.scope == "project" else record.scope
+    return f"{scope} — {target}"
 
 
 def premise_facts(
@@ -807,7 +808,7 @@ def premise_facts(
         broken: list[dict[str, str]] = []
         failing: list[dict[str, str]] = []
         unmeasurable = 0
-        for _bucket, rec in placed:
+        for bucket, rec in placed:
             for premise in rec.premises or []:
                 if premise.get("probe") is None:
                     continue
@@ -821,7 +822,9 @@ def premise_facts(
                          "reason": _staged_reason(tail[-1].get("reason"))}
                     )
             for pid in premises.PLACEMENT_PREMISE_IDS:
-                rows_ = history.get((rec.id, pid), [])
+                rows_ = premise_sweep.placement_rows_since_route(
+                    history.get((rec.id, pid), []), (rec.routing or {}).get("routed_at")
+                )
                 if not rows_:
                     continue
                 judged = premise_sweep.judge_placement(rows_)
@@ -829,12 +832,15 @@ def premise_facts(
                     unmeasurable += 1
                 elif judged.verdict == premises.VERDICT_MOVED and judged.confirmed:
                     latest = rows_[-1]
+                    since = _staged_reason(latest.get("failing_since") or judged.since)
+                    if not latest.get("failing_since") or latest.get("failing_since_lower_bound"):
+                        since = "at least since " + since
                     failing.append({
                         "placement": f"{rec.id}{pid}",
-                        "where": _staged_reason(_placement_where(rec, latest), limit=500),
+                        "where": _staged_reason(_placement_where(bucket, rec, latest), limit=500),
                         "failed_check": premise_sweep._PLACEMENT_CLAIMS[pid],
                         "reason": _staged_reason(premise_sweep._reading_words(latest), limit=300),
-                        "since": _staged_reason(judged.since),
+                        "since": since,
                         "last_observed": _staged_reason(latest.get("observed_at") or latest["sweep"]),
                     })
         row["broken_probes"] = broken

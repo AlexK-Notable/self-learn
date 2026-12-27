@@ -196,6 +196,55 @@ def fake_reach(monkeypatch, env, ids, **fields):
     return knobs
 
 
+def test_review_dates_the_same_failure_across_history_eviction_and_restarts(env, sw, monkeypatch):
+    from self_learn.overseer import health
+
+    seed(env, A)
+    knobs = fake_reach(monkeypatch, env, [A], state="unreachable", reason="plugin-disabled")
+
+    def failures():
+        facts = health.premise_facts(env.ledger, cache_dir=sw.cache)
+        assert facts["state"] == "ok"
+        return [f["since"] for f in facts["failing_placements"] if f["placement"] == f"{A}@reach"]
+
+    sw.sweep()
+    first = sw.history()[A, "@reach"][0]["observed_at"]
+    for _ in range(4):
+        sw.sweep()
+    assert len(sw.history()[A, "@reach"]) == 3
+    assert failures() == [first]
+    knobs.update(reason="missing")
+    sw.sweep()
+    changed = sw.history()[A, "@reach"][-1]["observed_at"]
+    assert failures() == []
+    sw.sweep()
+    assert failures() == [changed]
+    seed(env, A, routed_at="2026-11-07T20:00:00Z")
+    assert failures() == []
+    sw.sweep()
+    after_move = sw.history()[A, "@reach"][-1]["observed_at"]
+    assert failures() == []
+    sw.sweep()
+    assert failures() == [after_move]
+
+
+def test_old_failure_stays_a_lower_bound_even_after_the_old_rows_expire(env, sw, monkeypatch):
+    from self_learn.overseer import health
+
+    seed(env, A)
+    fake_reach(monkeypatch, env, [A], state="unreachable", reason="plugin-disabled")
+    sw.sweep()
+    history = sw.history()
+    old = history[A, "@reach"][0]
+    old.pop("failing_since", None)
+    premise_sweep._store_history(sw.cache, history)
+    for _ in range(4):
+        sw.sweep()
+    facts = health.premise_facts(env.ledger, cache_dir=sw.cache)
+    reach, = [f for f in facts["failing_placements"] if f["placement"] == f"{A}@reach"]
+    assert reach["since"] == "at least since " + old["observed_at"]
+
+
 # ====================================================== the setting (tier C)
 
 

@@ -4,7 +4,7 @@ from ruamel.yaml import YAML
 
 from self_learn import conditions, premise_sweep
 from self_learn.overseer import run
-from support import make_env, make_home
+from support import make_behavior, make_env, make_home
 from test_overseer_phase_b_facts import A, B, SWEEP_1, SWEEP_2, SWEEP_3, _seed, _store
 
 
@@ -37,11 +37,37 @@ def test_confirmed_failures_explain_the_observation_place_and_first_matching_swe
     assert detail in str(failures)
     by_id = {f["placement"]: f for f in failures}
     canon = by_id[f"{A}@canon"]
-    assert canon["since"] == SWEEP_2 and "obsolete" not in str(canon)
+    assert canon["since"] == "at least since " + SWEEP_2 and "obsolete" not in str(canon)
     assert "skill:s" in canon["where"] and "SKILL.md" in canon["where"]
     intact = by_id[f"{B}@intact"]
     assert "/example/SKILL.md" in intact["where"] and "managed block gone" in intact["reason"]
     assert "withheld" in by_id[f"{B}@reach"]["reason"] and secret not in str(packet)
+
+
+def _project_failure(tmp_path, routed_at):
+    home = make_home(tmp_path)
+    resolved = home / "projects" / "demo-compiler" / "resolved"
+    resolved.mkdir(parents=True)
+    record = make_behavior(scope="project", record_id=A)
+    record.set_routing({"routed_at": routed_at, "destination": "claude-md", "by": "human"})
+    record.set_status("routed")
+    record.write(resolved / f"{A}.md")
+    fact = premise_sweep._Fact(A, "@reach", "failing", "missing", "missing")
+    _store(premise_sweep.default_cache_dir(home), [
+        premise_sweep._fact_row(fact, stamp) for stamp in (SWEEP_1, SWEEP_2)
+    ])
+    row = _rows(_packet(home, tmp_path / "second"))["premise-check"]
+    assert row["state"] == "ok" and row["placed_lessons"] == 1
+    return row["failing_placements"]
+
+
+def test_where_names_the_project(tmp_path):
+    failure, = _project_failure(tmp_path, SWEEP_1)
+    assert "demo-compiler" in failure["where"] and "CLAUDE.md" in failure["where"]
+
+
+def test_readings_before_another_route_do_not_describe_the_new_file(tmp_path):
+    assert _project_failure(tmp_path, SWEEP_3) == []
 
 
 def _large_packet(tmp_path, monkeypatch):

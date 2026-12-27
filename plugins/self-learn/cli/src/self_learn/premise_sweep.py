@@ -1350,6 +1350,28 @@ def _reading_words(row: Mapping) -> str:
     return shown or detail or "no detail"
 
 
+def placement_rows_since_route(rows: list[dict], routed_at: object) -> list[dict]:
+    """Only observations of the current placement may confirm its failure."""
+    routed = chrono.to_dt(routed_at)
+    if routed is None:
+        return rows
+    return [r for r in rows if (chrono.to_dt(r.get("observed_at") or r.get("sweep")) or routed) >= routed]
+
+
+def _carry_failure(prior: list[dict], row: dict) -> None:
+    """Preserve the start of this run of failures past history eviction.
+    The first retained row of an older cache gives only a lower bound."""
+    if not row.get("failing"):
+        return
+    if not prior or not prior[-1].get("failing") or prior[-1].get("value_sha") != row["value_sha"]:
+        row["failing_since"] = row["observed_at"]
+        return
+    last = prior[-1]
+    row["failing_since"] = last.get("failing_since") or judge_placement(prior).since
+    if not last.get("failing_since") or last.get("failing_since_lower_bound"):
+        row["failing_since_lower_bound"] = True
+
+
 def _placement_reading(
     pid: str, rows: list[dict], routed_at: object, last_sweep: object, now_epoch: float
 ) -> tuple[str, str]:
@@ -1358,16 +1380,14 @@ def _placement_reading(
     if not rows:
         when = str(last_sweep) if last_sweep else "never"
         return premises.VERDICT_UNAVAILABLE, f"no sweep has measured it yet; last sweep {when}"
-    routed = chrono.to_dt(routed_at)
-    if routed is not None:
-        current = [r for r in rows if (chrono.to_dt(r.get("observed_at") or r.get("sweep")) or routed) >= routed]
-        if not current:
-            last_at = rows[-1].get("observed_at") or rows[-1].get("sweep")
-            return premises.VERDICT_UNAVAILABLE, (
-                f"placed again ({routed_at}) after the last sweep that measured it ({last_at}); "
-                "the next sweep measures the new placement"
-            )
-        rows = current
+    current = placement_rows_since_route(rows, routed_at)
+    if not current:
+        last_at = rows[-1].get("observed_at") or rows[-1].get("sweep")
+        return premises.VERDICT_UNAVAILABLE, (
+            f"placed again ({routed_at}) after the last sweep that measured it ({last_at}); "
+            "the next sweep measures the new placement"
+        )
+    rows = current
     judged = judge_placement(rows)
     latest = judged.row or rows[-1]
     at = str(latest.get("observed_at") or latest.get("sweep"))
@@ -1664,7 +1684,7 @@ def run(
     # keys are carried; once every file parses, a lesson no longer routed
     # is dropped.
     written = {(str(row["record"]), str(row["premise"])) for row in rows}
-    live = {rec.id for _b, rec in placed}
+    live = {rec.id: (rec.routing or {}).get("routed_at") for _b, rec in placed}
     fresh: History = {
         key: list(kept)
         for key, kept in history.items()
@@ -1673,6 +1693,9 @@ def run(
     for row in rows:
         key = (str(row["record"]), str(row["premise"]))
         prior = fresh.get(key, [])
+        if row["kind"] == KIND_PLACEMENT:
+            prior = placement_rows_since_route(prior, live.get(key[0]))
+            _carry_failure(prior, row)
         if row.get("cause") == premises.CAUSE_MOUNT_ABSENT:
             row["absent_since"] = _absent_since(prior[-1] if prior else None, row)
         fresh[key] = [*prior, row][-HISTORY_KEEP:]

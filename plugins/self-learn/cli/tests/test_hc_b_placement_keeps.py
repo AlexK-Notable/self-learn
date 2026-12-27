@@ -301,8 +301,9 @@ def _store(home: Path, history: dict) -> Path:
     return cache
 
 
-def test_a_kept_pair_is_not_a_failing_placement_nor_a_mover(tmp_path):
+def test_a_kept_pair_is_not_a_failing_placement_nor_a_mover(tmp_path, monkeypatch):
     home = make_env(tmp_path).ledger
+    monkeypatch.setattr(verbs, "_now_iso", lambda: "2026-11-30T12:00:00Z")
     _routed(home, A)
     fact = _canon_fact()
     (kept,) = premise_sweep._apply_keeps(home, [fact], found=_found(_keep(fact)))
