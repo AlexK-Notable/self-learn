@@ -38,6 +38,10 @@ def write(folder: Path, text: str) -> Path:
     One nobody was given for a day goes. One call at a time per folder, in
     any process: a cleanup that found a file expired must not remove it once
     another call has been given it."""
+    from .accounts import keys
+
+    if keys.contains(text):
+        raise BriefFileError("A held API key occurs in the instructions.")
     data = text.encode()
     path = folder / f"doctrine-{hashlib.sha256(data).hexdigest()[:24]}.md"
     try:

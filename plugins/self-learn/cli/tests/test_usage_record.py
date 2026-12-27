@@ -16,7 +16,7 @@ from support import make_home
 from self_learn import invocation, serve, usage
 from self_learn.index.gemini import GeminiEmbedder, GeminiEmbedError
 from self_learn.invocation_sdk import backend
-from self_learn.occasions import billing
+from self_learn.accounts import prices, keys
 from self_learn.occasions import call as occasions_call
 from self_learn.portrait import call as portrait_call
 from self_learn.sdksession.fake import FakeSdkClient
@@ -31,7 +31,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "_held", [])
     monkeypatch.setattr(db, "_lost", {})
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
-                 "CLAUDE_CODE_USE_FOUNDRY", billing.KEY_ENV):
+                 "CLAUDE_CODE_USE_FOUNDRY", keys.ANTHROPIC):
         monkeypatch.delenv(name, raising=False)
     home = make_home(tmp_path)
     monkeypatch.setenv("SELF_LEARN_HOME", str(home))
@@ -106,27 +106,27 @@ def test_a_session_is_saved_with_what_each_model_used(home, monkeypatch):
         (OPUS, "answer", 10, 100, None, 40, 50, 0.4), ("claude-haiku-5-5", "side", 5, 0, None, 0, 6, 0.1)]
     assert one(home, "plan_windows", "plan_window, status, used_fraction, resets_at") == (
         "five_hour", "allowed_warning", 0.91, "2026-12-23T04:26:40.000Z")
-    want = sum(billing.estimate(m, u) for m, u in (
+    want = sum(prices.estimate(m, u) for m, u in (
         (OPUS, {"input_tokens": 10, "output_tokens": 50, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 40}),
         ("claude-haiku-5-5", {"input_tokens": 5, "output_tokens": 6})))
     assert one(home, "call_totals", "reported_usd, estimated_usd") == (0.5, pytest.approx(want))
 
 
 def test_a_part_saved_before_its_model_had_a_price_gets_its_estimate_later(home, monkeypatch):
-    old, known = "claude-opus-5-5", billing._EARLIER
+    old, known = "claude-opus-5-5", prices._EARLIER
     used = {"inputTokens": 10, "outputTokens": 50, "cacheReadInputTokens": 100, "cacheCreationInputTokens": 40}
-    monkeypatch.setattr(billing, "_EARLIER", {})
+    monkeypatch.setattr(prices, "_EARLIER", {})
     with usage.run("ask", home=home, started_by="agent"):
         drive(monkeypatch, spec_of(home), INIT, reply(model=old), result(model_usage={
             old: used, "claude-haiku-5-5": {"inputTokens": 5, "outputTokens": 6}, "claude-sonnet-3": {"inputTokens": 5, "outputTokens": 6},
             "claude-sonnet-5-5": {"inputTokens": 5}, "claude-fable-5-1": {"inputTokens": 5, "outputTokens": 6}}))
     before = {m: rest for m, *rest in every(home, "calls JOIN call_models ON call_id = id", "model, estimated_usd, price_list")}
     assert before[old] == [None, None] and before["claude-haiku-5-5"][0] is not None
-    monkeypatch.setattr(billing, "_EARLIER", known)
-    monkeypatch.setattr(billing, "PRICES_OF", "2027-01-01")
+    monkeypatch.setattr(prices, "_EARLIER", known)
+    monkeypatch.setattr(prices, "PRICES_OF", "2027-01-01")
     assert record.estimate_again(home) == 1
     after = {m: rest for m, *rest in every(home, "calls JOIN call_models ON call_id = id", "model, estimated_usd, price_list")}
-    want = billing.estimate(old, {"input_tokens": 10, "output_tokens": 50, "cache_read_input_tokens": 100,
+    want = prices.estimate(old, {"input_tokens": 10, "output_tokens": 50, "cache_read_input_tokens": 100,
                                   "cache_creation_input_tokens": 40})
     assert after.pop(old) == [pytest.approx(want), "2027-01-01"]
     del before[old]
@@ -272,8 +272,8 @@ def test_a_portrait_call_refused_for_its_bill_names_who_would_have_paid(home, mo
 
 
 def test_an_occasions_call_over_its_allowance_is_saved_as_not_started(home, monkeypatch):
-    (home / "config.yaml").write_text("occasions:\n  route: api\n  reader_enabled: true\n  api_monthly_usd: 0.0001\n", encoding="utf-8")
-    monkeypatch.setenv(billing.KEY_ENV, "placeholder")
+    (home / "config.yaml").write_text("accounts:\n  order: anthropic-key\noccasions:\n  route: api\n  reader_enabled: true\n  api_monthly_usd: 0.0001\n", encoding="utf-8")
+    monkeypatch.setenv(keys.ANTHROPIC, "placeholder")
     with pytest.raises(occasions_call.CallFailed):
         occasions_call.answer(home, name="n", doctrine="d", prompt="p", job="reader")
     assert one(home, "calls", "step, payer, ending") == ("occasions.read", "api-key", "not-started")

@@ -438,6 +438,9 @@ def _evaluate(argv: list[str]) -> int:
 
 
 def main() -> int:
+    from .accounts import keys
+
+    keys.hold()
     if sys.argv[1:2] == ["evaluate"]:
         code = _evaluate(sys.argv[2:])
         # No interpreter shutdown: the stdin reader thread may still be
@@ -445,10 +448,6 @@ def main() -> int:
         # finalization, and no stream is flushed a second time (M6). Every
         # byte the decision writes was already flushed by ``_emit``.
         os._exit(code)
-    if "SELF_LEARN_ANTHROPIC_API_KEY" in os.environ or "ANTHROPIC_API_KEY" in os.environ:
-        from .occasions import billing
-
-        billing.hold_key()
     parser = argparse.ArgumentParser(prog="self-learn-hook")
     parser.add_argument("event", choices=("session-start", "read-observed"))
     session_start = parser.parse_args().event == "session-start"

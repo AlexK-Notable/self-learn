@@ -15,7 +15,7 @@ windows = pytest.mark.skipif(os.name != "nt", reason="native Windows capture")
 linux = pytest.mark.skipif(os.name == "nt", reason="Linux capture contract")
 BASIC = {"init", "list", "show", "teach", "host"}
 LEDGER = set("""
-bucket canary case config confirm-held confirm-recurrence defer dismiss-suspect
+accounts bucket canary case config confirm-held confirm-recurrence defer dismiss-suspect
 followup grant index link note notice occasions proposal provenance push read reclassify reconcile reconsider rehome
 reject reopen report rescope revise select sentinel statement status supersede telemetry title undefer usage user-model
 """.split())
@@ -65,7 +65,7 @@ SUBFORMS = {
     "canary plant": {L},
     **dict.fromkeys(("case record", "case show", "case list", "case observe", "case receipt", "case index",
                      "case refreeze"), {L}),
-    **dict.fromkeys(("usage status", "usage import", "doctor usage"), {L}),
+    **dict.fromkeys(("usage status", "usage import", "doctor usage", "accounts trial"), {L}),
     **dict.fromkeys(("statement add", "statement list"), {L}),
     **dict.fromkeys(("grant add", "grant revoke", "grant list"), {L}),
     **dict.fromkeys(("user-model show", "user-model add", "user-model lapse", "user-model tell",
@@ -74,6 +74,7 @@ SUBFORMS = {
     **dict.fromkeys(("user-model learn", "user-model refresh-words", "user-model ask", "user-model discuss",
                      "user-model findings"), {L, S}),
     "occasions status": {L}, **dict.fromkeys(("occasions read", "occasions search"), {L, S}),
+    "doctor accounts": {L, S},
     "doctor settings": {L},
     **dict.fromkeys(("doctor invocation", "doctor miner", "doctor premises"), {S}),
     **dict.fromkeys(("config get", "config set", "config unset"), {L}),
@@ -390,6 +391,9 @@ user-model place: --how --instead-of --json --under --words
 user-model take-off: --json --under
 user-model findings: --check-only --dry-run --json
 user-model put-away: --back --json
+accounts:
+accounts trial: --count --file --max-usd --note --on
+doctor accounts:
 usage:
 usage import: --dry-run --json --session-copies
 usage status: --json

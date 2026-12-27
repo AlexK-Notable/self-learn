@@ -163,11 +163,14 @@ class TestConfigGet:
         # emergency-rollback lever) join the two pre-existing
         # spawn-containment switches as tier "C".
         assert c_names == {
+            "worker.enabled",
             "worker.autokick",
             "miner.autokick",
             "titles.enabled",  # Owner-controlled automatic title job.
             "occasions.reader_enabled", "occasions.search_enabled",
             "occasions.route", "occasions.embed_monthly_usd", "occasions.api_monthly_usd",
+            "accounts.openai_monthly_usd", "accounts.gemini_monthly_usd", "accounts.other_sign_in",
+        "accounts.order", "accounts.opened", "accounts.gemini_paid_project",
             "user_model.enabled",  # S-253: reading the person's conversations.
             "steward.enabled",
             "provider.name",

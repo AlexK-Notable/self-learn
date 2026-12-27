@@ -74,8 +74,9 @@ def _default_value(setting: settings.Setting) -> object:
 def _two_numbers(setting: settings.Setting) -> tuple[object, object]:
     """Two numbers that the entry's own `validate` takes as they are, and
     that are not its default: 999 and 111 where it has no highest value,
-    smaller ones where it has (S-290)."""
-    numbers = [int(n) if setting.kind == "int" else float(n) for n in (999, 111, 2, 5, 4)]
+    smaller ones for tight ceilings and larger ones for token budgets."""
+    candidates = (999, 111, 2, 5, 4, 10_000, 20_000)
+    numbers = [int(n) if setting.kind == "int" else float(n) for n in candidates]
     first, second, *_ = [n for n in numbers if n != _default_value(setting)
                          and (setting.validate is None or setting.validate(n) == n)]
     return first, second
@@ -321,7 +322,8 @@ def test_malformed_config_warns_and_falls_back(name, tmp_path, capsys):
     setting = settings.by_name(name)
     _write_config(home, setting.config_section, setting.config_key, "not-a-real-value")
     value, source = settings.resolve_setting(home, setting)
-    if name in ("occasions.embed_monthly_usd", "occasions.api_monthly_usd"):
+    if name in ("occasions.embed_monthly_usd", "occasions.api_monthly_usd",
+                "accounts.openai_monthly_usd", "accounts.gemini_monthly_usd"):
         assert (value, source) == (0.0, f"config:{name}")
     else:
         assert value == _default_value(setting)
@@ -535,7 +537,7 @@ def test_accepts_entries_clamp_on_read_exactly_like_any_other_validate(name, tmp
 #: on/off (and `auto`, the old default, read as on) as `off`, never as its
 #: default `on`, so a mistyped rollback fails closed (03-decisions.md S-107
 #: part 6).
-_FAIL_CLOSED_FOLDS = {"overseer.skill_writing": "off"}
+_FAIL_CLOSED_FOLDS = {"overseer.skill_writing": "off", "occasions.route": "subscription", "accounts.order": "plan"}
 
 
 @pytest.mark.parametrize("name", _ACCEPTS_NAMES)
@@ -1018,7 +1020,7 @@ def test_worker_notifications_suppressed_reads_config(tmp_path, monkeypatch):
     assert worker._notifications_suppressed() is True
 
 
-def test_worker_run_repair_kill_switch_reads_config(env, sdk_fake_worker, monkeypatch):
+def test_worker_run_repair_kill_switch_reads_config(drafting_enabled, env, sdk_fake_worker, monkeypatch):
     """The ONE inline rewire (`worker.run`'s `repairs_enabled` line) that
     has no standalone public function to call directly — driven through
     a REAL `worker.run()`, mirroring `test_repair.py::test_b9_kill_

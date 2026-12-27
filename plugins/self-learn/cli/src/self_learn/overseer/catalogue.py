@@ -55,7 +55,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import domain, hosts as hosts_mod, reachability, rule_evidence, telemetry
-from ..compilers import _iso, _reference_block, entry_line
+from ..compilers import _iso, _reference_block, entry_line, expected_paths
 from ..ledger import Bucket, discover_buckets
 from ..ledger_ops import UNREADABLE_RECORD_ERRORS, bucket_project_path
 from ..primitives import chrono, names
@@ -373,7 +373,7 @@ def placed_lessons(
             key=key,
             kind=kind,
             title=f"{_file_label(kind, target)}, reached by {'; '.join(owners)}",
-            loaded=_loaded(kind, target, user_claude_md),
+            loaded=_loaded(kind, target, user_claude_md, [record for _, record in members]),
             target=target,
             window_days=window,
             lessons=tuple(
@@ -541,17 +541,17 @@ def _file_label(kind: str, target: Path) -> str:
     return target.name  # CLAUDE.md or CLAUDE.local.md
 
 
-def _loaded(kind: str, target: Path, user_claude_md: Path) -> str:
+def _loaded(kind: str, target: Path, user_claude_md: Path, records: list[Record]) -> str:
     """How a surface reaches a session, in a sentence."""
     if kind == KIND_SKILL:
         return "when Claude invokes the skill (only its description is in every session)"
     if kind == KIND_REFERENCE:
         return "only when read; the SKILL.md or CLAUDE.md carries a pointer to it"
     if kind == KIND_RULES:
-        return (
-            "when a file matching the rule file's paths is read "
-            "(a rule file with no paths loads every session)"
-        )
+        paths = expected_paths(records)
+        if not paths:
+            return "every session in scope (the rule file has no path restriction)"
+        return "when a file matching any of these patterns is read: " + json.dumps(paths, ensure_ascii=False)
     if kind == KIND_CLAUDE_MD and target == user_claude_md:
         return "every session, in every project"
     return "every session started in that repository"

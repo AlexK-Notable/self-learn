@@ -208,7 +208,7 @@ def test_routes_reject_other_billing_and_keep_the_key_local(logs, monkeypatch):
     for key in ("SELF_LEARN_PROVIDER", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
                 "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "SELF_LEARN_ANTHROPIC_API_KEY"):
         monkeypatch.delenv(key, raising=False)
-    fake = FakeBackend([Text("ok"), Text("searched"), Text("paid"), Exits(1, "placeholder")])
+    fake = FakeBackend([Text("ok"), Text("fallback"), Text("searched"), Text("paid"), Exits(1, "placeholder")])
     monkeypatch.setattr(ask, "_backend", fake)
     kwargs = dict(name="first", doctrine="shared", prompt="private words")
     monkeypatch.setenv("SELF_LEARN_OVERRIDE_OCCASIONS_ROUTE", "api")
@@ -220,17 +220,18 @@ def test_routes_reject_other_billing_and_keep_the_key_local(logs, monkeypatch):
         call.answer(home, job="reader", **kwargs)
     assert exc.value.environment
     (home / "config.yaml").write_text("occasions:\n  route: api\n")
-    with pytest.raises(call.CallFailed, match="SELF_LEARN_ANTHROPIC_API_KEY"):
-        call.answer(home, job="reader", **kwargs)
+    fallback = call.answer(home, job="reader", **kwargs)
+    assert fallback.text == "fallback" and fallback.account == "plan"
+    assert not backend.options_kwargs(fake.specs[-1])["env"]["ANTHROPIC_API_KEY"]
     monkeypatch.setenv("SELF_LEARN_ANTHROPIC_API_KEY", "placeholder")
     monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
     with pytest.raises(call.CallFailed, match="Bedrock"):
         call.answer(home, job="reader", **kwargs)
     monkeypatch.delenv("CLAUDE_CODE_USE_BEDROCK")
-    # The search stays on the plan login: neither key reaches it.
-    assert call.answer(home, job="search", **kwargs).text == "searched"
-    assert len(fake.specs) == 2 and not any(
-        backend.options_kwargs(fake.specs[-1])["env"][key] for key in ("ANTHROPIC_API_KEY", "SELF_LEARN_ANTHROPIC_API_KEY"))
+    result = call.answer(home, job="search", **kwargs)
+    assert result.text == "searched" and result.account == "anthropic-key" and len(fake.specs) == 3
+    with pytest.raises(ProviderRefused, match="not booked"):
+        backend.options_kwargs(fake.specs[-1])
     assert call.answer(home, job="checker", **kwargs).text == "paid"
     paid = fake.specs[-1]
     with pytest.raises(ProviderRefused, match="not booked"):  # it is settled: one booking, one launch

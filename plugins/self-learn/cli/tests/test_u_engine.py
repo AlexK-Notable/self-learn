@@ -1191,11 +1191,26 @@ def test_pol1_both_build_can_use_tool_bodies_are_byte_unchanged_since_a0c67be():
     # another DENY-only addition, in ecd3296 (S-124; design r2 §3.3;
     # 17-invocation-runbook.md §1c, the `Containment.read_denied_names`
     # field). The body is pinned from that commit on.
+    # 2026-12-26 (W-626, decided by the orchestrator under the user's
+    # delegation, 02-schema.md §3a.22): 7c56e9cd keeps private paths
+    # denied even with the CLI worker's enforcement hatch open. The UI
+    # denies reads of private paths, Grep above them and absolute or
+    # climbing Glob patterns. In 209d69b5 both callbacks first refuse
+    # file paths with surrounding whitespace, a leading ~ or a variable,
+    # including Glob patterns and Grep file filters. These additions
+    # only refuse more and allow nothing new. Both bodies are pinned
+    # from 209d69b5 on.
+    # 2026-12-27 (W-626, decided by the orchestrator under the user's
+    # delegation, 02-schema.md §3a.22): in f924f343 UI file targets and
+    # CLI scoped writes must be absolute because the process and session
+    # can start in different directories. Relative UI Grep filters cannot
+    # climb either. Both changes only refuse more and allow nothing new.
+    # Both bodies are pinned from f924f343 on.
     targets = [
-        (cli_charter_path, "build_can_use_tool", "ecd3296"),
+        (cli_charter_path, "build_can_use_tool", "f924f343"),
         (cli_charter_path, "CharterPaths", "a0c67be"),
         (cli_charter_path, "CharterPatternUnsupported", "a0c67be"),
-        (ui_charter_path, "build_can_use_tool", "a0c67be"),
+        (ui_charter_path, "build_can_use_tool", "f924f343"),
         (ui_charter_path, "CharterPaths", "a0c67be"),
         (ui_charter_path, "CanonReadRootsUnavailable", "a0c67be"),
     ]

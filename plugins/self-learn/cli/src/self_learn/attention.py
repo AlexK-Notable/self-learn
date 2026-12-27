@@ -1078,7 +1078,7 @@ def _hold_events(home: Path, cache: Path) -> list[tuple[str, str, str, str]]:
         # A night that ended well may have made no call: only one that failed
         # says anything about the login.
         if row.get("job") == "user-model" and row.get("result") == "failed":
-            events.append((str(row.get("at") or ""), "You page", "held", str(row.get("reason") or "")))
+            events.append((str(row.get("at") or ""), "You page", "held", _held_cause(row)))
     try:
         login = json.loads((cache / "attention" / "login-ok.json").read_text("utf-8"))
         if isinstance(login, dict) and isinstance(login.get("at"), str):
@@ -1156,9 +1156,20 @@ def _in_hold(events: list[tuple[str, str, str, str]], at: str) -> bool:
     return held
 
 
+def _held_cause(row: dict) -> str:
+    """New host rows carry only a known next step beside the generic reason."""
+    if row.get("job") == "user-model" and row.get("fix") in failure_class.ROUTED_FIXES:
+        return row["fix"]
+    return str(row.get("reason") or "failed")
+
+
+def _hold_fix(cause: str) -> str | None:
+    return cause if cause in failure_class.ROUTED_FIXES else failure_class.hold_fix(cause)
+
+
 def _hold_key(cause: str) -> str | None:
-    fix = failure_class.hold_fix(cause)
-    if fix in (failure_class.LOGIN_FIX, failure_class.API_KEY_FIX):
+    fix = _hold_fix(cause)
+    if fix in (failure_class.LOGIN_FIX, failure_class.API_KEY_FIX, failure_class.DEDICATED_KEY_FIX):
         return "credentials"
     if fix is not None and "credit" in fix:
         return "money"
@@ -1184,13 +1195,16 @@ def _src_holds(home: Path, ctx: "_Ctx") -> list[dict]:
     out: list[dict] = []
     for key, episode in episodes.items():
         kind = f"hold.{key}"
-        fix = failure_class.hold_fix(episode["cause"])
+        fix = _hold_fix(episode["cause"])
         held = ", ".join(episode["surfaces"])
         title = (
             "Log in to Claude: self-learn can't use the model" if key == "credentials"
             else "self-learn's model calls are held: the account needs credit"
         )
         options = [dict(o) for o in KINDS[kind].options]
+        if fix == failure_class.DEDICATED_KEY_FIX:
+            title = "Check the Anthropic key in the host service environment"
+            options = []
         if key == "money":
             reason = _billing_reason()
             for option in options:
@@ -1439,7 +1453,10 @@ def _job_rows(home: Path, cache: Path) -> dict[str, list[_JobRow]]:
             # reading was going on, or one from before the job said `ok`.
             if row.get("result") == "ok":
                 rows[job].append(_JobRow(at, None, path))
-            elif row.get("result") == "failed" and _hold_key(reason := str(row.get("reason") or "failed")) is None:
+            elif row.get("result") == "failed" and _hold_key(_held_cause(row)) is None:
+                reason = str(row.get("reason") or "failed")
+                if row.get("fix") == failure_class.QUOTA_FIX:
+                    reason += " " + failure_class.QUOTA_FIX
                 rows[job].append(_JobRow(at, reason, path))
     for found in rows.values():
         found.sort(key=lambda r: r.at)

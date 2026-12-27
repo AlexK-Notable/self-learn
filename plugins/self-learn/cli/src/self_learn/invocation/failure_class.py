@@ -55,13 +55,15 @@ __all__ = [
 
 FAILURE_CLASSES = ("transient", "safeguard", "environment", "content", "unclassified")
 
-_CONTENT_SUBTYPES = frozenset({"error_max_turns", "error_max_budget_usd"})
+_CONTENT_SUBTYPES = frozenset({"error_max_turns", "error_max_budget_usd", "held-key"})
 
 _SAFEGUARD = re.compile(r"safeguards? flagged|flagged by (?:our|the) safeguards", re.I)
 
 _QUOTA = re.compile(
     r"\busage limit (?:reached|exceeded)|\binsufficient_quota\b"
-    r"|\b(?:hit|reached) your (?:(?:weekly|session|usage) )?limit\b"
+    r"|\b(?:hit|reached) your (?:(?:weekly|session|usage|monthly spend|individual (?:spend|usage)"
+    r"|(?:org|channel)['’]s monthly spend|(?:claude )?(?:opus|sonnet|haiku|fable)(?: [0-9.]+)?) )?limit\b"
+    r"|\bteam['’]s shared budget\b|\bout of usage credits\b"
     r"|\bquota (?:exceeded|exhausted)\b",
     re.I,
 )
@@ -102,7 +104,7 @@ _ENVIRONMENT = re.compile(
 )
 
 _TRANSIENT = re.compile(
-    r"overloaded"
+    r"overloaded|server is temporarily limiting requests"
     r"|\b529\b"
     r"|rate[ _-]?limit"
     r"|too many requests"
@@ -169,6 +171,9 @@ def is_refused_call(outcome: object) -> bool:
     detail = str(getattr(outcome, "detail", None) or "")
     return (
         refused_status(outcome) not in (None, 413) and not _TOO_LONG.search(detail)
+        and not re.search(
+            r"(?:invalid|malformed|bad)[ _-]request|invalid (?:json|parameter)|context_length_exceeded", detail, re.I
+        )
         and outcome_class(outcome) not in ("transient", "safeguard", "content")
     )
 
@@ -183,6 +188,7 @@ def is_login_failure(detail: str | None) -> bool:
 #: The one step a person takes for a login that no longer works. Every
 #: surface that names a fix for an environment hold takes it from here.
 LOGIN_FIX = "run `claude`, then `/login`"
+QUOTA_FIX = "wait for the account quota to reset"
 
 #: A rejected API key (gate r1 MINOR 1 of S-120): the login
 #: step it had before the map was unified, and the other way it happens --
@@ -191,6 +197,9 @@ LOGIN_FIX = "run `claude`, then `/login`"
 #: (`authentication_error ... invalid x-api-key`) is also a login failure.
 _API_KEY = re.compile(r"invalid (?:x-)?api[ -]?key", re.I)
 API_KEY_FIX = LOGIN_FIX + "; if ANTHROPIC_API_KEY is exported, it may be the wrong key"
+
+DEDICATED_KEY_FIX = "check SELF_LEARN_ANTHROPIC_API_KEY in the host service environment and restart the host"
+ROUTED_FIXES = (LOGIN_FIX, API_KEY_FIX, DEDICATED_KEY_FIX, QUOTA_FIX)
 
 #: An account out of credit (general review 2026-12-04 m4): the API's
 #: `insufficient_quota`, or "credit balance is too low". Unlike a usage
@@ -211,7 +220,7 @@ _OTHER_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
     # Before the usage window: `insufficient_quota` matches `_QUOTA` too.
     (_CREDIT_OUT, CREDIT_FIX),
     (_SPEND, SPEND_FIX),
-    (_QUOTA, "wait for the account quota to reset"),
+    (_QUOTA, QUOTA_FIX),
     # A 403 is not a login `_LOGIN` names, but its step is the same one it
     # had before the map was unified (gate r1 MINOR 1): log in again.
     (re.compile(r"api error:? *403\b", re.I), LOGIN_FIX),

@@ -55,6 +55,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Sequence
 
 from .. import usage
+from ..accounts import keys
 from ..usage import record as usage_record
 
 _log = logging.getLogger(__name__)
@@ -151,14 +152,14 @@ class _Profile:
 def key_present() -> bool:
     """True when any of :data:`KEY_ENV_VARS` holds a non-empty value.
     Never returns or logs the value."""
-    return any(os.environ.get(var) for var in KEY_ENV_VARS)
+    return bool(keys.embedding())
 
 
 def _resolve_key(explicit: str | None = None) -> str:
     if explicit:
         return explicit
     for var in KEY_ENV_VARS:
-        value = os.environ.get(var)
+        value = keys.get(var)
         if value:  # empty string counts as absent
             return value
     raise GeminiEmbedError(
@@ -191,6 +192,11 @@ def _prompt_tokens(payload: dict, n_inputs: int) -> tuple[list[int], bool, bool]
             count = top.get("promptTokenCount")
             return ([count], False, True) if isinstance(count, int) else ([], False, False)
     return counts, True, len(counts) >= n_inputs
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
 
 
 class GeminiEmbedder:
@@ -315,7 +321,7 @@ class GeminiEmbedder:
             },
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
+        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout) as resp:
             return json.loads(resp.read())
 
     @staticmethod
@@ -334,6 +340,8 @@ class GeminiEmbedder:
 
     def _post(self, action: str, body: dict, profile: _Profile,
               before_attempt: Callable[[], None] | None = None) -> dict:
+        if any(keys.contains(part["text"]) for item in body["requests"] for part in item["content"]["parts"]):
+            raise GeminiEmbedError("A held API key occurs in the input.")
         delay = profile.base_delay
         last: Exception | None = None
         request, sizes = usage.new_request(), [
@@ -364,14 +372,13 @@ class GeminiEmbedder:
                 if server_delay is not None:
                     delay = min(max(server_delay, profile.base_delay), profile.max_delay)
                 if exc.code == 400:
-                    detail = exc.read()[:300].decode(errors="replace")
-                    raise GeminiEmbedError(f"Gemini rejected the request: {detail}")
+                    raise GeminiEmbedError("Gemini rejected the request (HTTP 400)") from None
                 if exc.code in (401, 403):
                     raise GeminiEmbedError(
                         f"Gemini auth failed (HTTP {exc.code}) -- check the API key"
-                    )
+                    ) from None
                 if exc.code not in _RETRY_STATUS:
-                    raise GeminiEmbedError(f"Gemini returned HTTP {exc.code}")
+                    raise GeminiEmbedError(f"Gemini returned HTTP {exc.code}") from None
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 last = exc
                 late = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)

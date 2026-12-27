@@ -745,9 +745,10 @@ def test_the_page_shows_how_the_reader_is_paid_for(tmp_path: Path, monkeypatch) 
     _write_config(sb.ledger, "occasions", "route", "api")
     monkeypatch.setenv("SELF_LEARN_ANTHROPIC_API_KEY", "placeholder-ours")
     client, _ = make_client(sb)
-    r = client.get("/settings?group=occasions")
-    row = _row_html(r.text, "setting-row-occasions-route")
-    assert "In use: the API key. API key present: yes. Spent on the key this month: about $0.00 of $200.00." in row
+    r = client.get("/settings?group=accounts")
+    row = _row_html(r.text, "setting-row-accounts-order")
+    # The settings child receives no answer key. Only a live host can report its own.
+    assert "Host keys — none." in row and "keys and limits — plan." in row and "Anthropic estimate $0.00 of $200.00." in row
     assert "placeholder-ours" not in r.text
     assert "data-setting-now" not in _row_html(r.text, "setting-row-occasions-api_monthly_usd")
 
@@ -841,3 +842,49 @@ def test_the_top_of_the_page_says_who_pays_and_who_was_asked(tmp_path: Path, mon
     says = _by_the_service(payer) if asked == "the service" else _by_the_web_ui(payer)
     assert top.endswith(" groups. " + says)
     assert says in html.unescape(_row_html(text, "setting-row-provider-name"))  # the same there
+
+
+def test_drafting_controls_explain_when_they_apply(tmp_path):
+    client, _ = make_client(make_env(tmp_path))
+    page = client.get("/settings")
+    assert page.status_code == 200
+    controls = (
+        "worker.autokick", "worker.batch_cap", "worker.tries_per_lesson", "worker.repair",
+        "sdk.max_turns.worker", "models.worker", "worker.no_notify", "worker.coalesce_secs",
+        "worker.invoke_timeout_secs", "worker.repair_timeout_secs",
+    )
+    for name in controls:
+        row = _row_html(page.text, "setting-row-" + name.replace(".", "-"))
+        assert "When drafting is enabled" in row, name
+
+def test_accounts_page_shows_real_money_rows_and_months(tmp_path):
+    client, _ = make_client(make_env(tmp_path))
+    response = client.get("/settings?group=accounts")
+    assert response.status_code == 200
+    text = response.text
+    assert "Who pays for model calls" in text and "No job uses OpenAI" not in text
+    from self_learn.settings_plain import GROUPS
+
+    intro = next(group.intro for group in GROUPS if group.id == "accounts")
+    assert "30 days" in intro and "55 days" in intro and intro in text
+    assert intro.index("Claude") < intro.index("30 days") and intro.index("trial") < intro.index("30 days")
+    jobs = _row_html(text, "setting-row-accounts-other_sign_in")
+    assert all(word in jobs for word in ("nightly search", "nightly decisions", "weekly review", "short jobs"))
+    opened = _row_html(text, "setting-row-accounts-opened")
+    assert all(word in opened for word in ("30", "conversations", "costs money", "company"))
+    advanced = client.get("/settings?group=advanced")
+    capture = _row_html(advanced.text, "setting-row-sdk-capture_sessions")
+    assert all(word in capture for word in ("newest 30", "30 days", "trials", "this machine"))
+    for name in (
+        "accounts-order",
+        "accounts-opened",
+        "accounts-gemini_paid_project",
+        "accounts-other_sign_in",
+        "accounts-openai_monthly_usd",
+        "accounts-gemini_monthly_usd",
+        "occasions-api_monthly_usd",
+        "occasions-route",
+    ):
+        assert "Costs real money" in _row_html(text, "setting-row-" + name)
+    now = _row_html(text, "setting-row-accounts-order")
+    assert all(word in now for word in ("$200.00", "$90.00", "$10.00", "at API prices"))

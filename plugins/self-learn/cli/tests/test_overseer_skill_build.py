@@ -1323,7 +1323,7 @@ def test_a_build_whose_write_met_git_trouble_is_finished_by_the_resume(env, monk
     assert overseer_run._unfinished_manifest(env.home) is None
 
 
-def test_a_case_refused_after_its_skill_was_written_is_named_in_the_report(env, monkeypatch):
+def test_a_case_refused_after_its_skill_was_written_is_named_in_the_report(env, monkeypatch, tmp_path):
     """Gate r2 NIT: `_execute_manifest` names a skill written before the
     case writer refused its case (`_skill_written_case_refused`). Deleting
     that call kept every test green before this one."""
@@ -1346,6 +1346,11 @@ def test_a_case_refused_after_its_skill_was_written_is_named_in_the_report(env, 
     assert env.row() is not None  # the write stood
     assert "stays as written" in refused and NAME in refused
     assert _status(env, RID) == "pending"
+    stage = tmp_path / "next-review"
+    overseer_run._full_inputs(env.home, stage, (), [], answers_since=None)
+    previous = "\n".join(_load(stage / "previous-refusals.yaml")["refusals"])
+    assert "case-build.yaml" in previous and "refused by the test's case writer" in previous
+    assert "stays as written" in previous and NAME in previous
 
 
 @pytest.mark.parametrize("raw", ["false", "null", '""', '"maybe"'])

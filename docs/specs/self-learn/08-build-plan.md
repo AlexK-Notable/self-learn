@@ -367,6 +367,23 @@ rules (§0), same escalation routing (§4). M2 starts only after M1 exits
 
 ### 7.1 M2 pins (extends the §1 table)
 
+**S-294, 2026-12-26. Drafting retired.** The worker mechanics below
+apply only with `worker.enabled` on (tier C, default off). This switch
+covers suggestion drafting and repair together. Off, a capture opens
+no window, the host skips the worker and its retries, and manual runs
+and kicks explain the retirement and name the switch (CLI exit 10).
+On, the existing schedule, coalescing, autokick switch and limits apply.
+The steward takes pending lessons directly either way. The host compares
+pending titles against routed lessons after a successful nightly mine,
+including an idle one, independently of drafting. This records recurrence
+evidence without a worker run, model call or worker timestamp.
+
+Status includes `worker_enabled`. While retired there is no backlog,
+staleness alarm or worker hold in the schedule. Doctor skips both worker
+model checks and explains the retirement. Usage status identifies the
+retired job and retains past runs and costs without reporting missing
+worker runs. No proposal is removed by switching the worker off.
+
 *(Hardened 2026-07-12 after the phase-2 implementability review — gates
 M2-1…M2-5 and minors folded.)*
 

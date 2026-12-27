@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections.abc import AsyncIterator, Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -148,8 +149,10 @@ class _ForwardSdkLogToUiLog(logging.Handler):
     """
 
     def emit(self, record: logging.LogRecord) -> None:
+        from self_learn.accounts import keys
+
         try:
-            uilog.log(f"sdk[{record.name}]: {record.getMessage()}")
+            uilog.log(keys.clean(f"sdk[{record.name}]: {record.getMessage()}"))
         except Exception:  # pragma: no cover - logging must never raise
             pass
 
@@ -249,10 +252,16 @@ class SdkPaneEngine(PaneEngine):
         """The rule of the inbox's Ask (C8): it runs on the subscription or not
         at all. What it lets through is kept: the settings may change before the
         start, and the session gets the very options that were looked at."""
+        from self_learn.accounts import keys, payer
+
         from self_learn import ask
 
         self._approved, options = None, self._build_options(ctx)
-        if refused := ask.env_billing(ctx.self_learn_home, options.env):
+        if keys.contains(ctx.first_message) or keys.contains(ctx.system_prompt):
+            return "The chat was not started because the message contains a held API key. Nothing was sent."
+        if refused := ask.env_billing(ctx.self_learn_home, options.env) or payer.check(
+            ctx.self_learn_home, str(options.cli_path) if options.cli_path else None, {**os.environ, **options.env}, "plan"
+        ):
             ChatUsage.refused(ctx.self_learn_home, self._model, options.env, ctx.first_message)
             return (f"The chat was not started: {refused}. Nothing was sent; "
                     "the chat runs only on your Claude subscription.")
@@ -261,7 +270,11 @@ class SdkPaneEngine(PaneEngine):
 
     async def start(self, ctx: PaneContext) -> AsyncIterator[PaneEvent]:
         if self._approved is None or self._approved[0] is not ctx:  # nobody asked for this chat yet
-            if refused := self.refusal(ctx):
+            # Use the web server's thread pool here too, even if the
+            # asyncio executor used by usage recording has shut down.
+            from starlette.concurrency import run_in_threadpool
+
+            if refused := await run_in_threadpool(self.refusal, ctx):
                 raise ChatRefused(refused)
         assert self._approved is not None
         options, self._approved = self._approved[1], None
@@ -279,6 +292,10 @@ class SdkPaneEngine(PaneEngine):
                 yield event
 
     async def send(self, text: str) -> AsyncIterator[PaneEvent]:
+        from self_learn.accounts import keys
+
+        if keys.contains(text):
+            raise ChatRefused("The message contains a held API key. Nothing was sent.")
         if self._client is None:
             raise RuntimeError("SdkPaneEngine.send() called before start()")
         self._session_active = True
@@ -298,6 +315,8 @@ class SdkPaneEngine(PaneEngine):
                 yield event
 
     async def interrupt(self) -> None:
+        from self_learn.accounts import keys
+
         if self._client is None or not self._session_active:
             return  # no-op: nothing running (never started, or already ended)
         # ONE Esc-anchored deadline (review F2): every wait below derives
@@ -324,7 +343,7 @@ class SdkPaneEngine(PaneEngine):
             await self.close()
             return
         except Exception as exc:  # noqa: BLE001 - any transport failure escalates
-            uilog.log(f"pane engine interrupt: SDK interrupt() failed, escalating: {exc}")
+            uilog.log(keys.clean(f"pane engine interrupt: SDK interrupt() failed, escalating: {exc}"))
             await self.close()
             return
 
@@ -395,6 +414,8 @@ class SdkPaneEngine(PaneEngine):
         # charter's allow-rule matches the fully-qualified name EXACTLY.
         # `allowed_tools` stays [] (footgun B) — T-B(6) proves the call
         # routes through the callback on the resolved SDK version.
+        from self_learn.accounts import money
+
         mcp_servers: dict[str, Any] = {}
         extra_allowed: tuple[str, ...] = ()
         if ctx.propose_handler is not None:
@@ -481,7 +502,6 @@ class SdkPaneEngine(PaneEngine):
         # FRESH dict every call, from the ONE shared definition both
         # engines splat (`sdk_policy.default_option_floor`).
         floor = sdk_policy.default_option_floor()
-        from self_learn.occasions import billing
 
         return ClaudeAgentOptions(
             cwd=str(ctx.bucket_root),
@@ -498,30 +518,41 @@ class SdkPaneEngine(PaneEngine):
             extra_args=extra_args,
             session_store=session_store,
             resume=resume,
-            env=billing.child_env(ctx.self_learn_home),  # no API key of the reader's
+            env=money.child_env(ctx.self_learn_home),  # no API key of the reader's
             **floor,
         )
 
     async def _drain(self) -> AsyncIterator[PaneEvent]:
+        from self_learn.accounts import keys
+
         assert self._client is not None
         self._session_active = True
         # `session.SdkSession` (spec Sec 4.2) -- does nothing except call
         # the same `receive_response()` this loop already called directly;
         # wrapping `self._client` in it changes no observable behaviour.
         session = sdk_session_lib.SdkSession(self._client)
+        cleaner = keys.Stream()
         try:
             async for message in session.drive():
                 if self._usage is not None:
                     self._usage.heard(message)
                 for event in self._map_message(message):
-                    yield event
+                    if isinstance(event, TextDelta):
+                        if safe := cleaner.feed(event.text):
+                            yield TextDelta(text=safe)
+                    else:
+                        if tail := cleaner.feed("", final=True):
+                            yield TextDelta(text=tail)
+                        yield event
+            if tail := cleaner.feed("", final=True):
+                yield TextDelta(text=tail)
             self._session_active = False
         except Exception as exc:  # noqa: BLE001 - a dead/crashed session, not a bug here
             if self._usage is not None:
                 self._usage.broke(exc)
-            uilog.log(f"pane engine: session ended abnormally ({type(exc).__name__}): {exc}")
+            uilog.log(keys.clean(f"pane engine: session ended abnormally ({type(exc).__name__}): {exc}"))
             self._session_active = False
-            yield Result(status="error", cost_usd=None, error=str(exc))
+            yield Result(status="error", cost_usd=None, error=keys.clean(str(exc)))
 
     def _map_message(self, message: object) -> list[PaneEvent]:
         if isinstance(message, StreamEvent):
@@ -560,12 +591,14 @@ class SdkPaneEngine(PaneEngine):
         return []
 
     def _map_assistant(self, message: AssistantMessage) -> list[PaneEvent]:
+        from self_learn.accounts import keys
+
         events: list[PaneEvent] = []
         for block in message.content:
             if isinstance(block, ToolUseBlock):
-                target = _tool_target(block.input)
+                target = keys.cleaned(_tool_target(block.input))
                 self._pending_tool_uses[block.id] = (block.name, target)
-                events.append(ToolUse(name=block.name, target=target))
+                events.append(ToolUse(name=keys.clean(block.name), target=target))
         return events
 
     def _map_user(self, message: UserMessage) -> list[PaneEvent]:
@@ -590,15 +623,17 @@ class SdkPaneEngine(PaneEngine):
         # reduction itself moved; this engine still decides WHEN to
         # apply it (only on an errored result) and what to DO with the
         # string (`Result.error`, vs the CLI's log template).
+        from self_learn.accounts import keys
+
         error: str | None = None
         if message.is_error:
-            error = sdk_result.reduce_result_error(message)
+            error = keys.clean(sdk_result.reduce_result_error(message))
         turns = getattr(message, "num_turns", None)
         session_id = getattr(message, "session_id", None)
         return Result(
-            status=message.subtype,
+            status=keys.clean(message.subtype),
             cost_usd=message.total_cost_usd,
             error=error,
             turns=turns if isinstance(turns, int) else None,
-            session_id=session_id if isinstance(session_id, str) else None,
+            session_id=keys.clean(session_id) if isinstance(session_id, str) else None,
         )

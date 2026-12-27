@@ -55,6 +55,7 @@ from claude_agent_sdk import (
 )
 
 from self_learn.sdksession.toolpaths import TARGET_PATH_KEYS as _PATH_KEYS
+from self_learn.sdksession.toolpaths import ambiguous_path
 from self_learn.sdksession.toolpaths import extract_target_path as _extract_target_path
 
 from ..doctrine import plugin_references_dir
@@ -210,6 +211,9 @@ def build_can_use_tool(
         canon_read_roots_fn=canon_read_roots_fn,
         plugin_references_dir_fn=plugin_references_dir_fn,
     )
+    from self_learn.primitives import names
+
+    private = tuple(Path(p).resolve() for p in names.private_cache_paths(self_learn_home))
     allowed_exact = frozenset(extra_allowed_tools)
 
     async def can_use_tool(
@@ -217,6 +221,21 @@ def build_can_use_tool(
         tool_input: dict[str, Any],
         context: ToolPermissionContext,
     ) -> PermissionResultAllow | PermissionResultDeny:
+        if tool_name in _READ_TOOLS or tool_name in ("Write", "Edit", "NotebookRead", "NotebookEdit"):
+            # Grep's search expression is text. Only its file filter carries a path.
+            pattern_key = {"Glob": "pattern", "Grep": "glob"}.get(tool_name)
+            if ambiguous_path(tool_input, pattern_key):
+                return PermissionResultDeny(
+                    message=f"Give {tool_name} a plain absolute path without surrounding whitespace, ~ or variables."
+                )
+            # The UI process and the chat can start in different directories.
+            for key in _PATH_KEYS:
+                value = tool_input.get(key)
+                if isinstance(value, str) and value and not Path(value).is_absolute():
+                    return PermissionResultDeny(message=f"Give {tool_name} an absolute path.")
+            if tool_name == "Grep" and isinstance(pattern := tool_input.get("glob"), str):
+                if not Path(pattern).is_absolute() and ".." in Path(pattern).parts:
+                    return PermissionResultDeny(message="Use a file filter inside the absolute search path.")
         if tool_name in allowed_exact:
             return PermissionResultAllow()
         if zero_write and tool_name in ("Write", "Edit", "NotebookEdit"):
@@ -238,6 +257,12 @@ def build_can_use_tool(
                     )
                 )
             target = Path(raw_target).resolve()
+            if tool_name == "Glob" and isinstance(pattern := tool_input.get("pattern"), str):
+                # A pattern may supply a second path independently of the search root.
+                if Path(pattern).is_absolute() or ".." in Path(pattern).parts:
+                    return PermissionResultDeny(message="Use a relative pattern inside the search folder.")
+            if _under_any(target, private) or (tool_name == "Grep" and any(target in p.parents for p in private)):
+                return PermissionResultDeny(message="This chat cannot read private model records.")
             if _under_any(target, paths.read_roots):
                 return PermissionResultAllow()
             return PermissionResultDeny(

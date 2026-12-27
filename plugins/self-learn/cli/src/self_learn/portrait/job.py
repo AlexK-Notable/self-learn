@@ -94,7 +94,7 @@ def _catch_up(home: Path, done: dict[str, Any], say: Callable[[str], Any]) -> No
     """Whatever still lacks its words or its check (S-264), oldest first, with the
     calls the others left of the night's share."""
     words = done["words"] = fit.refresh(home, calls=_calls_left(home, done), after=(done["distilled"] or {}).get("fit"), say=say)
-    done["problem"] = words["problem"] or done["looked"]["problem"]
+    done["problem"] = words["problem"] or done["looked"]["problem"] or (done["distilled"] or {}).get("problem")
     calls = fit.a_night(home) - _calls_left(home, done) + ((done["distilled"] or {}).get("fit") or {}).get("calls", 0) + words.get("calls", 0)
     left = sum((words.get("left") or {}).values())
     usage.limit("user_model.upkeep_calls_per_night", 0, calls, left=left if calls >= fit.a_night(home) else 0, of="items", home=home)
@@ -166,6 +166,8 @@ def run(home: Path, *, now: float | None = None, chunks: int | None | Literal["n
                 except CallFailed as exc:  # a missed test never stops the learning
                     untested = f"The model could not be tested: {exc}"
                     done["cut_off"] = exc.environment
+                    if exc.fix:
+                        done["fix"] = exc.fix
                     say(untested)
                 if distilling is not False:
                     done["looked"] = misses.look(home, calls=misses.a_night(home), say=say)
@@ -189,10 +191,19 @@ def run(home: Path, *, now: float | None = None, chunks: int | None | Literal["n
                         done["findings"] = _findings(home, say)
         except CallFailed as exc:
             done["problem"] = str(exc)
+            if exc.fix:
+                done["fix"] = exc.fix
         except Exception as exc:
             done["problem"] = f"The reading stopped on an error: {type(exc).__name__}: {exc}"[:500]
             raise
         finally:
+            if done["problem"]:
+                for part in ("read","looked","words","links"):
+                    if fix := (done[part] or {}).get("fix"):
+                        done["fix"] = fix
+                        break
+                if done.get("fix"):
+                    done["problem"] = f"{done['problem']} Next step — {done['fix']}."
             fsops.private_write(folder / "state.json", json.dumps({**state, "problem": done["problem"]}))
             if nightly and not reached:
                 _not_reached(home, "earlier_step", say)

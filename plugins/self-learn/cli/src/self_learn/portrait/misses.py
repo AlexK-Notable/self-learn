@@ -34,7 +34,7 @@ from .. import settings, usage, user_model
 from ..primitives import chrono, fsops
 from ..scan import scan as secret_scan
 from . import challenge, fit, foresight, moments, outcomes, places, view, voice
-from .call import CallFailed, answer, as_json, cache_dir
+from .call import CallsUsed, reserved, counted as count_call, CallFailed, answer, as_json, cache_dir
 
 TIMEOUT = 900.0
 #: Misses in one session: few enough that each is read as a case of its own.
@@ -298,7 +298,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
     that bears on the cases had to be left out for that. *hearings* is how many
     cases against what is settled can still be heard, *again* what was wrong
     the last time."""
-    from . import distil
+    from . import distil, words as conversation
     from .discuss import _near
 
     entries, theirs, doc, stands = by_id(containers), _theirs(containers, hold), view.portrait(home), view.standing(containers)
@@ -330,6 +330,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
         about = " ".join([settled["text"], *(f"{r.get('situation')} {r.get('did')}" for r in put)])
         told.update({m["id"]: m for m in _near(about, since, set(told), SINCE)})
 
+    replies = conversation.replies(home, (known[i] for i in asked if i in known))
     told_cases = []
     for row in put:
         lines = foresight.went_by(row)
@@ -340,6 +341,7 @@ def _prompt(home: Path, put: list[dict], containers: dict[str, list[dict]], know
             "", f"CASE {row['moment']}, {str(row.get('at'))[:10]}" + (f": {_clip(row['topic'], 120)}" if row.get("topic") else ""),
             *(f"  {label}: {_clip(row.get(key) or '(not written down)', 2500 if key == 'did' else 1500)}" for label, key in (
                 ("being decided", "situation"), (guessed, "guessed"), ("because", "because"), (did, "did"))),
+            replies.get(row["moment"], ""),
             f"  {'on this case: ' if _reversed(row) else 'how it compared: ' + row['verdict'] + '. '}{_clip(row.get('why'), 1500)}",
             "  the lines it went by: " + ("not written down" if lines is None else ", ".join(i for i in lines if i in entries) or "none")
             + ("" if lines is None or isinstance(row.get("from"), list) else " (worked out from its reason)"),
@@ -741,6 +743,7 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
     the last call failed, if one did."""
     from . import discuss, distil
 
+    request = usage.Tag("user-model.misses")
     asked: Counter[str] = Counter()
     settled: dict[str, dict] = {}
     left, again = [r["moment"] for r in batch], ""
@@ -763,16 +766,21 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
         while cut and attempt == 1 and len(put) > 1:  # the rest has its turn after this
             put = put[:-1]
             prompt, cut = _prompt(home, put, containers, known, hold, hearings, again)
-        done["calls"] += 1
         found, faults = None, {}
         good: list[dict] = []
         failed = None
         try:
-            found = as_json(answer(home, task="user_distiller", name=f"misses-{int(time.time()):x}-{done['calls']}",
+            with reserved(lambda: count_call(done, calls)):
+                found = as_json(answer(home, request=request, task="user_distiller", name=f"misses-{int(time.time()):x}-{done['calls']}",
                                    doctrine=TASK + distil.HOW + RULE, prompt=prompt, timeout=TIMEOUT))
+        except CallsUsed as exc:
+            done["problem"] = exc.last_problem or done["problem"]
+            return asked, exc.last_problem
         except CallFailed as exc:
             if exc.environment:
                 done.update(problem=str(exc), stopped=True)
+                if exc.fix:
+                    done["fix"] = exc.fix
                 return asked, None
             failed = str(exc)
             faults = {r["moment"]: [failed] for r in put}
@@ -782,13 +790,15 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
         heard: dict[str, dict] = {}
         unheard: set[str] = set()
         ended: list[str] = []
+        problems: list[str] = []
         for a in [g for g in good if g["case"]]:
-            done["calls"] += 1  # counted before it is sent: a hearing that fails was made all the same
-            if case := challenge.hear(home, {"cases": [a["case"]]}, containers, known, f"{int(time.time()):x}-{done['calls']}", ended,
-                                         beside=heard.values()):
+            if case := challenge.hear(home, {"cases": [a["case"]]}, containers, known, f"{int(time.time()):x}-{done['calls'] + 1}", ended,
+                                      problems=problems, beside=heard.values(), before=lambda: count_call(done, calls)):
                 heard[a["id"]] = case[0]
             else:
                 unheard.add(a["id"])  # nothing the next try could put right
+        if problems:
+            failed = problems[0]
         if ended:
             done["unheard"] = ended[0]
         ready = [g for g in good if g["id"] not in unheard]

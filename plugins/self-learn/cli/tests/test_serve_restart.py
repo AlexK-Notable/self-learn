@@ -50,7 +50,7 @@ def test_cli_restart_is_cache_only_and_never_starts_loop(host, monkeypatch, caps
 
 
 @requires.supervisor
-def test_request_during_real_tick_waits_for_all_jobs(host, monkeypatch):
+def test_request_during_real_tick_waits_for_all_jobs(host, monkeypatch, drafting_enabled):
     home, cache = host
     events, calls = [], []
     receipt = serve.request_restart(cache)
@@ -63,7 +63,7 @@ def test_request_during_real_tick_waits_for_all_jobs(host, monkeypatch):
         serve._consider_restart(home, cache, watch, pid=1, tick_secs=60)
         assert (cache / "serve.restart").exists()
         assert calls == []
-        return SimpleNamespace(landed=["fixture"])
+        return SimpleNamespace(status="ok", landed=["fixture"])
 
     def worker_job():
         events.append("worker")

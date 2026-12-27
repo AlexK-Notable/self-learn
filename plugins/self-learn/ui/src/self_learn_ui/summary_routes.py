@@ -130,6 +130,8 @@ def _box(request: Request, kind: str, ref: str, *, state: dict | None,
             failed = {"code": result.get("code"),
                       "message": MONEY_LINE if result.get("code") == "money"
                       else str(result.get("message") or "the summary could not be written")}
+            if failed["code"] != "money" and result.get("fix"):
+                failed["message"] += f" {result['fix']}"
     stale = _summary_view((state or {}).get("stale")) if summary is None else None
     error = (state or {}).get("error")
     if not error and (state or {}).get("availability") == "unavailable":

@@ -49,7 +49,7 @@ import traceback
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, cast
@@ -425,6 +425,13 @@ class SessionSlice:
     #: Why :func:`digest_transcript` halted this session (one of the
     #: ``HALT_*`` reasons), for the run's log; None while it is not halted.
     halt_reason: str | None = None
+    continuing: bool = False  # previous read split an exchange at this cursor
+    page_reviews: list[engine_mod.PageReview] = field(default_factory=list)
+
+
+# One initial night and two more chances for pages the reader keeps
+# skipping. A second run on the same local day spends no extra night.
+_PAGE_REVIEW_NIGHTS = 3
 
 
 def _cursors_path() -> Path:
@@ -803,6 +810,13 @@ def walk(since: str | None = None) -> list[SessionSlice]:
             start = _newline_cursor(cursors.get(str(path), {}), lines)["lines"]
         if len(lines) <= start:
             continue
+        hints = [] if since_ts is not None else cursors.get(str(path), {}).get("page_reviews", [])
+        reviews = []
+        if isinstance(hints, list):
+            for row in hints:
+                review = engine_mod.PageReview.restore(row, lines, start + 1, len(lines))
+                if review is not None:
+                    reviews.append(review)
         slices.append(
             SessionSlice(
                 path=path,
@@ -811,6 +825,8 @@ def walk(since: str | None = None) -> list[SessionSlice]:
                 start_line=start,
                 lines=lines[start:],
                 stat_size=size,
+                continuing=start > 0 and cursors.get(str(path), {}).get("size") == 0,
+                page_reviews=reviews,
             )
         )
     return slices
@@ -871,6 +887,8 @@ def _advance_cursors(processed: list[tuple[SessionSlice, bool]]) -> None:
     for s, halt in processed:
         entry: dict = {"lines": s.start_line + len(s.lines), "size": s.stat_size,
                        "line_format": transcript_lines.FORMAT}
+        if s.page_reviews:
+            entry["page_reviews"] = [r.snapshot() for r in s.page_reviews]
         if halt or cursors.get(str(s.path), {}).get("halt"):
             entry["halt"] = True
         cursors[str(s.path)] = entry
@@ -2814,6 +2832,9 @@ def _spawn_run(home: Path, *, no_push: bool = False, trigger: str = "kick") -> i
     pushes the whole branch, publishing the very commit the flag was
     protecting."""
     env = dict(os.environ)
+    from self_learn.accounts import keys
+
+    keys.child(env, embed=True)
     env.pop(worker.NO_PUSH_ENV, None)
     if no_push:
         env[worker.NO_PUSH_ENV] = "1"
@@ -3799,7 +3820,7 @@ def _run_session_engine(
             jbase["corrupt_records"] = result.corrupt_records
             log(f"run {run_id}: skipped {len(result.corrupt_records)} unreadable record(s); paths in the journal")
         known_records = frozenset(records) | {Path(path).stem for path in result.corrupt_records}
-        for s in sorted(slices, key=lambda s: failing.count(str(s.path), s.start_line) > 0):
+        for s in sorted(slices, key=lambda s: bool(s.page_reviews) or failing.count(str(s.path), s.start_line) > 0):
             if s.session_id in seen or len(to_call) >= cfg.max_sessions:
                 # one file per session id a run (the other is judged next
                 # run), and at most `max_sessions_per_run` calls: the rest
@@ -3819,7 +3840,9 @@ def _run_session_engine(
             try:
                 plan = engine_mod.plan_session(
                     s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=judged,
-                    spine_tokens=cfg.spine_tokens, index=index,
+                    spine_tokens=cfg.spine_tokens, index=index, read_tokens=cfg.read_tokens,
+                    max_parts=min(max(1, cfg.max_sessions - 1), cfg.max_sessions - len(to_call)),
+                    continuing=s.continuing, page_reviews=s.page_reviews,
                     records=mining_flags.for_session(home, s.session_id, records),
                     # a preview's tools read its own copy of the index, never the live file
                     index_file=(index.path if index is not None else folder.path / "copies" / "no-index")
@@ -3833,10 +3856,19 @@ def _run_session_engine(
             if plan.skip is not None:
                 processed.append((s, hp.halt))
             else:
-                to_call.append((s, plan, hp.halt))
-                plan_judged[plan.session_id] = judged
-                if plan.spine is not None:
-                    claimed |= plan.spine.moment_uuids
+                plans.extend(plan.parts)
+                end = s.start_line + (len(s.lines) if hp.end is None else hp.end)
+                through = s.start_line
+                for part in [plan, *plan.parts]:
+                    assert part.spine is not None
+                    through = part.review.through if part.review else part.spine.last_line
+                    to_call.append((s, part, hp.halt and through == end))
+                    plan_judged[part.session_id] = judged
+                    claimed |= part.spine.moment_uuids
+                    judged = judged | part.spine.moment_uuids
+                if through < end:
+                    deferred += 1
+                    over += 1
     finally:
         if index is not None:
             index.close()
@@ -3851,8 +3883,9 @@ def _run_session_engine(
             + ")"
         )
     skipped = Counter(p.skip for p in plans if p.skip)
-    summary.update(sessions=len(plans), skipped=dict(sorted(skipped.items())), deferred=deferred,
-                   to_call=len(to_call), judged_uuids=uuid_info)
+    ready_sources = {s.session_id for s, _, _ in to_call}
+    summary.update(sessions=len(ready_sources) + sum(skipped.values()), skipped=dict(sorted(skipped.items())),
+                   deferred=deferred, to_call=len(ready_sources), judged_uuids=uuid_info)
 
     # Flood gate (§8 Q3): nothing is called and no cursor moves; no
     # waiting answer lands either (`drain` checks the gate for every run)
@@ -3863,7 +3896,7 @@ def _run_session_engine(
     gated = bool(to_call) and not preview and gate_closed()
     calling = bool(to_call) and not gated
     if gated:
-        usage.limit("miner.pending_gate", gate_seen["pending"], left=len(to_call), value=gate_seen["gate"], home=home)
+        usage.limit("miner.pending_gate", gate_seen["pending"], left=len(ready_sources), value=gate_seen["gate"], home=home)
     else:
         usage.limit("miner.max_sessions_per_run", 0, len(to_call), left=over, value=cfg.max_sessions, home=home)
 
@@ -3876,6 +3909,9 @@ def _run_session_engine(
     calls: dict[str, engine_mod.CallRecord] = {}
     stopped = False
     results: dict[str, engine_mod.SessionResult] = {}
+    sources_by_id = {p.session_id: s for s, p, _ in to_call}
+    gaps: dict[str, dict[int, tuple[int, ...]]] = {}
+    followups: dict[str, engine_mod.Plan] = {}
     model = base["model"]  # read once a run: asked of every call, and recorded
     if calling:
         shared_path = folder.put("shared-instructions.md", shared_text)
@@ -3894,10 +3930,32 @@ def _run_session_engine(
                 disallowed_tools=READER_DISALLOWED_TOOLS, log=log, sweep=not preview, model=model,
             )
 
-        calls, stopped = engine_mod.call_sessions(
-            [plan for _s, plan, _h in to_call], make_spec=make_spec, call=_session_call,
-            parallel=cfg.parallel, max_usd=cfg.max_usd,
+        roots = list(dict.fromkeys([transcripts_root(home), *refs.transcript_roots(home)]))
+
+        def check(plan: engine_mod.Plan, rec: engine_mod.CallRecord) -> engine_mod.SessionResult:
+            return engine_mod.check_session(
+                plan, rec, run_id=run_id, model=model, method_version=method_version, roots=roots,
+                judged_uuids=plan_judged.get(plan.retry_of or plan.session_id, snapshot),
+                known_records=known_records, search_mode=search_mode, sent=sent,
+            )
+
+        calls, stopped, retries, results = engine_mod.read_sessions(
+            [plan for _s, plan, _h in to_call], folder=folder, make_spec=make_spec, call=_session_call,
+            parallel=cfg.parallel, max_usd=cfg.max_usd, max_sessions=cfg.max_sessions, check=check, records=records,
         )
+        for key, res in results.items():
+            # A tool can serve every page before the answer fails.
+            # For a failed retry, all pages requested of it remain due.
+            gaps[res.plan.retry_of or key] = res.plan.missing() if res.status == "ok" else res.plan.required
+        for retry in retries:
+            assert retry.retry_of is not None
+            followups[retry.retry_of] = retry
+            plans.append(retry)
+            to_call.append((sources_by_id[retry.retry_of], retry, False))
+            plan_judged[retry.session_id] = plan_judged[retry.retry_of]
+        if retries:
+            usage.limit("miner.max_sessions_per_run", 0, len(to_call), left=over,
+                        value=cfg.max_sessions, home=home)
         usage.limit("miner.max_run_usd", 0, sum(rec.counted_usd for rec in calls.values() if rec.started),
                     left=sum(not rec.started for rec in calls.values()), value=cfg.max_usd, home=home)
         usage.limit("miner.parallel", 0, min(len(to_call), cfg.parallel), reached=len(to_call) > cfg.parallel, value=cfg.parallel, home=home)
@@ -3906,70 +3964,138 @@ def _run_session_engine(
                 usage.limit("miner.spine_tokens", plan.spine.tokens_whole, item=plan.session_id, value=cfg.spine_tokens, home=home,
                             left=int(plan.spine.tokens_est < plan.spine.tokens_whole), left_as="shortened")
 
-        # ---- check
-        roots = list(dict.fromkeys([transcripts_root(home), *refs.transcript_roots(home)]))
-        for _s, plan, _halt in to_call:
-            rec = calls[plan.session_id]
-            if not rec.started:
-                continue
-            res = engine_mod.check_session(
-                plan, rec, run_id=run_id, model=model, method_version=method_version, roots=roots,
-                judged_uuids=plan_judged.get(plan.session_id, snapshot), known_records=known_records,
-                search_mode=search_mode, sent=sent,
-            )
-            results[plan.session_id] = res
-            engine_mod.save_result(folder, res)
+
+    called_sources = {s.session_id for s, p, _ in to_call if p.session_id in results}
+    successful_sources = {s.session_id for s, p, _ in to_call
+                          if p.session_id in results and results[p.session_id].status == "ok"}
+    attempts = sum(max(1, res.call.attempts) for res in results.values())
+    summary["calls"] = attempts
     ok = [(s, results[p.session_id], halt) for s, p, halt in to_call
           if p.session_id in results and results[p.session_id].status == "ok"]
 
     # ---- save: each checked answer is written as a waiting answer before
-    # anything of it lands. Once it is on disk, the judged-uuid store
-    # learns from it and the session's cursor moves: the model is never
-    # asked about those lines again. A failed call or check saves, moves
-    # and teaches nothing; the session is called again later.
+    # anything of it lands. Keep drafts even for an incomplete read,
+    # but let the next night return to a gap. Save the follow-up first
+    # so only a durable pair can move the cursor past that part.
     saved: dict[str, mining_waiting.Answer] = {}
     uuid_info.setdefault("added", 0)
+    moved: set[str] = set()
+    given_up: list[dict] = []
     if not preview:
+        night = time.strftime("%Y-%m-%d", time.localtime(time.time()))
         today = datetime.now(timezone.utc).date()
-        for s, res, halt in ok:
-            sid = s.session_id
-            spine = res.plan.spine
-            # the spine's moments, but not those it showed as judged: a
-            # moment another session of this run claimed reaches the store
-            # only through that claimer's own save (a cited one too)
-            judged = plan_judged.get(sid, snapshot)
-            others = judged - snapshot
-            learn = ((spine.moment_uuids - judged) if spine is not None else frozenset()) | (
-                check_mod.cited_uuids(res.checked) - others
-            )
-            try:
-                saved[sid] = mining_waiting.save(
-                    mdir, session=sid, transcript=str(s.path), run_id=run_id, method_version=method_version,
-                    halted=halt, cwd=_slice_cwd(s),
-                    cursor={"lines": s.start_line + len(s.lines), "size": s.stat_size, "halt": bool(halt),
-                            "line_format": transcript_lines.FORMAT},
-                    learn=learn, checked=res.checked, tasks=res.tasks if tasks_on else (),
-                )
-            except OSError as exc:
-                log(f"run {run_id}: the answer of {sid} was not saved ({exc}); it is called again next run")
+        # A later part may succeed across a gap. Save its lessons, but
+        # never move the cursor beyond the first unsaved part. A partial
+        # cursor must not carry the full file size (walk skips equal sizes).
+        progress: dict[str, int] = {}
+        # A page review already has a durable first answer. A night when
+        # no model could be reached does not count towards giving up; a
+        # reply or any failure the text itself may cause does.
+        eligible = [(s, results[p.session_id], halt) for s, p, halt in to_call
+                    if p.session_id in results and (p.review or results[p.session_id].status == "ok")]
+        for original, res, halt in sorted(eligible, key=lambda row: row[1].plan.retry_of is None):
+            if res.plan.review and not res.call.ok and res.call.failure_class in ("environment", "transient"):
                 continue
-            try:
-                uuid_info["added"] += store.add(learn, today)
-                saved[sid].learned = True
-            except Exception:  # noqa: BLE001 -- sqlite3.Error: the answer is kept and teaches it next run
-                uuid_info["add_failed"] = uuid_info.get("add_failed", 0) + 1
-            _advance_cursors([(s, halt)])
+            sid = original.session_id
+            key = res.plan.session_id
+            spine = res.plan.spine
+            assert spine is not None
+            upto = progress.get(sid, original.start_line)
+            retry = followups.get(key)
+            if retry and retry.session_id not in saved:
+                gaps[key] = retry.required
+            prior = res.plan.review
+            through = prior.through if prior else spine.last_line
+            outstanding = gaps.get(key, {})
+            nights = prior.nights + int(prior.night != night) if prior else 1
+            abandon = bool(outstanding) and nights >= _PAGE_REVIEW_NIGHTS
+            complete = not res.plan.retry_of and (not outstanding or abandon)
+            reviews = list(original.page_reviews)
+            if not res.plan.retry_of:
+                # Commit this change to the cursor only after the answer
+                # has been saved. Another successful part may sit beyond
+                # the gap and need no further reading when it closes.
+                reviews = [r for r in reviews if not spine.first_line <= r.first <= through]
+                if not complete:
+                    previous = prior.previous if prior else ""
+                    if res.status == "ok":
+                        previous += engine_mod.findings(res.checked, records)
+                    if retry and retry.session_id in saved:
+                        previous += engine_mod.findings(results[retry.session_id].checked, records)
+                    previous = "\n".join(dict.fromkeys(previous.splitlines())) + "\n"
+                    state = engine_mod.PageReview(spine.first_line, spine.last_line, through,
+                                                  outstanding, previous, nights, night,
+                                                  engine_mod.PageReview.prefix(spine.session.lines, through))
+                    reviews.append(state)
+                elif spine.first_line == upto + 1:
+                    upto = through
+                else:
+                    for i, row in enumerate(reviews):
+                        if row.through == spine.first_line - 1:
+                            reviews[i] = replace(row, through=through,
+                                                 fingerprint=engine_mod.PageReview.prefix(spine.session.lines, through))
+                reviews.sort(key=lambda r: r.first)
+            halt = halt and complete and upto == through
+            s = replace(original, page_reviews=reviews)
+            if not halt and upto < s.start_line + len(s.lines):
+                s = replace(s, lines=s.lines[:upto - s.start_line], stat_size=0)
+            if res.status == "ok":
+                # the spine's moments, but not those it showed as judged: a
+                # moment another session of this run claimed reaches the store
+                # only through that claimer's own save (a cited one too)
+                judged = plan_judged.get(key, snapshot)
+                others = judged - snapshot
+                # Don't teach even the cited UUIDs of a partial read: they
+                # might be the only moments that would trigger a fresh read.
+                learn = frozenset()
+                if complete:
+                    learn = (spine.moment_uuids - judged) | (check_mod.cited_uuids(res.checked) - others)
+                    if retry:
+                        learn |= check_mod.cited_uuids(results[retry.session_id].checked) - others
+                try:
+                    saved[key] = mining_waiting.save(
+                        mdir, session=sid, transcript=str(s.path), run_id=run_id, method_version=method_version,
+                        halted=halt, cwd=_slice_cwd(original),
+                        cursor={"lines": s.start_line + len(s.lines), "size": s.stat_size, "halt": bool(halt),
+                                "line_format": transcript_lines.FORMAT,
+                                **({"page_reviews": [r.snapshot() for r in reviews]} if reviews else {})},
+                        learn=learn, checked=res.checked, tasks=res.tasks if tasks_on else (),
+                    )
+                except OSError as exc:
+                    log(f"run {run_id}: the answer of {sid} was not saved ({exc}); it is called again next run")
+                    continue
+                try:
+                    uuid_info["added"] += store.add(learn, today)
+                    saved[key].learned = True
+                except Exception:  # noqa: BLE001 -- sqlite3.Error: the answer is kept and teaches it next run
+                    uuid_info["add_failed"] = uuid_info.get("add_failed", 0) + 1
+            progress[sid] = upto
+            if abandon:
+                given_up.extend({"session": sid, "turn": turn, "pages": list(pages)}
+                                for turn, pages in outstanding.items())
+                gaps.pop(key)
+            if upto > original.start_line:
+                moved.add(sid)
+            if not res.plan.retry_of and (upto > original.start_line or reviews):
+                original.page_reviews = reviews
+                _advance_cursors([(s, halt)])
             for drop in res.checked["drops"]:
                 _outcome(result, f"transcript:{sid}", "dropped-check", reason=drop["reason"], item=drop["item"])
         if not gated:
             _advance_cursors(processed)
 
         # ---- land: every waiting answer, earlier runs' first
-        report = drain(list(saved.values()), len(results))
+        report = drain([saved[p.session_id] for _, p, _ in to_call if p.session_id in saved], len(called_sources))
         after_landing(report, earlier + list(saved.values()))
     else:
         report = DrainReport()
 
+    if calling:
+        jbase["given_up"] = summary["given_up"] = given_up
+        jbase["unopened"] = summary["unopened"] = [
+            {"session": sources_by_id[key].session_id, "turn": turn, "pages": list(pages)}
+            for key, missing in gaps.items() for turn, pages in missing.items()
+        ]
     # ---- failing sessions: only a failed call or check counts, a run
     # where every call failed included (review B MAJOR 2: that run is
     # bounded by the night count below, not by leaving the counts alone).
@@ -3978,11 +4104,13 @@ def _run_session_engine(
     if not preview and calling:
         run_wide = bool(earlier or saved) and not report.drained
         for s, plan, _halt in to_call:
+            if plan.retry_of:
+                continue
             res = results.get(plan.session_id)
             key = str(s.path)
             if res is None:
                 continue  # not started (the runaway guard): no verdict
-            if s.session_id in saved:
+            if plan.session_id in saved:
                 failing.cleared(key)
             elif run_wide:
                 continue
@@ -4047,14 +4175,19 @@ def _run_session_engine(
         cause = "could not save the checked answers" if ok else "every model call failed"
         summary["reason"] = _night_failed(home, run_id, cause)
     waiting = _waiting_counts(report)
+    saved_sources = {s.session_id for s, p, _ in to_call if p.session_id in saved}
+    result.sessions_scanned = len(called_sources)
+    jbase.update(calls=attempts, sessions_scanned=len(called_sources), sessions_called=len(called_sources),
+                 sessions_failed=len(called_sources - successful_sources), sessions_saved=len(saved_sources),
+                 cursors_held=len(called_sources - moved))
     if gated or report.gate_held:
         result.status = "held-gate"
         _journal({**jbase, "status": "held-gate", "pending": gate_seen.get("pending"), "gate": gate_seen.get("gate"),
-                  "sessions_ready": len(to_call), "waiting": waiting,
+                  "sessions_ready": len(ready_sources), "waiting": waiting,
                   "duration_secs": round(time.time() - t0, 1)})
         return result
     if not calling and not report.found and not report.unreadable:
-        _journal({**jbase, "status": "idle", "sessions_scanned": 0, "sessions_called": 0,
+        _journal({**jbase, "status": "idle",
                   "excluded": len(processed), "deferred_files": deferred,
                   "duration_secs": round(time.time() - t0, 1)})
         log(f"run {run_id}: idle (nothing new to call)")
@@ -4063,20 +4196,16 @@ def _run_session_engine(
         result.status = "failed"
     else:
         result.status = "landed-uncommitted" if result.landing_uncommitted else "ok"
-    result.sessions_scanned = len(results)
     enriched = [_enrich_near_miss(o) for o in result.outcomes]
     _journal({**jbase, "status": result.status,
               **({"reason": summary["reason"]} if all_failed and "reason" in summary else {}),
               "landing_uncommitted": result.landing_uncommitted,
-              "sessions_scanned": len(results),
-              "sessions_called": len(results),
-              "sessions_failed": sum(1 for r in results.values() if r.status != "ok"),
               "save_failures": save_failures,
-              "sessions_saved": len(saved),
-              "not_run": run["totals"]["not_run"] if run else 0,
+              "not_run": len(ready_sources - called_sources),
+              "calls_not_run": run["totals"]["not_run"] if run else 0,
               "excluded": len(processed),
               "deferred_files": deferred,
-              "cap": cap_for(len(results), home=home),
+              "cap": cap_for(len(called_sources), home=home),
               "landed": len(result.landed),
               "folded": len(result.folded),
               "recurrences": len(result.recurrences),
@@ -4085,13 +4214,11 @@ def _run_session_engine(
               "outcomes": enriched,
               "near_miss_count": sum(1 for o in enriched if "disposition" in o),
               "corrupt_records": result.corrupt_records,
-              # called sessions whose cursor did not move (nothing saved)
-              "cursors_held": len(to_call) - len(saved) if calling else 0,
               "waiting": waiting,
               **job_days.models(model, *(r.call for r in results.values())),
               "duration_secs": round(time.time() - t0, 1)})
     log(
-        f"run {run_id}: {result.status} — {len(results)} sessions called, {len(saved)} saved, "
+        f"run {run_id}: {result.status} — {len(called_sources)} sessions called, {len(saved_sources)} saved, {attempts} calls, "
         f"{len(result.landed)} landed, {len(result.folded)} folded, {len(result.recurrences)} recurrence(s), "
         f"{result.fires} fire(s), {report.still_waiting} item(s) still waiting"
     )
@@ -4417,14 +4544,15 @@ def backfill_tasks(
                 try:
                     plan = engine_mod.plan_session(
                         s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=frozenset(),
-                        spine_tokens=cfg.spine_tokens, index=index, records=records,
+                        spine_tokens=cfg.spine_tokens, index=index, records=records, read_tokens=cfg.read_tokens,
+                        max_parts=min(max(1, max_sessions - 1), max_sessions - len(plans)),
                         index_file=index.path if index is not None else folder.path / "copies" / "no-index",
                     )
                 except engine_mod.IncompleteProvenance:
                     log(f"backfill {run_id}: deferred a session because sender evidence was unavailable")
                     continue
                 if plan.skip is None:
-                    plans.append((s, plan))
+                    plans.extend((s, p) for p in [plan, *plan.parts])
         finally:
             if index is not None:
                 index.close()
@@ -4444,32 +4572,38 @@ def backfill_tasks(
 
         for _s, plan in plans:
             engine_mod.save_plan(folder, plan)
-        calls, stopped = engine_mod.call_sessions(
-            [p for _s, p in plans], make_spec=make_spec, call=call, parallel=cfg.parallel,
-            max_usd=cfg.max_usd if max_usd is None else max_usd,
-        )
         roots = list(dict.fromkeys([root, *refs.transcript_roots(home)]))
+
+        def check(plan: engine_mod.Plan, rec: engine_mod.CallRecord) -> engine_mod.SessionResult:
+            return engine_mod.check_session(
+                plan, rec, run_id=run_id, model=model, method_version=method_version, roots=roots,
+                judged_uuids=frozenset(), known_records=frozenset(records), search_mode="lexical-only", sent=sent,
+            )
+
+        calls, stopped, retries, results = engine_mod.read_sessions(
+            [p for _s, p in plans], folder=folder, make_spec=make_spec, call=call, parallel=cfg.parallel,
+            max_usd=cfg.max_usd if max_usd is None else max_usd, max_sessions=max_sessions, check=check, records=records,
+        )
+        sources_by_id = {p.session_id: s for s, p in plans}
+        plans.extend((sources_by_id[p.retry_of], p) for p in retries if p.retry_of)
         store = mining_tasks.Store.load(
             folder.path / "tasks.json" if dry_run else mining_tasks.store_path(miner_dir())
         )
         before = set(store.items)
         read_cost = 0.0
-        called = failed = 0
+        called: set[str] = set()
+        succeeded: set[str] = set()
         for s, plan in plans:
             rec = calls.get(plan.session_id)
             if rec is None or not rec.started:
                 continue
-            called += 1
+            called.add(s.session_id)
             read_cost += rec.cost_usd or 0.0
-            res = engine_mod.check_session(
-                plan, rec, run_id=run_id, model=model, method_version=method_version, roots=roots,
-                judged_uuids=frozenset(), known_records=frozenset(records), search_mode="lexical-only", sent=sent,
-            )
-            engine_mod.save_result(folder, res)
+            res = results[plan.session_id]
             if res.status != "ok":
-                failed += 1
                 continue
-            store.add(res.tasks, session=plan.session_id, transcript=str(s.path), cwd=_slice_cwd(s), run_id=run_id)
+            succeeded.add(s.session_id)
+            store.add(res.tasks, session=s.session_id, transcript=str(s.path), cwd=_slice_cwd(s), run_id=run_id)
         new_keys = [k for k in store.items if k not in before]
         store.save()
         cap = store.remaining(settings.resolve_int(home, "miner.tasks_per_night")) if file_cap is None else file_cap
@@ -4487,7 +4621,7 @@ def backfill_tasks(
         store.save()
         if not dry_run:
             mining_tasks.append_night(miner_dir(), run_id, rep)
-        failure = rep.failure or ("all session reads failed" if called and failed == called else None)
+        failure = rep.failure or ("all session reads failed" if called and not succeeded else None)
         report = {
             "status": "failed" if failure else "stopped-ceiling" if stopped else "ok",
             **({"reason": failure} if failure else {}),
@@ -4495,9 +4629,10 @@ def backfill_tasks(
             "dry_run": dry_run,
             "days": days,
             "session_files": len(slices),
-            "sessions_planned": len(plans),
-            "sessions_read": called,
-            "sessions_failed": failed,
+            "sessions_planned": len({s.session_id for s, _ in plans}),
+            "sessions_read": len(called),
+            "sessions_failed": len(called - succeeded),
+            "calls": sum(max(1, res.call.attempts) for res in results.values()),
             "read_cost_usd": round(read_cost, 4),
             "check": rep.as_dict(),
             "found": len(new_keys),

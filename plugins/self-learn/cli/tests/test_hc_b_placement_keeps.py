@@ -301,19 +301,21 @@ def _store(home: Path, history: dict) -> Path:
     return cache
 
 
-def test_a_kept_pair_is_not_a_failing_placement_nor_a_mover(tmp_path):
+def test_a_kept_pair_is_not_a_failing_placement_nor_a_mover(tmp_path, monkeypatch):
     home = make_env(tmp_path).ledger
+    monkeypatch.setattr(verbs, "_now_iso", lambda: "2026-11-30T12:00:00Z")
     _routed(home, A)
     fact = _canon_fact()
     (kept,) = premise_sweep._apply_keeps(home, [fact], found=_found(_keep(fact)))
     # positive control: the same rows failing ARE a failing placement and a mover
     cache = _store(home, {(A, "@canon"): _rows(fact, 1, 2)})
-    assert f"{A}@canon" in health.premise_facts(home, cache_dir=cache)["failing_placements"]
+    failure, = health.premise_facts(home, cache_dir=cache)["failing_placements"]
+    assert failure["placement"] == f"{A}@canon"
     assert A in steward_inputs.placement_moves(home)
     # after the keep: the next two sweeps say it holds
     cache = _store(home, {(A, "@canon"): _rows(fact, 1, 2) + _rows(kept, 3, 4)})
     facts = health.premise_facts(home, cache_dir=cache)
-    assert facts["state"] == "ok" and f"{A}@canon" not in facts["failing_placements"]
+    assert facts["state"] == "ok" and facts["failing_placements"] == []
     assert A not in steward_inputs.placement_moves(home)
     reading = premise_sweep.judge_placement(_rows(kept, 3, 4))
     assert reading.verdict == premises.VERDICT_HOLDS

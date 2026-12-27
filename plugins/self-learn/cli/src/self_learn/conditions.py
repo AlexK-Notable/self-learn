@@ -77,6 +77,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -569,6 +570,7 @@ def run_lessons(home: Path | str, lessons: Iterable[tuple[str, Any]]) -> RunLess
         path = path_of.get(record_id)
         if path is not None:
             record = Record.from_path(path)
+            named.update(_RECORD_ID_IN_TEXT.findall(record.body))
             links = [record.supersedes, record.superseded_by, *record.contradicts]
             named.update(_RECORD_ID_IN_TEXT.findall(" ".join(str(v) for v in links if v)))
     named -= {record_id for record_id, _ in lessons}
@@ -622,26 +624,79 @@ def slice_surface_reach(value: Any, *, buckets: Iterable[str], named: Iterable[s
     return out
 
 
+FULL_TABLES = "conditions-full.md"
+_TABLE_KEYS = {"report.routed_live", "report.surface_reach", "report.context_budget"}
+
+
+def _budget_exceptions(value: dict) -> dict:
+    """Count overlong descriptions and retain the crowded scopes."""
+    view = deepcopy(value)
+    for row in view.get("budget", {}).get("surfaces", []):
+        if row.get("surface") == "skill-descriptions" and isinstance(row.get("skills"), list):
+            row["skills_over_soft_max"] = sum(1 for s in row.pop("skills") if s.get("over_soft_max"))
+    cofire = view.get("conditional", {}).get("rules_cofire")
+    if isinstance(cofire, dict) and isinstance(cofire.get("scopes"), list):
+        cofire["crowded_scopes"] = [
+            {k: v for k, v in scope.items() if k not in ("topics", "unpathed", "pairs")}
+            for scope in cofire.pop("scopes") if scope.get("crowded")
+        ]
+    return view
+
+
+def _summarise(items: list[Item], keep: set[str]) -> list[Item]:
+    # A broken or unmeasurable placement matters in both lists, even if
+    # it is outside the buckets in which tonight's lessons were filed.
+    for item in items:
+        if item.key == "report.surface_reach" and isinstance(item.value, dict):
+            keep.update(row["record_id"] for row in item.value.get("rows", [])
+                        if row.get("state") != "reachable" and row.get("record_id"))
+    out = []
+    for item in items:
+        value = item.value
+        if item.key == "report.routed_live" and isinstance(value, list):
+            value = {"total": len(value), "rows": [r for r in value if r.get("id") in keep]}
+        elif item.key == "report.surface_reach" and isinstance(value, dict):
+            value = slice_surface_reach(value, buckets=(), named=keep)
+        elif item.key == "report.context_budget" and isinstance(value, dict):
+            value = _budget_exceptions(value)
+        else:
+            out.append(item)
+            continue
+        rule = ("overlong descriptions counted and crowded scopes listed"
+                if item.key == "report.context_budget" else
+                "rows for this run, linked lessons and placements with reach other than reachable")
+        source = f"{item.source}. Machine totals, {rule}."
+        out.append(Item(item.key, value, item.observed_at, source))
+    return out
+
+
 def steward_feed(
     home: Path | str,
     lessons: Iterable[tuple[str, Any]],
     cache_dir: Path | str | None = None,
+    *, full_tables: list[Item] | None = None,
 ) -> list[Item]:
     """The steward's conditions: :func:`feed`, less the rows no case used
     (:func:`steward_keeps`), with `report.routed_live` and
     `report.surface_reach` sliced to ``lessons`` -- EVERY lesson of the run,
     not one packet's, so the block is identical for all of a run's packets.
+    The runner passes a full_tables sink for the three complete tables and
+    receives counts and exceptions. Without a place to save the tables,
+    standalone previews still receive the September slices.
     Never raises, like :func:`feed`: when the slice cannot be computed the two
     sections go whole, and their ``source`` says why."""
     lessons = list(lessons)
     items = [item for item in feed(home, cache_dir) if steward_keeps(item.key)]
     try:
         reach = run_lessons(home, lessons)
+        if full_tables is not None:
+            full_tables.extend(item for item in items if item.key in _TABLE_KEYS)
+            return _summarise(items, {rid for rid, _ in lessons} | set(reach.named))
     except Exception as exc:  # noqa: BLE001 -- fail open to the whole section, visibly
         whole = f"not sliced, sent whole: the run's lessons could not be resolved ({exc})"
         return [
             Item(item.key, item.value, item.observed_at, f"{item.source}; {whole}")
-            if item.key in ("report.routed_live", "report.surface_reach") else item
+            if item.key in _TABLE_KEYS else item
             for item in items
         ]
     out: list[Item] = []

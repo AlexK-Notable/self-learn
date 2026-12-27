@@ -1205,6 +1205,7 @@ def _load_readers() -> None:
         report_answers,
         scan, sentinel, series, serve, settings, settings_plain, statements, telemetry, transcript_lines, workspace,
     )
+    from .accounts import display  # noqa: F401  (the current account order on the settings page)
     from .occasions import spend, states, store  # noqa: F401
     from .overseer import conversation  # noqa: F401
     from .portrait import discuss, findings, job  # noqa: F401

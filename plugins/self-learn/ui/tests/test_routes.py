@@ -263,8 +263,8 @@ class TestFeedbackRound1Chrome:
     Deferred column — the server-rendered halves (app.js/style.css do the
     client halves)."""
 
-    def _front_html(self, tmp_path: Path) -> str:
-        sb = make_env(tmp_path)
+    def _front_html(self, tmp_path: Path, *, drafting=False) -> str:
+        sb = _with_drafting(tmp_path) if drafting else make_env(tmp_path)
         seed_record(sb.ledger, make_behavior(scope="skill:s"))
         c, _runner = make_client(sb)
         # The table shows when the library could not be read.
@@ -274,11 +274,13 @@ class TestFeedbackRound1Chrome:
             patch.setattr(ledger, "library", unread)
             return c.get("/").text
 
-    def test_every_bucket_column_is_sortable(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("drafting", [False, True])
+    def test_every_bucket_column_is_sortable(self, tmp_path: Path, drafting) -> None:
         # Humane lane 1: the places table drops the Scope column (the place
         # name says it) and gains "In use"; every column still sorts.
-        html = self._front_html(tmp_path)
-        for key in ("name", "pending", "oldest", "unanalyzed", "deferred", "in_use"):
+        html = self._front_html(tmp_path, drafting=drafting)
+        assert ('data-sort-key="unanalyzed"' in html) is drafting
+        for key in ("name", "pending", "oldest", "deferred", "in_use"):
             assert f'data-sort-key="{key}"' in html
         assert 'aria-sort="none"' in html
         assert 'class="sort-header"' in html
@@ -3454,20 +3456,26 @@ class TestProposalYamlCollapse:
 # ------------------------------------------------------ Y-19 item 2: worker
 
 
+def _with_drafting(tmp_path):
+    sb = make_env(tmp_path)
+    (sb.ledger / "config.yaml").write_text("worker:\n  enabled: true\n")
+    return sb
+
+
 class TestWorkerKick:
     def test_argv_is_bare_worker_kick(self, tmp_path: Path) -> None:
         """The exact CLI verb the survey names (P2a): ``self-learn worker
         kick`` — never ``worker run`` (that would be an in-process await
         spanning the whole analysis pass, the Y-14 violation this item is
         built to avoid)."""
-        sb = make_env(tmp_path)
+        sb = _with_drafting(tmp_path)
         c, runner = make_client(sb)
         r = c.post("/worker/kick", headers={"HX-Request": "true"})
         assert r.status_code == 200
         assert runner.calls == [["worker", "kick"]]
 
     def test_redirects_to_front(self, tmp_path: Path) -> None:
-        sb = make_env(tmp_path)
+        sb = _with_drafting(tmp_path)
         c, _runner = make_client(sb)
         r = c.post("/worker/kick", headers={"HX-Request": "true"})
         assert r.headers.get("hx-redirect") == "/"
@@ -3476,7 +3484,7 @@ class TestWorkerKick:
         """Mirrors mine_run's own pattern exactly: a forced front-scope
         push so the status strip and bucket table pick up whatever the
         detached worker eventually lands, live."""
-        sb = make_env(tmp_path)
+        sb = _with_drafting(tmp_path)
         env = load_env(sb.env)
         from self_learn_ui import ledger as ledger_mod
 
@@ -3505,7 +3513,7 @@ class TestWorkerKick:
         need to re-implement. This test pins the ROUTE's half of that
         contract: two POSTs never escalate into two DIFFERENT argvs and
         both complete cleanly (never a 5xx from a raced double call)."""
-        sb = make_env(tmp_path)
+        sb = _with_drafting(tmp_path)
         c, runner = make_client(sb)
         r1 = c.post("/worker/kick", headers={"HX-Request": "true"})
         r2 = c.post("/worker/kick", headers={"HX-Request": "true"})
@@ -3514,7 +3522,7 @@ class TestWorkerKick:
         assert runner.calls == [["worker", "kick"], ["worker", "kick"]]
 
     def test_front_page_renders_the_force_run_button(self, tmp_path: Path) -> None:
-        sb = make_env(tmp_path)
+        sb = _with_drafting(tmp_path)
         c, _runner = make_client(sb)
         r = c.get("/")
         assert '/worker/kick' in r.text
@@ -3584,7 +3592,7 @@ def _make_client_with_hubs(
 
 class TestForceRunApplyingFeedback:
     def test_worker_kick_emits_start_then_done(self, tmp_path: Path) -> None:
-        sb = make_env(tmp_path)
+        sb = _with_drafting(tmp_path)
         c, _runner, app_hub = _make_client_with_app_hub(sb)
         q = app_hub.subscribe()
         r = c.post("/worker/kick", headers={"HX-Request": "true"})
@@ -3596,7 +3604,7 @@ class TestForceRunApplyingFeedback:
         assert q.empty()
 
     def test_worker_kick_emits_error_state_on_nonzero_exit(self, tmp_path: Path) -> None:
-        sb = make_env(tmp_path)
+        sb = _with_drafting(tmp_path)
         runner = FakeRunner()
         runner.queue_result(RunResult(1, stderr="boom"))
         c, _runner, app_hub = _make_client_with_app_hub(sb, runner=runner)
@@ -3654,7 +3662,7 @@ class TestForceRunApplyingFeedback:
         assert event.scope == "front"
 
     def test_worker_kick_a1_failure_carries_no_redirect(self, tmp_path: Path) -> None:
-        sb = make_env(tmp_path)
+        sb = _with_drafting(tmp_path)
         runner = FakeRunner()
         runner.queue_result(RunResult(1, stderr="boom"))
         c, _runner, _refresh_hub, _app_hub = _make_client_with_hubs(sb, runner=runner)
@@ -3672,7 +3680,7 @@ class TestForceRunApplyingFeedback:
         assert "hx-redirect" not in r.headers
 
     def test_worker_kick_a2_failure_publishes_no_refresh(self, tmp_path: Path) -> None:
-        sb = make_env(tmp_path)
+        sb = _with_drafting(tmp_path)
         runner = FakeRunner()
         runner.queue_result(RunResult(1, stderr="boom"))
         c, _runner, refresh_hub, _app_hub = _make_client_with_hubs(sb, runner=runner)
@@ -3711,7 +3719,7 @@ class TestForceRunHeldIsNotFailure:
     hx-redirect header) -- see the fold report for the measured red."""
 
     def test_worker_kick_held_is_done_and_still_redirects(self, tmp_path: Path) -> None:
-        sb = make_env(tmp_path)
+        sb = _with_drafting(tmp_path)
         runner = FakeRunner()
         runner.queue_result(RunResult(EXIT_HELD))
         c, _runner, refresh_hub, app_hub = _make_client_with_hubs(sb, runner=runner)
@@ -5288,3 +5296,15 @@ class TestDetailUnrenderableProposalEndToEnd:
         assert 'class="banner banner-notice" role="alert"' in r.text  # positive control
         assert "<script>alert(1)</script>" not in r.text  # never live/unescaped
         assert "&lt;script&gt;" in r.text  # escaped, per the app's autoescape
+
+
+def test_retired_drafting_is_not_actionable(tmp_path):
+    sb = make_env(tmp_path)
+    client, runner = make_client(sb)
+    page = client.get("/")
+    assert page.status_code == 200 and "Nightly review" in page.text
+    assert "Drafting suggestions is retired" in page.text
+    assert "/worker/kick" not in page.text
+    refused = client.post("/worker/kick", headers={"HX-Request": "true"})
+    assert refused.status_code == 409 and refused.headers["HX-Redirect"] == "/"
+    assert runner.calls == []

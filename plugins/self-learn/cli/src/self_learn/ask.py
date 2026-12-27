@@ -235,7 +235,9 @@ _FALSE_VALUES = frozenset({"", "0", "false", "no", "off"})
 
 
 _CLOUDS = {"CLAUDE_CODE_USE_BEDROCK": "Amazon Bedrock", "CLAUDE_CODE_USE_VERTEX": "Google Vertex AI",
-           "CLAUDE_CODE_USE_FOUNDRY": "Microsoft Foundry"}
+           "CLAUDE_CODE_USE_FOUNDRY": "Microsoft Foundry", "CLAUDE_CODE_USE_MANTLE": "Amazon Mantle",
+           "CLAUDE_CODE_USE_ANTHROPIC_AWS": "Claude Platform on AWS",
+           "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "Claude Models on Google Cloud"}
 
 
 class Payer(NamedTuple):
@@ -259,17 +261,22 @@ def billing_route(env: Mapping[str, str], *, provider: str = "anthropic") -> str
 def payer(env: Mapping[str, str], provider: str) -> Payer | None:
     """The one decision of what pays for a session started with *env*, or
     ``None`` for the person's subscription (S-290). Ask, the chat, the settings
-    page, the nightly reader (`occasions.billing`) and the usage database all go
+    page, the nightly reader (`accounts.money`) and the usage database all go
     by it. A cloud's switch comes before a key, as it does in Claude Code."""
     if provider != "anthropic":
         return Payer("cloud", "Amazon Bedrock" if provider == "bedrock" else provider,
                      f"the model provider is {provider}, which bills an account, not your Claude subscription")
-    for key, who in _CLOUDS.items():
+    for key in env:
+        if not key.startswith("CLAUDE_CODE_USE_") or key == "CLAUDE_CODE_USE_POWERSHELL_TOOL":
+            continue
+        who = _CLOUDS.get(key, "another provider")
         if str(env.get(key) or "").strip().lower() not in _FALSE_VALUES:
             return Payer("cloud", who, f"{key} is set, so Claude Code would bill {who}")
-    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
         if str(env.get(key) or "").strip():
             return Payer("key", key, f"{key} is set, and Claude Code bills that key before it uses your subscription login")
+    if env.get("ANTHROPIC_FEDERATION_RULE_ID") and env.get("ANTHROPIC_ORGANIZATION_ID"):
+        return Payer("key", "ANTHROPIC_FEDERATION_RULE_ID", "Anthropic federation is set in the environment")
     if re.search(r"(?im)^\s*(x-api-key|authorization)\s*:", str(env.get("ANTHROPIC_CUSTOM_HEADERS") or "")):
         return Payer("header", "ANTHROPIC_CUSTOM_HEADERS",
                      "ANTHROPIC_CUSTOM_HEADERS holds a key or token that every call is signed in with, in place of your subscription login")
@@ -283,11 +290,15 @@ def who_pays(home: Path | str, *, by: Literal["service", "command", "web-ui"] = 
     or the web UI, for a page that got no answer from the service. ``None`` when
     the provider cannot be read."""
     from . import provider as provider_mod
-    from .occasions import billing
+    from .accounts import keys, money, payer as account_payer
 
     try:
         provider = provider_mod.resolve(home, "ask").provider
-        found = payer({**os.environ, **billing.child_env(home)}, provider)
+        env = {**os.environ, **money.child_env(home)}
+        other = by != "web-ui" and account_payer.other_sign_in(home)
+        if other and (exported := keys.get(keys.EXPORTED)):
+            env[keys.EXPORTED] = exported
+        found = payer(env, provider)
     except Exception:  # noqa: BLE001 -- nothing is said rather than something wrong
         return None
     plan = "use your Claude plan, except where a setting is marked as costing real money."
@@ -303,6 +314,8 @@ def who_pays(home: Path | str, *, by: Literal["service", "command", "web-ui"] = 
         said, cloud = "its calls to Claude use your Claude plan.", "every call it makes to Claude is paid for through"
     if found is not None and found.kind == "cloud":
         said = f"{cloud} {found.name}."
+    elif other and found is not None and found.name == keys.EXPORTED:
+        said = f"{whose.capitalize()} agent jobs use {found.name} without a self-learn spending limit."
     elif found is not None:
         held = (f"is set in {whose} environment and" if found.kind == "key" else
                 f"in {whose} environment holds a key or token that")
@@ -323,6 +336,10 @@ def spec_billing(spec: invocation.SessionSpec) -> str | None:
         policy_env = sdk_backend.CliSessionPolicy(spec).env()
     except provider_mod.ProviderRefused as exc:
         return f"the model provider is bedrock ({exc})"
+    from .accounts import payer as account_payer
+
+    if spec.max_turns == 1:
+        return account_payer.by_name(spec.settings_home, {**os.environ, **policy_env}, False)
     return env_billing(spec.settings_home, policy_env, surface=spec.surface)
 
 
@@ -377,8 +394,8 @@ def read_roots(home: Path, look_at: list[str] | tuple[str, ...] = ()) -> tuple[s
 
 
 def read_denied(home: Path) -> tuple[str, ...]:
-    """Other runs' kept sessions, and every :data:`SECRET_DENY` path."""
-    return (str(attention.cache_dir(home) / "sessions"), *attention_packet.deny_paths(home))
+    """Private cache paths and every :data:`SECRET_DENY` path."""
+    return attention_packet.deny_paths(home)
 
 
 class _Fence:
@@ -1309,6 +1326,10 @@ def _run_ask(home: Path, item_id: str, message: str, *, stream: bool, out: TextI
     message = message.strip()
     if not message:
         return _fail(emitter, err, "failed", "the message is empty", EXIT_USAGE), emitter
+    from .accounts import keys
+
+    if keys.contains(message):
+        return _fail(emitter, err, "secret", keys.HELD, EXIT_USAGE), emitter
     rule = workspace.secret_rule(message)
     if rule is not None:
         return _fail(emitter, err, "secret",
@@ -1608,6 +1629,8 @@ def _check_login(home: Path, *, out: TextIO, err: TextIO) -> int:
     lifecycle.sweep_orphan("ask", "check-login", log_lines.append)
     outcome = invocation.write_session(spec, backend=_backend)
     if outcome.ok:
+        from .accounts import rests
+        rests.recovered(home, login=True)
         target = login_ok_path(home)
         target.parent.mkdir(parents=True, exist_ok=True)
         _write_json(target, {"at": chrono.now_iso()})

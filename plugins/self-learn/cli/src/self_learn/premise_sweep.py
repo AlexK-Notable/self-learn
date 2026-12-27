@@ -90,7 +90,7 @@ from . import (
 from .hosts import HostsError, host_mode, host_slug, load_hosts
 from .ledger import Bucket, discover_buckets
 from .ledger_ops import find_record_path
-from .primitives import chrono, fsops
+from .primitives import chrono, fsops, names
 from .records import Record, RecordError
 
 __all__ = [
@@ -211,14 +211,8 @@ def default_cache_dir(home: Path | str) -> Path:
 
 
 def fenced_roots(home: Path | str) -> tuple[str, ...]:
-    """S-113: the directories no premise probe of this
-    ledger reads or stats -- the kept copies of model sessions,
-    ``<cache>/sessions/`` (the steward's ``Containment.read_denied``, by
-    the same resolver, without creating the cache). The steward's tool
-    honours the session's own fence; the sweep and the ``premises`` sheet
-    verb's apply-time probes honour this, so a premise the steward writes
-    cannot read another run's session on a later night either."""
-    return (str(default_cache_dir(home) / "sessions"),)
+    """The same private paths as the steward's own premise tool, without creating the cache."""
+    return names.private_cache_paths(home)
 
 
 def observations_path(cache_dir: Path) -> Path:
@@ -1109,6 +1103,7 @@ class Judgement:
     confirmed: bool = False
     row: dict | None = None
     since: str | None = None
+    since_lower_bound: bool = False
 
 
 def _later_than(row_at: object, baseline_at: object) -> bool:
@@ -1182,15 +1177,13 @@ def judge_placement(rows: list[dict]) -> Judgement:
         return Judgement(premises.VERDICT_UNAVAILABLE, False, latest)
     if not latest.get("failing"):
         return Judgement(premises.VERDICT_HOLDS, False, latest)
-    run_rows: list[dict] = []
-    for row in reversed(rows):
-        if row.get("failing") and row.get("value_sha") == latest.get("value_sha"):
-            run_rows.append(row)
-        else:
-            break
-    run_rows.reverse()
-    since = str(run_rows[0].get("observed_at") or run_rows[0].get("sweep"))
-    return Judgement(premises.VERDICT_MOVED, len(run_rows) >= STABLE_SWEEPS, latest, since)
+    # Confirmation requires consecutive measurements. The first sighting
+    # can predate that streak, including a night we could not measure.
+    count = _failing_run(rows)
+    first = rows[-count]
+    since = latest.get("failing_since") or first.get("observed_at") or first.get("sweep")
+    lower_bound = not latest.get("failing_since") or bool(latest.get("failing_since_lower_bound"))
+    return Judgement(premises.VERDICT_MOVED, count >= STABLE_SWEEPS, latest, str(since), lower_bound)
 
 
 @dataclass(frozen=True)
@@ -1215,6 +1208,7 @@ class Movement:
     on_change: str = "re-decide"
     #: S-241/B2: a content premise's marks (`_Fact.marks`), from its row.
     marks: Mapping[str, str] | None = None
+    since_lower_bound: bool = False
 
 
 def _row_marks(row: Mapping) -> dict[str, str] | None:
@@ -1275,6 +1269,7 @@ def confirmed_moves(
                     since=str(judged.since), observed_at=str(judged.row.get("observed_at")),
                     detail=str(judged.row.get("detail") or ""), group=judged.row.get("group"),
                     marks=_row_marks(judged.row),
+                    since_lower_bound=judged.since_lower_bound,
                 )
             )
     out.sort(key=lambda m: (m.since, m.record_id, m.premise_id))
@@ -1310,6 +1305,7 @@ def confirmed_placement_moves(
                 since=str(judged.since), observed_at=str(judged.row.get("observed_at")),
                 detail=str(judged.row.get("detail") or ""), group=judged.row.get("group"),
                 marks=_row_marks(judged.row),
+                since_lower_bound=judged.since_lower_bound,
             )
         )
     out.sort(key=lambda m: (m.since, m.record_id, m.premise_id))
@@ -1350,6 +1346,34 @@ def _reading_words(row: Mapping) -> str:
     return shown or detail or "no detail"
 
 
+def placement_rows_since_route(rows: list[dict], routed_at: object) -> list[dict]:
+    """Only observations of the current placement may confirm its failure."""
+    routed = chrono.to_dt(routed_at)
+    if routed is None:
+        return rows
+    return [r for r in rows if (chrono.to_dt(r.get("observed_at") or r.get("sweep")) or routed) >= routed]
+
+
+def _carry_failure(prior: list[dict], row: dict) -> None:
+    """Remember a possible earlier sighting through a measurement gap.
+    Never put the old value in the measurement fields used for confirmation."""
+    last = prior[-1] if prior else {}
+    previous = last.get("value_sha") if last.get("failing") else last.get("failing_value_sha")
+    if row["state"] == premises.OBS_UNAVAILABLE:
+        if not previous:
+            return
+        row["failing_value_sha"] = previous
+        row["failing_since_lower_bound"] = True
+    elif not row.get("failing"):
+        return
+    elif previous != row["value_sha"]:
+        row["failing_since"] = row["observed_at"]
+        return
+    row["failing_since"] = last.get("failing_since") or judge_placement(prior).since
+    if not last.get("failing_since") or last.get("failing_since_lower_bound"):
+        row["failing_since_lower_bound"] = True
+
+
 def _placement_reading(
     pid: str, rows: list[dict], routed_at: object, last_sweep: object, now_epoch: float
 ) -> tuple[str, str]:
@@ -1358,16 +1382,14 @@ def _placement_reading(
     if not rows:
         when = str(last_sweep) if last_sweep else "never"
         return premises.VERDICT_UNAVAILABLE, f"no sweep has measured it yet; last sweep {when}"
-    routed = chrono.to_dt(routed_at)
-    if routed is not None:
-        current = [r for r in rows if (chrono.to_dt(r.get("observed_at") or r.get("sweep")) or routed) >= routed]
-        if not current:
-            last_at = rows[-1].get("observed_at") or rows[-1].get("sweep")
-            return premises.VERDICT_UNAVAILABLE, (
-                f"placed again ({routed_at}) after the last sweep that measured it ({last_at}); "
-                "the next sweep measures the new placement"
-            )
-        rows = current
+    current = placement_rows_since_route(rows, routed_at)
+    if not current:
+        last_at = rows[-1].get("observed_at") or rows[-1].get("sweep")
+        return premises.VERDICT_UNAVAILABLE, (
+            f"placed again ({routed_at}) after the last sweep that measured it ({last_at}); "
+            "the next sweep measures the new placement"
+        )
+    rows = current
     judged = judge_placement(rows)
     latest = judged.row or rows[-1]
     at = str(latest.get("observed_at") or latest.get("sweep"))
@@ -1378,7 +1400,12 @@ def _placement_reading(
     elif judged.verdict == premises.VERDICT_MOVED:
         verdict = premises.VERDICT_MOVED
         if judged.confirmed:
-            detail += f"; confirmed: failing on {_failing_run(rows)} sweeps running since {judged.since}"
+            count = _failing_run(rows)
+            start = rows[-count].get("observed_at") or rows[-count].get("sweep")
+            detail += f"; confirmed: failing on {count} sweeps running since {start}"
+            if judged.since != start:
+                label = "at least since" if judged.since_lower_bound else "first seen"
+                detail += f"; {label} {judged.since}"
         else:
             detail += "; first sight: the next sweep confirms it"
     else:
@@ -1664,7 +1691,7 @@ def run(
     # keys are carried; once every file parses, a lesson no longer routed
     # is dropped.
     written = {(str(row["record"]), str(row["premise"])) for row in rows}
-    live = {rec.id for _b, rec in placed}
+    live = {rec.id: (rec.routing or {}).get("routed_at") for _b, rec in placed}
     fresh: History = {
         key: list(kept)
         for key, kept in history.items()
@@ -1673,6 +1700,9 @@ def run(
     for row in rows:
         key = (str(row["record"]), str(row["premise"]))
         prior = fresh.get(key, [])
+        if row["kind"] == KIND_PLACEMENT:
+            prior = placement_rows_since_route(prior, live.get(key[0]))
+            _carry_failure(prior, row)
         if row.get("cause") == premises.CAUSE_MOUNT_ABSENT:
             row["absent_since"] = _absent_since(prior[-1] if prior else None, row)
         fresh[key] = [*prior, row][-HISTORY_KEEP:]

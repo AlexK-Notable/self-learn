@@ -50,7 +50,8 @@ class World:
 
     def _session(self, spec):
         name = spec.sidecar_key.removeprefix("portrait-")
-        reply = (self.sessions(spec.ledger_home, task="", name=name, doctrine="", prompt=spec.prompt, timeout=0)
+        reply = (self.sessions(spec.ledger_home, task="", name=name, doctrine="", prompt=spec.prompt, timeout=0,
+                               request=spec.usage if name.startswith(("findings-write-", "findings-repair-")) else None)
                  if name.startswith("findings-") else self.replies.pop(0))
         return SimpleNamespace(ok=True, stdout=reply, cost_usd=0)
 

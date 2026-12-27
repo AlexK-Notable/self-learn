@@ -353,3 +353,18 @@ def test_overseer_item_summary_points_to_its_published_date(tmp_path, monkeypatc
     result = client.get(f"/summary/inbox-item/{RUN_ID}")
     assert result.status_code == 200 and 'hx-post="/summary/overseer-report/2026-11-01"' in result.text
     assert ask.summary_calls == []
+
+
+def test_recoverable_failures_keep_their_message_step_and_button(tmp_path, monkeypatch):
+    client, ask, _home = _client(tmp_path, monkeypatch, enter=True)
+    for code, message, fix in [
+        ("login", "The login expired.", "Run /login"),
+        ("busy", "The service is busy.", None),
+        ("out-of-usage", "The plan has reached its limit.", "Wait for the quota to reset"),
+    ]:
+        ask.summary_script = [{"ev": "error", "code": code, "message": message, "fix": fix}]
+        client.post("/summary/overseer-report/2026-11-01", headers=HX)
+        client.portal.call(ask.wait, "summary:overseer-report:2026-11-01")
+        box = _box(client.get("/overseer-report").text)
+        assert message in box and (not fix or fix in box)
+        assert "data-in-short-start" in box and "would bill money" not in box

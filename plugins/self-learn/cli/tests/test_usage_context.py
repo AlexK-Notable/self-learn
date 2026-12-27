@@ -216,7 +216,7 @@ def _entry(module, inner, call):
     _entry(script_box, "platform_problem", lambda h: ("scripts", lambda: skill_scripts.review(h, "s-1", note="n"))),
     _entry(index_cli.LessonIndex, "open", lambda h: ("index", lambda: index_cli._build(h, SimpleNamespace(no_embed=True)))),
 ])
-def test_each_job_opens_its_run(tmp_path, monkeypatch, module, inner, call):
+def test_each_job_opens_its_run(drafting_enabled, tmp_path, monkeypatch, module, inner, call):
     seen = []
 
     def stop(*_a, **_k):
@@ -239,7 +239,7 @@ def test_the_mine_says_who_started_it(tmp_path, monkeypatch, trigger, who):
     assert (seen[0].started_by, seen[0].status, seen[0].own_id) == (who, "idle", "r1")
 
 
-def test_a_worker_that_waits_for_a_window_was_started_by_other_work(tmp_path, monkeypatch):
+def test_a_worker_that_waits_for_a_window_was_started_by_other_work(drafting_enabled, tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(worker, "_run_job", lambda *_a, **_k: seen.append(usage.current()) or worker.RunResult("idle"))
     worker.run(tmp_path, coalesce=True)
@@ -288,8 +288,7 @@ def test_carry_takes_the_run_into_threads_that_run_at_once_and_nothing_else():
     assert actors == [None] * 3
 
 
-def test_the_occasions_calls_keep_the_run_and_count_their_tries(monkeypatch):
-    monkeypatch.setattr(answers, "PAUSE_SECS", 0)
+def test_the_occasions_pool_keeps_the_run_and_leaves_retries_to_the_router():
     tries = []
 
     def work(look):
@@ -301,7 +300,7 @@ def test_the_occasions_calls_keep_the_run_and_count_their_tries(monkeypatch):
         answers.ask_all([1], ask, lambda *_a: True, parallel=2)
 
     run, seen = _in_a_run(work)
-    assert [r for r, _s in seen] == [run, run] and tries == [1, 2]
+    assert [r for r, _s in seen] == [run] and tries == [1]
 
 
 def test_the_predictions_keep_the_run():
@@ -401,4 +400,4 @@ def test_other_retries_count_too():
         return sum(_name(n) == "again" for n in ast.walk(tree) if isinstance(n, ast.Call))
 
     assert {p: sent_again(p) for p in ("ask.py", "steward.py", "overseer/run.py", "lesson_title_job.py", "mining/engine.py")} == {
-        "ask.py": 2, "steward.py": 2, "overseer/run.py": 1, "lesson_title_job.py": 1, "mining/engine.py": 1}
+        "ask.py": 2, "steward.py": 2, "overseer/run.py": 1, "lesson_title_job.py": 2, "mining/engine.py": 1}

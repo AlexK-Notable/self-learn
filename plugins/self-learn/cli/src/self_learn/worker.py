@@ -1255,6 +1255,9 @@ def _spawn_window(home: Path, *, no_push: bool = False) -> int:
     env = dict(os.environ)
     if no_push:
         env[NO_PUSH_ENV] = "1"
+    from self_learn.accounts import keys
+
+    keys.child(env, embed=False)
     env[FOLLOWON_DEPTH_ENV] = str(depth + 1)
     if os.name == "nt":
         # The same command, cwd, environment and log, detached the Windows
@@ -1539,7 +1542,7 @@ def kick(home: Path | str, *, no_push: bool = False) -> str:
 
         if not capabilities.AVAILABLE["background"]:
             return "disabled"
-    if _autokick_disabled(home):
+    if not settings.worker_enabled(home) or _autokick_disabled(home):
         return "disabled"
     home = Path(home)
     cache_dir().mkdir(parents=True, exist_ok=True)
@@ -1557,7 +1560,7 @@ def kick(home: Path | str, *, no_push: bool = False) -> str:
 
 @dataclass
 class RunResult:
-    status: str  # "ok" | "idle" | "failed" | "stopped" (S-62 §7.2a.5(4))
+    status: str  # "ok" | "idle" | "retired" | "failed" | "stopped" (S-62 §7.2a.5(4))
     proposed: list[str] = field(default_factory=list)
     merge_proposed: list[str] = field(default_factory=list)
     invalid_deleted: list[str] = field(default_factory=list)
@@ -1771,6 +1774,8 @@ def _report_resume_limit(attempts: dict[str, int], final_attempts: set[str]) -> 
 
 def retry_due(home: Path) -> bool:
     """A scheduled mine is also a chance to resume outstanding worker work."""
+    if not settings.worker_enabled(home):
+        return False
     root = cache_dir(home)
     if not any((root / name).is_file() for name in
                ("worker.failures", "worker.dirty", "worker.attempts.json", _RESUME_FILE)):
@@ -3830,6 +3835,16 @@ def _tokens(text: str) -> set[str]:
     ).split() if len(t) > 2}
 
 
+def compare_pending_titles(home: Path) -> None:
+    """Nightly, independently of drafts, their freshness and the batch cap."""
+    pending = [entry for bucket in discover_buckets(home) for entry in queue(bucket)]
+    if not pending:
+        return
+    _recurrence_suspects(home, pending)
+    if telemetry.read_spooled(("recurrence-suspect",)):
+        telemetry.flush(home, push=not no_push_requested())
+
+
 def _recurrence_suspects(home: Path, batch: list) -> int:
     """Deterministic detection: a NEW pending capture whose title overlaps
     an already-ROUTED lesson's (``title-token-overlap``, Jaccard ≥
@@ -3874,31 +3889,31 @@ def _recurrence_suspects(home: Path, batch: list) -> int:
     incident."""
     already = {
         (e.get("record"), e.get("origin"))
-        for e in telemetry.read_events(home)
+        for e in (*telemetry.read_events(home), *telemetry.read_spooled(("recurrence-suspect",)))
         if e.get("kind") == "recurrence-suspect"
     }
+    # Read each routed record once even when the whole queue is pending.
+    titles: dict[Path, list[tuple[str, set[str]]]] = {}
     count = 0
     for entry in batch:
         pending = entry.record
         p_tokens = _tokens(record_title(pending))
         resolved_dir = entry.bucket_dir / "resolved"
-        if not resolved_dir.is_dir():
-            continue
-        for path in sorted(resolved_dir.glob("lrn-*.md")):
-            routed = _read_resolved(path)
-            if routed is None:
-                continue
-            if routed.status != "routed":
-                continue
-            r_tokens = _tokens(record_title(routed))
+        if resolved_dir not in titles:
+            titles[resolved_dir] = []
+            for path in sorted(resolved_dir.glob("lrn-*.md")):
+                routed = _read_resolved(path)
+                if routed is not None and routed.status == "routed":
+                    titles[resolved_dir].append((routed.id, _tokens(record_title(routed))))
+        for routed_id, r_tokens in titles[resolved_dir]:
             union = p_tokens | r_tokens
             if not union or len(p_tokens & r_tokens) / len(union) < SUSPECT_JACCARD:
                 continue
-            if (routed.id, pending.id) in already:
+            if (routed_id, pending.id) in already:
                 continue
             telemetry.spool_quiet(
                 "recurrence-suspect",
-                record=routed.id,
+                record=routed_id,
                 origin=pending.id,
                 basis="title-token-overlap",
             )
@@ -4014,7 +4029,8 @@ def fast_status(
     total = 0
     unanalyzed_total = 0
     oldest_all = 0
-    attempts = _recent_refusals(home)
+    drafting = settings.worker_enabled(home)
+    attempts = _recent_refusals(home) if drafting else {}
     tries = settings.resolve_int(home, "worker.tries_per_lesson")
 
     for bucket in discover_buckets(home):
@@ -4032,7 +4048,7 @@ def fast_status(
                 queued_ids.append(record.id)
             age = domain.record_age_days(record, now)
             oldest = age if oldest is None else max(oldest, age)
-            if is_unanalyzed(entry, now=now):
+            if drafting and is_unanalyzed(entry, now=now):
                 unanalyzed += 1
                 last = _last_repeated_refusal(entry, attempts, tries)
                 if last is not None and now.timestamp() - last < _REFUSAL_PAUSE:
@@ -4160,6 +4176,8 @@ def run(
     hide ``no_push`` from ``run``'s own signature -- the parameter that makes
     the push policy data, not ambience (BLOCKER D,
     ``test_round3_fixes.TestNoPushSurvivesSpawns``)."""
+    if not settings.worker_enabled(home):
+        return RunResult(status="retired")
     # Only `_spawn_window` asks for *coalesce*: a kick or an earlier run led to it.
     with attribution.job("worker"), usage.run("worker", home=home, started_by="chain" if coalesce else None) as here:
         result = _run_job(home, coalesce=coalesce, no_push=no_push, manage_window=manage_window)
@@ -4268,7 +4286,8 @@ def _run_job(
                 log(f"run: {leftovers} eligible beyond the batch cap — "
                     "dirty kept for a follow-on window")
 
-            suspects = _recurrence_suspects(home, batch)
+            # The host has already compared the whole queue after mining.
+            suspects = _recurrence_suspects(home, batch) if manage_window else 0
 
             if not batch:
                 _p("worker.last-run").touch()
@@ -4315,6 +4334,7 @@ def _run_job(
                                 allowed_tools=ALLOWED_TOOLS,
                                 disallowed_tools=DISALLOWED_TOOLS,
                                 home=home,
+                                private_paths=names.private_cache_paths(home),
                                 stage_dir=stage_dir(),
                                 stage_on=stage_on,
                                 enforce=_enforce_scope(),
@@ -4475,6 +4495,7 @@ def _run_job(
                                     "worker-repair",
                                     allowed_tools=ALLOWED_TOOLS,
                                     disallowed_tools=DISALLOWED_TOOLS,
+                                    private_paths=names.private_cache_paths(home),
                                     write_exact=tuple(
                                         str(p) for p in repair_eligible_paths
                                     ),
@@ -4763,7 +4784,7 @@ def _run_job(
                 f"'{result.status}' run); `self-learn worker kick` retries"
             )
             result.followon = False
-        elif _autokick_disabled(home):
+        elif not settings.worker_enabled(home) or _autokick_disabled(home):
             log("run: follow-on window: disabled")
             result.followon = False
         else:

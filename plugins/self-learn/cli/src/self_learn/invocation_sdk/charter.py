@@ -32,6 +32,7 @@ from claude_agent_sdk import (
 
 from ..invocation.contract import Containment
 from ..sdksession.toolpaths import TARGET_PATH_KEYS as P
+from ..sdksession.toolpaths import ambiguous_path
 from ..sdksession.toolpaths import extract_target_path as _extract_target_path
 
 __all__ = ["CharterPaths", "CharterPatternUnsupported", "build_can_use_tool"]
@@ -295,7 +296,7 @@ def build_can_use_tool(containment: Containment, *, cwd: Path | str | None = Non
       1. `tool_name` is in the containment's `disallowed_tools` -> DENY
          (belt; `options.disallowed_tools` is the braces and normally
          fires first).
-      2. the enforcement hatch (`C-10`) is open -> ALLOW.
+      2. the enforcement hatch (`C-10`) is open -> ALLOW except private paths.
       3. `tool_name` is in the write family -> a path decision (`C-5`).
       3a. (2026-09-28) the containment names `read_roots`,
          `read_denied` or (2026-10-31) `read_denied_names` and `tool_name`
@@ -341,12 +342,24 @@ def build_can_use_tool(containment: Containment, *, cwd: Path | str | None = Non
         context: ToolPermissionContext,
     ) -> PermissionResultAllow | PermissionResultDeny:
         del context
+        if tool_name in R | W:
+            # Grep's search expression is text. Only its file filter carries a path.
+            pattern_key = {"Glob": "pattern", "Grep": "glob"}.get(tool_name)
+            if ambiguous_path(tool_input, pattern_key):
+                return PermissionResultDeny(
+                    message=f"Give {tool_name} a plain absolute path without surrounding whitespace, ~ or variables."
+                )
         if tool_name in disallowed:
             return PermissionResultDeny(
                 message=f"self-learn invocation charter: {tool_name} is disallowed on this surface"
             )
 
         if hatch_open:
+            # Opting out of write restrictions never opts private conversations in.
+            if read_denied and tool_name in R | W:
+                problem = _read_decision(tool_name, tool_input, (), read_cwd, read_denied)
+                if problem:
+                    return PermissionResultDeny(message=f"self-learn invocation charter: {problem}")
             return PermissionResultAllow()
 
         if tool_name in W:
@@ -358,6 +371,9 @@ def build_can_use_tool(containment: Containment, *, cwd: Path | str | None = Non
                         f"target path for this {tool_name} call — denied by default"
                     )
                 )
+            # Unlike reads, this scope check resolves from the host's directory.
+            if not Path(raw_target).is_absolute():
+                return PermissionResultDeny(message=f"Give {tool_name} an absolute path.")
             target = Path(raw_target).resolve()
             if _matches_write_scope(target, paths):
                 return PermissionResultAllow()

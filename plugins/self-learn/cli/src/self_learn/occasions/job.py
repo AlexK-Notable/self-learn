@@ -20,7 +20,8 @@ from typing import Any
 
 from .. import intents, miner, settings, skill_loads, usage
 from ..primitives import chrono, fsops, locks
-from . import billing, checker, land, pieces, reader, search, spend, store as storing
+from ..accounts import money
+from . import checker, land, pieces, reader, search, spend, store as storing
 from .store import Store, cache_dir
 
 RUNS_KEPT = 60
@@ -148,15 +149,6 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 print(f"{type(exc).__name__} at {Path(last.filename).name}:{last.lineno}", file=sys.stderr)
             return done[name]
 
-        stopped: set[str] = set()
-
-        def asking(name: str, step: Callable[[], Any]) -> None:
-            """A part that calls the model, unless whoever pays for it
-            already turned an earlier part away."""
-            payer = billing.route(home, name)
-            if payer not in stopped and (part(name, step) or {}).get("stopped"):
-                stopped.add(payer)
-
         def weekly(store: Store) -> dict[str, Any] | None:
             return search.run(home, store, at, calls, by_hand) if by_hand or _search_is_due(home, store, at) else None
 
@@ -169,10 +161,10 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 part("shown", lambda: _sweep(home))
                 part("ranked", lambda: reader.rank(home, store, at))
                 if only == "read" or not by_hand and _on(home, "occasions.reader_enabled"):
-                    asking("reader", lambda: reader.run(home, store, at, calls, by_hand))
+                    part("reader", lambda: reader.run(home, store, at, calls, by_hand))
                 if only != "read":
-                    asking("search", lambda: weekly(store))
-                asking("checker", lambda: checker.run(home, store, at, calls, by_hand))
+                    part("search", lambda: weekly(store))
+                part("checker", lambda: checker.run(home, store, at, calls, by_hand))
                 part("landed", lambda: land.run(home, store, at))
                 part("pruned", lambda: store.prune(at))
                 part("waiting", lambda: len(store.pieces(states=["new", "waiting", "failed"])))
@@ -202,17 +194,17 @@ def _say(done: dict[str, Any]) -> list[str]:
     out = []
     left = [row for name in ("left_reading", "left_search", "left_checks") if (row := done.get(name))]
     if found := sum(row["found"] for row in left):
-        out.append(f"Finished what an earlier run had left: {_n(found, 'moment')} when a lesson applied.")
+        out.append(f"Finished what an earlier run had left: {_n(found, 'possible moment')}.")
     if aside := sum(row["set_aside"] for row in left):
         out.append(f"{_n(aside, 'saved answer')} could not be used and {'was' if aside == 1 else 'were'} set aside.")
     if (read := done.get("reader")) is not None:
         out.append(f"Read {_n(read['read'], 'piece')} of work in {_n(read['calls'], 'call')} "
-                   f"and found {_n(read['found'], 'moment')} when a lesson applied.")
+                   f"and reported {_n(read['found'], 'possible moment')}.")
         if read["stopped"]:
             out.append(f"The reading stopped early. {read['stopped']}")
     if (search := done.get("search")) is not None:
-        out.append(f"Searched for {_n(search['searched'], 'lesson')} not seen to come up lately and found "
-                   f"{_n(search['found'], 'moment')} when one applied.")
+        out.append(f"Searched for {_n(search['searched'], 'lesson')} not seen to come up lately and reported "
+                   f"{_n(search['found'], 'possible moment')}.")
         if search["stopped"]:
             out.append(f"The search stopped early. {search['stopped']}")
         if search["note"]:
@@ -221,10 +213,14 @@ def _say(done: dict[str, Any]) -> list[str]:
             out.append(f"Spent {'about $' + format(usd, '.2f') if usd >= 0.005 else 'less than a cent'} on embeddings.")
     if (check := done.get("checker")) is not None:
         if check["checked"]:
-            out.append(f"Looked again at {_n(check['checked'], 'finding')} that something went wrong: {check['confirmed']} "
+            out.append(f"Looked again at {_n(check['checked'], 'finding')}: {check['confirmed']} "
                        f"confirmed, {check['changed']} judged differently, {check['refuted']} mistaken.")
+        if uncertain := check.get("cannot_tell"):
+            out.append(f"For {_n(uncertain, 'finding')} self-learn could not tell whether the lesson applied.")
+        if unavailable := check.get("unavailable"):
+            out.append(f"For {_n(unavailable, 'finding')} the whole row was unavailable, so self-learn could not tell.")
         if check["stopped"]:
-            out.append(f"Checking what went wrong stopped early. {check['stopped']}")
+            out.append(f"Checking findings stopped early. {check['stopped']}")
         if check["left"]:
             out.append(f"{_n(check['left'], 'finding')} still to be looked at again.")
     if failed := sum(row["failed_calls"] for row in (read, search, check) if row):
@@ -269,11 +265,12 @@ def status(home: Path, now: float | None = None) -> dict[str, Any]:
     and what it costs. Writes nothing."""
     at = _utc(time.time() if now is None else now)
     counts = storing.coverage(home, now=at)
+    billing = money.status(home, at)
     return {
         "reader_enabled": _on(home, "occasions.reader_enabled"), "search_enabled": _on(home, "occasions.search_enabled"),
-        "route": settings.resolve_setting(home, settings.by_name("occasions.route"))[0],
+        "route": billing["route"],
         "coverage": None if counts is None else vars(counts), "embedding": spend.status(home, at),
-        "runs": runs(home, 5)[::-1], "api": billing.status(home, at),
+        "runs": runs(home, 5)[::-1], "api": billing,
     }
 
 
@@ -285,6 +282,7 @@ def describe(status: dict[str, Any]) -> str:
 
     out = [f"The nightly reader is {'on' if status['reader_enabled'] else 'off'}. "
            f"The weekly search is {'on' if status['search_enabled'] else 'off'}.",
+           "The reader is waiting for an account." if status["route"] == "closed" else
            "The reader is paid for by " + ("an API key." if status["route"] == "api" else "the Claude plan login.")]
     if (seen := status["coverage"]) is None:
         out.append("No work has been looked at yet.")

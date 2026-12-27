@@ -1040,8 +1040,11 @@ class without echoing the exception's potentially sensitive message.
   end. Turn numbering comes from `contract.typed_turn_lines(entries, sent)`;
   0 precedes the first person-typed turn. Pages contain at most 24,000
   characters, retain physical line numbers and include a continuation or
-  end footer. Tool inputs, result edges, assistant messages and subagent
-  summaries are bounded. Missing results say pending, never success.
+  end footer. Tool inputs, result edges and subagent summaries are bounded.
+  S-293 keeps assistant and agent-written messages whole. Each fragment
+  on a new page repeats its line and speaker. The scanner sees the entire
+  message before paging. Only a user result row supplies a result line,
+  never a later copy inside a request. Missing results say pending, never success.
   A result appears only inside its TOOL line; there is no duplicate result
   row. Token/usage-reminder attachments and hook-success rows are omitted, except hook output from `SessionStart` and `UserPromptSubmit`, which injects context the agent read (a reminder in front of it matters to a rule check) and is shown as `RELAY`.
   One-line results are shown once, without a repeated last edge.
@@ -1171,7 +1174,7 @@ tools. The tools get the spine's own subagent logs (`Spine.subagents`) and its
 `end_ts`, so `search_subagent` and `open_stretch` never show a log or a line
 the checker would refuse. The lesson index is refreshed once per run
 (`steward_inputs.refresh_index`); without it there are no flags (flag mode
-`unavailable`). At most `miner.max_sessions_per_run` (30) sessions are called
+`unavailable`). At most `miner.max_sessions_per_run` (30) reads start
 (a skipped session uses no place); the rest, and a second file with a session
 id already planned, wait behind their cursors (`deferred`). The judged-uuid
 store is read once, before anything is judged; the moments
@@ -1195,6 +1198,68 @@ not taken for its waiting answers, counts nothing, and neither does a call
 the runaway guard never started. There is no give-up: a failing session is
 always judged again when its turn comes (fix round 2 withdrew the round-1
 give-up rule).
+
+**Read size and coverage (S-293).** Each stretch with omitted agent
+messages, calls or results shows the three counts and an approximate
+character count. OPEN marks new work and HIDDEN marks older context.
+A shortened agent message counts as an omission. A stretch with nothing
+hidden says so and requires no call. Method 5 explains that QUESTION
+names the question for the following YOU lines. It asks for every
+page of every OPEN stretch before the answer. Subagent logs still open
+on demand. Each successful tool reply records the turn and page. Repeated
+requests count once and rejected requests count for nothing.
+
+The engine estimates the outline plus the required rendered pages at
+2.5 characters per token. Above `miner.read_tokens` (250,000 by default,
+about two thirds of the context observed at compaction), it divides the
+judged range at a typed turn, or within one exchange at a message boundary,
+and checks the sizes again. The margin leaves room for instructions,
+lesson searches and the answer. The setting accepts 10,000 to 350,000.
+A full page needs nearly 10,000 estimated tokens. The estimate is a
+target. Keep an oversized part intact when its outline alone fills the
+target or no useful cut is possible. Try a turn boundary first. Accept
+a cut when both parts fit or the part with more required pages by
+estimated tokens has at least ten percent less page text to read. Leave
+the repeated outline out of that comparison. If the cut saves too little,
+try a message boundary inside the stretch with the most page text.
+Each part keeps the original transcript line and turn numbers and stops its tools at its own
+end. The outline still carries the earlier typed turns in full.
+
+After checking each initial answer the engine asks once about just
+the missing pages of a successful read. The new prompt gives one page
+list and the checked lessons and sightings from that read, with their
+ids and redacted rule or fact. A malformed first answer waits for the
+next night. The second look is another attempt on the same usage request.
+Each part and second look uses a place under `miner.max_sessions_per_run`.
+When the limit exceeds one, each source leaves at least one place for
+another session. The dollar guard applies before further calls.
+
+The journal lists remaining gaps in `unopened` by session, turn and
+page number. A failed or malformed follow-up leaves all its requested
+pages due even if a tool served them. Keep each successful answer and
+its per-answer caps. Save a successful follow-up before its first answer
+so that both are durable before the cursor can pass the part. The first
+answer teaches the combined moments only when the part is complete.
+For a saved first answer with pages still due, including a second look
+blocked by a limit, keep the part's range, pages and redacted findings
+in the cursor. On a later night, serve new sessions first. Ask once about
+only those pages with the earlier findings shown, even for lessons still
+waiting to land. Keep the original part boundaries when the limit changes
+or the file grows. A changed prefix or invalid hint calls for a fresh read.
+
+Allow three incomplete nights per part, starting with the first saved
+answer and counting each local date once. A page-only read counts unless
+no model could be reached that night (signed out, out of usage, lost
+connection). After the third night, move the remaining pages from `unopened` to `given_up` in that run's
+journal and allow the cursor past them. Failed initial reads still wait
+for a usable answer. A cursor advances through consecutive saved parts
+with no pages left due, including work already saved beyond a gap.
+A partial cursor has size zero, so even an unchanged transcript comes
+back next night. A stretch split within
+one exchange stays new until its last part, even if only tool calls and
+results remain. Earlier pages stay available as context and the outline
+says which pages to open in this part. A halt takes effect only
+when that prefix reaches it.
 
 **Call.** The shared instructions (the method, the lesson-writing passage
 between its markers, the output schema) are written once per run and passed
@@ -1235,15 +1300,17 @@ id, the method version, the halt flag, the session's cwd, the cursor entry
 the session takes, what the judged-uuid store learns from it, and one state
 per item (each lesson, sighting and rule check, in that order: `waiting`,
 `landed`, or `dropped` on purpose, with its failure count and, once it has
-them, its outcome, reason and last error). Once the file is on disk, the
-judged-uuid store learns the spine's moments except those its spine showed
+them, its outcome, reason and last error). Once the complete read is
+on disk (including any required second look, as above), the judged-uuid
+store learns the spine's moments except those its spine showed
 as already judged or claimed by another session this run, plus the uuids the
 checked output cites, a moment another session of the run claimed excepted
 (it reaches the store only through its claimer's own save); then the
 session's cursor advances (the halt rule still applies: a halted session
 keeps its halt). The model is never asked about those lines again, whatever
-happens to the landing. A failed call or check saves, moves and teaches
-nothing; that session is called again later. A run that stopped between a
+happens to the landing. A failed first call or check saves, moves and
+teaches nothing. That session is called again later. The three-night
+exception above applies only to missing pages of an already saved read. A run that stopped between a
 save and the store or cursor write applies both again from the waiting
 answer: the cursor, forward only, before the next run's walk; the store
 (a row keeps its first date) before the next run's snapshot. A waiting answer
@@ -1373,7 +1440,7 @@ incident-cost`); a withheld quote (`check.quote_withheld`) is stored without
 (the first main-session evidence item's origin), the secret scan (body,
 quotes, `verified_how`, `incident_cost`, `why_durable`), skill-scope checks
 and `capture_host_path` for project scope follow the digest engine's landing.
-The lesson cap (`cap_for` over the sessions called) counts every lesson the
+The lesson cap (`cap_for` over distinct source sessions called) counts every lesson the
 run lands, drained ones included; a lesson over it stays waiting
 (`waiting-cap`, in a halted session too) and lands first on a later run. A
 `hosts.yaml` that does not load leaves the lesson waiting, as a failed write
@@ -1429,8 +1496,16 @@ digest-engine key and adds `engine: "session"`, `method_version`,
 `sessions_called`, `sessions_failed`, `sessions_saved`, `not_run`, `drops`
 by reason, `waiting` (the counts below, stuck items counted) and, when a
 reply named a model, `models` (`{asked, answered}`, 02 §3a.5), which each
-called session's `calls/<session>.json` has too;
-`cursors_held` counts the called sessions whose answer was not saved. A run
+called session's `calls/<session>.json` has too.
+
+Under S-293 the journal counts distinct source conversations. A
+source with a started read counts once toward `sessions_scanned`,
+`sessions_called` and the landing allowance. One saved answer suffices
+for `sessions_saved`. A source counts toward `sessions_failed` if every
+started read failed its call or check. `not_run` counts sources with no
+started read and `cursors_held` counts called sources whose cursor did
+not move. The journal gives attempts separately in `calls`, including
+transient retries, and unstarted reads in `calls_not_run`. A run
 that called no one and found no waiting answer journals `idle` as before; a
 flood-gate run journals `held-gate`, with its `waiting` counts. `run.json` is
 written after the landing, by every run that called a session or found a
@@ -1510,12 +1585,28 @@ counted per night in the store before the call goes out, so that a reading that
 failed and is run again the same night takes only what is left of them, and none twice;
 `mine backfill-tasks` counts apart). The call is a `miner-session` surface
 call (own tools only, no writes; its prompt opens with the miner's own
-session openings, so the miner never reads it) with three read-only tools:
+session openings, so the miner never reads it) with four read-only tools:
 `search_later_sessions` (the rest of the item's session after its line, and
 later sessions in the same transcript folder and its worktrees' folders, or
 every folder; never the folders of self-learn's own sessions, found by the
 folder name of its cache root, except the item's own), `tracker_items` (the
-project's items, open and closed, newest first) and `search_notes`. When two
+project's items, open and closed, newest first), `search_notes` and
+`repository` (S-293). Session search includes queued human messages,
+free form answers and reasons for refusals, with the same checks on
+senders and question forms as the outline. The matching question may
+precede the item. For commit, merge or push work the method also asks
+for the local branches, remote-tracking refs and commit containment.
+The tool lists the subjects of commits at or after the item through
+six hours later, oldest first, then the preceding day's subjects,
+newest first. Each side gets up to 40 commits and 2,000 characters.
+File names appear in a separate list of the newest 40 commits, up to
+4,000 characters. It shows up to 2,000 characters of porcelain
+status, excluding submodules. Only the item id is accepted.
+The directory comes from the stored item. For a removed Claude worktree
+the parent checkout supplies the repository. The tool identifies which checkout supplies HEAD
+and working tree status. Fixed Git argument lists run
+without a shell or fetching. A remote-tracking ref describes the local
+snapshot and can be stale. When two
 items in one call are the same work, at most one is filed. It decides each
 item: `still-open` (file it, with a project from znote's list, a plain title
 and a one- or two-sentence `why`) or a skip: `done-later`,
@@ -1579,7 +1670,7 @@ whether or not a call may be made. Then it cuts the new work into pieces
 (`pieces.refresh`), brings the record of what each agent was shown up to date, settles what is due to be read
 (`reader.rank`), reads it (while `occasions.reader_enabled` is on), searches for
 the quiet lessons (weekly, while `occasions.search_enabled` is on), looks again
-at what went badly (`checker.run`), records the rest as `fire` events
+at trouble and unclear results (`checker.run`), records the rest as `fire` events
 (`land.run`, 11) and clears out old work, except what a saved answer or an
 unchecked finding still speaks of. An error in one part is recorded and
 the other parts still run; standard error gets its type, file and line, never
@@ -1599,7 +1690,14 @@ in §13.2, with the month's pieces as the corpus. Work that nobody read within
 `occasions.wait_days` (default 7) is `expired`, and counts as due and unread.
 
 **A call.** Newest work first, `occasions.pieces_per_call` pieces a call and at
-most `occasions.calls_per_night` calls. The method
+most `occasions.calls_per_night` calls. At the defaults that is 45 groups of
+40, up to 1,800 pieces a night. Select untried pieces before retries,
+newest first within each group. A tool call keeps up to 2,000 redacted
+characters and a row with a tool call has the same limit. Start a fresh
+piece after 3,600 characters or before exceeding 5,000. Reserve 1,024
+characters alongside a call for its result. A result can cross the
+3,600-character target. A personal turn or a change between copied and
+fresh work still starts a piece. The method
 (`references/occasions-method.md`, versioned like `miner-method.md`), the output
 shape and the user and skill lessons are the instructions, the same bytes for
 every call of a run, so the prompt cache serves them after the first call, which
@@ -1617,8 +1715,8 @@ An item that fails, or whose text cannot be written down, is dropped and counted
 The time and the uuid are those of the line's own entry, kept with the text when
 it was cut, so a transcript that changes or goes away changes nothing; a uuid
 counts only in the shape Claude Code writes. Presence comes from the record of what
-that agent was shown (11). None of them comes from the model. `followed` and `unclear` are
-ready to record; `ignored` and `problem` wait for the second look.
+that agent was shown (11). None of them comes from the model. Only `followed` is
+ready to record immediately. The others wait for the second look.
 
 **What survives a failure.** A checked answer is saved before anything is made of
 it, so a run cut off after that finishes from the saved answer and does not ask
@@ -1644,14 +1742,29 @@ same payer (the plan login or the key) would pay for is not asked in that run.
 nothing had to be asked, `held` when something outside stopped it before any was,
 and `failed` otherwise.
 
-**The second look.** `occasions/checker.py` sends every `ignored` or `problem`
-finding, whoever made it, to another agent: the lesson in full, the piece, its
-neighbours in the same file, and the claim. It is not told whether the lesson
-had been shown, nor who found the moment. It says first whether the situation
+**The second look** *(S-296)*. For `ignored`, `problem` and `unclear`,
+`occasions/checker.py` gives another agent the lesson in full and the claim.
+Reopen the cited piece from the original transcript. Verify each physical
+row against its stored time, key and digest of the original entry, so a new
+redaction rule can change the displayed text without changing the match.
+Older pieces have only the time, key and excerpt. Check their visible text
+under current redaction, allowing for the old tool limit and changed
+redaction labels. Send whole verified rows with current redaction and
+the neighbouring pieces as redacted excerpts. To fit 150,000 characters
+drop neighbours first, then other rows of the piece.
+A missing or mismatched cited row leaves the finding `cannot-tell`
+without spending a call (`unavailable`). Retry a read failure, a legacy
+citation whose redaction prevents verification, or a citation too large
+even on its own under the seven-day rule below.
+The checker does not learn whether the lesson
+had been shown or who found the moment. It says first whether the situation
 came up, then how it ended. A finding whose situation came up is recorded as
-checked, with the ending it gives (`unclear` when the log does not show one); one
-whose situation did not come up, or where it cannot tell, is never recorded. Two
-different answers about one finding decide nothing, and it is asked again. The
+checked, with the ending it gives (`unclear` when the log does not show one).
+An explicit no is `refuted`. A `cannot-tell` answer has its own terminal
+status and count (`cannot_tell`). Neither goes to the ledger or the reader
+accuracy counts. An undecided finding leaves a lesson eligible for search,
+and prevents a claim that the lesson never came up (02 §3a.10b).
+Two different answers about one finding decide nothing, and it is asked again. The
 oldest findings go first, in at most `occasions.calls_per_night` calls a night,
 apart from the reader's. A finding whose check has failed for seven days is recorded as `unclear` and
 unchecked.
@@ -1678,6 +1791,9 @@ occasion in the past 30 days since its current placement. Start with lessons
 never tried in their current wording, then the ones waiting longest since
 the last try. An unsuccessful judgement leaves the search unfinished. It
 comes after untried lessons and ahead of successes from the same run.
+A judge accepting the same undecided pair again also counts as a try.
+Clear any one-off priority for that lesson and leave the search unfinished.
+The pair stays undecided and cannot count as a reader miss.
 
 The first model answer, including a description or an unusable response,
 uses the week. Allow the seventh night to open up to twelve hours earlier.
@@ -1687,7 +1803,13 @@ A manual search applies any saved answers and continues with the current
 queue. It has the same effect on the schedule.
 
 Search the month's work after placement, including skipped, failed and
-expired pieces. Exclude duplicates. For a project lesson, use only work in
+expired pieces. Exclude duplicates. Remove self-learn sessions from
+the cache, including their search candidates, hits and vectors. Use the
+miner's opening test and the private work folders of jobs that predate
+recognizable openings. A saved search lists candidates for the whole call.
+Repeat eligible lessons from an affected call unless already searched
+again. Preserve genuine hits. This repair makes the search due on the next
+run, ahead of ordinary rotation and within the usual limits. For a project lesson, use only work in
 that registered project, as the reader does. Without eligible work there is
 no finished search. Rank the pieces by keywords, by similarity to the
 trigger (the fact for a knowledge lesson) as a query, and by similarity
@@ -1714,7 +1836,7 @@ words on the cited line. Save the checked answer before code determines
 presence or records findings and completion. A line outside the time window
 counts as judged without a finding. A missing or invalid judgement leaves
 that lesson unfinished, as does a set of answers all saying they cannot tell.
-An ignored lesson or visible problem awaits the second check. A finding
+Ignored lessons, visible problems and unclear results await the second check. A finding
 the reader missed in work it already read counts
 toward the estimate of missed occasions. Searching never changes read coverage.
 

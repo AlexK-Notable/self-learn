@@ -349,6 +349,8 @@ one of `"match"`, `"none"`, `"budget"`.
      `$HOME`)* — whose name equals `literal[0]`, form
      `cand = entry.path / *literal[1:]`; if `cand.is_dir()` (or `literal`
      has a single part), return `"match"` on `_first_hit(cand, rem)`.
+     S-294 also admits a regular file for a multi-part literal when
+     `rem` is empty and no component of that literal is a symlink.
      When `literal` is empty, test `_first_hit(d, rem)` at every visited
      directory `d` instead.
    * Check the wall clock once per visited directory; on exceeding
@@ -367,7 +369,7 @@ parent permits this process to read and enter it (`R_OK | X_OK`). The
 witness must match the same anchored literal/remainder split,
 using the existing §3.4a glob matcher. The base must satisfy step 5's
 zero-directory or DFS candidate conditions, including its directory
-restriction for multi-segment literal tails. No second glob translator
+restriction when a pattern remains after a multi-segment literal tail. No second glob translator
 is introduced. Unusual dot segments and witnesses through symlinks
 fall back to the unchanged probe; this cache does not widen or tighten
 the probe's existing `iglob` tail behavior.

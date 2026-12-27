@@ -241,10 +241,10 @@ def test_the_run_slices_to_every_lesson_of_the_run_not_one_packets(tmp_path, mon
     seen: list[list[str]] = []
     real = conditions.steward_feed
 
-    def spied(home_, lessons, cache_dir=None):
+    def spied(home_, lessons, cache_dir=None, **kwargs):
         lessons = list(lessons)
         seen.append([record_id for record_id, _ in lessons])
-        return real(home_, lessons, cache_dir)
+        return real(home_, lessons, cache_dir, **kwargs)
 
     monkeypatch.setattr(steward.conditions, "steward_feed", spied)
 
@@ -252,3 +252,103 @@ def test_the_run_slices_to_every_lesson_of_the_run_not_one_packets(tmp_path, mon
 
     assert result.calls == 2, "positive control: two packets, two model calls"
     assert seen == [ids]
+
+
+@pytest.fixture
+def table_packets(tmp_path, monkeypatch):
+    from self_learn import steward
+    from test_steward import _configure_steward, _seed_fresh_proposals, _write_decision_stage
+
+    home = make_home(tmp_path)
+    ids = _seed_fresh_proposals(home, 2)
+    _configure_steward(home, packet_size=1)
+    record_ids = [*ids, "lrn-aaaa1111", "lrn-aaaa2222", "lrn-aaaa3333"]
+    real = report.gather
+
+    def gathered(home_, **kw):
+        facts = real(home_, **kw)
+        facts["routed_live"] = [
+            {"id": rid, "title": "withheld", "bucket": "user"} for rid in record_ids
+        ]
+        facts["surface_reach"] = {"checked": 5, "rows": [
+            {"record_id": rid, "bucket": "user", "state": state, "reason": "界" * 900}
+            for rid, state in zip(record_ids, ["reachable"] * 3 + ["unreachable", "unmeasurable"])
+        ]}
+        facts["context_budget"] = {
+            "budget": {"surfaces": [{"surface": "skill-descriptions", "skills_total": 2,
+                "skills": [{"name": "short-one"}, {"name": "long-one", "over_soft_max": True}]}]},
+            "conditional": {"rules_cofire": {"scopes_total": 2, "scopes": [
+                {"key": "normal-scope"}, {"key": "busy-scope", "crowded": True,
+                                          "max_fanin": 99, "pairs": ["pair-detail"]},
+            ]}},
+        }
+        return facts
+
+    seen = []
+
+    def decide(spec):
+        shared = spec.append_system_prompt_file.read_text()
+        tables = spec.cwd / "conditions-full.md"
+        seen.append((shared, tables.read_text() if tables.exists() else ""))
+        tables.write_text("changed by a previous session", encoding="utf-8")
+        return _write_decision_stage(spec)
+
+    monkeypatch.setattr(conditions.report_mod, "gather", gathered)
+    monkeypatch.setattr(steward.invocation, "write_session", decide)
+    result = steward.run(home)
+    assert result.calls == len(seen) == 2
+    return ids, record_ids, seen
+
+
+def test_run_puts_full_citable_tables_beside_the_packet(table_packets):
+    ids, record_ids, seen = table_packets
+    for shared, tables in seen:
+        assert "conditions-full.md" in shared
+        for value in [*ids, *record_ids[-2:], "busy-scope", "checked: 5"]:
+            assert value in shared and value in tables
+        for value in [record_ids[2], "short-one", "normal-scope", "pair-detail"]:
+            assert value in tables and value not in shared
+        assert "title: withheld" not in tables
+        for key in ("routed_live", "surface_reach", "context_budget"):
+            citation = next(s for s in shared.splitlines() if s.startswith(f"cond:report.{key}@"))
+            assert citation in tables
+    assert seen[0][1] == seen[1][1]
+
+
+def test_table_lookup_retains_long_fields_on_short_lines(table_packets):
+    from ruamel.yaml import YAML
+
+    _, record_ids, seen = table_packets
+    tables = seen[0][1]
+    assert max(len(line.encode("utf-8")) for line in tables.splitlines()) <= 500
+    block = tables.split("cond:report.surface_reach@", 1)[1].split("\n", 1)[1].split("\n\ncond:", 1)[0]
+    rows = YAML(typ="safe").load(block)["rows"]
+    assert [row["record_id"] for row in rows] == record_ids
+    assert list(rows[0])[:2] == ["record_id", "state"]
+    assert rows[0]["reason"] == "界" * 900
+    assert "- id: " + record_ids[2] in tables
+
+
+def test_table_pointer_sizes_and_limits_the_read(table_packets):
+    _, _, seen = table_packets
+    shared, tables = seen[0]
+    assert f"{len(tables):,} characters" in shared
+    assert "search by lesson id" in shared and "never read the whole file" in shared
+
+
+def test_description_exceptions_are_counted_in_the_brief(table_packets):
+    _, _, seen = table_packets
+    shared, tables = seen[0]
+    assert "long-one" in tables and "long-one" not in shared
+    assert "skills_over_soft_max: 1" in shared
+
+
+def test_long_or_escaped_fields_round_trip_in_the_lookup_file():
+    from ruamel.yaml import YAML
+
+    value = {"rows": [{"record_id": "lrn-aaaa1111", "state": "reachable",
+                       "details": ["'" * 280, ("x" * 60 + "  /folder/") * 10,
+                                   "y" * 60 + "\x85\x80" + "界" * 200]}]}
+    rendered = steward_prompt._yaml_block(value, lookup=True)
+    assert max(len(line.encode("utf-8")) for line in rendered.splitlines()) <= 500
+    assert YAML(typ="safe").load(rendered) == value

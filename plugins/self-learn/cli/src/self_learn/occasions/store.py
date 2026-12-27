@@ -204,6 +204,9 @@ class Store:
         with self.db:
             self.db.execute(f"UPDATE occasions SET {columns} WHERE lesson=? AND piece_id=?",
                             (*changes.values(), lesson, piece_id))
+            if changes.get("status") == "cannot-tell":
+                # Neither a hit nor a clean negative search.
+                self.db.execute("DELETE FROM searches WHERE lesson=?", (lesson,))
 
     def coverage(self, *, days=30, now) -> Coverage:
         bounds = (_iso(now - timedelta(days=days)), _iso(now))
@@ -295,5 +298,17 @@ def searches(home) -> dict[str, Search]:
     try:
         with closing(_reader(home)) as db:
             return Store(db).searches()
+    except (OSError, sqlite3.Error):
+        return {}
+
+
+def undecided(home, *, since, now) -> dict[str, datetime]:
+    """Latest unresolved sighting per lesson. These never produce fires."""
+    try:
+        with closing(_reader(home)) as db:
+            return {lesson: at for lesson, stamp in db.execute("""
+                SELECT lesson, max(at) FROM occasions WHERE status='cannot-tell'
+                AND julianday(at) BETWEEN julianday(?) AND julianday(?) GROUP BY lesson""", (_iso(since), _iso(now)))
+                    if (at := chrono.to_dt(stamp)) is not None}
     except (OSError, sqlite3.Error):
         return {}

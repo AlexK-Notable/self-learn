@@ -24,7 +24,8 @@ PAYERS: dict[str, tuple[bool | None, str]] = {
     "bedrock": (True, "Amazon Bedrock."),
     "vertex": (True, "Google Vertex AI."),
     "foundry": (True, "Microsoft Foundry."),
-    "gemini": (True, "A Google Gemini API key, for embeddings."),
+    "gemini": (True, "A Google Gemini API key, for answers and embeddings."),
+    "openai": (True, "An OpenAI API key."),
     "unknown": (None, "Not known."),
 }
 
@@ -69,6 +70,7 @@ LIMITS: dict[str, Limit] = {
     "miner.cap_max": Limit("lessons", "run", "lessons"),
     "miner.cap_per_session": Limit("lessons", "session", "lessons"),
     "miner.pending_gate": Limit("lessons", "moment", "sessions"),
+    "miner.read_tokens": Limit("tokens", "item", "sessions"),
     "miner.spine_tokens": Limit("tokens", "item", "sessions"),
     "miner.tasks_per_night": Limit("tasks", "night", "tasks"),
     "miner.tasks_checked_per_night": Limit("tasks", "night", "tasks"),
@@ -80,6 +82,8 @@ LIMITS: dict[str, Limit] = {
     "occasions.checks_per_call": Limit("findings", "call", "findings"),
     "occasions.search_calls": Limit("calls", "run", "lessons"),
     "occasions.parallel": Limit("calls", "moment", "calls"),
+    "accounts.openai_monthly_usd": Limit("usd", "month", "calls"),
+    "accounts.gemini_monthly_usd": Limit("usd", "month", "calls"),
     "occasions.api_monthly_usd": Limit("usd", "month", "calls"),
     "occasions.embed_monthly_usd": Limit("usd", "month", "requests"),
     "user_model.stretches_per_night": Limit("stretches", "run", "stretches"),
@@ -184,6 +188,8 @@ _MODEL = _like(
     rf"(?:default|best|opusplan|{_KIND})(?:\[1m\])?"
     r"|(?:(?:(?:us|eu|ap|apac|jp|au|ca|us-gov|global)\.)?anthropic\.)?"
     rf"claude-(?:{_KIND}-\d{{1,2}}(?:-\d{{1,2}})?|\d(?:-\d)?-{_KIND})(?:[-@]\d{{8}}|-latest)?(?:-v\d(?::\d)?)?(?:\[1m\])?"
+    r"|(?:gpt-6(?:-luna|\.1-terra|\.2-sol|\.3-astra)|gemini-(?:3\.5-flash-lite|helium|4-neon|4-carbon))"
+    r"(?:-(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|v?[0-9]{1,8}(?:\.[0-9]{1,4}){0,3}))?"
     r"|gemini-embedding-\d{1,3}|text-embedding-\d{3}")
 
 RULES: dict[str, dict[str, Rule]] = {
@@ -192,6 +198,17 @@ RULES: dict[str, dict[str, Rule]] = {
         "started_by": _one_of(*STARTERS), "work_date": _DAY, "started_at": _TIME, "ended_at": _TIME,
         "ending": _one_of(*ENDINGS), "job_status": lambda v: isinstance(v, str) and (v in STATUSES or bool(_EXIT.fullmatch(v))),
         "pid": count, "import_id": count,
+    },
+    "call_routes": {
+        "request_id": _ID, "seq": lambda v: count(v) and v >= 1, "run_id": _ID, "step": _one_of(*STEPS),
+        "at": _TIME, "account": _one_of("anthropic-key", "openai", "plan", "gemini"),
+        "tier": _one_of("small", "standard", "strong"), "model": _MODEL,
+        "result": _one_of("answered", "failed", "skipped"), "call_id": _ID,
+        "reason": _one_of("policy", "no-key", "not-confirmed", "not-opened", "no-price", "would-bill",
+                          "payer-unknown", "secret-scan", "kept-to-plan", "limit", "provider-limit", "record",
+                          "resting", "launch-refused", "lost", "busy", "no-money", "out-of-usage", "refused-key", "no-login",
+                          "no-claude-code", "no-model", "cut-off", "blocked", "no-text", "bad-request",
+                          "held-key", "timed-out", "quota", "unknown"),
     },
     "calls": {
         "id": _ID, "run_id": _ID, "job": _one_of(*JOBS), "step": _one_of(*STEPS), "kind": _one_of("session", "embedding"),

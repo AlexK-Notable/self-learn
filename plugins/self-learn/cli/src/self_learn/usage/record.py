@@ -86,13 +86,13 @@ def payer_of(spec: Any) -> str:
         try:
             from ..invocation_sdk import backend
         except ImportError:  # the Agent SDK is not there, which may be why it was not started
-            from ..occasions import billing
+            from ..accounts import money
 
-            env = {**dict(spec.extra_env), **billing.child_env(spec.settings_home, spec.billing_token)}
+            env = {**dict(spec.extra_env), **money.child_env(spec.settings_home, spec.billing_token)}
             return payer({**os.environ, **env}, resolve(spec.settings_home, spec.surface).provider)
         return payer({**os.environ, **backend.CliSessionPolicy(spec).env()})
-    except ProviderRefused:  # only Bedrock is ever refused
-        return "bedrock"
+    except ProviderRefused:
+        return "bedrock" if resolve(spec.settings_home, spec.surface).provider == "bedrock" else "unknown"
     except Exception:  # noqa: BLE001 -- the refusal counts, whoever would have paid
         return "unknown"
 
@@ -123,22 +123,22 @@ def estimated(model: str | None, counts: Mapping[str, int | None], turns: int | 
     """What *counts* cost on an API key by self-learn's own list, and its date.
     None when no price is known, something needed is missing, or the price
     goes by the length of each prompt and only the sum of several is known."""
-    from ..occasions import billing
+    from ..accounts import prices
 
     if model is None or counts["input_tokens"] is None or counts["output_tokens"] is None:
         return None, None
     five, hour, other = (counts[n] or 0 for n in ("cache_write_5m", "cache_write_1h", "cache_write_other"))
     prompt = counts["input_tokens"] + five + hour + other + (counts["cache_read"] or 0)
-    if turns != 1 and prompt > billing.long_prompt(model):
+    if turns != 1 and prompt > prices.long_prompt(model):
         return None, None
     try:
-        usd = billing.estimate(model, {
+        usd = prices.estimate(model, {
             "input_tokens": counts["input_tokens"], "output_tokens": counts["output_tokens"],
             "cache_read_input_tokens": counts["cache_read"] or 0, "cache_creation_input_tokens": five + hour + other,
             "cache_creation": {"ephemeral_5m_input_tokens": five}})
     except ValueError:
         return None, None
-    return usd, billing.PRICES_OF
+    return usd, prices.PRICES_OF
 
 
 def _to_estimate(base: Any) -> list[tuple[float, str | None, str, int]]:
@@ -201,6 +201,7 @@ class Call:
     resumes: str | None = None
     total_before: float | None = None
     sent: bool = False
+    tracks_send: bool = False
     #: What was heard while it ran.
     key_source: str | None = None
     session_id: str | None = None
@@ -215,6 +216,10 @@ class Call:
     bounds: dict[str, tuple[float, int]] = field(default_factory=dict)
     _began: float = field(default_factory=time.monotonic)
     _over: float | None = None
+    route_row: dict[str, Any] | None = None
+    reset: float | None = None
+    overage: bool = False
+    limited_family: str | None = None
 
     @classmethod
     def of(cls, tag: Tag | None, home: Path | str, **more: Any) -> Call:
@@ -298,6 +303,12 @@ class Call:
         def when(at: Any) -> str | None:
             return db.stamp(datetime.fromtimestamp(at, timezone.utc)) if isinstance(at, (int, float)) else None
 
+        overage = (getattr(info, "raw", None) or {}).get("isUsingOverage") is True
+        if overage or info.status == "rejected":
+            self.overage |= overage
+            if type(info.resets_at) in (int, float):
+                self.reset = float(info.resets_at)
+            self.limited_family = {"seven_day_opus": "opus", "seven_day_sonnet": "sonnet"}.get(info.rate_limit_type)
         self.windows.append({
             "id": new_request(), "call_id": self.id, "at": db.stamp(), "plan_window": info.rate_limit_type,
             "status": info.status, "used_fraction": info.utilization, "resets_at": when(info.resets_at),
@@ -319,6 +330,8 @@ class Call:
             ending = shape.ending(None, type(raised).__name__)
         else:
             ending = "answered" if getattr(outcome, "ok", False) else "timed-out" if failure == "timeout" else "failed"
+        if ending == "answered" and self.route_row and self.route_row.get("result") == "failed":
+            ending = "failed"
         if not self.sent and ending != "answered":
             ending = "interrupted" if ending == "interrupted" else "not-started"
         self.session_id = getattr(outcome, "session_id", None) or self.session_id
@@ -350,6 +363,22 @@ class Call:
         if raised is not None and not isinstance(raised, Exception):
             ending = "interrupted"
         self._save({"ending": ending, "failure": failure, "http_status": http_status})
+
+    @_never_fails
+    def skipped(self, route: dict[str, Any]) -> None:
+        db.save(self.home, [("runs", _of(self.run)), ("call_routes", route)], soon=True)
+
+    @_never_fails
+    def response(self, reply: Any, estimate: float | None) -> None:
+        from ..accounts.prices import PRICES_OF
+
+        models = []
+        if reply.usage:
+            models.append({"model": reply.model, "role": "answer", **_counts(reply.usage),
+                           "estimated_usd": estimate, "price_list": PRICES_OF})
+        ending = "timed-out" if reply.reason == "timed-out" else "failed" if reply.reason else "answered"
+        self._save({"ending": ending, "http_status": reply.status, "usage_from": "response",
+                    "tokens_known": "complete" if models else "none"}, models)
 
     def _used(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """What the call cost and used, from the best that is there: the
@@ -444,10 +473,20 @@ class Call:
             if self.own_run:
                 self.run.ended_at = datetime.now(timezone.utc)
                 self.run.status = "ok" if row["ending"] == "answered" else "failed"
+        from ..accounts import keys
+
+        # A provider can echo text in the session, model or sign-in fields.
+        for name in ("model_asked", "key_source", "claude_session_id", "goes_on_with"):
+            if isinstance(row.get(name), str):
+                row[name] = keys.clean(row[name])
+        for model in models or ():
+            if isinstance(model.get("model"), str):
+                model["model"] = keys.clean(model["model"])
         db.save(self.home, [
             ("runs", _of(self.run)), ("calls", row),
             *(("call_models", {"call_id": self.id, "slot": n, **m}) for n, m in enumerate(models or ())),
             *(("plan_windows", w) for w in (self.windows if end is not None else ())),
+            *([("call_routes", self.route_row)] if end and self.route_row else []),
             *checks, *_checks(self.run),
         ], soon=True)
 
@@ -456,7 +495,12 @@ class _Nothing:
     """In place of a :class:`Call` that could not be made: takes every word
     and does nothing."""
 
-    result = session_id = None
+    result = session_id = reset = limited_family = None
+    sent = tracks_send = overage = False
+
+    def __init__(self) -> None:
+        self.run = current()
+        self.id = ""
 
     def __getattr__(self, _name: str) -> Callable[..., None]:
         return lambda *_a, **_k: None
@@ -480,7 +524,10 @@ def call(tag: Tag | None, home: Path | str, **more: Any) -> Call:
 def refused(spec: Any, *, model: str | None = None, who: str | None = None) -> None:
     """The session of *spec* was turned down before anything was sent. *who*
     would have paid, where that is not what its environment says."""
-    turned_down(spec.usage, spec.settings_home, model=model or spec.model, who=who or payer_of(spec), chars=len(spec.prompt))
+    # A routed call can continue on another account. The router records
+    # one refusal only after it knows nobody could take the request.
+    if getattr(spec, "routed_call", None) is None:
+        turned_down(spec.usage, spec.settings_home, model=model or spec.model, who=who or payer_of(spec), chars=len(spec.prompt))
 
 
 def turned_down(tag: Tag | None, home: Path | str, *, model: str | None, who: str, chars: int) -> None:

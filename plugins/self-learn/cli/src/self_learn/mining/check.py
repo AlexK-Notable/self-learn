@@ -352,6 +352,8 @@ class _Checker:
         return name[len("agent-") : -len(".jsonl")] if name.startswith("agent-") else None
 
     def inside(self, ref: refs.Ref) -> bool:
+        if self.spine.only_turns is not None and self.turn(ref) not in self.spine.only_turns:
+            return False
         if ref.subagent_file is None:
             return self.spine.first_line <= ref.line <= self.spine.last_line
         launch = self.spine.subagents.get(self._subagent_id(ref) or "")
@@ -472,7 +474,8 @@ class _Checker:
             ref,
         )
 
-    def evidence(self, base: str, items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[refs.Ref]]:
+    def evidence(self, base: str, items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[refs.Ref], bool]:
+        has_user = False
         kept: list[dict[str, Any]] = []
         kept_refs: list[refs.Ref] = []
         for j, point in enumerate(items):
@@ -485,9 +488,17 @@ class _Checker:
             if any(refs.same_moment(ref, r) for r in kept_refs):
                 self.drop(path, "duplicate", f"line {ref.line} is the same moment as an earlier item")
                 continue
+            # Compare what the model could see, before a stored quotation
+            # containing a placeholder becomes QUOTE_WITHHELD.
+            if ref.role == "user":
+                has_user = True
+            elif ref.role == "tool_result" and not ref.subagent_file:
+                quote = redact(point["quote"])[0].replace(LINE_BREAK, "\n")
+                has_user |= any(_shown_match(quote, redact(text)[0])
+                                for text in self.spine.typed_spans.get(ref.line, ()))
             kept.append(item)
             kept_refs.append(ref)
-        return kept, kept_refs
+        return kept, kept_refs, has_user
 
     def whole(self, base: str, kept_refs: list[refs.Ref]) -> bool:
         if not kept_refs:
@@ -513,10 +524,10 @@ class _Checker:
                 # loaded text is never cut (S-79): a cut rule would land broken
                 self.drop(lid, "redaction-overflow", f"{key} outgrows its limit once redacted")
                 return None
-        evidence, ev_refs = self.evidence(lid, lesson["evidence"])
+        evidence, ev_refs, has_user = self.evidence(lid, lesson["evidence"])
         if not self.whole(lid, ev_refs):
             return None
-        if lesson["shape"] in USER_SHAPES and not any(r.role == "user" for r in ev_refs):
+        if lesson["shape"] in USER_SHAPES and not has_user:
             self.drop(lid, "no-user-evidence", f"a {lesson['shape']} needs a turn the person typed")
             return None
 
@@ -563,7 +574,7 @@ class _Checker:
         if s["record"] not in self.known:
             self.drop(base, "unknown-record", "the record is not in the ledger")
             return None
-        evidence, ev_refs = self.evidence(base, s["evidence"])
+        evidence, ev_refs, _ = self.evidence(base, s["evidence"])
         if not self.whole(base, ev_refs):
             return None
         keys = {(s["record"], _moment(r)) for r in ev_refs}

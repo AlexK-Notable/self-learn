@@ -399,8 +399,6 @@ DOCTOR_ROWS = (
     # without being broken.
     "git-identity",
     "inactive-here",
-    # S-263: how the nightly reader is paid for.
-    "reader-billing",
     # S-107 amended 2026-10-31: present only when the overseer reads the
     # setting as off although nobody wrote off.
     "overseer.skill_writing",
@@ -984,6 +982,10 @@ def _parse_model_cli_floors(raw: str) -> tuple[dict[str, str], list[str]]:
     return floors, malformed
 
 
+def _retired_surfaces(home: Path | str) -> tuple[str, ...]:
+    return () if settings.worker_enabled(home) else ("worker", "worker-repair")
+
+
 def _selected_model_floors(
     home: Path | str,
 ) -> tuple[list[tuple[str, str, str]], list[str]]:
@@ -998,7 +1000,10 @@ def _selected_model_floors(
     floors, malformed = _parse_model_cli_floors(raw or "")
     selected: list[tuple[str, str, str]] = []
     if floors:
+        retired = _retired_surfaces(home)
         for surface in SURFACES:
+            if surface in retired:
+                continue
             model = model_for(surface, home=home)
             floor = floors.get(model)
             if floor is not None:
@@ -1498,7 +1503,10 @@ def preflight(home: Path | str) -> list[Row]:
     rows.extend(_rollout_rows(resolutions, home))
 
     # The ask agent refuses to run on Bedrock before opening a session.
+    retired = _retired_surfaces(home)
     for surface in SURFACES:
+        if surface in retired:
+            continue
         res = resolutions[surface]
         if res.provider != "bedrock" or surface == "ask":
             continue
@@ -1562,7 +1570,6 @@ def preflight(home: Path | str) -> list[Row]:
 
     rows.extend(Row(name=name, verdict=verdict, detail=detail)
                 for verdict, name, detail in os_fit.doctor_rows(home))
-    rows.append(_reader_billing_row(home))
 
     # S-107 amended 2026-10-31 (S-107 part 6): an overseer.skill_writing the
     # overseer reads as off although nobody wrote off -- an unknown value
@@ -1622,20 +1629,6 @@ def _rollout_rows(resolutions: dict[str, ProviderResolution], home: Path | str) 
                 detail=f"all {len(SURFACES)} surfaces resolve backend=sdk: " + ", ".join(SURFACES))]
 
 
-def _reader_billing_row(home: Path | str) -> Row:
-    """How the nightly reader is paid for, and why it would not run: a
-    warning only while it is switched on."""
-    from datetime import datetime, timezone
-
-    from .occasions import billing
-
-    now = datetime.now(timezone.utc)
-    on = settings.resolve_setting(home, settings.by_name("occasions.reader_enabled"))[0]
-    verdict = "INFO" if not on else "WARN" if billing.status(home, now)["stopped"] else "PASS"
-    detail = billing.sentence(home, now) + ("" if on else " The reader is switched off.")
-    return Row(name="reader-billing", verdict=verdict, detail=detail)
-
-
 def _credentials_row(
     home: Path | str, provider: str, resolutions: dict[str, ProviderResolution]
 ) -> Row:
@@ -1654,7 +1647,12 @@ def _credentials_row(
 
 def _models_rows(resolutions: dict[str, ProviderResolution], home: Path | str) -> list[Row]:
     rows: list[Row] = []
+    retired = _retired_surfaces(home)
     for surface in SURFACES:
+        if surface in retired:
+            detail = f"{surface}: {settings.DRAFTING_RETIRED}"
+            rows.append(Row(name="models", verdict="SKIP", detail=detail, surface=surface))
+            continue
         res = resolutions[surface]
         if res.provider == "bedrock" and surface == "ask":
             rows.append(Row(name="models", verdict="SKIP",
@@ -1715,7 +1713,13 @@ def _env_rows(
     re-deriving them."""
     rows: list[Row] = []
     details: dict[str, str] = {}
+    retired = _retired_surfaces(home)
     for surface in SURFACES:
+        if surface in retired:
+            detail = f"{surface}: {settings.DRAFTING_RETIRED}"
+            rows.append(Row(name="env", verdict="SKIP", detail=detail, surface=surface))
+            details[surface] = detail
+            continue
         res = resolutions[surface]
         if res.provider == "bedrock" and surface == "ask":
             detail = "ask: subscription only — Bedrock environment does not apply"

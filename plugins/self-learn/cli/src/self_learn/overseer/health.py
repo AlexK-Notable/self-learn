@@ -19,7 +19,7 @@ from ruamel.yaml import YAML
 from .. import conditions, gitops, report, scan, settings, skill_loads, telemetry
 from .. import notices as project_notices
 from ..always_loaded import is_always_loaded
-from ..ledger import discover_buckets
+from ..ledger import Bucket, discover_buckets
 from ..primitives import chrono
 from ..records import Record, RecordError, is_replacement
 
@@ -128,7 +128,13 @@ def reference_read_verdict(gathered: dict[str, Any]) -> dict[str, Any]:
 
 
 def surface_reach(gathered: dict[str, Any]) -> dict[str, Any]:
-    return {"kind": "surface-reach", "value": gathered.get("surface_reach", "unavailable")}
+    value = gathered.get("surface_reach", "unavailable")
+    if isinstance(value, dict) and isinstance(value.get("rows"), list):
+        # Preserve the report's totals (including unknowns) and observation
+        # counts. A reachable lesson can still have a delivery gap.
+        exceptions = [r for r in value["rows"] if r.get("state") != "reachable" or r.get("delivery_gap")]
+        value = {**value, "rows": exceptions}
+    return {"kind": "surface-reach", "value": value}
 
 
 def recurrence_suspects(gathered: dict[str, Any]) -> dict[str, Any]:
@@ -148,7 +154,7 @@ _OCCASION_KINDS = (
 #: What the occasion rows mean and what the overseer may do about them, for
 #: its phase-B prompt (`overseer/run.py`).
 OCCASION_FACTS_DOCTRINE = """\
-health.yaml's catalogue_health also holds five rows about occasions: moments, found by reading the
+The catalogue_health files also hold five rows about occasions: moments, found by reading the
 sessions, when a placed lesson's situation really came up. Silence is never a reason to move, reword
 or retire a lesson: a lesson that did not come up may simply not have been needed. That holds for
 every count of silence you are given (a zero-fire nudge, a catalogue line with no fires, a skill no
@@ -319,7 +325,7 @@ def lesson_occasion_rows(home: Path, since: str) -> tuple[list[dict[str, Any]], 
 #: S-248: what the two skill-load rows mean and what the overseer may do
 #: about them, for its phase-B prompt (`overseer/run.py`).
 SKILL_LOAD_FACTS_DOCTRINE = """\
-health.yaml's catalogue_health also holds two rows about skills being loaded, read from the
+The catalogue_health files also hold two rows about skills being loaded, read from the
 transcripts by code. skill-not-loaded: skills that hold placed lessons and that no observed session
 loaded in its window_days (the full 30 days, or fewer when observation began later: never claim more
 than the window says). That alone is no fault: its lessons may not have been needed. Each entry's
@@ -741,6 +747,23 @@ def premise_refreshes(
     return out
 
 
+def _placement_where(bucket: Bucket, record: Record, reading: dict) -> str:
+    """A measured block path when known, otherwise the current routed place."""
+    if reading.get("group"):
+        return str(reading["group"])
+    route = record.routing or {}
+    target = route.get("destination")
+    if target == "claude-md":
+        target = {"rules": f"rules/{route.get('rules_topic')}.md",
+                  "local": "CLAUDE.local.md"}.get(route.get("variant") or "", "CLAUDE.md")
+    elif target == "skill-md":
+        target = "SKILL.md"
+    elif target == "new-skill":
+        target = f"{route.get('new_skill')}/SKILL.md"
+    scope = f"project {bucket.name}" if bucket.scope == "project" else record.scope
+    return f"{scope} — {target}"
+
+
 def premise_facts(
     home: Path | str, *, cache_dir: Path | None = None, now: datetime | None = None,
     head: str | None = None,
@@ -783,9 +806,9 @@ def premise_facts(
         row["unparseable_records"] = unparseable
         row["without_premises"] = sum(1 for _bucket, rec in placed if rec.premises is None)
         broken: list[dict[str, str]] = []
-        failing: list[str] = []
+        failing: list[dict[str, str]] = []
         unmeasurable = 0
-        for _bucket, rec in placed:
+        for bucket, rec in placed:
             for premise in rec.premises or []:
                 if premise.get("probe") is None:
                     continue
@@ -799,14 +822,27 @@ def premise_facts(
                          "reason": _staged_reason(tail[-1].get("reason"))}
                     )
             for pid in premises.PLACEMENT_PREMISE_IDS:
-                rows_ = history.get((rec.id, pid), [])
+                rows_ = premise_sweep.placement_rows_since_route(
+                    history.get((rec.id, pid), []), (rec.routing or {}).get("routed_at")
+                )
                 if not rows_:
                     continue
                 judged = premise_sweep.judge_placement(rows_)
                 if judged.verdict == premises.VERDICT_UNAVAILABLE:
                     unmeasurable += 1
                 elif judged.verdict == premises.VERDICT_MOVED and judged.confirmed:
-                    failing.append(f"{rec.id}{pid}")
+                    latest = rows_[-1]
+                    since = _staged_reason(judged.since)
+                    if judged.since_lower_bound:
+                        since = "at least since " + since
+                    failing.append({
+                        "placement": f"{rec.id}{pid}",
+                        "where": _staged_reason(_placement_where(bucket, rec, latest), limit=500),
+                        "failed_check": premise_sweep._PLACEMENT_CLAIMS[pid],
+                        "reason": _staged_reason(premise_sweep._reading_words(latest), limit=300),
+                        "since": since,
+                        "last_observed": _staged_reason(latest.get("observed_at") or latest["sweep"]),
+                    })
         row["broken_probes"] = broken
         row["failing_placements"] = failing
         row["unmeasurable_placements"] = unmeasurable
@@ -850,10 +886,10 @@ def _rotation_facts(home: Path, *, now: datetime | None = None) -> dict[str, Any
     }
 
 
-def _staged_reason(raw: Any) -> str:
+def _staged_reason(raw: Any, *, limit: int = 100) -> str:
     """A probe's reason as staged: one short line, and withheld whole when the
     secret scan matches it (a probe's error text can echo what it read)."""
-    text = _one_line(str(raw or ""), 100)
+    text = _one_line(str(raw or ""), limit)
     hits = scan.scan(text)
     return f"(withheld: the secret scan matched {hits[0].rule})" if hits else text
 
@@ -955,6 +991,7 @@ def gather(home: Path | str) -> list[dict[str, Any]]:
     # between them is listed by the next run, never skipped by both.
     census_head = report.ledger_head(resolved)
     return [
+        {"kind": "open-followups", "value": gathered.get("open_followups", "unavailable")},
         context_budget_crowding(gathered),
         reference_read_verdict(gathered),
         surface_reach(gathered),

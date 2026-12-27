@@ -963,6 +963,45 @@ def dedupe(refs: Iterable[Ref]) -> list[Ref]:
 # --------------------------------------------------------------- excerpt
 
 
+def _quote_span(text: str, quote: str) -> tuple[int, int] | None:
+    """Locate a checked quote in REDACTED text, keeping the original spelling."""
+    start = text.find(quote)
+    if start >= 0:
+        return start, start + len(quote)
+    target = fold(quote)
+    start = fold(text).find(target)
+    if start < 0 or not target:
+        return None
+    # Map just the two offsets back through fold's markup removal,
+    # whitespace collapse and case expansion without a per-character map.
+    space = True
+    offset = first = 0
+    for i, ch in enumerate(text):
+        if ch in "`*":
+            continue
+        if ch.isspace() and space:
+            continue
+        space = ch.isspace()
+        if offset <= start:
+            first = i
+        offset += len(ch.casefold())
+        if offset >= start + len(target):
+            return first, i + 1
+    return None
+
+
+def _quote_window(text: str, quote: str, limit: int) -> str | None:
+    marker = " …[clipped]… "
+    span = _quote_span(text, quote)
+    if span is None or limit <= 2 * len(marker):
+        return None
+    left, right = span
+    width = limit - 2 * len(marker)
+    start = min(len(text) - width, max(0, (left + right - width) // 2))
+    end = start + width
+    return (marker if start else "") + text[start:end] + (marker if end < len(text) else "")
+
+
 def excerpt(
     ref: Ref,
     before: int = 3,
@@ -977,7 +1016,8 @@ def excerpt(
     """The ref's entry plus up to ``before`` entries before it and
     ``after`` after it, counting only entries with non-empty entry text,
     in file order, each paired with its Ref (role included). Each text is
-    redacted, then clipped to ``entry_chars`` (head and tail kept, the
+    redacted, then clipped to ``entry_chars`` (around a supplied quote
+    on the cited line when found, otherwise head and tail kept, the
     middle marked ``…[clipped]…``); entries farthest from the ref are
     dropped first until the texts total at most ``total_chars``. The
     ref's own entry is always kept."""
@@ -1006,13 +1046,17 @@ def excerpt(
         + collect(range(ref.line + 1, len(lines) + 1), after)
     )
 
-    def clip(t: str) -> str:
+    def clip(t: str, cited: bool) -> str:
+        if cited and quote and len(t) > (limit := min(entry_chars, total_chars)):
+            window = _quote_window(t, redact(quote)[0], limit)
+            if window is not None:
+                return window
         if len(t) <= entry_chars:
             return t
         half = max(0, (entry_chars - 13) // 2)
         return t[:half] + " …[clipped]… " + t[len(t) - half :]
 
-    texts = {i: clip(redact(text_at(i))[0]) for i in picked}
+    texts = {i: clip(redact(text_at(i))[0], i == ref.line) for i in picked}
     for i in sorted(picked, key=lambda i: -abs(i - ref.line)):
         if sum(len(t) for t in texts.values()) <= total_chars or i == ref.line:
             break

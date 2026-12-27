@@ -303,6 +303,9 @@ def _run_cli(args: list[str], *, home: Path, env: dict[str, str] | None,
     stderr, or ``(None, "", reason)`` when it could not start or timed
     out. Without *stdin* its standard input is empty."""
     full_env = dict(env if env is not None else os.environ)
+    from self_learn.accounts import keys
+
+    keys.child(full_env, embed=False)
     full_env["SELF_LEARN_HOME"] = str(home)
     label = "self-learn " + " ".join(args)
     if os.name == "nt":

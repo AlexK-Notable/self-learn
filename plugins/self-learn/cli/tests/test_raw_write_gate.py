@@ -300,6 +300,11 @@ RAW_WRITE_ALLOWLIST: dict[tuple[str, str, str], tuple[str, object]] = {
     # (no matching violation any more) and were removed rather than left
     # stale; the two `sdksession/*.py` entries below already cover the
     # write's new location, same function names, different file.
+    ("cli", "session_copies.py", "_copy"): (
+        "Cleaned transcript copy under the XDG sessions cache only. Stream line by line because a transcript "
+        "can exceed memory and private_write requires the complete value. A partial copy can be discarded.",
+        "keep",
+    ),
     ("cli", "sdksession/children.py", "write_sidecar"): (
         "sdk-session child-pid sidecar (K-4), XDG-cache-only; deferred behind "
         "the armor-pinned invocation_sdk end-to-end tests",

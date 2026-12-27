@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 import self_learn.domain as sl_domain
 import self_learn.primitives.text as sl_text
 from self_learn import sentinel as sl_sentinel
+from self_learn.settings import DRAFTING_RETIRED
 from self_learn import worker as sl_worker
 from self_learn.records import ValidationError as _RecordValidationError
 from self_learn.records import build_covered_by
@@ -523,7 +524,7 @@ HOOK_VERBATIM_CAPTION = (
     "aborts at the verb, never silently regenerates"
 )
 
-NO_ANALYSIS_MESSAGE = "No suggestion yet."
+NO_ANALYSIS_MESSAGE = "No saved suggestion."
 
 #: 09 §2.2 group labels — plain words, deliberately NOT "unanalyzed"
 #: (W-6: that word names the Front page's eligibility *count*, a
@@ -535,7 +536,7 @@ _GROUP_LABELS: dict[str, str] = {
     "new-skill": "New skill",
     "hook": "Guard hook",
     "malformed": "Proposal needs repair",
-    "no-analysis": "No analysis yet",
+    "no-analysis": "No saved suggestion",
 }
 _GROUP_ORDER: tuple[str, ...] = (
     "skill-md",
@@ -731,6 +732,7 @@ class StatusStrip:
     #: False when the sentinel could not be read (the host-state read
     #: failed): Home then says neither "paused" nor "running normally".
     sentinel_known: bool = True
+    worker_enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -1219,8 +1221,11 @@ def build_front_model(
     open_followups = status_data.get("open_followups", 0)
     worker_last_run = status_data.get("worker_last_run")
     total_unanalyzed = sum(b.unanalyzed for b in buckets)
-    stale = _worker_stale(worker_last_run, now, total_unanalyzed)
-    if total_unanalyzed < 1:
+    drafting = status_data.get("worker_enabled") is True
+    stale = drafting and _worker_stale(worker_last_run, now, total_unanalyzed)
+    if not drafting:
+        worker_label = DRAFTING_RETIRED
+    elif total_unanalyzed < 1:
         worker_label = "worker current — nothing unanalyzed"
     elif stale:
         worker_label = "worker overdue"
@@ -1241,6 +1246,7 @@ def build_front_model(
         worker_last_run=worker_last_run,
         worker_stale=stale,
         worker_stale_label=worker_label,
+        worker_enabled=drafting,
         total_pending=total_pending,
         open_followups=open_followups,
         sentinel_live=sentinel_live,
@@ -1537,7 +1543,10 @@ def build_jobs(
 
     # Drafting suggestions (the worker).
     worker_last = status.get("worker_last_run")
-    if total_unanalyzed < 1:
+    drafting = status.get("worker_enabled") is True
+    if not drafting:
+        wdetail = DRAFTING_RETIRED if status.get("worker_enabled") is False else "Drafting status unavailable."
+    elif total_unanalyzed < 1:
         wdetail = "Up to date: every waiting lesson has a suggestion."
     else:
         noun = "lesson has" if total_unanalyzed == 1 else "lessons have"
@@ -1546,7 +1555,7 @@ def build_jobs(
             wdetail += " It is behind."
             problems.append("Drafting suggestions is behind")
     worker = JobRow("worker", "Drafting suggestions for new lessons", worker_last, wdetail,
-                    worker_stale, run="worker")
+                    drafting and worker_stale, run="worker" if drafting else None)
 
     # Nightly review (the steward).
     steward_last = status.get("steward_last_run_at")
@@ -1697,7 +1706,7 @@ def build_home_model(
                     words = destination_label(armed, scope) or str(armed)
                     suggestion = "suggested: " + words[:1].lower() + words[1:]
             else:
-                suggestion = "no suggestion yet"
+                suggestion = "no suggestion yet" if front.status.worker_enabled else "no saved suggestion"
             source = str(item.get("source") or "")
             lessons.append(
                 LessonRow(

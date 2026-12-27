@@ -34,8 +34,6 @@ from .store import Occasion, Store
 RESULTS = ("problem", "ignored", "followed", "unclear")
 QUOTE_MAX = 200
 WHAT_MAX = 160
-#: Before the one second try after an overload: nothing below tries again.
-PAUSE_SECS = 5.0
 _FENCE = re.compile(r"```(?:json)?\s*\n(.*)\n\s*```", re.S | re.I)
 #: The words a row starts with to say who is speaking.
 _SPEAKERS = {"user", "brief", "agent", "tool", "result", "failed"}
@@ -135,7 +133,7 @@ def occasion(home: Path, piece: Piece, record: Record, item: Mapping[str, Any], 
     return Occasion(
         lesson=record.id, piece_id=piece.id, line=item["line"], uuid=item["uuid"], at=item["at"], what=item["what"],
         result=item["result"], found_by=found_by, presence=there, hook_silent=hook_silent, checked=False,
-        status="needs-check" if item["result"] in ("ignored", "problem") else "ready",
+        status="needs-check" if item["result"] in ("ignored", "problem", "unclear") else "ready",
     )
 
 
@@ -173,9 +171,10 @@ class Tally:
         """*outcome* is an answer or the failure in place of one."""
         if not getattr(outcome, "sent", True):
             return
-        self.calls += 1
+        sends = getattr(outcome, "sends", 1)
+        self.calls += sends
         self.usable += usable
-        self.failed_calls += not usable
+        self.failed_calls += sends - usable
         self.usage.update({k: n for k, n in (outcome.usage or {}).items() if type(n) is int})
         cost = outcome.cost_usd
         self.cost_usd += (getattr(outcome, "estimated_usd", None) if cost is None else cost) or 0.0
@@ -188,30 +187,49 @@ class Tally:
 
 
 def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any, Any], bool | None], *,
-            parallel: int) -> Tally:
+            parallel: int, calls: int | None = None) -> Tally:
     """Ask for every task, the first alone (it fills the prompt cache for the
     others), then *parallel* at once. A task is drawn from *tasks* only when
     its call is about to start. *take* gets each answer as it arrives, on the
     caller's own thread, and returns False for one that was of no use.
 
-    A passing failure is tried once more, after a short pause. One of the environment (no login, a
-    limit reached) ends the run, and so does an error of our own, which is
-    raised once every reply still under way has been taken: they are paid for."""
-    halt = threading.Event()
+    The router owns retries. Reserve each send under one lock across the
+    workers and retain the costs of earlier tries if the last place ran out."""
+    from ..accounts import route
 
-    def tries(task: Any) -> list[Any]:
-        out: list[Any] = []
-        request = usage.new_request()
-        while True:
-            try:
-                with usage.trying(len(out) + 1, request=request):
-                    return [*out, ask(task)]
-            except CallFailed as exc:
-                out.append(exc)
-                if exc.environment:
-                    halt.set()
-                if not exc.transient or len(out) > 1 or halt.wait(PAUSE_SECS):
-                    return out
+    halt = threading.Event()
+    guard = threading.Lock()
+    remaining = calls
+
+    class Exhausted(Exception):
+        pass
+
+    def take_call():
+        nonlocal remaining
+        with guard:
+            if halt.is_set() or remaining == 0:
+                raise Exhausted
+            if remaining is not None:
+                remaining -= 1
+
+        def undo():
+            nonlocal remaining
+            with guard:
+                if remaining is not None:
+                    remaining += 1
+        return undo
+
+    def tries(task: Any) -> Any:
+        try:
+            with route.allowance(take_call, halt):
+                return ask(task)
+        except CallFailed as exc:
+            if exc.environment:
+                halt.set()
+            return exc
+        except Exhausted as exc:
+            halt.set()
+            return exc
 
     tally, error, width, last = Tally(), None, 1, object()
     left, wide = iter(tasks), max(1, min(8, parallel))
@@ -231,9 +249,11 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
             for future in wait(running, return_when=FIRST_COMPLETED).done:
                 task = running.pop(future)
                 try:
-                    *failed, outcome = future.result()
-                    for exc in failed:
-                        tally.add(exc, False)
+                    outcome = future.result()
+                    if isinstance(outcome, Exhausted):
+                        if getattr(outcome, "sent", False):
+                            tally.add(outcome, False)
+                        continue
                     if isinstance(outcome, CallFailed):
                         tally.add(outcome, False)
                         if outcome.environment:

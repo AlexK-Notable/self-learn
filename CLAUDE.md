@@ -120,6 +120,11 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   Every case either agent writes is ledger content
   (`$SELF_LEARN_HOME/cases/**`, `$SELF_LEARN_HOME/overseer/**`) and never
   appears in this repository, exactly like every other lesson.
+- Agents set `worker.enabled` (tier C) only under the user's standing grant,
+  with a reason, and report it. It ships off, which retires automatic and
+  manual suggestion drafting and repair. On restores drafting with the
+  existing repair and autokick settings. The nightly title comparison runs
+  either way.
 - Agents set `overseer.skill_writing` or `overseer.skill_discovery`
   (skill writing, S-107), `premises.enabled`,
   `premises.changed_per_night`, `premises.backfill_per_night`,
@@ -141,6 +146,20 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   only under the user's standing grant, with a reason, and report it; off is the
   rollback. `occasions read` and `occasions search` make real model calls, and the
   search pays for embeddings.
+- Agents set `accounts.order`, `accounts.opened`, `accounts.gemini_paid_project`,
+  `accounts.other_sign_in`, `accounts.openai_monthly_usd` and
+  `accounts.gemini_monthly_usd` (S-297, 02 §3a.22, all tier C, real money)
+  only under the user's standing grant, with a reason, and report it.
+  `occasions.api_monthly_usd` covers every short job on the Anthropic key.
+  Set `accounts.order` to `plan` to keep them on the login. Switch the Google
+  confirmation off before changing the key. Even a person needs `--note`
+  to open a route with `accounts.opened` after judging a trial. Clearing the list
+  needs no judgement.
+- `accounts trial` sends private exchanges to the named provider and makes
+  real calls on the owner's credit. An agent runs it only within an amount
+  the owner has explicitly agreed to, with that ceiling as `--max-usd`,
+  the standing grant in force and a reason in `--note`. Report what ran.
+  The grant alone never authorizes spending.
 - `usage status` and `doctor usage` say what the usage database holds; the first also adds rows that wait
   in its folder. `usage import` (S-291) is run once on a
   ledger, after the services run the code that records, and calls no model. Never edit or

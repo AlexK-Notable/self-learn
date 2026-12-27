@@ -187,7 +187,7 @@ class TestJobs:
         assert _jobs[0].late is True  # gate r1 MINOR-1: its own row is marked too
 
     def test_a_behind_drafting_job_and_an_unreadable_miner_both_show(self):
-        _jobs, line = self._jobs(mine=None, worker_stale=True, unanalyzed=3)
+        _jobs, line = self._jobs(mine=None, status={"worker_enabled": True}, worker_stale=True, unanalyzed=3)
         assert "Drafting suggestions is behind" in line.text
         assert "overnight read's status could not be read" in line.text
 

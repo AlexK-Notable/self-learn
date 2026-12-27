@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from .. import settings
 from ..primitives import chrono, names
 from . import db, schema
 from .context import JOBS
@@ -29,6 +30,7 @@ def status(home: Path) -> dict[str, Any]:
     waiting = db.waiting(home)
     copy = place / "usage.snapshot.sqlite3"
     out: dict[str, Any] = {
+        "retired_jobs": [] if settings.worker_enabled(home) else ["worker"],
         "path": str(db.path(home)), "state": "none", "version": None, "waiting": len(waiting),
         "waiting_since": db.stamp(datetime.fromtimestamp(int(waiting[0][:20]) / 1e9, timezone.utc)) if waiting else None,
         "copied_at": db.stamp(datetime.fromtimestamp(copy.stat().st_mtime, timezone.utc)) if copy.exists() else None,
@@ -67,6 +69,7 @@ def _not_recorded(home: Path, base: sqlite3.Connection, since: str) -> dict[str,
     known: dict[str, list[float]] = {}
     for job, at in base.execute("SELECT job, unixepoch(started_at, 'subsec') FROM runs"):
         known.setdefault(job, []).append(at)
+    drafting = settings.worker_enabled(home)
     gone: Counter[str] = Counter()
     try:
         lines = (names.home_cache_for(names.cache_root(), home) / serve.SERVE_JOURNAL_FILENAME).read_text(encoding="utf-8").splitlines()
@@ -80,6 +83,8 @@ def _not_recorded(home: Path, base: sqlite3.Connection, since: str) -> dict[str,
             continue
         at = at.timestamp() if isinstance(at, datetime) else at
         if row.get("status") != "job-finished" or job not in JOBS or not isinstance(at, (int, float)) or at < began:
+            continue
+        if job == "worker" and not drafting:
             continue
         if not any(abs(at - seen) < 10 for seen in known.get(job, ())):
             gone[job] += 1
@@ -96,6 +101,14 @@ def _waits(found: dict[str, Any]) -> str:
 def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
     """``(verdict, name, detail)`` rows, as the other ``doctor`` verbs give."""
     found = status(home)
+    rows = _database_rows(home, found)
+    if "worker" in found["retired_jobs"]:
+        verdict, name, detail = rows[0]
+        rows[0] = (verdict, name, f"{detail}. Worker: {settings.DRAFTING_RETIRED}")
+    return rows
+
+
+def _database_rows(home: Path, found: dict[str, Any]) -> list[tuple[str, str, str]]:
     if found["state"] == "none" and found["vanished"]:
         return [("WARN", "usage", "the usage database is gone, though there was one; the daily copy is in the same folder")]
     if found["state"] == "none" and found["waiting"]:
@@ -130,6 +143,9 @@ def render(home: Path, *, as_json: bool) -> int:
     with suppress(Exception):  # the day's upkeep does it too, and says when it cannot
         imports.estimate_again(home)
     found = status(home)
+    from ..accounts import display
+
+    found["accounts"] = display.month(home, datetime.now(timezone.utc), counts=True)
     if as_json:
         print(json.dumps(found, indent=2, sort_keys=True))
         return 0 if found["state"] != "unreadable" else 1
@@ -139,6 +155,11 @@ def render(home: Path, *, as_json: bool) -> int:
             print(f"{job:<14}{row['runs']:>8}{row['calls']:>8}  {row['last'][:16].replace('T', ' ')}")
         print(f"Daily copy: {(found['copied_at'] or 'none yet')[:16].replace('T', ' ')}")
         print(f"File: {found['path']}")
+    print("Accounts this month (UTC)")
+    for account, item in found["accounts"].items():
+        counts = ("Counts unavailable" if item["answered"] is None else
+                  f"{item['answered']} answered, {item['went_on']} went on")
+        print(f"{account} — {counts}. {display.estimate(account, item)}")
     for verdict, _name, detail in doctor_rows(home):
         print(f"{verdict}: {detail}", file=sys.stdout if verdict == "OK" else sys.stderr)
     return 0 if found["state"] != "unreadable" else 1

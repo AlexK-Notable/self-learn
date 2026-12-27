@@ -50,7 +50,7 @@ from typing import Any, cast
 
 from . import report as report_mod
 from . import hosts as hosts_mod
-from .occasions import billing
+from .accounts import keys, money
 from . import reconcile as reconcile_mod
 from . import (
     attribution,
@@ -1401,6 +1401,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_grant_parser(sub)
     _add_user_model_parser(sub)
     _add_occasions_parser(sub)
+    from .accounts import trials
+    trials.parser(sub)
     usage_p = sub.add_parser("usage", help="the record of what self-learn's model work uses (02 §3a.21)")
     usage_sub = usage_p.add_subparsers(dest="usage_command", metavar="<verb>")
     usage_status = usage_sub.add_parser(
@@ -1461,6 +1463,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="the premise check: written probes that are broken, placement "
         "premises failing, lessons with no premises yet, when the sweep last ran",
     )
+    doctor_sub.add_parser("accounts", help="who can answer each short job, limits, rests and approvals")
     doctor_sub.add_parser(
         "usage", help="the usage database: what is recorded, and what is missing from it",
     )
@@ -1937,6 +1940,7 @@ def _status_fast_parts(home: Path) -> tuple[dict, intents.StatusClass | None]:
     queued_ids: list[str] = []
     unreadable_paths: list[Path] = []
     data = worker.fast_status(home, queued_ids, unreadable_paths)
+    data["worker_enabled"] = settings.worker_enabled(home)
     data["total_unreadable"] = len(unreadable_paths)
     data["home_state"] = state
     data["miner_last_run"] = miner.last_run_iso()
@@ -2038,7 +2042,7 @@ _MINE_RUN_EXIT = {
     "failed": 1,
 }
 
-#: FW-85 (U0): `RunResult.status` is only `ok | idle | failed | stopped`
+#: FW-85 (U0): an enabled worker returns `ok | idle | failed | stopped`
 #: (`worker.py`'s own docstring on the class) — `stopped` is handled by
 #: a dedicated branch in `_cmd_worker` before this map is consulted.
 #: `idle` (0 eligible this run — nothing due) is `EXIT_HELD` for the
@@ -2435,8 +2439,19 @@ def _cmd_canary(args: argparse.Namespace) -> int:
     return EXIT_USAGE
 
 
+def _drafting_retired(args: argparse.Namespace) -> int:
+    if getattr(args, "as_json", False):
+        print(json.dumps({"command": f"worker {args.worker_command}", "outcome": "retired",
+                          "ok": False, "message": settings.DRAFTING_RETIRED}))
+    else:
+        print(settings.DRAFTING_RETIRED, file=sys.stderr)
+    return EXIT_HELD
+
+
 def _cmd_worker(args: argparse.Namespace) -> int:
     home = resolve_home()
+    if args.worker_command in ("kick", "run") and not settings.worker_enabled(home):
+        return _drafting_retired(args)
     if args.worker_command == "kick":
         outcome = worker.kick(home)
         if getattr(args, "as_json", False):
@@ -2466,6 +2481,8 @@ def _cmd_worker(args: argparse.Namespace) -> int:
         result = worker.run(
             home, coalesce=args.coalesce, no_push=worker.no_push_requested()
         )
+        if result.status == "retired":
+            return _drafting_retired(args)
         ok = result.status in ("ok", "idle")
         if getattr(args, "as_json", False):
             print(
@@ -2757,6 +2774,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     or locks; enforcement belongs to recompile and maintenance.
     A pristine home with no script index still requires no lock — `Doc-c`)."""
     home = resolve_home()
+    if args.doctor_command == "accounts":
+        from .accounts import display
+
+        for line in display.doctor_lines(home):
+            print(line)
+        return EXIT_OK
     from . import hook_pending, skill_scripts
     for issue in hook_pending.problems(home):
         print("doctor: FAIL hook-placement: " + issue)
@@ -2825,9 +2848,16 @@ def _cmd_config_get(args: argparse.Namespace, home: Path) -> int:
 
 
 def _cmd_config_set(args: argparse.Namespace, home: Path) -> int:
-    setting = settings.config_set(home, args.name, args.value, note=args.note)
-    if setting.name == billing.CAP_SETTING:
-        billing.forget_provider_limit(home)
+    confirmations: list[str] = []
+    if args.name == "accounts.opened":
+        setting = settings.config_set(home, args.name, args.value, note=args.note, confirmations=confirmations)
+        for line in confirmations:
+            print(line, file=sys.stderr if args.as_json else sys.stdout)
+    else:
+        setting = settings.config_set(home, args.name, args.value, note=args.note)
+    for account, limit in money.LIMITS.items():
+        if setting.name == limit:
+            money.forget_provider_limit(home, account)
     row = settings.setting_row(home, setting)
     if args.as_json:
         print(json.dumps(row))
@@ -3000,7 +3030,7 @@ def _kick_after_capture(*, no_push: bool = False) -> None:
         return
     if outcome == "spawned":
         print("worker: analysis window opened", file=sys.stderr)
-    if os.name == "nt" and outcome == "disabled":
+    if os.name == "nt" and outcome == "disabled" and settings.worker_enabled(resolve_home()):
         from .primitives import capabilities
 
         if not capabilities.AVAILABLE["background"]:
@@ -3034,6 +3064,7 @@ def status_json(home: Path) -> dict:
         "open_followups": followups,
         # 08 §7.1 amendment: iso8601 | null (null = never ran here)
         "worker_last_run": worker.last_run_iso(),
+        "worker_enabled": settings.worker_enabled(home),
         "steward_last_run_at": steward.last_run_iso(home),
         "steward_cases_since_overseer": steward.cases_since_overseer(home),
         "overseer_last_run": overseer_run.last_run_iso(home),
@@ -3082,11 +3113,14 @@ def _cmd_status(as_json: bool) -> int:
 
     plural = "s" if len(infos) != 1 else ""
     print(f"self-learn: {total_pending} pending across {len(infos)} bucket{plural}")
+    drafting = settings.worker_enabled(home)
+    if not drafting:
+        print(settings.DRAFTING_RETIRED)
     for i in infos:
         age = "" if i["oldest_days"] is None else f", oldest {i['oldest_days']}d"
         print(
-            f"  {i['bucket']} ({i['scope']}): {i['pending']} pending, "
-            f"{i['unanalyzed']} unanalyzed{age}"
+            f"  {i['bucket']} ({i['scope']}): {i['pending']} pending"
+            + (f", {i['unanalyzed']} unanalyzed" if drafting else "") + age
         )
     if followups:
         plural = "s" if followups != 1 else ""
@@ -5828,7 +5862,7 @@ def main(argv: list[str] | None = None) -> int:
     keeps an actor, a job or a standing grant one in-process call puts in
     force from reaching the next (the tests run ``main`` many times in one
     process)."""
-    billing.hold_key()
+    keys.hold()
     if os.name == "nt" and not os.environ.get("PYTHONIOENCODING"):
         import io
 
@@ -6188,6 +6222,13 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.command == "occasions":
         return _cmd_occasions(args)
+
+    if args.command == "accounts":
+        from .accounts import trials
+        home = resolve_home()
+        if (code := _home_gate(home)) is not None:
+            return code
+        return trials.run(home, args)
 
     if args.command == "usage":
         if args.usage_command not in ("status", "import"):

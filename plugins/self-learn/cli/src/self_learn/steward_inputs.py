@@ -168,7 +168,7 @@ PREMISE_EXTRACT_PER_RUN = 10
 #: Entries either side of an evidence item's line in its excerpt.
 EXCERPT_BEFORE = 2
 EXCERPT_AFTER = 2
-#: One entry's text in an excerpt is clipped to this (head and tail kept).
+#: One entry's text in an excerpt is clipped to this (around the quote if found).
 EXCERPT_ENTRY_CHARS = 700
 #: One evidence item's excerpt, all its entries together.
 EXCERPT_ITEM_CHARS = 2_800
@@ -968,6 +968,8 @@ def _placement_item(move: Any, basis: str) -> dict:
         "since": move.since,
         "now_at": move.observed_at,
     }
+    if move.since_lower_bound:
+        item["since_lower_bound"] = True
     if move.detail:
         item["detail"] = _one_line(move.detail)
     if move.group:
@@ -1567,9 +1569,10 @@ def _intact_region_lines(home: Path, record_id: str) -> list[str]:
 def _placement_item_lines(home: Path, record: Record, item: Mapping[str, Any]) -> list[str]:
     """A ``source: placement`` mover as brief lines (S-104)."""
     pid = str(item.get("premise"))
+    label = "at least since" if item.get("since_lower_bound") else "first seen"
     lines = [
         f"  placement {pid} moved: {_PLACEMENT_WORDS.get(pid, 'its placement failed')} "
-        f"(failing on two daily checks running; first seen {item.get('since')}, last "
+        f"(failing on two daily checks running; {label} {item.get('since')}, last "
         f"{item.get('now_at')})",
         f"    claim: {_clip(item.get('claim'), 300)}",
         f"    what the check saw: {_clip(item.get('now'), 300) or '(not shown)'}",
@@ -2481,8 +2484,8 @@ def render_premise_review(
 
 _HEADING = re.compile(r"^## (.+?)\s*$")
 _LESSON_SECTIONS = {
-    "behavior": ("Trigger", "Instruction"),
-    "knowledge": ("Fact", "Context"),
+    "behavior": ("Trigger", "Instruction", "Context", "Episode brief"),
+    "knowledge": ("Fact", "Context", "Episode brief"),
 }
 
 
@@ -2562,6 +2565,8 @@ def render_record(
         span = f"L{first}" if first == last else f"L{first}-{last}"
         lines.append(f"  {name} ({span}):")
         lines += [f"    {line}" for line in body]
+    if record.type == "behavior" and record.incident_cost:
+        lines.append(f"  Incident cost: {_one_line(record.incident_cost)}")
     if record.verified_how:
         lines.append(
             "  verification as the miner wrote it (no ref; not checked by code): "
@@ -2610,13 +2615,15 @@ def _is_noise(ref: refs.Ref, text: str) -> bool:
     )
 
 
-def _excerpt(anchor: refs.Ref, left: int, roots: Sequence[Path]) -> list[tuple[refs.Ref, str]]:
+def _excerpt(
+    anchor: refs.Ref, left: int, roots: Sequence[Path], quote: str | None = None,
+) -> list[tuple[refs.Ref, str]]:
     """:func:`refs.excerpt` around ``anchor`` with contentless relayed rows
     dropped: :data:`EXCERPT_BEFORE` / :data:`EXCERPT_AFTER` entries that
     say something, either side, within ``min(EXCERPT_ITEM_CHARS, left)``."""
     rows = refs.excerpt(
         anchor, EXCERPT_BEFORE + 4, EXCERPT_AFTER + 4,
-        entry_chars=EXCERPT_ENTRY_CHARS,
+        entry_chars=EXCERPT_ENTRY_CHARS, quote=quote,
         total_chars=min(EXCERPT_ITEM_CHARS, left), roots=roots,
     )
     kept = [(r, t) for r, t in rows if r.line == anchor.line or not _is_noise(r, t)]
@@ -2723,7 +2730,7 @@ def evidence_pack(
             item.omitted = "excerpt left out: this lesson's pack budget is spent"
             continue
         try:
-            item.excerpt = _excerpt(anchor, left, roots)
+            item.excerpt = _excerpt(anchor, left, roots, quote)
         except (refs.RefError, OSError) as exc:
             item.omitted = f"excerpt unavailable: {exc}"
             continue

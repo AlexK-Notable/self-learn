@@ -56,6 +56,13 @@ GROUPS: tuple[Group, ...] = (
           "week.", False),
     Group("asked", "Answers and chats you start",
           "Self-learn does this work only when you ask it something.", False),
+    Group("accounts", "Who pays for model calls",
+          "By default, Claude answers every short job. Self-learn sends a short job to OpenAI or Google only "
+          "after you run a trial and approve that company’s model for the job. OpenAI keeps what you send for up "
+          "to 30 days to look for abuse, longer if the law requires it or to prevent harm. OpenAI does not train "
+          "on it unless you turn on data sharing. Google keeps it for 55 days for the same purpose and may hold "
+          "parts of it for up to a day to answer faster. Google does not train on it when the key belongs to a "
+          "paid project. For an unpaid project, Google may use the text for training and people may read it.", False),
     Group("models", "Which model does what",
           "A model name such as sonnet or opus, or a full model id.", False),
     Group("attention", "How it gets your attention", "", False),
@@ -115,14 +122,16 @@ _TABLE: dict[str, Plain] = {
         "Each day, check whether the facts a rule depends on (a file, a version, a setting) are still true."),
     "always_loaded.user_word_budget": _p("runs", "Room for lessons every session loads",
         "The most words of lessons your main instructions file may hold. Over it, the nightly review moves the least-used lessons somewhere cheaper. 0 turns the limit off."),
+    "worker.enabled": _p("runs", "Bring back retired drafting",
+        "The nightly review decides lessons directly. Turn this on to let the worker draft suggestions again, including runs started by hand."),
     "worker.autokick": _p("runs", "Drafting starts itself",
-        "Let drafting start a follow-on run by itself when more lessons arrive. A safety switch."),
+        "When drafting is enabled, let it start a follow-on run by itself when more lessons arrive. A safety switch."),
     "miner.autokick": _p("runs", "Overnight read starts itself",
         "Let the overnight read be started by its watchdog when a run was missed. A safety switch."),
     "miner.tasks_enabled": _p("runs", "Keep track of unfinished work",
         "While reading sessions overnight, also note work a session said it would do or found and left undone. Two days later it checks later sessions and your znote tracker, and files what is still undone there as an idea."),
     "miner.engine": _p("runs", "How sessions are read",
-        "One model call per session, with tools to read it. The older all-sessions-in-one-digest way was retired on 2026-11-12; an old setting naming it reads as this."),
+        "Self-learn reads long sessions in parts and asks again about work it missed. The older all-sessions-in-one-digest way was retired on 2026-11-12; an old setting naming it reads as this."),
     "serve.restart_on_new_code": _p("runs", "Restart on new code",
         "Restart the background service between jobs when the self-learn code on disk has changed."),
     "serve.reads": _p("advanced", "Background service answers the pages",
@@ -132,7 +141,7 @@ _TABLE: dict[str, Plain] = {
     # ------------------------------------------------------------- nightly
     "miner.max_sessions_per_run": _p("nightly", "Sessions read in one night",
         "Each night self-learn reads the Claude Code sessions you finished and writes down the lessons in them. "
-        "Self-learn reads at most this many sessions in one night and leaves the rest for the next night. With a "
+        "Each part of a long session and each second look counts toward this total. With a "
         "higher number self-learn catches up sooner after a busy day."),
     "miner.max_run_usd": _p("nightly", "Most one night's reading may use",
         "Self-learn opens no more sessions once the night's reading for lessons has used this much, counted at API "
@@ -170,23 +179,53 @@ _TABLE: dict[str, Plain] = {
         "checks self-learn drops that piece of work, and you find nothing about it in your tracker, so with more "
         "tries fewer are lost this way. When self-learn answers that the work should be filed but did not search "
         "first, that check is not counted, and self-learn checks the work again another night."),
+    "miner.read_tokens": _p("nightly", "Session size before reading in parts",
+        "Self-learn counts the outline and the work it needs to open, in tokens (words or pieces of words). "
+        "Above this estimate it tries to read in parts so a summary is less likely to replace the details. "
+        "If the outline alone reaches this size, it keeps the read together because every part needs the outline. "
+        "Smaller parts can mean more calls and leave more sessions for another night."),
     "miner.spine_tokens": _p("nightly", "Session size before shortening",
         "When a session is longer than this many tokens (a token is a word or a piece of one), self-learn shortens "
         "what the agent wrote before reading the session for lessons. Self-learn never shortens your own words and "
         "can look up what was cut. With a higher number self-learn sees more of a long session at once and uses more "
         "tokens for it."),
     # ----------------------------------------------------------- occasions
-    "occasions.route": _p("occasions", "How the nightly reader is paid for",
-        "Each night self-learn reads what your agents did, notes where one of your lessons applied, and checks what "
-        "went wrong there. With “subscription” this uses your Claude plan. With “api” Anthropic charges your API key, "
-        "up to the monthly API limit. The weekly search always uses your Claude plan.",
-        cost="may"),
-    "occasions.api_monthly_usd": _p("occasions", "Monthly API limit for the nightly reader",
-        "The most self-learn may charge to your Anthropic API key in one calendar month (UTC) for reading what your "
-        "agents did, by self-learn's own estimate. Self-learn charges the key only when “How the nightly reader is "
-        "paid for” is “api”. At the limit self-learn stops that reading until the next month, and work that waits too "
-        "long in the meantime is never read; 0 allows no charge.",
-        cost="may"),
+    "accounts.order": _p("accounts", "Order of accounts",
+        "Self-learn asks these accounts in order to write titles, read conversations at night and do other "
+        "short jobs. Self-learn skips accounts you leave out and tries the next when one fails or reaches its "
+        "limit. With only “plan”, Claude answers these jobs on your plan. API providers can charge for calls "
+        "on a key. Anthropic can charge for usage credits after your plan runs out if you enabled them. "
+        "Self-learn cannot limit those credits.", cost="yes"),
+    "accounts.opened": _p("accounts", "Jobs tried on other models",
+        "You choose which short jobs OpenAI or Google may answer after you compare trial answers with "
+        "Claude’s. A trial sends up to 30 recorded exchanges containing your conversations to the company you "
+        "name and costs money on that key. You record your judgement when you approve the model for the job. "
+        "If you leave this empty, Claude answers all short jobs.", cost="yes"),
+    "accounts.gemini_paid_project": _p("accounts", "The Gemini key belongs to a paid project",
+        "Self-learn can ask Google for answers only after you confirm in Google AI Studio that billing is on "
+        "for the API key’s project. Finding lessons by meaning is separate. Switch this off before changing the key "
+        "and on again only after checking its new project.", cost="yes"),
+    "accounts.other_sign_in": _p("accounts", "Overnight jobs without a Claude plan",
+        "Self-learn uses your Claude plan login for the nightly search of your sessions for lessons, the "
+        "nightly decisions about lessons and the weekly review. These three jobs wait if another account would "
+        "pay. Short jobs follow the order above. If you have no plan, you can switch this on to let an API "
+        "key, Console account or cloud pay for the three jobs. Self-learn sets no limit on those charges.", cost="yes"),
+    "accounts.openai_monthly_usd": _p("accounts", "Monthly limit for the OpenAI key",
+        "The most self-learn may charge to your OpenAI key in one calendar month (UTC), by its own estimate. "
+        "At the limit its work goes to the next account. With 0 it never uses the key. A limit set at OpenAI "
+        "itself is the safest stop.", cost="yes"),
+    "accounts.gemini_monthly_usd": _p("accounts", "Monthly limit for the Gemini key",
+        "The most self-learn may charge to your Gemini key for answers in one calendar month (UTC), by its own "
+        "estimate. At the limit its work goes to the next account. With 0 it never uses the key for answers. "
+        "A limit set at Google itself is the safest stop. The weekly search’s embeddings have a limit of their own.",
+        cost="yes"),
+    "occasions.route": _p("accounts", "Where the search for lesson use runs",
+        "Self-learn reads work and checks where lessons applied. With “auto” it asks the accounts in order. "
+        "With “subscription” it stays on your Claude plan. The old value “api” means “auto”. An API key can be charged in auto mode.", cost="yes"),
+    "occasions.api_monthly_usd": _p("accounts", "Monthly limit for the Anthropic key",
+        "This limits what self-learn may charge to your Anthropic key for all short jobs in one calendar month "
+        "(UTC), by its own estimate. At the limit it goes to the next account. With 0 it never uses this key. "
+        "A limit at Anthropic itself is the safest stop.", cost="yes"),
     "occasions.embed_monthly_usd": _p("occasions", "Monthly search embedding limit",
         "The most the weekly search may spend in one calendar month (UTC) on embeddings, which let self-learn find "
         "work that means the same as a lesson in other words. Google charges your Gemini key for them. At the limit "
@@ -195,35 +234,36 @@ _TABLE: dict[str, Plain] = {
         cost="yes"),
     "occasions.calls_per_night": _p("occasions", "Groups of work read in one night",
         "Each night self-learn reads what your agents did and notes where one of your lessons applied and how that "
-        "went. Self-learn reads at most this many groups of work in one night, may use as many calls again to check "
-        "what went wrong, and leaves the rest for the next night. These calls are charged to your API key when “How "
-        "the nightly reader is paid for” is “api”.",
+        "went. At 40 pieces per call, 45 calls read up to 1,800 pieces a night and 12 calls read up to 480. "
+        "The newest work goes first. By default self-learn gives up on work it hasn't read within 7 days. "
+        "A busy day may need a higher limit. "
+        "Self-learn can make as many calls again to check findings. These calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),
     "occasions.pieces_per_call": _p("occasions", "Pieces of work in one group",
         "When self-learn looks for places where a lesson applied, it reads this many pieces of your agents' work "
         "together. With a higher number self-learn gets through more work each night, and has more to keep in view at "
-        "once. These calls are charged to your API key when “How the nightly reader is paid for” is “api”.",
+        "once. These calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),
     "occasions.wait_days": _p("occasions", "Days a piece of work waits to be read",
         "When self-learn looks for places where a lesson applied, it reads the newest work first. Self-learn never "
         "reads work that has waited longer than this many days, so what that work shows about your lessons is lost. A "
-        "higher number, up to 30, gives quiet nights more time to catch up. These calls are charged to your API key "
-        "when “How the nightly reader is paid for” is “api”.",
+        "higher number, up to 30, gives quiet nights more time to catch up. These calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),
     "occasions.checks_per_call": _p("occasions", "Reported problems checked together",
         "When self-learn notes that an agent ignored a lesson or ran into the trouble the lesson warns of, it looks a "
         "second time before changing the lesson. Self-learn checks at most this many such notes in one call and puts "
         "the rest into the next call; a higher number takes fewer calls and gives each note less attention. These "
-        "calls are charged to your API key when “How the nightly reader is paid for” is “api”.",
+        "calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),
     "occasions.search_calls": _p("occasions", "Groups checked in the weekly search",
         "Once a week self-learn searches the last month of work for lessons that nobody has seen apply, so that a "
         "useful lesson is not taken for a useless one. Self-learn checks at most this many groups of possible places, "
-        "and lessons left out come first the next week."),
+        "and lessons left out come first the next week. This number limits calls for judging (each retry "
+        "or move to another account counts as one), and wording the searches may take as many calls again."),
     "occasions.parallel": _p("occasions", "Groups of work read at once",
         "Self-learn reads and searches this many groups of your agents' work at the same time, eight at most, when "
         "looking for places where a lesson applied. With a lower number this takes longer and leaves nothing out. "
-        "These calls are charged to your API key when “How the nightly reader is paid for” is “api”.",
+        "These calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),
     # ----------------------------------------------------------------- you
     "user_model.stretches_per_night": _p("you", "Stretches of conversation read in one night",
@@ -304,10 +344,10 @@ _TABLE: dict[str, Plain] = {
         "longer."),
     # ------------------------------------------------------------ deciding
     "worker.batch_cap": _p("deciding", "Lessons drafted per call",
-        "For new lessons self-learn drafts a suggestion of what kind of lesson each one is and where it belongs. "
+        "When drafting is enabled, self-learn suggests a kind and a destination for each new lesson. "
         "Self-learn drafts this many lessons in one call and makes another call for the rest, so nothing is left out."),
     "worker.tries_per_lesson": _p("deciding", "Tries to draft one lesson",
-        "Sometimes self-learn's suggestion for a lesson has mistakes and cannot be used. After this many unusable "
+        "When drafting is enabled, self-learn tries again if a suggestion cannot be used. After this many unusable "
         "suggestions in a row self-learn leaves the lesson for a day, or until it changes. The nightly review can "
         "still decide the lesson without a suggestion, so more tries only make it more likely that one is there."),
     "steward.packet_size": _p("deciding", "Lessons per nightly review call",
@@ -357,7 +397,7 @@ _TABLE: dict[str, Plain] = {
         "lesson or report without one until its text changes. With more tries fewer are left without one."),
     # ---------------------------------------------------------------- runs
     "worker.repair": _p("runs", "Retry a failed draft",
-        "When self-learn's suggestions for new lessons have mistakes, self-learn makes one more call to correct them. "
+        "When drafting is enabled, turn this on to allow one more call to correct mistakes in suggestions. "
         "Off, self-learn drafts those lessons again later from the start."),
     # --------------------------------------------------------------- asked
     "ask.at_once": _p("asked", "Replies written at the same time",
@@ -382,7 +422,7 @@ _TABLE: dict[str, Plain] = {
         "In the nightly review self-learn may take this many steps, such as reading a session or a rules file, for "
         "each lesson in the call. At the limit the call fails, and self-learn tries those lessons again."),
     "sdk.max_turns.worker": _p("turns", "Steps for drafting suggestions for new lessons",
-        "When self-learn drafts suggestions for new lessons, it may take this many steps in one call, such as reading "
+        "When drafting is enabled, self-learn may take this many steps in one call, such as reading "
         "a rules file. At the limit the call stops, and self-learn drafts the lessons left over in a later call."),
     "sdk.max_turns.miner": _p("turns", "Steps for the overnight read of your sessions",
         "When self-learn reads one of your sessions for lessons, it may take this many steps, such as looking up an "
@@ -401,7 +441,7 @@ _TABLE: dict[str, Plain] = {
         "When you ask about something in the inbox, the agent may take this many steps, such as opening the lesson, "
         "to answer. At the limit the answer stops, the page tells you, and you can ask something narrower."),
     # -------------------------------------------------------------- models
-    "models.worker": _p("models", "Drafting suggestions", "The model that drafts suggestions for new lessons."),
+    "models.worker": _p("models", "Drafting suggestions", "When drafting is enabled, this model drafts suggestions for new lessons."),
     "models.miner": _p("models", "Overnight read", "The model that reads your sessions and writes lessons."),
     "models.analyst": _p("models", "One-off suggestion", "The model behind the one-off suggestion for a single lesson."),
     "models.steward": _p("models", "Nightly review", "The model that decides lessons each night."),
@@ -410,7 +450,7 @@ _TABLE: dict[str, Plain] = {
     "models.summary": _p("models", "Summaries", "The model that writes a summary when you click Summarise this."),
     "occasions.reader_enabled": _p("runs", "Find when lessons applied",
         "Read each night what your agents did, and note where the situation of a lesson came up and how it went. "
-        "This is charged to your API key when “How the nightly reader is paid for” is “api”.", cost="may"),
+        "This is paid for by the accounts in order. Calls on an API key can cost money.", cost="may"),
     "occasions.search_enabled": _p("runs", "Look for lessons not seen lately",
         "Once a week, search the last month of work for the lessons whose situation has not been seen to come up. "
         "Google charges for the embeddings this uses, up to the monthly search embedding limit.", cost="may"),
@@ -418,7 +458,7 @@ _TABLE: dict[str, Plain] = {
         "How many seconds to wait for each answer when looking for where a lesson applied."),
     "models.occasions": _p("models", "When lessons applied",
         "The model that reads your agents' work, searches it and checks what was found. Reading and checking are "
-        "charged to your API key when “How the nightly reader is paid for” is “api”.", cost="may"),
+        "paid for by the accounts in order. Calls on an API key can cost money.", cost="may"),
     "user_model.enabled": _p("runs", "Getting to know you", "Read your new conversations each night and keep what self-learn knows about you current."),
     "models.user_reader": _p("models", "Reading your conversations", "The model that finds the moments that say something about you."),
     "models.user_distiller": _p("models", "Understanding how you decide", "The model that works out how you decide and answers your questions on the You page."),
@@ -426,7 +466,7 @@ _TABLE: dict[str, Plain] = {
     "models.title": _p("models", "Lesson titles", "The model that writes a short title after a lesson is saved."),
     # ----------------------------------------------------------- attention
     "worker.no_notify": _p("attention", "Quiet drafting's notifications",
-        "On: drafting sends no desktop notifications."),
+        "When drafting is enabled, turn this on to silence its desktop notifications."),
     "attention.terminal": _p("attention", "Terminal for approved work",
         "The terminal an approved change or a login opens in, such as 'alacritty -e'. Empty: your $TERMINAL, else the first one found."),
     # ------------------------------------------------------------- reading
@@ -446,9 +486,9 @@ _TABLE: dict[str, Plain] = {
         "self-learn/provenance."),
     # ---------------------------------------------------------------- time
     "worker.coalesce_secs": _p("time", "Wait before drafting",
-        "Seconds drafting waits for more lessons to arrive before it starts, so several go in one call."),
-    "worker.invoke_timeout_secs": _p("time", "Drafting time limit", "Seconds one drafting call may run."),
-    "worker.repair_timeout_secs": _p("time", "Repair time limit", "Seconds one repair round may run."),
+        "When drafting is enabled, it waits this many seconds for more lessons so several can go in one call."),
+    "worker.invoke_timeout_secs": _p("time", "Drafting time limit", "When drafting is enabled, one drafting call may run for this many seconds."),
+    "worker.repair_timeout_secs": _p("time", "Repair time limit", "When drafting is enabled, one repair round may run for this many seconds."),
     "miner.schedule_time": _p("time", "Overnight read starts at",
         "The time of day, as 24-hour HH:MM like 03:30, when the overnight read of your sessions starts. "
         "It may begin up to 15 minutes later, and a missed night is made up when the machine wakes."),
@@ -475,7 +515,9 @@ _TABLE: dict[str, Plain] = {
         "time, which makes pages and commands slower. Off does not delete what was kept: to start it over, delete "
         "the files under the cache folder's self-learn/records."),
     "sdk.capture_sessions": _p("advanced", "Keep session copies",
-        "Keep a copy of each model session's transcript in the cache, with summarised thinking."),
+        "Self-learn keeps a copy of each model session’s transcript with summarised thinking. While this is "
+        "on, self-learn also keeps the newest 30 exchanges of each kind of short job on this machine for 30 "
+        "days so you can compare answers in trials."),
     "sdk.event_logs": _p("advanced", "Tool logs kept per job", "How many tool-event log files are kept for each kind of job."),
     "sdk.cli_path": _p("advanced", "Claude Code program", "The Claude Code program to run. Empty: see the next setting."),
     "sdk.prefer_installed_cli": _p("advanced", "Use the installed Claude Code",

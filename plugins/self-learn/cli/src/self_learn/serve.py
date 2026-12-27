@@ -85,7 +85,8 @@ from . import (
 from . import hosts as hosts_mod
 from .overseer import notify as overseer_notify
 from .overseer import run as overseer_run
-from .occasions import billing, job as occasions_job
+from .occasions import job as occasions_job
+from .accounts import keys, payer, rests
 from .portrait import job as user_model_job
 from .primitives import chrono, fsops, names, procs
 from .ledger import resolve_home
@@ -258,7 +259,8 @@ def write_heartbeat(
         "next": next_runs or [],
         "tick_secs": tick_secs if tick_secs is not None else DEFAULT_TICK_SECS,
     }
-    if billing.key_present():
+    body["keys"] = keys.presence()
+    if keys.get(keys.ANTHROPIC):
         # S-263: only that there is one, for `doctor` and the
         # settings page, which run in processes that do not have it.
         body["api_key"] = True
@@ -1168,6 +1170,8 @@ def _next_schedule(home: Path, cache_dir: Path, now: float) -> tuple[str, list[d
     that has not been evaluated for hours. Each leg is guarded
     separately: one broken preview never blanks the other two."""
     holds = _active_holds(cache_dir, now)
+    if not settings.worker_enabled(home):
+        holds.pop("worker", None)
     parts: list[str] = []
     rows: list[dict[str, Any]] = []
     for job in ("mine", "steward", "overseer"):
@@ -2021,7 +2025,10 @@ def run_one_job(
             _jobs_in_flight -= 1
     # Keep the scheduler's observed times. A returned job may itself report a
     # hold or a partial result, so "finished" alone is not a success verdict.
+    from .invocation import failure_class
+    fix = record.result.get("fix") if job.name == "user-model" and isinstance(record.result, dict) else None
     _append_serve_journal(cache_dir, {
+        **({"fix": fix} if fix in failure_class.ROUTED_FIXES else {}),
         "status": "job-finished", "job": job.name, "ok": record.ok,
         "started_at": record.started_at, "finished_at": record.finished_at,
         "result": (record.result.get("status") if isinstance(record.result, dict)
@@ -2450,11 +2457,16 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
             ran.append(mine_record)
             _log_stopped_refusal("mine", getattr(mine_record.result, "stopped", None) or [])
             landed = getattr(mine_record.result, "landed", None)
-            if landed or (
-                mine_record.ok and not getattr(mine_record.result, "stopped", None)
-                and mine_record.result.status not in ("disabled", "busy")
-                and _due_or_hold("worker", home, cache_dir, now, lambda: worker.retry_due(home))
-            ):
+            mined = (mine_record.ok and not getattr(mine_record.result, "stopped", None)
+                     and mine_record.result.status not in ("disabled", "busy"))
+            if mined:
+                try:
+                    worker.compare_pending_titles(home)
+                except Exception as exc:  # a failed comparison must not skip the review
+                    print(f"serve: could not compare lesson titles — {_short_cause(exc)}", file=sys.stderr)
+            if settings.worker_enabled(home) and (landed or (
+                mined and _due_or_hold("worker", home, cache_dir, now, lambda: worker.retry_due(home))
+            )):
                 try:
                     worker_record = run_one_job(
                         cache_dir, Job("worker", "worker", lambda: _run_worker_job(home)),
@@ -3083,7 +3095,7 @@ def _attempt_reexec(home: Path, cache_dir: Path, watch: _CodeWatch, *,
     env = dict(os.environ)
     env.pop(_RESTART_ID_ENV, None)
     env[_STARTED_AT_ENV] = repr(watch.started_at)
-    billing.give_key(env)
+    keys.restart(env)
     # S-207: a usage filing the read listener started is a child of this
     # process; let it finish (it is stopped after two minutes at most)
     # before this image is replaced, so no flush is left behind unreaped.
@@ -3193,6 +3205,8 @@ def run_forever(
     stop = threading.Event()
     # L6: the code this process runs, read once at start; checked between
     # ticks for a landing (`_consider_reexec`).
+    rests.clear(home, refused_keys=True)
+    payer.startup(home)
     running_env = env_fingerprint()
     watch = _CodeWatch(
         running=_fingerprint(code_fingerprint(), running_env),

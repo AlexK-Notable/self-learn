@@ -173,7 +173,7 @@ def test_list_human_zero_state(home, capsys):
 # ------------------------------------------------------------------ status
 
 
-def test_status_json_pinned_shape_with_unanalyzed(home, capsys):
+def test_status_json_pinned_shape_with_unanalyzed(drafting_enabled, home, capsys):
     # skill bucket: 1 analyzed-fresh + 1 unanalyzed + 1 future-deferred
     create_record(
         home,
@@ -230,6 +230,7 @@ def test_status_json_pinned_shape_with_unanalyzed(home, capsys):
         "total_pending": 3,
         "total_unreadable": 0,
         "open_followups": 0,
+        "worker_enabled": True,
         "worker_last_run": None,
         "steward_last_run_at": None,
         "steward_cases_since_overseer": 0,
@@ -249,7 +250,7 @@ def test_status_json_pinned_shape_with_unanalyzed(home, capsys):
     }
 
 
-def test_status_human_mentions_unanalyzed(home, capsys):
+def test_status_human_mentions_unanalyzed(drafting_enabled, home, capsys):
     create_record(home, make_knowledge(scope="user", record_id="lrn-aa000001"))
     rc = cli.main(["status"])
     assert rc == 0
