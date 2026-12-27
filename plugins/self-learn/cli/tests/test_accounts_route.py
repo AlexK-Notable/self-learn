@@ -438,7 +438,7 @@ def test_search_has_two_send_allowances(home, monkeypatch):
     monkeypatch.setattr(route, "_sleep", lambda _: None)
     s = Sessions(home, monkeypatch, failed("connection reset"), said("{}"))
     report = answers.Tally().report()
-    for doctrine in (search._CLUES, search._JUDGE):
+    for doctrine in (search._CLUES, search.judge_doctrine()):
         search._ask_all(
             home,
             SimpleNamespace(set_meta=lambda *a: None),

@@ -90,6 +90,10 @@ def _row(home: Path, record_id: str = RID, **kwargs) -> dict:
     ("came-up", "Came up 7 times",
      [("followed", "absent", n % 3, False) for n in range(4)] + [("unclear", "absent", n, True) for n in range(3)]),
     ("came-up", "Never in front of the agent.", [("followed", "absent", n % 2, False) for n in range(6)]),
+    ("came-up", "Came up 6 times",
+     [("followed", "absent", n % 2, False) for n in range(5)] + [("unclear", "absent", 2, True)]),
+    ("fine-without-it", "as the lesson wants 6 times without it",
+     [("followed", "absent", n % 2, False) for n in range(5)] + [("followed", "absent", 2, True)]),
     ("working", "In front of the agent 2 times, followed 1.",
      [("followed", "present", 1, False), ("ignored", "present", 2, True), ("followed", "absent", 3, False)]),
 ])
