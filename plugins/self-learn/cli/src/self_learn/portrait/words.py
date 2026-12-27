@@ -18,10 +18,7 @@ from typing import Any, NamedTuple
 from .. import ask, miner, provenance, refs, statements
 from . import moments
 
-#: What is shown of one long turn, and of the agent's message before it. All
-#: 670 of those in the five weeks to 2026-12-25 fit whole (the longest had
-#: 6,481 characters); at 900, one in four did. It makes a second reading call
-#: on 5 days of 33, where there was always one.
+#: What is shown of one long turn, and of the agent messages it answers.
 TURN_CHARS = 4000
 BEFORE_CHARS = 8000
 #: The most a question form may take. The longest there was took 2,619.
@@ -54,12 +51,20 @@ class Turn:
         return f"transcript:{self.session}#L{self.line}"
 
 
-def _clip(text: str, cap: int, *, tail: int | None = None) -> str:
+def _clip(text: str, cap: int, *, tail: int | None = None, include_mark: bool = False) -> str:
     if len(text) <= cap:
         return text
     tail = cap // 4 if tail is None else tail
-    head = cap - tail
-    return f"{text[:head]}\n[... {len(text) - head - tail} characters left out ...]\n{text[-tail:]}"
+    if not include_mark:
+        return f"{text[:cap - tail]}\n[... {len(text) - cap} characters left out ...]\n{text[-tail:]}"
+    # The mark takes space too.
+    omitted = len(text) - cap
+    while True:
+        mark = f"\n[... {omitted} characters left out ...]\n"
+        if len(text) - cap + len(mark) == omitted:
+            break
+        omitted = len(text) - cap + len(mark)
+    return text[:cap - tail - len(mark)] + mark + text[-tail:]
 
 
 def _own_words(text: str) -> str:
@@ -82,7 +87,7 @@ def _said(row: dict) -> str:
     """The agent's own words in one of its rows. A message ends with what it
     asks, so a very long one keeps more of its end."""
     text = "\n".join(str(b.get("text", "")) for b in refs._blocks(row) if b.get("type") == "text")  # noqa: SLF001
-    return _clip(ask.redact(text.strip()), BEFORE_CHARS, tail=BEFORE_CHARS * 3 // 4)
+    return _clip(ask.redact(text.strip()), BEFORE_CHARS, tail=BEFORE_CHARS * 3 // 4, include_mark=True)
 
 
 def _calls(row: dict) -> dict[str, dict]:
@@ -243,23 +248,46 @@ class _Talk:
         return ("\n".join(shown for shown, _typed in fields if shown), tuple(t for _shown, typed in fields for t in typed),
                 ask.redact(" | ".join(picked))[:4000] or None, _form(call["questions"]))
 
-    def facing(self, at: int | None) -> tuple[str, str]:
-        """What the agent had last said to somebody who speaks after row *at*,
-        and the question form still open then."""
-        form, over = "", False
+    def facing(self, at: int | None, reply: str) -> tuple[str, str]:
+        """Agent messages back to the previous reply, and the open form."""
+        form = ""
+        messages: list[str] = []
         while at is not None:
             entry, at, _sure = self.rows[at]
             if entry is None:
                 continue
             if entry.get("type") != "assistant":
                 shown, _typed, picked, _asked = self.reply(entry)
-                over = over or bool(shown or picked)  # the first answer to a form is the answer
+                if shown or picked:
+                    break
                 continue
-            if not over and not form:
+            if not form and not messages:
                 form = "\n".join(_form(call.get("questions")) for call in _calls(entry).values())
             if text := _said(entry):
-                return text, form
-        return "", form
+                messages.append(text)
+
+        # Usually everything fits. Under pressure favour a report the reply
+        # names, then substantial messages over short progress notes.
+        terms = set(re.findall(r"\w{4,}", reply.casefold()))
+
+        def priority(i: int) -> tuple[int, int]:
+            shared = terms.intersection(re.findall(r"\w{4,}", messages[i].casefold()))
+            return len(shared), len(messages[i])
+
+        return _fit(messages, sorted(range(len(messages)), key=priority, reverse=True), BEFORE_CHARS), form
+
+
+def _fit(parts: list[str], priority: list[int], limit: int) -> str:
+    """Take whole messages in priority order, show them in conversation order.
+    Both lists address the newest message as zero."""
+    keep = set()
+    room = limit + 2
+    for i in priority:
+        cost = len(parts[i]) + 2
+        if cost <= room:
+            keep.add(i)
+            room -= cost
+    return "\n\n".join(parts[i] for i in sorted(keep, reverse=True))
 
 
 def _session_turns(path: Path, sent: provenance.SentIndex, after: str, until: str,
@@ -288,10 +316,10 @@ def _session_turns(path: Path, sent: provenance.SentIndex, after: str, until: st
             shown, typed, picked, asked = talk.reply(entry)
             if not (shown or picked):
                 continue
-            before, form = talk.facing(place)
+            before, form = talk.facing(place, shown or picked or "")
             cwd = entry.get("cwd")
             project = Path(cwd).name if isinstance(cwd, str) and cwd else path.parent.name
-            yield Turn(uuid, path.stem, number, at, project, _clip(shown, TURN_CHARS), picked, before, asked or form, typed)
+            yield Turn(uuid, path.stem, number, at, ask.redact(project), _clip(shown, TURN_CHARS), picked, before, asked or form, typed)
 
 
 class Lost(Exception):
@@ -339,31 +367,76 @@ def leading_up(home: Path, moment: dict, sent: provenance.SentIndex) -> str | No
     return None
 
 
+EXCERPT = "Only the saved excerpt is available. Do not infer what was left unsaid from it."
+
+
+def replies(home: Path, cases: Iterable[dict]) -> dict[str, str]:
+    """Reopen each conversation once, only for judges who may see the answer.
+    Use the reader's authorship, paste and form rules. Keep no extra ledger copy."""
+    groups: dict[str, dict[str, list[dict]]] = {}
+    result = {}
+    for m in cases:
+        session = moments.session_of(m)
+        result[m["id"]] = EXCERPT
+        if isinstance(m.get("uuid"), str) and re.fullmatch(r"[\w.-]+", session):
+            groups.setdefault(session, {}).setdefault(m["uuid"], []).append(m)
+    root = miner.transcripts_root(home)
+    if not groups or not root.is_dir():
+        return result
+    sent = refs.sent_index([root])
+    for session, wanted in groups.items():
+        try:
+            for path in _files_of(root, session):
+                talk = _Talk(session, sent)
+                with path.open("rb") as stream:
+                    for raw in stream:
+                        row = refs._entry(raw.decode("utf-8", errors="replace"))  # noqa: SLF001
+                        if row is None:
+                            continue
+                        talk.add(row)
+                        uid = row.get("uuid")
+                        if not isinstance(uid, str) or uid not in wanted:
+                            continue
+                        shown, _typed, picked, _asked = talk.reply(row)
+                        if shown or picked:
+                            for m in wanted.pop(uid):
+                                result[m["id"]] = "Their reply: " + json.dumps(shown, ensure_ascii=False) if shown else ""
+                        if not wanted:
+                            break
+                if not wanted:
+                    break
+        except OSError:
+            continue
+    return result
+
+
 def _lead(talk: _Talk, at: int | None, sure: bool) -> str:
     parts: list[str] = []
-    room = LEAD_CHARS
+    priority: list[int] = []
     while at is not None and sure:
         entry, at, sure = talk.rows[at]
         if entry is None:
             continue
         said: list[tuple[str, str]] = []
+        owner = False
         if entry.get("type") == "assistant":
             said = [("The agent", _said(entry))] + [
                 ("The agent asked, with these options", _form(call.get("questions"))) for call in _calls(entry).values()]
         elif parts:
             shown, _typed, picked, _asked = talk.reply(entry)
+            owner = bool(shown or picked)
             said = [("The person clicked", picked or ""), ("The person", _clip(shown, TURN_CHARS))]
             if not (shown or picked) and refs.role_of(entry, sent=talk.sent) == "agent":
                 said = [("Another agent", _clip(_typing(refs._raw_text(entry))[0], TURN_CHARS))]  # noqa: SLF001
         piece = "\n\n".join(f"{who}: {json.dumps(text, ensure_ascii=False)}" for who, text in said if text)
-        if parts and len(piece) > room:
-            break
         if piece:
-            parts.append(piece)
-            room -= len(piece) + 2
+            # The last question stays. Earlier personal turns come first,
+            # then reports and questions, then brief updates (newest first).
+            priority.append(0 if not parts else 1 if owner else 2 if len(piece) >= 800 or "?" in piece else 3)
+            parts.append(_clip(piece, LEAD_CHARS, include_mark=True))
     if not parts and not sure:
         raise Lost
-    return "\n\n".join(reversed(parts))
+    return _fit(parts, sorted(range(len(parts)), key=priority.__getitem__), LEAD_CHARS)
 
 
 def turns(home: Path, *, after: str, until: str, retry: dict[str, str] | None = None,

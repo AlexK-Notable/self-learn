@@ -46,7 +46,7 @@ FAILED = (UNREAD, UNWORDED, UNGUESSED, UNCOMPARED)
 TOO_LATE = "the model learned from it before it could be tested; the last try: "
 
 FRAME = """\
-Below is the end of a conversation between a person and a coding agent. It stops just before the
+Below are excerpts from a conversation between a person and a coding agent. Some messages may be omitted. It stops just before the
 person's next message, which you are not shown. Say what that message has to decide, for somebody
 who knows the person well and has not read the conversation, so that they can predict it.
 In "decision", in two to five sentences: what is open, the alternatives as they were put, which one the
