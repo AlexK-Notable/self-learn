@@ -37,7 +37,8 @@ class Sessions:
     def __init__(self):
         self.sent, self.does = [], {}
 
-    def __call__(self, home, *, task, name, doctrine, prompt, timeout):
+    def __call__(self, home, *, task, name, doctrine, prompt, timeout, request):
+        assert (request is not None) == (name.split("-")[1] in {"write", "repair"})
         kind = name.split("-")[1]
         self.sent.append((kind, f"{doctrine}\n\n{prompt}"))
         does = self.does.get(kind, getattr(self, kind))

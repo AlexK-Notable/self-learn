@@ -579,4 +579,5 @@ def test_the_journal_names_the_model_that_answered(home, monkeypatch):
     model(monkeypatch, SimpleNamespace(ok=True, stdout="Yes.", cost_usd=0, assistant_models=("m-1", "m-1")))
     call.answer(home, task="user_reader", name="t", doctrine="", prompt="?", timeout=5)
     row, = [json.loads(line) for line in (call.cache_dir(home) / "journal.jsonl").read_text().splitlines()]
-    assert row["models"] == {"asked": row["model"], "answered": ["m-1"]}
+    assert row["models"] == {"asked": "opus", "answered": ["m-1"]}
+    assert row["model"] == "m-1"

@@ -865,7 +865,9 @@ def say(home: Path, disc: str, text: str, *, send: Callable[[dict], None] | None
     shown_anyway, full = full, {**full, **brought}
     prompt = "\n\n".join(parts)
     name = f"discuss-{disc[5:]}-{int(time.time()):x}"
-    raw = answer(home, task="user_distiller", name=name, doctrine=DOCTRINE, prompt=prompt, timeout=TIMEOUT,
+    from ..usage import Tag
+    request = Tag("talk.reply")
+    raw = answer(home, task="user_distiller", name=name, request=request, doctrine=DOCTRINE, prompt=prompt, timeout=TIMEOUT,
                  on_event=_Reply(send))
     reply, marked, tail = raw.partition(MARK)
     reply = ask_mod.redact(reply.strip()) or "I've moved the draft."
@@ -916,7 +918,7 @@ def say(home: Path, disc: str, text: str, *, send: Callable[[dict], None] | None
         if send:
             send({"ev": "drafting"})
         try:
-            tail = answer(home, task="user_distiller", name=f"{name}-fix", doctrine=DOCTRINE, timeout=TIMEOUT, prompt=fix)
+            tail = answer(home, task="user_distiller", name=f"{name}-fix", request=request, doctrine=DOCTRINE, timeout=TIMEOUT, prompt=fix)
         except CallFailed:
             break  # the reply they have read is kept all the same
     if answered:
