@@ -33,7 +33,9 @@ Three receipted steps, each independently observable:
    unparseable file is a hard refusal that leaves it byte-identical
    — never silently treated as empty; inserts the exact snippet bytes
    :func:`hook_compiler.settings_snippet` renders into the right event
-   array, idempotent by (matcher, command) both matching — a command
+   array, idempotent by (matcher, command) both matching. Except for
+   a single handler proven to be our previous registration on a tool
+   change (:func:`_owned_previous`), a command
    already registered under a DIFFERENT matcher (or one with a missing
    or null matcher — fold r2, item D / Astra 6's second hole) is a
    refusal naming both, checked BEFORE the same-matcher idempotence
@@ -157,6 +159,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -399,21 +402,6 @@ def _classify_symlink(link: Path, target: Path) -> str:
     return "matches" if matches else "conflict"
 
 
-def _read_settings(settings_path: Path) -> tuple[bytes | None, dict, str | None]:
-    """Return the original bytes and parsed object, or a parsing problem.
-    A missing file is the legitimate empty configuration."""
-    if not settings_path.is_file():
-        return None, {}, None
-    raw = settings_path.read_bytes()
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
-        return raw, {}, f"unparseable {settings_path}: {exc}"
-    if not isinstance(data, dict):
-        return raw, {}, f"{settings_path} top level must be a JSON object"
-    return raw, data, None
-
-
 def _snippet_fragment(snippet: str) -> tuple[str, dict]:
     """Parse a :func:`hook_compiler.settings_snippet` fragment into its
     ``(event, entry)`` pair — shared by :func:`_merge_snippet` (what to
@@ -508,6 +496,120 @@ def _other_events_for(data: dict, event: str, command: str) -> list[str]:
                 found.append(str(other))
                 break
     return found
+
+
+def _written_matcher(path: Path, record: Record, meta: dict, claude_dir: Path,
+                     handler: dict) -> str | None:
+    """Walk back to the last actual settings write here. Each reroute saved
+    the block it replaced, so even across several failed corrections the
+    block at that write is known. An idempotent check never takes ownership.
+    """
+    from . import os_fit
+
+    block = (record.routing or {}).get("hook")
+    for row in reversed(record.history):
+        event = row.get("event")
+        if event == "routing":
+            routing = row.get("routing")
+            if not isinstance(routing, dict) or routing.get("destination") != "hook":
+                return None
+            block = routing.get("hook")
+            continue
+        if event not in ("hook-activated", "hook-deactivated") or os_fit._known_elsewhere(row):
+            continue
+        if event == "hook-deactivated":
+            return None
+        note = str(row.get("note") or "")
+        if note == "no settings.json change (already registered)" or note.startswith("activation is delegated"):
+            continue
+        if (not isinstance(block, dict) or block.get("script_path") != meta.get("script_path")
+                or hook_event(block) != hook_event(meta) or not block.get("tools")):
+            return None
+        matcher = _matcher(block)
+        if note == "settings.json created — no prior file to back up":
+            # No backup path identifies the profile. The commit that added
+            # the creation note also recorded the exact command it inserted.
+            from . import gitops
+
+            receipts = gitops.log_entries(
+                path.parent, "-1", "--format=%b", f"--grep=^self-learn: hook activate {record.id}$",
+                "-Ssettings.json created", "--", path.name,
+            )
+            entry = json.dumps({"matcher": matcher, "hooks": [handler]}, sort_keys=True)
+            if not receipts or not any(
+                line.startswith(f"registered: inserted the {hook_event(block)} entry for ")
+                and f": {entry} (script " in line for line in receipts[0].splitlines()
+            ):
+                return None
+        else:
+            backup = Path(note)
+            if backup.parent != claude_dir or not re.fullmatch(
+                r"settings[.]json[.]self-learn-bak[.][0-9]+", backup.name
+            ):
+                return None
+        return matcher
+    return None
+
+
+def _matcher(meta: dict) -> str:
+    return registered_matcher(meta) if os.name == "nt" else "|".join(meta["tools"])
+
+
+def _registrations(data: dict, meta: dict, claude_dir: Path) -> list[tuple[str, dict, dict]]:
+    name = Path(meta["script_path"]).name
+    if os.name == "nt":
+        return _mentions(data, claude_dir / "hooks" / rule_file_name(name))
+    command = _command_for(name, claude_dir)
+    return [(event, item, handler)
+            for event, items in data.get("hooks", {}).items() for item in items
+            for handler in item.get("hooks", []) if handler.get("command") == command]
+
+
+def needs_rematch(data: dict, meta: dict, claude_dir: Path) -> bool:
+    """A missing registration is never an invitation to activate."""
+    return any(event != hook_event(meta) or item.get("matcher") != _matcher(meta)
+               for event, item, _ in _registrations(data, meta, claude_dir))
+
+
+def _owned_previous(path: Path, record: Record, meta: dict, claude_dir: Path,
+                    mentions: list[tuple[str, dict, dict]]) -> str | None:
+    """Only move a single, unchanged handler. Siblings keep their matcher."""
+    if len(mentions) != 1:
+        return None
+    event, item, handler = mentions[0]
+    old = item.get("matcher")
+    if (event != hook_event(meta) or not old or old == _matcher(meta)
+            or set(item) != {"matcher", "hooks"}):
+        return None
+    name = Path(meta["script_path"]).name
+    if os.name == "nt":
+        from .hook_compiler import hook_mode
+
+        rule = claude_dir / "hooks" / rule_file_name(name)
+        expected = rule_hook_entry(hook_program(), rule, hook_mode(meta), record.id)
+    else:
+        expected = {"type": "command", "command": _command_for(name, claude_dir)}
+    if handler != expected:
+        return None
+    return old if old == _written_matcher(path, record, meta, claude_dir, handler) else None
+
+
+def check_rematch(path: Path, record: Record, meta: dict, claude_dir: Path) -> None:
+    """Catch a known conflict before a sheet commits its route. Activation
+    checks again against the bytes it is about to replace."""
+    claude_dir = _absolute_claude_dir(claude_dir)
+    _, data, problem, _, _ = _read_settings_style(claude_dir / "settings.json")
+    if problem:
+        raise HookActivationError(problem)
+    if needs_rematch(data, meta, claude_dir):
+        mentions = _registrations(data, meta, claude_dir)
+        if _owned_previous(path, record, meta, claude_dir, mentions) is None:
+            event, item, _ = mentions[0]
+            raise HookActivationError(
+                f"{record.id}: cannot move the {event} registration under matcher "
+                f"{item.get('matcher')!r} to {hook_event(meta)} {_matcher(meta)!r} — "
+                "check settings.json for a hand edit or duplicate"
+            )
 
 
 def _merge_snippet(data: dict, snippet: str, command: str) -> tuple[dict, bool]:
@@ -751,6 +853,7 @@ def activate(
     *,
     claude_dir: Path,
     register: bool = True,
+    rematch_only: bool = False,
 ) -> ActivationResult:
     """Place the symlink; when ``register`` (the human path always
     passes the default, ``True``), also register + verify. See the
@@ -803,7 +906,7 @@ def activate(
     steps: list[StepReceipt] = []
     if os.name == "nt":
         return _activate_rule(
-            home, record, path, meta, list(tools), script_abs, claude_dir, register
+            home, record, path, meta, list(tools), script_abs, claude_dir, register, rematch_only
         )
 
     # ------------------------------------------------- Phase 1: prepare
@@ -830,6 +933,8 @@ def activate(
             "refusing to overwrite (a different hook or a hand-edit owns it)"
         )
     needs_placement = classification == "absent"
+    if rematch_only and needs_placement:
+        raise HookActivationError(f"{link} is missing — left the registration alone")
 
     start_bytes: bytes | None = None
     command: str | None = None
@@ -841,8 +946,9 @@ def activate(
     changed = False
     new_settings_bytes: bytes | None = None
     backup_path: Path | None = None
+    old: str | None = None
     if register:
-        start_bytes, data, problem = _read_settings(settings_path)
+        start_bytes, data, problem, bom, crlf = _read_settings_style(settings_path)
         if problem is not None:
             raise HookActivationError(f"{problem} — settings.json left untouched")
 
@@ -856,9 +962,19 @@ def activate(
         script_sha256 = hashlib.sha256(current_script.encode("utf-8")).hexdigest()
         # May raise HookActivationError (matcher conflict) -- still
         # Phase 1, zero writes so far.
-        merged, changed = _merge_snippet(data, snippet, command)
+        mentions = _registrations(data, meta, claude_dir)
+        old = _owned_previous(path, record, meta, claude_dir, mentions)
+        if old is not None:
+            merged, changed = _bring_forward(data, entry_event, mentions, old, entry)
+        elif rematch_only:
+            raise HookActivationError(
+                f"cannot verify a single previous registration for matcher {matcher!r} — "
+                "check settings.json for an edit, deletion or duplicate"
+            )
+        else:
+            merged, changed = _merge_snippet(data, snippet, command)
         if changed:
-            new_settings_bytes = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
+            new_settings_bytes = _render_settings(merged, bom, crlf, original=start_bytes)
             if start_bytes is not None:
                 backup_path = claude_dir / f"settings.json.self-learn-bak.{time.time_ns()}"
         else:
@@ -973,7 +1089,8 @@ def activate(
             steps.append(
                 StepReceipt(
                     "registered",
-                    f"inserted the {entry_event} entry for {name}: {entry_json} "
+                    (f"moved from matcher {old!r} to the " if old else "inserted the ")
+                    + f"{entry_event} entry for {name}: {entry_json} "
                     f"(script {script_abs}, sha256 {script_sha256})",
                 )
             )
@@ -991,7 +1108,7 @@ def activate(
         # alone cannot prove that this command is present.
         assert command is not None and snippet is not None and entry_event is not None
         _report_hook_health(home, claude_dir, steps)
-        _raw, registered, problem = _read_settings(settings_path)
+        _raw, registered, problem, _, _ = _read_settings_style(settings_path)
         if problem is None:
             _, missing = _merge_snippet(registered, snippet, command)
             if missing:
@@ -1137,7 +1254,7 @@ def deactivate(
     # the type for pyright, not a runtime-load-bearing check.
     assert isinstance(matcher, str)
 
-    start_bytes, data, problem = _read_settings(settings_path)
+    start_bytes, data, problem, bom, crlf = _read_settings_style(settings_path)
     if problem is not None:
         raise HookActivationError(
             f"{problem} — cannot tell whether settings.json still runs {command}; "
@@ -1169,7 +1286,7 @@ def deactivate(
             )
         merged, settings_changed = _remove_command(data, event, matcher, command)
         if settings_changed:
-            new_settings_bytes = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
+            new_settings_bytes = _render_settings(merged, bom, crlf, original=start_bytes)
 
     # -------------------------------------------------- Phase 2: writes
     # (settings replace THEN symlink removal -- see this function's own
@@ -1469,7 +1586,7 @@ def _bring_forward_settings(record: Record, meta: dict, claude_dir: Path,
 def _read_settings_style(
     settings_path: Path,
 ) -> tuple[bytes | None, dict, str | None, bool, bool]:
-    """:func:`_read_settings`, plus the file's form: whether it starts with a
+    """Read the bytes, object and file form, including whether it starts with a
     UTF-8 byte-order mark and whether it uses CRLF line endings, which a
     rewrite keeps (Windows editors write both). Every level a hook lives at
     is checked once, here (m4, fix round 2): a ``hooks`` key, when present,
@@ -1511,11 +1628,15 @@ def _read_settings_style(
     return raw, data, None, bom, crlf
 
 
-def _render_settings(data: dict, bom: bool, crlf: bool) -> bytes:
-    """The Linux rendering (``json.dumps(indent=2)`` and one newline), in the
-    file's own form. JSON escapes every newline inside a string, so turning
-    each ``\\n`` into ``\\r\\n`` touches only the layout."""
-    text = json.dumps(data, indent=2) + "\n"
+def _render_settings(data: dict, bom: bool, crlf: bool, *, original: bytes | None = None) -> bytes:
+    """Keep the file's indentation, line endings, final newline and BOM.
+    New files get two spaces and a final newline."""
+    indent = None if original else "  "
+    if original and (match := re.search(rb'\n([ \t]+)"', original)):
+        indent = match[1].decode("ascii")
+    text = json.dumps(data, indent=indent)
+    if not original or original.endswith(b"\n"):
+        text += "\n"
     if crlf:
         text = text.replace("\n", "\r\n")
     return (_UTF8_BOM if bom else b"") + text.encode("utf-8")
@@ -1799,7 +1920,7 @@ def _undo_settings_bytes(progress: _Progress) -> bytes | None:
         current.pop("hooks", None)
     if not _restore_landed(path, raw):
         raise HookActivationError("settings.json changed during rollback; kept its latest version")
-    return _render_settings(current, bom, crlf)
+    return _render_settings(current, bom, crlf, original=raw)
 
 
 def _restore_settings(progress: _Progress, residual: list[str]) -> bool:
@@ -2035,6 +2156,7 @@ def _activate_rule(
     script_abs: Path,
     claude_dir: Path,
     register: bool,
+    rematch_only: bool = False,
 ) -> ActivationResult:
     """:func:`activate` on native Windows: the rule file instead of the
     symlink, the exec-form entry instead of the shell command."""
@@ -2089,11 +2211,17 @@ def _activate_rule(
     brought_forward = False
     new_settings_bytes: bytes | None = None
     backup_path: Path | None = None
+    old: str | None = None
     if register:
         start_bytes, data, problem, bom, crlf = _read_settings_style(settings_path)
         if problem is not None:
             raise HookActivationError(f"{problem} — settings.json left untouched")
         mentions = _mentions(data, rule_path)
+        old = _owned_previous(path, record, meta, claude_dir, mentions)
+        if rematch_only and (state == "absent" or old is None):
+            raise HookActivationError("no owned earlier matcher and placed rule to update")
+        if old is not None:
+            earlier = old
         foreign = [
             m for m in mentions
             if not (m[0] == event and m[1].get("matcher") in (matcher, earlier)
@@ -2113,7 +2241,7 @@ def _activate_rule(
             entry_json = json.dumps(mentions[0][1], sort_keys=True)
         else:
             merged, changed = _bring_forward(data, event, mentions, earlier, item)
-            new_settings_bytes = _render_settings(merged, bom, crlf)
+            new_settings_bytes = _render_settings(merged, bom, crlf, original=start_bytes)
             if start_bytes is not None:
                 backup_path = claude_dir / f"settings.json.self-learn-bak.{time.time_ns()}"
 
@@ -2196,7 +2324,8 @@ def _activate_rule(
             backup_note = str(backup_path) if backup_path is not None else (
                 "settings.json created — no prior file to back up"
             )
-            what = (f"brought forward the {event} entry for {rule_path.name} from the "
+            what = (f"moved the {event} entry for {rule_path.name} from matcher {old!r} to" if old else
+                    f"brought forward the {event} entry for {rule_path.name} from the "
                     f"Bash tool only (matcher {earlier!r}) to" if brought_forward
                     else f"inserted the {event} entry for {rule_path.name}:")
             steps.append(
@@ -2344,7 +2473,7 @@ def _deactivate_rule(
     if mentions:
         merged, settings_changed = _remove_handlers(data, event, [m[2] for m in mentions])
         if settings_changed:
-            new_settings_bytes = _render_settings(merged, bom, crlf)
+            new_settings_bytes = _render_settings(merged, bom, crlf, original=start_bytes)
 
     # -------------------------------------------------- Phase 2: writes
     progress = _Progress(

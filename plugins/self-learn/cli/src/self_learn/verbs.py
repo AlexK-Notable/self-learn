@@ -3674,6 +3674,7 @@ def hook_activate(
     record_id: str,
     *,
     register: bool = True,
+    rematch_only: bool = False,
     no_push: bool = False,
     by: str | None = None,
     note: str | None = None,
@@ -3723,8 +3724,18 @@ def hook_activate(
         with _ledger_write(home) as recovered:
             intents.announce_recovered(recovered)
             try:
+                if rematch_only:
+                    if not register or not policy_config.hook_activation_enabled(home):
+                        raise VerbError("overseer.hook_activation is off — registration left alone")
+                    path = ledger_ops.find_record_path(home, record_id)
+                    if gitops.paths_dirty(home, path):
+                        raise VerbError("the hook record has uncommitted edits")
+                    _scan_or_refuse([path], None)
+                    if not domain.is_canon_live(Record.from_path(path)):
+                        raise VerbError("this hook is no longer live")
                 result = hook_activation.activate(
-                    home, record_id, claude_dir=claude_dir, register=register
+                    home, record_id, claude_dir=claude_dir, register=register,
+                    rematch_only=rematch_only,
                 )
             except hook_activation.HookActivationError as exc:
                 # Fold r3, S1: fold the residual-effect notes in, or a
@@ -10995,6 +11006,15 @@ def _reroute_plan(
         refuse_hook(record_id)
     if destination == "hook" and hook_input is not None:
         hook_route = _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
+        if old_routing.get("destination") == "hook":
+            from . import selfcheck
+
+            try:
+                hook_activation.check_rematch(
+                    path, record, hook_route.meta, selfcheck.claude_runtime_dir()
+                )
+            except hook_activation.HookActivationError as exc:
+                raise NeedsPerson(str(exc)) from exc
     elif destination == "new-skill" and resolved_dest.ref_name:
         # SK2 (S-107; plan D5): RER4 is lifted for a skill
         # self-learn owns -- the reroute adds a line to a skill that exists
@@ -13786,6 +13806,7 @@ def _warn_refresh_refusal(
 class HookPlan:
     """One observation shared by selection, regeneration and re-apply."""
     repair_hook: str | None = None
+    registrations: dict[str, dict] = field(default_factory=dict)
     entries: hook_pending.Entries = field(default_factory=dict)
     todo: list[tuple[Path, Record, str]] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)
@@ -13955,6 +13976,11 @@ def _plan_warn_hook_refresh(home: Path, only_records: Iterable[str] | None = Non
                 if rid in pending:
                     plan.pending_left[rid] = "the hook record has no stored script"
                 continue
+            # Maintenance also checks registrations for up-to-date scripts.
+            if meta.get("script_path") and meta.get("tools"):
+                plan.registrations[rid] = {
+                    "script_path": meta["script_path"], "tools": meta["tools"], "event": hook_event(meta),
+                }
             deny = hook_mode(meta) != "warn"
             try:
                 new = stored if deny and os.name == "nt" else _refreshed_hook_script(record, meta)
