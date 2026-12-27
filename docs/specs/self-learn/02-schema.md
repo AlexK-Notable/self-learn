@@ -1144,6 +1144,7 @@ proposals, not even a week late. Dropped candidates never enter the week file.
 Phase S also gets `refused_candidates` in its history, with each earlier run's id,
 date and candidate drop reasons from the committed runner notes. The same blinding
 applies to those reasons. The search checks them before trying a candidate again.
+It gets the same `unreadable_runs` and latest-review availability as phase B.
 `overseer/skills/<week>/drafts/<name>/` holds a skill
 checked by `skill write --check` but not deployed, because
 `overseer.skill_writing` was `off` (or read as off: an unknown value or an
@@ -1615,8 +1616,13 @@ It joins unsuccessful dispositions to sheet items by number
 and includes refused skill steps, registrations and user-model changes. When the case writer
 refuses a case at application, its recipe keeps `case_refusals`, including any skill write that
 stood. Earlier recipes lack that detail. No report prose or journal passes to the next review.
-An empty list means no recorded refusals for that run, a null run means no previous review,
-and an unreadable run record gives `state: unavailable` because it might be the newest.
+An empty list means no recorded refusals for that run. A null run means no previous review.
+Both readers name damaged records in `unreadable_runs` and keep the readable entries.
+To identify a damaged run, read its actor and start time from the original Git record.
+If that header was already unreadable, use the order the files entered Git. A damaged
+newest review, or a gap that prevents identifying the newest, gives `state: unavailable`.
+Phase B then lists the last readable review under `earlier` without calling it the latest.
+An unreadable lesson named by an older refusal is listed under `unreadable_lessons`.
 The reviewer checks what changed before trying again.
 
 *(Added 2026-10-31, S-105.)* **Phase B's premise-check facts and the hand-step
@@ -1631,8 +1637,9 @@ failing with the same value on at least two successive sweeps, including `@budge
 and `@disputed`). Each entry gives `placement` (lesson id plus premise id), `where` (the observed
 block path or current route including the project name), `failed_check` (the claim being tested),
 the sweep's `reason`, `since` and `last_observed`. Only observations on or after `routed_at`
-count. `since` gives the first matching observation, qualified with “at least since” when
-the failure dates back to a cache that kept only recent observations. Sensitive readings are withheld.
+count. `since` gives the first matching observation, qualified with “at least since” after
+a gap in measurement or when the failure dates back to a cache that kept only recent
+observations. Sensitive readings are withheld.
 The row also includes
 `unmeasurable_placements`; `sweep` (`last_finished_at`, which is empty until a sweep has finished, never the
 time of an unfinished attempt; `last_attempt_at`; its last status; how many
@@ -5021,10 +5028,15 @@ whole file's hash; never `host.<path>.head`, which moves on every commit.
 - Observations go to the cache, `<cache>/premises/observations.jsonl`, the
   last three per probe and per placement premise (`NOT_REPO_TRUTH`). Each failing
   placement row carries `failing_since` forward while the value keeps failing
-  on the same placement. A different value, interrupted failure or new route
-  starts a new count. For a failure already in progress in an older cache,
-  keep its oldest matching date and carry `failing_since_lower_bound: true`
-  along with it, even after those older rows expire. Losing
+  on the same placement. A different value, a successful check or a new route
+  starts a new count. An unavailable reading breaks confirmation. It carries
+  `failing_since` and `failing_value_sha` separately from the measurement so
+  the same failure can recover its date after any number of missed nights.
+  It still needs two successive failing readings to confirm. After a gap, or
+  for a failure already in progress in an older cache, carry
+  `failing_since_lower_bound: true` with the oldest matching date. The steward
+  uses that date in `Movement.since` for ordering and `since_lower_bound` to
+  qualify it in the brief. Losing
   the cache delays a trigger by a day; the baseline is on the record.
 - **`self-learn premises check [--id lrn-…] [--json]`** is a read verb: it
   runs the probes and placement checks now and prints each claim, baseline,
