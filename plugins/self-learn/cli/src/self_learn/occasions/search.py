@@ -77,7 +77,7 @@ def _plan(home, store, now, pieces, limit, live):
     seen = {}
     for row in store.occasions(since=since):
         at = chrono.to_dt(row.at)
-        if row.status != "refuted" and at and since <= at <= now:
+        if row.status in ("needs-check", "ready", "landed") and at and since <= at <= now:
             seen[row.lesson] = max(at, seen.get(row.lesson, at))
     previous = store.searches()
     quiet = []
@@ -138,8 +138,13 @@ def _apply(home, store, saved, lessons, now):
                 for item in hits if item["piece_id"] in pieces and item["lesson"] in lessons.records]
         added = store.add_occasions(rows, now=now)
     held = lessons.unreadable.intersection(hit["lesson"] for hit in hits)
+    if hits:
+        undecided = {(o.lesson, o.piece_id) for o in store.occasions(status="cannot-tell")}
+        held_back = {hit["lesson"] for hit in hits if (hit["lesson"], hit["piece_id"]) in undecided}
+    else:
+        held_back = set()
     for row in checked.get("finished", []):
-        if row["lesson"] not in held:
+        if row["lesson"] not in held | held_back:
             store.save_search(Search(**row))
     if not held:
         store.mark_answer_landed(saved["call"])

@@ -135,7 +135,7 @@ def occasion(home: Path, piece: Piece, record: Record, item: Mapping[str, Any], 
     return Occasion(
         lesson=record.id, piece_id=piece.id, line=item["line"], uuid=item["uuid"], at=item["at"], what=item["what"],
         result=item["result"], found_by=found_by, presence=there, hook_silent=hook_silent, checked=False,
-        status="needs-check" if item["result"] in ("ignored", "problem") else "ready",
+        status="needs-check" if item["result"] in ("ignored", "problem", "unclear") else "ready",
     )
 
 

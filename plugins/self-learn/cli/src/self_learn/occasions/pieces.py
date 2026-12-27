@@ -43,24 +43,63 @@ class Piece:
         return None if found is None else (found[0], found[1])
 
 
-def _text(entry, typed):
+def _text(entry, typed, *, whole=False, tool_limit=2000):
+    def show(text, limit):
+        return tools.display(text) if whole else tools.clip(text, limit)
+
     if entry["type"] == "attachment":
         words = tools.raw(entry).strip()
-        return "USER " + tools.clip(words, 900) if typed and words else ""
+        return "USER " + show(words, 900) if typed and words else ""
     parts = []
+    row_limit = 1000
     for block in tools.blocks(entry):
         kind = block.get("type")
         if kind == "tool_use":
             text = " ".join(tools.strings(block.get("input")))
-            parts.append(tools.clip(f"TOOL {block.get('name')} {text}", 700))
+            parts.append(show(f"TOOL {block.get('name')} {text}", tool_limit))
+            row_limit = max(row_limit, tool_limit)
         elif kind == "tool_result":
             text = refs._result_text(block)
-            parts.append("FAILED " + tools.clip(text, 500) if block.get("is_error")
-                         else "RESULT " + tools.edges(text, 150))
+            parts.append("FAILED " + show(text, 500) if block.get("is_error")
+                         else "RESULT " + (tools.display(text) if whole else tools.edges(text, 150)))
         elif kind == "text":
             label = "AGENT" if entry["type"] == "assistant" else "USER" if typed else "BRIEF"
-            parts.append(label + " " + tools.clip(str(block.get("text", "")), 900))
-    return tools.clip(" ".join(parts), 1000)
+            parts.append(label + " " + show(str(block.get("text", "")), 900))
+    return show(" ".join(parts), row_limit)
+
+
+def whole_rows(home, db, piece):
+    """Expand only rows originally admitted by the cutter. A moved or
+    replaced line must never supply evidence for the old finding."""
+    path = Path(piece.path)
+    if not discovery.ordinary_below(miner.transcripts_root(home), path):
+        return {}
+    keys = {key for key, in db.execute("SELECT uuid FROM moments WHERE piece_id=?", (piece.id,))}
+    saved = {int(line[1:].split(" ", 1)[0]): line.split(" ", 1)[1] for line in piece.text.split("\n")}
+    rows = {}
+    try:
+        for n, raw in enumerate(transcript_lines.iter_file(path, end=piece.end, errors="replace"), 1):
+            if n not in saved:
+                continue
+            entry = refs._entry(raw)
+            moment = piece.moment(n)
+            if not entry or not moment or spine.epoch(entry.get("timestamp")) != spine.epoch(moment[0]):
+                continue
+            if _key(entry, piece.source, n) not in keys:
+                continue
+            typed = saved[n].startswith("USER ")
+            # Older cached calls were cut at 700.
+            if not any(_SURROGATE.sub("�", _text(entry, typed, tool_limit=cap)) == saved[n] for cap in (2000, 700)):
+                continue
+            rows[n] = _SURROGATE.sub("�", _text(entry, typed, whole=True))
+    except (OSError, RecursionError):
+        return {}
+    return rows
+
+
+def _key(entry, source, n):
+    uid = miner._ref_uuid(entry)
+    return uid if uid and not _SURROGATE.search(uid) else _digest([source, n, entry])
 
 
 def _digest(value):
@@ -142,9 +181,7 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
         typed = refs.role_of(entry, in_subagent_file=bool(agent), sent=sent) == "user"
         if entry["type"] == "attachment" and not typed:
             continue
-        uid = miner._ref_uuid(entry) or _digest([source, n, entry])
-        if _SURROGATE.search(uid):
-            uid = _digest(uid)  # Distinct broken UUIDs must not collapse to one replacement character.
+        uid = _key(entry, source, n)
         seen = {r[0] for r in db.execute("SELECT source FROM moments WHERE uuid=?", (uid,))}
         if source in seen or uid in keys:
             flush()

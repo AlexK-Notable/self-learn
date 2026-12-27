@@ -202,17 +202,17 @@ def _say(done: dict[str, Any]) -> list[str]:
     out = []
     left = [row for name in ("left_reading", "left_search", "left_checks") if (row := done.get(name))]
     if found := sum(row["found"] for row in left):
-        out.append(f"Finished what an earlier run had left: {_n(found, 'moment')} when a lesson applied.")
+        out.append(f"Finished what an earlier run had left: {_n(found, 'possible moment')}.")
     if aside := sum(row["set_aside"] for row in left):
         out.append(f"{_n(aside, 'saved answer')} could not be used and {'was' if aside == 1 else 'were'} set aside.")
     if (read := done.get("reader")) is not None:
         out.append(f"Read {_n(read['read'], 'piece')} of work in {_n(read['calls'], 'call')} "
-                   f"and found {_n(read['found'], 'moment')} when a lesson applied.")
+                   f"and reported {_n(read['found'], 'possible moment')}.")
         if read["stopped"]:
             out.append(f"The reading stopped early. {read['stopped']}")
     if (search := done.get("search")) is not None:
-        out.append(f"Searched for {_n(search['searched'], 'lesson')} not seen to come up lately and found "
-                   f"{_n(search['found'], 'moment')} when one applied.")
+        out.append(f"Searched for {_n(search['searched'], 'lesson')} not seen to come up lately and reported "
+                   f"{_n(search['found'], 'possible moment')}.")
         if search["stopped"]:
             out.append(f"The search stopped early. {search['stopped']}")
         if search["note"]:
@@ -221,10 +221,14 @@ def _say(done: dict[str, Any]) -> list[str]:
             out.append(f"Spent {'about $' + format(usd, '.2f') if usd >= 0.005 else 'less than a cent'} on embeddings.")
     if (check := done.get("checker")) is not None:
         if check["checked"]:
-            out.append(f"Looked again at {_n(check['checked'], 'finding')} that something went wrong: {check['confirmed']} "
+            out.append(f"Looked again at {_n(check['checked'], 'finding')}: {check['confirmed']} "
                        f"confirmed, {check['changed']} judged differently, {check['refuted']} mistaken.")
+        if uncertain := check.get("cannot_tell"):
+            out.append(f"For {_n(uncertain, 'finding')} self-learn could not tell whether the lesson applied.")
+        if unavailable := check.get("unavailable"):
+            out.append(f"For {_n(unavailable, 'finding')} the whole row was unavailable, so self-learn could not tell.")
         if check["stopped"]:
-            out.append(f"Checking what went wrong stopped early. {check['stopped']}")
+            out.append(f"Checking findings stopped early. {check['stopped']}")
         if check["left"]:
             out.append(f"{_n(check['left'], 'finding')} still to be looked at again.")
     if failed := sum(row["failed_calls"] for row in (read, search, check) if row):
