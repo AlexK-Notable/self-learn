@@ -544,7 +544,13 @@ def test_the_night_learns_when_there_is_enough_or_they_answered(home, monkeypatc
     model(monkeypatch, proposal(ids))
     assert job.is_due(home, 1e9)
     assert job.run(home, now=1e9)["distilled"]["principles"] == 1
-    assert not job.is_due(home, 1e9 + 3600) and job.is_due(home, 1e9 + job.EVERY)
+    night = {"began": None}  # the night's mine is not through yet
+    monkeypatch.setattr(job, "_night_start", lambda _home, _now: night["began"])
+    assert not job.is_due(home, 1e9 + 3600)
+    night["began"] = 1e9 - 60  # the night this run was made in
+    assert not job.is_due(home, 1e9 + 3600) and not job.is_due(home, 1e9 + 30 * 3600)
+    night["began"] = 1e9 + 60  # a night began since: once for each, however soon after the last
+    assert job.is_due(home, 1e9 + 3600)
     now = job._epoch(view.portrait(home)["at"])
     assert not job.worth_distilling(home, now)
     seed(home, 1, start=20)
@@ -581,3 +587,20 @@ def test_the_journal_names_the_model_that_answered(home, monkeypatch):
     row, = [json.loads(line) for line in (call.cache_dir(home) / "journal.jsonl").read_text().splitlines()]
     assert row["models"] == {"asked": "opus", "answered": ["m-1"]}
     assert row["model"] == "m-1"
+
+
+@pytest.mark.parametrize("now, mined, began", [
+    (1000.0, None, None),        # before today's time and yesterday's mine still awaited, inside the wait
+    (1000.0, 500.0, 400.0),      # before today's time: yesterday's night, whose mine is through
+    (5000.0, 4500.0, 4000.0),    # after today's time and its mine is through
+    (5000.0, 500.0, None),       # after today's time, its mine not through, inside the wait
+    (9000.0, 500.0, 4000.0),     # the wait is over: the night is read without its mine
+])
+def test_a_night_begins_when_its_mine_is_through_or_the_wait_for_it_is_over(home, monkeypatch, now, mined, began):
+    from self_learn import serve
+
+    monkeypatch.setattr(serve, "_mine_target_today", lambda _cache, _now, _home: 4000.0)
+    monkeypatch.setattr(serve, "_day_target", lambda _now, days, _home: 4000.0 + days * 3600)
+    monkeypatch.setattr(serve, "_mine_finished_epoch", lambda: mined)
+    monkeypatch.setattr(serve, "STEWARD_MINE_GRACE_SECS", 2000)
+    assert job._night_start(home, now) == began

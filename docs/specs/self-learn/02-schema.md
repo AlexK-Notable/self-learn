@@ -6655,7 +6655,10 @@ elsewhere is moved first, like any misordered heading.
 The entries of §3a.4 used to be a by-product of other work. A nightly job now
 keeps them from the person's own conversations (`portrait/`). It is a model of
 a person, not a rule set: each belief keeps the words and the situation it came
-from and the times it did not hold.
+from and the times it did not hold. The host starts it once for each night,
+after that night's mine has finished (or once the steward's own wait for the
+mine is over) and before the steward, as it starts the occasions job (§3a.17);
+a reading made by hand does not stand in for the night's.
 
 **Files**, all ledger content: `user-moments.jsonl`, `user-foresight.jsonl`,
 `user-talk.jsonl` (append only; a damaged row is skipped) and

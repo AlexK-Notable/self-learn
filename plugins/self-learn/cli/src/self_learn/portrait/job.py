@@ -18,9 +18,6 @@ from .call import CallFailed, cache_dir
 from .distil import distil
 from .page import _state
 
-EVERY = 22 * 3600
-
-
 class Busy(Exception):
     pass
 
@@ -33,12 +30,33 @@ def _number(home: Path, name: str) -> int:
     return settings.resolve_int(home, f"user_model.{name}")
 
 
+def _night_start(home: Path, now: float) -> float | None:
+    """When the night that may be read at *now* began: the newest time the
+    mine was due, once that mine has finished, or once the steward's own wait
+    for it is over (as `occasions.job._night` has it). None before that."""
+    from .. import attention, serve  # serve runs this job
+
+    target = serve._mine_target_today(attention.cache_dir(home), now, home)
+    if now < target:
+        target = serve._day_target(now, -1, home)
+    mined = serve._mine_finished_epoch()
+    if (mined is None or mined < target) and now < target + serve.STEWARD_MINE_GRACE_SECS:
+        return None
+    return target
+
+
 def is_due(home: Path, now: float) -> bool:
+    """Once for each night, in its place among the night's jobs. It was due
+    22 hours after its last start until 2026-12-27, and so began two hours
+    earlier every day, into the person's own working hours."""
     if (not enabled(home) or intents.classify_status(home).stopped
             or not miner.transcripts_root(home).is_dir()):
         return False
     last = _state(home).get("attempt")
-    return not isinstance(last, (int, float)) or last > now or now - last >= EVERY
+    if not isinstance(last, (int, float)) or last > now:
+        return True
+    night = _night_start(home, now)
+    return night is not None and last < night
 
 
 def _epoch(at: Any) -> float:
