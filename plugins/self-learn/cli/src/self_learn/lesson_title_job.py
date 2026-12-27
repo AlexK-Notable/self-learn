@@ -204,6 +204,11 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
         sidecar_key=sidecar, skip_orphan_sweep=True,
         usage=usage.Tag("titles.report" if report else "titles.lesson", items=1),
     )
+    from .accounts import keys
+
+    if keys.contains(spec.prompt) or keys.contains(spec.doctrine or ""):
+        usage_record.refused(spec)
+        return None, keys.HELD
     reason = ask.spec_billing(spec)
     if reason is not None:
         usage_record.refused(spec)

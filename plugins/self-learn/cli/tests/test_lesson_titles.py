@@ -795,3 +795,13 @@ def test_how_often_one_title_is_tried_is_a_setting(home, monkeypatch):
     for now in (99999, 199999):
         job.run_serve_step(home, now=now)
     assert Record.from_path(path).display_title == ANSWER
+
+
+def test_held_key_is_refused_as_title_content(home, monkeypatch):
+    from self_learn.accounts import keys
+
+    report_id = sample_report(home)
+    monkeypatch.setattr(keys, "_held", {keys.OPENAI: "blue folders"})
+    backend = use_fake(monkeypatch, Text(ANSWER))
+    reason = job.backfill(home, reports=True, limit=1)["skipped"][report_id]
+    assert "held" in reason and "Subscription" not in reason and not backend.specs

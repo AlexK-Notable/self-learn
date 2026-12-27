@@ -631,6 +631,11 @@ def _run(home: Path, target: str, *, again: bool, stream: bool, out: TextIO, err
         skip_orphan_sweep=True, model=model, on_event=emitter.on_event,
         usage=usage.Tag("summaries.write", items=1),
     )
+    from .accounts import keys
+
+    if keys.contains(spec.prompt) or keys.contains(spec.doctrine or ""):
+        usage_record.refused(spec)
+        return _fail(emitter, err, "secret", keys.HELD, EXIT_FAILED)
     reason = ask.spec_billing(spec)
     if reason is not None:
         usage_record.refused(spec)

@@ -80,6 +80,11 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
             sidecar_key="portrait-" + name, skip_orphan_sweep=True, on_event=on_event,
             usage=tag_for(name),
         )
+        from ..accounts import keys
+
+        if keys.contains(spec.prompt) or keys.contains(spec.doctrine or ""):
+            usage_record.refused(spec)
+            raise CallFailed(keys.HELD)
         refused = ask.spec_billing(spec)
         if refused is not None:
             usage_record.refused(spec)

@@ -290,11 +290,15 @@ def who_pays(home: Path | str, *, by: Literal["service", "command", "web-ui"] = 
     or the web UI, for a page that got no answer from the service. ``None`` when
     the provider cannot be read."""
     from . import provider as provider_mod
-    from .accounts import money
+    from .accounts import keys, money, payer as account_payer
 
     try:
         provider = provider_mod.resolve(home, "ask").provider
-        found = payer({**os.environ, **money.child_env(home)}, provider)
+        env = {**os.environ, **money.child_env(home)}
+        other = by != "web-ui" and account_payer.other_sign_in(home)
+        if other and (exported := keys.get(keys.EXPORTED)):
+            env[keys.EXPORTED] = exported
+        found = payer(env, provider)
     except Exception:  # noqa: BLE001 -- nothing is said rather than something wrong
         return None
     plan = "use your Claude plan, except where a setting is marked as costing real money."
@@ -310,6 +314,8 @@ def who_pays(home: Path | str, *, by: Literal["service", "command", "web-ui"] = 
         said, cloud = "its calls to Claude use your Claude plan.", "every call it makes to Claude is paid for through"
     if found is not None and found.kind == "cloud":
         said = f"{cloud} {found.name}."
+    elif other and found is not None and found.name == keys.EXPORTED:
+        said = f"{whose.capitalize()} agent jobs use {found.name} without a self-learn spending limit."
     elif found is not None:
         held = (f"is set in {whose} environment and" if found.kind == "key" else
                 f"in {whose} environment holds a key or token that")
@@ -330,10 +336,8 @@ def spec_billing(spec: invocation.SessionSpec) -> str | None:
         policy_env = sdk_backend.CliSessionPolicy(spec).env()
     except provider_mod.ProviderRefused as exc:
         return f"the model provider is bedrock ({exc})"
-    from .accounts import keys, payer as account_payer
+    from .accounts import payer as account_payer
 
-    if keys.contains(spec.prompt) or keys.contains(spec.doctrine or ""):
-        return "the message contains a held API key"
     if spec.max_turns == 1:
         return account_payer.by_name(spec.settings_home, {**os.environ, **policy_env}, False)
     return env_billing(spec.settings_home, policy_env, surface=spec.surface)
@@ -1322,6 +1326,10 @@ def _run_ask(home: Path, item_id: str, message: str, *, stream: bool, out: TextI
     message = message.strip()
     if not message:
         return _fail(emitter, err, "failed", "the message is empty", EXIT_USAGE), emitter
+    from .accounts import keys
+
+    if keys.contains(message):
+        return _fail(emitter, err, "secret", keys.HELD, EXIT_USAGE), emitter
     rule = workspace.secret_rule(message)
     if rule is not None:
         return _fail(emitter, err, "secret",
