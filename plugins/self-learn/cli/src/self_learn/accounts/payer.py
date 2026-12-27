@@ -214,6 +214,9 @@ def check(
 
 def startup(home: Path | str) -> None:
     from .. import provider
+    from . import rests
+
+    rests.recovered(home, login=True)
 
     env = {**os.environ, "ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": ""}
     check(home, provider.resolve_cli_choice(home).path, env, "plan", force=True)

@@ -171,6 +171,9 @@ def is_refused_call(outcome: object) -> bool:
     detail = str(getattr(outcome, "detail", None) or "")
     return (
         refused_status(outcome) not in (None, 413) and not _TOO_LONG.search(detail)
+        and not re.search(
+            r"(?:invalid|malformed|bad)[ _-]request|invalid (?:json|parameter)|context_length_exceeded", detail, re.I
+        )
         and outcome_class(outcome) not in ("transient", "safeguard", "content")
     )
 
@@ -185,6 +188,7 @@ def is_login_failure(detail: str | None) -> bool:
 #: The one step a person takes for a login that no longer works. Every
 #: surface that names a fix for an environment hold takes it from here.
 LOGIN_FIX = "run `claude`, then `/login`"
+QUOTA_FIX = "wait for the account quota to reset"
 
 #: A rejected API key (gate r1 MINOR 1 of S-120): the login
 #: step it had before the map was unified, and the other way it happens --
@@ -193,6 +197,8 @@ LOGIN_FIX = "run `claude`, then `/login`"
 #: (`authentication_error ... invalid x-api-key`) is also a login failure.
 _API_KEY = re.compile(r"invalid (?:x-)?api[ -]?key", re.I)
 API_KEY_FIX = LOGIN_FIX + "; if ANTHROPIC_API_KEY is exported, it may be the wrong key"
+
+ROUTED_FIXES = (LOGIN_FIX, API_KEY_FIX, QUOTA_FIX)
 
 #: An account out of credit (general review 2026-12-04 m4): the API's
 #: `insufficient_quota`, or "credit balance is too low". Unlike a usage
@@ -213,7 +219,7 @@ _OTHER_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
     # Before the usage window: `insufficient_quota` matches `_QUOTA` too.
     (_CREDIT_OUT, CREDIT_FIX),
     (_SPEND, SPEND_FIX),
-    (_QUOTA, "wait for the account quota to reset"),
+    (_QUOTA, QUOTA_FIX),
     # A 403 is not a login `_LOGIN` names, but its step is the same one it
     # had before the map was unified (gate r1 MINOR 1): log in again.
     (re.compile(r"api error:? *403\b", re.I), LOGIN_FIX),

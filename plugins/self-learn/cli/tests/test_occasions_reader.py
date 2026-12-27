@@ -862,15 +862,23 @@ def test_a_person_may_try_a_refused_key_once(desk, search, monkeypatch):
     assert asked == [("reader", False)]
 
 
-@pytest.mark.parametrize("route,asked", [("subscription", 2), ("api", 3)])
-def test_a_stopped_reader_still_allows_the_search(desk, search, monkeypatch, route, asked):
+@pytest.mark.parametrize("route,asked", [("subscription", 1), ("api", 2)])
+def test_a_stopped_reader_still_allows_the_search(desk, monkeypatch, route, asked):
+    from self_learn.accounts import rests
+    from test_accounts_route import rows
+
     settle(desk, reader_enabled="true", route=route)
     monkeypatch.setenv(keys.ANTHROPIC, "placeholder")
-    search.due = True
+    monkeypatch.setattr(job.search, "is_due", lambda *_: True)
+    for name in (keys.GEMINI, keys.EMBED):
+        monkeypatch.delenv(name, raising=False)
     desk.log("one", "sand the door")
     model = desk.model(lambda spec: Exits(1, "Not logged in"))
-    assert job.run(desk.home, NOW.timestamp())["status"] == "ok"
-    assert len(model.specs) + len(search.ran) == asked
+    result = job.run(desk.home, NOW.timestamp())
+    assert result["status"] == "held" and result["reader"]["stopped"] and result["search"]["stopped"]
+    assert result["search"]["calls"] == 0 and len(model.specs) == asked
+    assert rests.active(desk.home, "plan", "sonnet", time.time()).reason == "no-login"
+    assert rows(desk.home, "reason FROM call_routes WHERE step='occasions.search' AND account='plan'") == [("resting",)]
 
 
 def test_no_login_holds_the_night_and_loses_nothing(desk, search):

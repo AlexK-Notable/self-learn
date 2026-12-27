@@ -828,13 +828,15 @@ def test_unknown_spend_words_do_not_close_the_month(paid, monkeypatch, outcome):
     else:
         with pytest.raises(CallFailed) as why:
             ask_once(paid)
-        assert why.value.environment == (status == 403)
-        if status == 403:
-            from self_learn.accounts import rests
-            assert rests.active(paid, "anthropic-key", "sonnet", time.time()).reason == "refused-key"
-            rests.clear(paid, account="anthropic-key")
-        else:
+        assert why.value.environment
+        from self_learn.accounts import rests
+        assert rests.active(paid, "anthropic-key", "sonnet", time.time()).reason == "refused-key"
+        if status == 400:
             assert "This key may spend no more" in str(why.value)
+        with pytest.raises(CallFailed):
+            ask_once(paid)
+        assert len(sessions.specs) == 1
+        rests.clear(paid, account="anthropic-key")
         assert ask_once(paid).text == "An answer."
     assert len(sessions.specs) == 2 and money.refusal(paid, "reader", datetime.now(timezone.utc)) is None
 

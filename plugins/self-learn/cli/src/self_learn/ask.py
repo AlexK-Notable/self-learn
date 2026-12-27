@@ -1629,6 +1629,8 @@ def _check_login(home: Path, *, out: TextIO, err: TextIO) -> int:
     lifecycle.sweep_orphan("ask", "check-login", log_lines.append)
     outcome = invocation.write_session(spec, backend=_backend)
     if outcome.ok:
+        from .accounts import rests
+        rests.recovered(home, login=True)
         target = login_ok_path(home)
         target.parent.mkdir(parents=True, exist_ok=True)
         _write_json(target, {"at": chrono.now_iso()})

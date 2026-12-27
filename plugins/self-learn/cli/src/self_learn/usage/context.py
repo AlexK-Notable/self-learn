@@ -178,6 +178,7 @@ class Run:
 
     # One manual exception per account across every thread carried into this run.
     retried_accounts: set[str] = field(default_factory=set)
+    probed_accounts: set[str] = field(default_factory=set)
 
     def result(self, value: Any) -> None:
         """Take the job's status and own id from what it returned: an object

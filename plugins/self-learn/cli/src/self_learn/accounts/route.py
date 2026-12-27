@@ -16,6 +16,7 @@ from typing import Any, Callable
 from ruamel.yaml import YAMLError
 
 from .. import config, gitops, invocation, settings, usage
+from ..invocation import failure_class
 from ..primitives import locks, yamlio
 from ..scan import scan
 from ..usage import db, record
@@ -34,7 +35,16 @@ def _sleep(seconds: float):
 
 
 _CLAUDE = ("plan", money.CLAUDE)
-_ACCOUNT = ("no-money", "out-of-usage", "refused-key", "no-login", "no-claude-code", "no-model", "quota")
+_ACCOUNT = (
+    "no-money",
+    "out-of-usage",
+    "refused-key",
+    "no-login",
+    "no-claude-code",
+    "no-model",
+    "quota",
+    "launch-refused",
+)
 _TRANSIENT = ("lost", "busy")
 _TEXT = ("talk.question", "talk.reply", "titles.lesson", "summaries.write")
 Before = Callable[[], Callable[[], None] | None]
@@ -207,6 +217,7 @@ _WORDS = {
     "no-login": "sign in to Claude Code",
     "no-claude-code": "Claude Code is missing or needs an update",
     "no-model": "the model is unavailable",
+    "launch-refused": "the final payer or booking check refused the launch",
     "quota": "the quota ran out",
     "timed-out": "the model did not answer in time",
     "bad-request": "the provider rejected this request",
@@ -219,7 +230,15 @@ _WORDS = {
 
 
 def _rest(
-    home: Path, account: str, model: str, reason: str, call: record.Call, deadline: float, delay: float = 0
+    home: Path,
+    account: str,
+    model: str,
+    reason: str,
+    call: record.Call,
+    deadline: float,
+    delay: float = 0,
+    *,
+    other_4xx: bool = False,
 ) -> float | None:
     now = time.time()
     if reason == "no-claude-code":
@@ -234,7 +253,7 @@ def _rest(
             "lost": max(600, delay),
             "busy": max(600, delay),
             "quota": 43200,
-            "refused-key": 86400,
+            "refused-key": 3600 if other_4xx else 86400,
             "no-login": 3600,
             "no-model": 3600,
         }.get(reason)
@@ -308,6 +327,20 @@ def answer(home: Path, req: Ask) -> Answer:
         return _answer(home, req)
 
 
+_probe_lock = threading.Lock()
+
+
+def _manual_probe(account: str) -> bool:
+    run = usage.current()
+    if account not in _CLAUDE or run is None:
+        return False
+    with _probe_lock:
+        if account in run.probed_accounts:
+            return False
+        run.probed_accounts.add(account)
+        return True
+
+
 def _answer(home: Path, req: Ask) -> Answer:
     start = time.monotonic()
     cutoff = start + req.timeout
@@ -343,6 +376,12 @@ def _answer(home: Path, req: Ask) -> Answer:
                 payer = record.payer_of(req.spec)
             record.turned_down(tag, home, model=req.model, who=payer, chars=len(req.prompt))
         exc = CallFailed(keys.clean(text), environment=environment, reason=why)
+        if environment:
+            exc.fix = {
+                "no-login": failure_class.LOGIN_FIX,
+                "out-of-usage": failure_class.QUOTA_FIX,
+                "refused-key": failure_class.API_KEY_FIX if totals.account in _CLAUDE else None,
+            }.get(why)
         exc.outcome = last
         totals.attach(exc)
         return exc
@@ -375,9 +414,15 @@ def _answer(home: Path, req: Ask) -> Answer:
             model=model,
         )
         now = req.now()
+        probe = None
         if not skip and model:
             held = rests.active(home, account, model, time.time())
-            if held:
+            if held and req.by_hand and _manual_probe(account):
+                probe = held
+            elif held:
+                if last_reason == "unknown":
+                    last_reason = held.reason
+                    totals.account = account
                 skip = "resting"
                 notes[account] = _WORDS.get(held.reason, "resting") + _when(held.until)
         if not skip and time.monotonic() >= cutoff:
@@ -412,7 +457,7 @@ def _answer(home: Path, req: Ask) -> Answer:
                 notes[account] = str(exc)
         if token is None:
             notes.setdefault(account, _WORDS.get(skip or "", "unavailable"))
-            if req.trial and skip:
+            if skip and (req.trial or (last_reason == "unknown" and skip == "would-bill")):
                 last_reason = skip
             call.skipped(dict(row, result="skipped", reason=skip, call_id=None))
             continue
@@ -432,6 +477,7 @@ def _answer(home: Path, req: Ask) -> Answer:
             if exc.reason != "would-bill":
                 raise
             notes[account] = str(exc)
+            last_reason = "would-bill"
             call.skipped(dict(row, result="skipped", reason="would-bill", call_id=None))
             continue
         except OSError as exc:
@@ -504,7 +550,9 @@ def _answer(home: Path, req: Ask) -> Answer:
                 call.response(reply, estimate)
         else:
             call.skipped(dict(row, result="skipped", reason=reason, call_id=None))
-        if account == "plan" and call.overage:
+        if not reason and probe:
+            rests.recovered(home, tested=probe, deadline=finish_by)
+        if account == "plan" and call.overage and not (probe and reason):
             _rest(home, account, token.model, "out-of-usage", call, finish_by)
         if not reason:
             if account in _CLAUDE and not sensitive:
@@ -526,12 +574,25 @@ def _answer(home: Path, req: Ask) -> Answer:
         last_reason = reason
         account_fault = reason in _ACCOUNT or reason in _TRANSIENT
         delay = reply.delay if reply.delay is not None else 5
-        if reason in _TRANSIENT and not repeated and reply.retry and not visible and time.monotonic() + delay < cutoff:
+        if (
+            reason in _TRANSIENT
+            and not probe
+            and not repeated
+            and reply.retry
+            and not visible
+            and time.monotonic() + delay < cutoff
+        ):
             _sleep(delay)
             visited.remove(account)
             retries.add(account)
             continue
-        until = _rest(home, account, token.model, reason, call, finish_by, delay)
+        status = failure_class.refused_status(last) if last else None
+        other_4xx = account == money.CLAUDE and status is not None and status not in (401, 403)
+        until = (
+            probe.until
+            if probe
+            else _rest(home, account, token.model, reason, call, finish_by, delay, other_4xx=other_4xx)
+        )
         words = reply.problem if account in _CLAUDE and reply.problem else _WORDS[reason]
         if reason == "timed-out":
             words = f"The model did not answer within {req.timeout:g} seconds."

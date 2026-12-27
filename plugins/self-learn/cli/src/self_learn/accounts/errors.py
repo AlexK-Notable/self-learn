@@ -15,6 +15,7 @@ class CallFailed(Exception):
     estimated_usd: float | None = None
     outcome: object = None
     reason: str | None = None
+    fix: str | None = None
     usage: dict | None = None
     cost_usd: float | None = None
 

@@ -184,7 +184,7 @@ def refused_words(detail: str) -> str:
     said = keys.clean(said)
     said = redact(re.sub(r"\bsk-\S+", "[key]", said))[0]
     return "Anthropic refused a call on the API key. It said: " + (
-        said[:297] + "..." if len(said) > 300 else said or "nothing"
+        said[:247] + "..." if len(said) > 250 else said or "nothing"
     )
 
 

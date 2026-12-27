@@ -206,7 +206,7 @@ RULES: dict[str, dict[str, Rule]] = {
         "result": _one_of("answered", "failed", "skipped"), "call_id": _ID,
         "reason": _one_of("policy", "no-key", "not-confirmed", "not-opened", "no-price", "would-bill",
                           "payer-unknown", "secret-scan", "kept-to-plan", "limit", "provider-limit", "record",
-                          "resting", "lost", "busy", "no-money", "out-of-usage", "refused-key", "no-login",
+                          "resting", "launch-refused", "lost", "busy", "no-money", "out-of-usage", "refused-key", "no-login",
                           "no-claude-code", "no-model", "cut-off", "blocked", "no-text", "bad-request",
                           "held-key", "timed-out", "quota", "unknown"),
     },

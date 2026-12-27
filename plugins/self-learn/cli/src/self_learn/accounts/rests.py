@@ -42,7 +42,8 @@ def active(home: Path | str, account: str, model: str, now: float) -> Rest | Non
     )
 
 
-def _change(path: Path, add: Rest | None, account: str | None, refused_keys: bool, deadline: float | None = None) -> None:
+def _change(path: Path, add: Rest | None, account: str | None, refused_keys: bool, deadline: float | None = None,
+            *, tested: Rest | None = None, login: bool = False) -> None:
     lock = path.with_suffix(".lock")
     try:
         if add is None and not path.exists():
@@ -59,7 +60,9 @@ def _change(path: Path, add: Rest | None, account: str | None, refused_keys: boo
                 longest = max([add, *filter(same, rows)], key=lambda r: r.until)
                 rows = [r for r in rows if not same(r)] + [longest]
             else:
-                rows = [r for r in rows if r.account != account and not (refused_keys and r.reason == "refused-key")]
+                rows = [r for r in rows if r.account != account and r != tested
+                        and not (refused_keys and r.reason == "refused-key")
+                        and not (login and r.account == "plan" and r.reason == "no-login")]
             fsops.private_write(path, json.dumps([asdict(r) for r in rows]))
     except OSError:
         pass
@@ -68,6 +71,12 @@ def _change(path: Path, add: Rest | None, account: str | None, refused_keys: boo
 def leave(home: Path | str, account: str, reason: str, until: float, *, model: str | None = None,
           deadline: float | None = None) -> None:
     _change(_path(home), Rest(account, reason, until, model), None, False, deadline)
+
+
+def recovered(home: Path | str, *, tested: Rest | None = None, login: bool = False,
+              deadline: float | None = None) -> None:
+    """Do not erase a new or unrelated hold written during the probe."""
+    _change(_path(home), None, None, False, deadline, tested=tested, login=login)
 
 
 def clear(home: Path | str, *, account: str | None = None, refused_keys: bool = False) -> None:

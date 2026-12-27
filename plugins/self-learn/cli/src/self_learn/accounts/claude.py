@@ -65,6 +65,10 @@ def ready(spec: invocation.SessionSpec, token: money.Token) -> None:
 
 
 def reason(out: Any, paid: bool) -> str | None:
+    from ..provider import ProviderRefused
+
+    if isinstance(getattr(out, "exc", None), ProviderRefused):
+        return "launch-refused"
     detail = str(getattr(out, "detail", "") or "")
     if out.ok:
         return None if str(out.stdout or "").strip() else "no-text"
@@ -82,6 +86,8 @@ def reason(out: Any, paid: bool) -> str | None:
         return "refused-key" if paid else "no-login"
     if status == 404 or "model not found" in detail.lower() or "not_found_error" in detail:
         return "no-model"
+    if paid and status != 429 and failures.is_refused_call(out):
+        return "refused-key"
     if getattr(out, "failure", None) in ("not-found", "unavailable") or kind == "environment":
         return "no-claude-code"
     if getattr(out, "result_subtype", None) == "error_max_turns":
@@ -139,6 +145,6 @@ def send(
             reported_usd=getattr(out, "cost_usd", None),
             reason="incomplete-usage" if out.ok else "uncertain-failure",
         )
-    if paid and reply.reason == "unknown" and failures.is_refused_call(out):
+    if paid and reply.reason == "refused-key" and failures.is_refused_call(out):
         reply.problem = money.refused_words(str(getattr(out, "detail", "")))
     return reply, out, estimate
