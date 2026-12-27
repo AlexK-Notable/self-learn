@@ -863,6 +863,10 @@ def test_accounts_page_shows_real_money_rows_and_months(tmp_path):
     assert response.status_code == 200
     text = response.text
     assert "Who pays for model calls" in text and "No job uses OpenAI" not in text
+    from self_learn.settings_plain import GROUPS
+
+    intro = next(group.intro for group in GROUPS if group.id == "accounts")
+    assert "30 days" in intro and "55 days" in intro and intro in text
     for name in (
         "accounts-order",
         "accounts-opened",

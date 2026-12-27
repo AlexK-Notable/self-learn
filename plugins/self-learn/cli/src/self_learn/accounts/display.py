@@ -53,7 +53,7 @@ def month(home: Path, now: datetime, *, counts: bool = False) -> dict[str, dict[
                 AND c.started_at LIKE ? AND c.ending!='not-started'""",
                 (key + "-%",),
             ).fetchone()
-            result["plan"].update(usd=plan[0] or 0.0, missing=plan[1])
+            result["plan"].update(usd=plan[0] if plan[1] else plan[0] or 0.0, missing=plan[1])
             if counts and base.execute("PRAGMA user_version").fetchone()[0] >= 2:
                 for account, answered, onward in base.execute(
                     """
@@ -78,8 +78,15 @@ def month(home: Path, now: datetime, *, counts: bool = False) -> dict[str, dict[
 def estimate(account: str, item: dict[str, Any]) -> str:
     dollars = "unknown" if item["usd"] is None else f"${item['usd']:.2f}"
     if account == "plan":
-        gap = f" ({item['missing']} calls without a full estimate)" if item.get("missing") else ""
-        return f"Plan calls would have cost about {dollars} at API prices{gap}. This is only a comparison. No charge or limit is shown."
+        missing = item.get("missing", 0)
+        noun = "call" if missing == 1 else "calls"
+        gap = f" ({missing} {noun} without a full estimate)" if missing else ""
+        if item["usd"] is None:
+            comparison = "The cost of plan calls at API prices is unknown"
+        else:
+            subject = "Priced plan calls" if missing else "Plan calls"
+            comparison = f"{subject} would have cost about {dollars} at API prices"
+        return f"{comparison}{gap}. This is only a comparison. No charge or limit is shown."
     return f"{LABELS[account]} estimate {dollars} of ${item['limit']:.2f}."
 
 

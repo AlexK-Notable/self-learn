@@ -8099,7 +8099,8 @@ numbers answered and failed and the reasons for failures. Claude
 needs no entry.
 
 **The approval.** When `config set accounts.opened` has checked an entry against the run, it writes the exact step,
-tier, account, model and run to `<cache>/accounts/approved.json`. A call takes a route only when the setting and an
+tier, account, model and run to `<cache>/accounts/approved.json`, together with the judgement from `--note`
+even when the setting itself is unchanged. A call takes a route only when the setting and an
 approval agree in all five, so an entry that was copied or written into the file by hand opens nothing, and no call asks
 the usage database whether it may be made (§3a.21). With the cache gone the routes are closed until they are set again.
 An invalid or duplicate entry closes the whole list. Unsetting removes the local approval.
@@ -8230,7 +8231,8 @@ cost cannot be bounded from the documentation, so nothing of it is built until a
 - **The migration** is version 2 of the tables, and only makes `call_routes` and its index. The file is copied to
   `usage.before-v2.sqlite3` first.
 - **`usage status`** shows each account's estimate against its limit for the UTC month. Plan dollars are an
-  estimate of the same work at API prices, never a charge or a limit. Count requests once per account. A request
+  estimate of the same work at API prices, never a charge or a limit. Show any gaps and say the estimate is
+  unknown when none of the plan calls could be priced. Count requests once per account. A request
   went on if it was sent to the account, got no answer there and was sent to a later account. Skips and repeat
   attempts on the same account add nothing.
 - **`doctor accounts`** replaces the row `reader-billing`. For each account: whether the host has its key, spent and

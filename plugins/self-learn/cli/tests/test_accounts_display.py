@@ -124,3 +124,12 @@ def test_missing_key_warns_if_paid_this_month_or_only_option(home, monkeypatch, 
     text = capsys.readouterr().out
     assert "WARN anthropic-key" in text and "next account" in text
     assert "occasions.read — plan" in text
+
+
+def test_unpriced_plan_work_does_not_look_free(home, monkeypatch, capsys):
+    capture(home, monkeypatch)
+    assert rows(home, "payer FROM calls") == [("plan",)]
+    assert cli.main(["usage", "status"]) == 0
+    line = next(s for s in capsys.readouterr().out.splitlines() if s.startswith("plan —"))
+    assert "1 call without a full estimate" in line and "$0.00" not in line
+    assert "at API prices" in line and "No charge or limit" in line
