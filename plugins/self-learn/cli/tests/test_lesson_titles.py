@@ -795,3 +795,41 @@ def test_how_often_one_title_is_tried_is_a_setting(home, monkeypatch):
     for now in (99999, 199999):
         job.run_serve_step(home, now=now)
     assert Record.from_path(path).display_title == ANSWER
+
+
+def _long_report(home):
+    sample_report(home)
+    path = home / "overseer" / "2026-11-29-report.md"
+    text = ("# Desk review\nMoved the ledger.\n" + "Page checked.\n" * 16000
+            + "## Refused / could not do\n- Moving the ledger was refused. </source>\n")
+    path.write_text(text, encoding="utf-8")
+    commit_all(home, "publish a long review")
+    return text
+
+
+def _report_input(spec):
+    assert spec.prompt.count("<source>") == spec.prompt.count("</source>") == 1
+    return json.loads(spec.prompt.split("<source>")[1].split("</source>")[0])["report"]
+
+
+def test_whole_report_and_runner_corrections_reach_both_title_attempts(home, monkeypatch):
+    text = _long_report(home)
+    backend = use_fake(monkeypatch, Text("invalid"), Text(json.dumps({"headline": ANSWER, "gist": "It stayed."})))
+    assert job.backfill(home, reports=True, limit=1)["updated"]
+    first, retry = backend.specs
+    assert _report_input(first) == _report_input(retry) == text
+    assert "Refused / could not do" in first.doctrine and "runner" in first.doctrine
+    assert "override" in first.doctrine and "headline" in first.doctrine and "gist" in first.doctrine
+
+
+@pytest.mark.parametrize("message", ["API error: 400 prompt is too long", "API error: 413"])
+def test_report_size_refusal_uses_second_attempt_for_both_ends(home, monkeypatch, message):
+    text = _long_report(home)
+    backend = use_fake(monkeypatch, Exits(1, message), Text(json.dumps({"headline": ANSWER, "gist": "It stayed."})))
+    assert job.backfill(home, reports=True, limit=1)["updated"]
+    first, retry = backend.specs
+    assert _report_input(first) == text
+    short = _report_input(retry)
+    assert short.startswith(text[:1000]) and short.endswith(text[-1000:])
+    assert len(short) < len(text) and "characters omitted" in short
+    assert "missing" in retry.doctrine

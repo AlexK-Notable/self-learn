@@ -8,6 +8,14 @@ Titles are printable, single-line text of at most 160 characters. Single backtic
 
 ## Model calls and ledger writes
 
+For weekly reports (S-NEXT-a3), send the full redacted publication inside the escaped JSON
+source. For both headline and gist the runner's recorded outcomes take precedence over the
+reviewer's earlier description of intended changes. Omit unverified claims of success.
+Only an explicit input-size refusal on the first call spends the one retry on excerpts.
+Keep both ends, mark the number of redacted-source characters omitted from the middle, and
+bound the escaped retry prompt to 150,000 UTF-8 bytes. There is no third call. The report
+prompt version changes independently of existing lesson retry counts. Published titles stay put.
+
 Capture leaves title metadata absent. The host's title step checks after other jobs on a scheduler tick. It processes one eligible lesson per tick, newest first, on the Claude subscription through the same session seam used by `summarise`. It sends redacted source fields and place with one turn and no tools. Provider and final-environment checks run before spawning. A malformed answer permits one fresh attempt. Each invocation records its result, model, duration and reported cost in the per-ledger cache journal. Billing refusals make zero calls. A job retries a failed source up to three passes total with increasing delays of 15 minutes per failed pass. State records the reason against the current source and model. An explicit backfill pass can retry an exhausted entry and gives untried entries priority.
 
 The model runs outside the ledger commit lock. A title transaction re-reads the record, compares title revision and model source, checks for a previous owner rename, respects stopped intents and held-lesson rules, and refuses to absorb a dirty record. It changes only title metadata, writes atomically, and commits the record by path under the existing intent and commit lock. Git history and the record preserve actor and origin. An identical repeat of a successful rename at the same or immediately preceding revision returns the same receipt. Record ID, body bytes, proposal hashes, and compiled instruction text survive a rename.

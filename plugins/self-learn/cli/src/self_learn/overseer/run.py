@@ -41,6 +41,7 @@ from .. import effects as effects_mod
 from .. import prompt_platform
 from .. import hosts as hosts_mod
 from .. import job_days
+from .. import domain, ledger_ops
 from .. import notices as project_notices
 from .. import report as report_mod
 from .. import report_impacts, report_titles
@@ -676,14 +677,46 @@ def _write_stage(stage_dir: Path, path: Path, text: str) -> None:
     fsops.atomic_write(path, text)
 
 
-def _yaml_text(data: Any) -> str:
+def _yaml_text(data: Any, *, compact: bool = False) -> str:
     import io
 
     stream = io.StringIO()
     yaml = YAML()
-    yaml.default_flow_style = False
+    if compact:
+        # Inline scalar-only rows while keeping section headings searchable.
+        yaml.default_flow_style = None
+        yaml.width = 400
+    else:
+        yaml.default_flow_style = False
     yaml.dump(data, stream)
     return stream.getvalue()
+
+
+def _stage_pages(stage: Path, name: str, key: str, rows: list[dict[str, Any]]) -> None:
+    """Keep whole YAML rows together. A Read can hit its token cap well
+    before the file size limit. Leave room for line numbers and for variation
+    in token density, and tell the reader how to finish an outsized row."""
+    pages: list[list[dict[str, Any]]] = [[]]
+    size = lines = 0
+    for row in rows:
+        text = _yaml_text([row], compact=True)
+        if pages[-1] and (size + len(text) > 32_000 or lines + text.count("\n") > 1600):
+            pages.append([])
+            size = lines = 0
+        pages[-1].append(row)
+        size += len(text)
+        lines += text.count("\n")
+    for number, page in enumerate(pages, 1):
+        filename = name if number == 1 else f"{name}-{number:03d}"
+        _write_stage(stage, stage / f"{filename}.yaml", _yaml_text({key: page}, compact=True))
+
+
+def _pages(stage: Path, name: str) -> list[Path]:
+    """Only the runner's numbered file names, never paths from the packet."""
+    return [stage / f"{name}.yaml", *sorted(
+        path for path in stage.glob(f"{name}-*.yaml")
+        if re.fullmatch(rf"{name}-[0-9]+\.yaml", path.name) and not path.is_symlink()
+    )]
 
 
 def _journal_block(phase: str) -> str:
@@ -913,6 +946,12 @@ made since your last completed run, newest first, each with its kind: question o
 it may be empty, with the user's chosen options and feedback clicks beside them), and
 {OPEN_ASKS_FILE} (the questions still open from earlier runs, and stale approvals);
 projects.yaml lists the projects a notice may name.
+Read previous-refusals.yaml before proposing changes. It names decisions the runner refused in
+your last finished review and earlier refusals about still-open cases or lessons, with reasons
+and dates. Do not repeat a refused move unchanged. Check the
+current lesson and show what resolves the refusal, or leave the move out. A refused sheet item
+does not undo the other items. Check unreadable_runs and unreadable_lessons for gaps. If the
+latest record is unavailable, say so and use earlier entries only as evidence of those runs.
 {LESSONS_DIR}/lrn-<id>.md is the current record of every lesson in the ledger: its status, routing,
 history, and loaded text (## Trigger and ## Instruction). Read the record of any lesson you name or
 compare, such as both members of a near-duplicate pair in health.yaml, before you decide on it; a
@@ -926,9 +965,16 @@ resolved -- say so and move on rather than treating it as an error.
 A parked case whose parked_reason is ledger-refused means the steward decided the lesson and the
 ledger refused its line for a reason only a person or a different decision can fix; the case
 quotes the ledger's words.
-health.yaml's catalogue_health also holds four rows the runner measured from the ledger and its
-history, and you report on each. premise-check: how many placed lessons record no premises yet,
-written probes with no reading on three sweeps in a row, placement premises that are failing, and
+Read every catalogue_health file in order: {', '.join(p.name for p in _pages(stage, "health"))}.
+Then read the remaining conditions under facts in {', '.join(p.name for p in _pages(stage, "facts"))}.
+If Read cuts a file short, use offset to continue at the next unread line until you reach the end.
+Review open-followups, including old ones, and say
+which still need attention. surface-reach has counts by destination and only exceptions in rows:
+unreachable, unmeasurable, or reachable with a delivery_gap (no observed delivery). Unknown counts
+are not zero. Use lessons/ for individual placements.
+Report on each of the following rows. premise-check: how many placed lessons record no premises yet,
+written probes with no reading on three sweeps in a row, failing_placements (use each failed_check,
+where, reason and since from the sweep, checking last_observed against the current lesson), and
 the baselines the premise sweep re-recorded this week by code alone (no model, no decision); say
 under Catalogue health which of these needs a person, and read the week's code-only refreshes as
 you would a decision. A list in that row is empty when the sweep has not run as well as when
@@ -1868,6 +1914,167 @@ def _stage_citing(home: Path, stage: Path, answers: list[dict[str, Any]]) -> int
     return staged
 
 
+def _candidate_drops(manifest: dict[str, Any]) -> list[str]:
+    return [
+        line for line in manifest.get("runner_notes") or []
+        if isinstance(line, str) and line.startswith("skill-candidates.yaml: candidate ")
+        and " dropped — " in line
+    ]
+
+
+def _decision_refusals(manifest: dict[str, Any]) -> list[str]:
+    """Only runner evidence. The report mixes the runner's corrections with
+    the model's own claims, and the previous run's journal stays private."""
+    # A pair dropped before apply never enters cases. The runner commits
+    # these lines alongside unrelated notes about questions and findings.
+    lines = [
+        line for line in manifest.get("runner_notes") or []
+        if isinstance(line, str) and re.match(r"^(case|sheet)(-.*)?\.yaml\b", line)
+        and (": dropped" in line or ": not applied" in line)
+    ]
+    lines.extend(_candidate_drops(manifest))
+    lines.extend(
+        line for line in manifest.get("runner_notes") or []
+        if isinstance(line, str) and line.startswith("skill-dispositions.yaml: ")
+        and (" dropped — " in line or ": no disposition for " in line)
+    )
+    for registration in manifest.get("registrations") or []:
+        if registration.get("result") == "refused":
+            lines.append(f"Register {registration['path']}: refused — {registration.get('reason') or 'unknown reason'}")
+    for op in manifest.get("maintenance") or []:
+        if op.get("state") == "refused":
+            payload = op.get("payload") or {}
+            target = payload.get("id") or payload.get("target") or payload.get("title") or op["id"]
+            error = (op.get("result") or {}).get("error") or "unknown reason"
+            lines.append(f"User model {payload.get('action', 'add')} {target}: refused — {error}")
+    for recipe in (manifest.get("cases") or {}).values():
+        lines.extend(recipe.get("case_refusals") or [])
+        skill = recipe.get("skill") or {}
+        if skill.get("state") in ("refused", "retry") and skill.get("line"):
+            lines.append(skill["line"])
+        # A receipt can carry only the reason. Reattach the item that
+        # failed, even if the other lines on the same sheet succeeded.
+        items = {item["n"]: item for item in recipe.get("items") or []}
+        for result in recipe.get("dispositions") or []:
+            if result.get("state") not in ("refused", "unresolved-host", "stopped"):
+                continue
+            n = result["n"]
+            item = items[n]
+            reason = result.get("detail") or result.get("kind") or "no reason recorded"
+            lines.append(
+                f"{recipe['sheet_name']} item {n} ({item['verb']} {item['id']}): "
+                f"{result['state']} — {reason}"
+            )
+    return [scan.redact(line)[0] for line in lines]
+
+
+def _could_be_latest(home: Path, head: str, rid: str, latest: dict[str, Any] | None) -> bool:
+    """Date a damaged record by its original header, never the damage commit.
+    Use that header only for identity and ordering, never for decisions."""
+    path = f"cases/runs/{rid}.json"
+    try:
+        added = gitops._git_ok(home, "log", "-1", "--diff-filter=A", "--format=%H", head, "--", path)
+        if not added.stdout.strip():
+            return True
+        original = execution_evidence.read_manifest(home, rid, at=added.stdout.strip())
+        if original.get("run_id") == rid:
+            if original.get("actor") == "steward":
+                return False
+            started = chrono.to_dt(original.get("started"))
+            if started is not None and latest is not None:
+                return started.timestamp() >= latest["epoch"]
+    except (gitops.GitOpsError, execution_evidence.ExecutionEvidenceError, OSError):
+        pass
+    # No usable header even when first committed. Run ids are random. Look
+    # at the order the files entered this snapshot, treating a tie as unknown.
+    if latest is None:
+        return True
+    other = f"cases/runs/{latest['run']}.json"
+    try:
+        added = gitops._git_ok(home, "log", "-1", "--diff-filter=A", "--format=", "--name-only",
+                              head, "--", path, other)
+    except (gitops.GitOpsError, OSError):
+        return True
+    return added.stdout.split() != [other]
+
+
+def _finished_reviews(home: Path, *, candidates_only: bool = False) -> tuple[list[dict], dict]:
+    """Readable finished reviews, newest first, and any holes in that snapshot."""
+    head = gitops.head_sha(home)
+    reviews, unreadable = _read_overseer_tree(home, head, full=True)
+    finished = []
+    for row in reviews:
+        if row.get("status") == "unfinished":
+            continue
+        try:
+            epoch = _iso_epoch(row["started"])
+            if epoch is None or row.get("status") not in _TERMINAL_RUN_STATUSES:
+                raise ValueError("invalid review header")
+            lines = _candidate_drops(row) if candidates_only else _decision_refusals(row)
+            finished.append({"run": row["run_id"], "date": row["started"][:10],
+                             "epoch": epoch, "refusals": lines})
+        except (ValueError, TypeError, KeyError, AttributeError):
+            unreadable.append(row["run_id"])
+    finished.sort(key=lambda row: row["epoch"], reverse=True)
+    gaps: dict[str, Any] = {}
+    if unreadable:
+        gaps["unreadable_runs"] = sorted(unreadable)
+        latest = finished[0] if finished else None
+        if any(_could_be_latest(home, head, rid, latest) for rid in unreadable):
+            gaps["state"] = "unavailable"
+    return finished, gaps
+
+
+def _refusal_still_open(
+    home: Path, line: str, epoch: float, parked: set[str], unreadable: set[str],
+) -> bool:
+    """A refused move can concern a lesson that was already routed.
+    Keep it until the lesson leaves service or a later placement lands."""
+    if parked.intersection(re.findall(r"\bcase-[0-9a-f]{8}\b", line)):
+        return True
+    for rid in re.findall(r"\blrn-[0-9a-f]{8}\b", line):
+        try:
+            record = ledger_ops.read_record_or_refuse(ledger_ops.find_record_path(home, rid))
+        except ledger_ops.RecordNotFound:
+            continue
+        except ledger_ops.UnreadableRecord:
+            unreadable.add(rid)
+            continue
+        if record.status in ("pending", "deferred"):
+            return True
+        if domain.is_canon_live(record):
+            routed = chrono.to_dt((record.routing or {}).get("routed_at"))
+            if routed is None or routed.timestamp() <= epoch:
+                return True
+    return False
+
+
+def _previous_refusals(home: Path) -> dict[str, Any]:
+    """Always show the last finished review. An unrelated review does
+    not erase a refusal about a lesson or case still waiting for action."""
+    try:
+        reviews, gaps = _finished_reviews(home)
+        if not reviews:
+            return gaps or {"run": None, "refusals": []}
+        parked = {r["case"] for r in cases.awaiting_overseer(home)} if len(reviews) > 1 else set()
+        unreadable: set[str] = set()
+        earlier = []
+        for review in reviews[1:]:
+            lines = [line for line in review["refusals"]
+                     if _refusal_still_open(home, line, review["epoch"], parked, unreadable)]
+            if lines:
+                earlier.append({"run": review["run"], "date": review["date"], "refusals": lines})
+        if unreadable:
+            gaps["unreadable_lessons"] = sorted(unreadable)
+        last = reviews[0]
+        last.pop("epoch")
+        if gaps.get("state") == "unavailable":
+            return {**gaps, "earlier": [last, *earlier]}
+        return {**last, **gaps, "earlier": earlier}
+    except (gitops.GitOpsError, ledger_ops.LedgerOpsError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {"state": "unavailable"}
+
+
 def _full_inputs(
     home: Path, stage: Path, selected: tuple[str, ...], parked_rows: list[dict[str, Any]],
     *, answers_since: str | None, notes: list[str] | None = None,
@@ -1886,6 +2093,7 @@ def _full_inputs(
         case_id = row["case"]
         _write_stage(stage, parked_dir / f"{case_id}.md", cases.show(home, case_id, evidence_only=False).to_text() + "\n")
     _stage_lessons(home, stage)
+    _write_stage(stage, stage / "previous-refusals.yaml", _yaml_text(_previous_refusals(home)))
     _write_stage(stage, stage / "user-model.yaml", _yaml_text(user_model.show(home)))
     _write_stage(stage, stage / HOW_THEY_DECIDE, portrait_view.for_agents(home) + "\n")
     # S-122 (§3.8): the person's option clicks, labelled
@@ -1940,16 +2148,12 @@ def _full_inputs(
     if scan.scan(projects_text):
         projects_text = "projects: []\n"  # an input file's hit would refuse the run
     _write_stage(stage, stage / PROJECTS_FILE, projects_text)
-    _write_stage(
-        stage,
-        stage / "health.yaml",
-        _yaml_text(
-            {
-                "facts": [asdict(item) for item in conditions.feed(home)],
-                "catalogue_health": health.gather(home),
-            }
-        ),
-    )
+    # The catalogue carries reach and follow-ups once. Individual placements
+    # are already in lessons/. Leave the shared conditions feed intact.
+    omitted = {"report.routed_live", "report.surface_reach", "report.open_followups"}
+    facts = [asdict(item) for item in conditions.feed(home) if item.key not in omitted]
+    _stage_pages(stage, "health", "catalogue_health", health.gather(home))
+    _stage_pages(stage, "facts", "facts", facts)
 
 
 def _safe_questions(home: Path) -> list[dict[str, Any]]:
@@ -2735,7 +2939,7 @@ def _drop_bare_none(lines: list[str], section_start: int) -> None:
         lines.pop(bare_none)
 
 
-#: The packet row phase B's `health.yaml` carries the census in
+#: The packet row phase B's health files carry the census in
 #: (`health.hand_steps_row`), read back by :func:`_staged_hand_steps`.
 HAND_STEPS_ROW_KIND = "hand-steps-this-week"
 #: What the runner writes for a hand step the overseer did not name a gap for.
@@ -2743,10 +2947,18 @@ _GAP_NOT_NAMED = "the overseer did not name the gap"
 
 
 def _staged_census_if_any(stage: Path) -> dict[str, Any] | None:
-    """The census row of the staged ``health.yaml`` (keys the report and the
+    """The census row of the staged health files (keys the report and the
     run record keep), or ``None`` when the stage carries no such row."""
+    for path in _pages(stage, "health"):
+        census = _census_on_page(path)
+        if census is not None:
+            return census
+    return None
+
+
+def _census_on_page(path: Path) -> dict[str, Any] | None:
     try:
-        data = _yaml_mapping(stage / "health.yaml")
+        data = _yaml_mapping(path)
     except (OSError, OverseerError):
         data = None
     rows = data.get("catalogue_health") if isinstance(data, dict) else None
@@ -2764,7 +2976,7 @@ def _staged_census_if_any(stage: Path) -> dict[str, Any] | None:
 
 def _staged_hand_steps(stage: Path) -> dict[str, Any]:
     """The week's census of hand steps as phase B was given it: the
-    ``hand-steps-this-week`` row of the staged ``health.yaml`` (S-105).
+    ``hand-steps-this-week`` row of the staged health files (S-105).
     A stage with no such row, or a file that does not read, answers a census
     of state ``unavailable`` -- which the report says in words -- and never
     an empty week: an unread packet must not read as "nothing happened"."""
@@ -4607,8 +4819,15 @@ def _committed_overseer_manifests(home: Path) -> list[dict[str, Any]]:
     # Pin the scan even if HEAD moves after the fast check.
     head = gitops.head_sha(repo)
     tree = gitops._git_ok(repo, "ls-tree", head, "--", "cases/runs").stdout
+    found, unreadable = _read_overseer_tree(repo, head, full=False)
+    if not unreadable:
+        _manifest_cache = (repo, tree, found)
+    return found
+
+
+def _read_overseer_tree(repo: Path, head: str, *, full: bool) -> tuple[list[dict[str, Any]], list[str]]:
     rows = gitops._git_ok(repo, "ls-tree", "-r", "--name-only", head, "--", "cases/runs").stdout.splitlines()
-    cacheable = True
+    unreadable: list[str] = []
     found: list[dict[str, Any]] = []
     for relpath in rows:
         if not relpath.startswith("cases/runs/") or not relpath.endswith(".json"):
@@ -4616,17 +4835,19 @@ def _committed_overseer_manifests(home: Path) -> list[dict[str, Any]]:
         run_id = Path(relpath).stem
         try:
             manifest = execution_evidence.read_manifest(repo, run_id, at=head)
-        except (execution_evidence.ExecutionEvidenceError, gitops.GitOpsError):
-            cacheable = False
+        except (execution_evidence.ExecutionEvidenceError, gitops.GitOpsError, OSError):
+            unreadable.append(run_id)
+            continue
+        if full and (not manifest.get("actor") or manifest.get("run_id") != run_id
+                     or manifest.get("version") != 1):
+            unreadable.append(run_id)
             continue
         if manifest.get("version") == 1 and manifest.get("actor") == "overseer":
-            if manifest.get("status") in _TERMINAL_RUN_STATUSES:
+            if not full and manifest.get("status") in _TERMINAL_RUN_STATUSES:
                 fields = ("run_id", "status", "week", "started", "start_head", "trigger", "attempt_count")
                 manifest = {k: manifest.get(k) for k in fields}
             found.append(manifest)
-    if cacheable:
-        _manifest_cache = (repo, tree, found)
-    return found
+    return found, unreadable
 
 
 #: A committed overseer run record a later run must never pick up again.
@@ -5385,15 +5606,15 @@ def _prepare_manifest(
         # withdrew as moot ({id, why}); the finalize applies them under its
         # lock, against the index as it stands then.
         "withdraw": [dict(row) for row in (withdraw or [])],
-        # Runner lines for "Refused / could not do" that refuse no decision
-        # (a dropped question). Carried here so a resume's report has them.
+        # Runner notes include pairs and lines dropped before apply, as
+        # well as other notes such as a dropped question.
         "runner_notes": notes,
         # The run's journal, already secret-scanned (a hit is the stub), so
         # a resume can put it back in the rebuilt stage the way the report
         # is put back. `None` when it holds only its header line.
         "journal": journal_text,
         # S-105: the week's census of hand steps, as phase B was given
-        # it (`health.yaml`'s `hand-steps-this-week` row), so a resume's
+        # it (the `hand-steps-this-week` row), so a resume's
         # published report lists the same steps the overseer read. The rebuilt
         # stage of a resume has no `health.yaml`. A record made before this
         # field has none and its report is left as the model wrote it.
@@ -7168,15 +7389,19 @@ def _execute_manifest(
             )
             receipt = {"state": "case-refused", "reason": rule}
             pair_refused = True
-            refusals.append(
+            case_refusals = [
                 f"{recipe['case_name']} (successor {case_id}): refused by the case "
                 f"writer — {rule}; its sheet {recipe['sheet_name']} was not applied"
-            )
+            ]
             # SK3 fix round 1 (gate r1): the pair's skill was written before
             # its case was refused. The write is not undone; say so.
             skill_line = _skill_written_case_refused(recipe, case_id)
             if skill_line is not None:
-                refusals.append(skill_line)
+                case_refusals.append(skill_line)
+            # The item details alone lose the case writer's reason, and
+            # a sheetless skill pair has no dispositions at all.
+            recipe["case_refusals"] = case_refusals
+            refusals.extend(case_refusals)
         except _SkillRefused as exc:
             # SK3: the skill write was refused, so the pair is dropped:
             # its case is not recorded and no line of its sheet is applied.

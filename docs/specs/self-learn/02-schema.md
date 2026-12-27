@@ -1140,7 +1140,12 @@ would change it, `decline` with a reason). Each disposition names its
 source, `candidate` or `skill-proposal` with the case id. Phase S's
 `history.yaml` is built from earlier weeks' files with every
 `skill-proposal` entry left out, so phase S never sees the steward's
-proposals, not even a week late. `overseer/skills/<week>/drafts/<name>/` holds a skill
+proposals, not even a week late. Dropped candidates never enter the week file.
+Phase S also gets `refused_candidates` in its history, with each earlier run's id,
+date and candidate drop reasons from the committed runner notes. The same blinding
+applies to those reasons. The search checks them before trying a candidate again.
+It gets the same `unreadable_runs` and latest-review availability as phase B.
+`overseer/skills/<week>/drafts/<name>/` holds a skill
 checked by `skill write --check` but not deployed, because
 `overseer.skill_writing` was `off` (or read as off: an unknown value or an
 unreadable `config.yaml`). A pair is kept as a draft only after the same
@@ -1155,7 +1160,9 @@ ignored.
 **The overseer's workspace for skills.** Phase S's stage holds `catalogue/`,
 `neighbourhoods.md`, `skills-index.yaml`, `history.yaml`, `briefs/` and
 `answers.yaml`, and never `full/` or `parked/`; it writes
-`skill-candidates.yaml`. Phase B's stage adds `owned-skills/<name>/` for owned and registered skills (the
+`skill-candidates.yaml`. For a rule file the catalogue gives the paths the compiler would emit
+for the whole file. Patterns from all its live lessons combine. A lesson without paths makes the
+file load every session in scope. Phase B's stage adds `owned-skills/<name>/` for owned and registered skills (the
 skill's files as they are now, its registry row,
 `changed-since-last-write.diff` and the ids of the lessons routed into it),
 `vetoes.yaml` (the vetoed names, and the open requests, read from the
@@ -1597,15 +1604,43 @@ phase-B prompt (`health.OCCASION_FACTS_DOCTRINE`) asks for one sentence per less
 retired or proposed for retirement because of occasions, and one line on how much was read. The owner
 is never asked about an occasion.
 
+**Previous refusals (S-NEXT-a3).** Only phase B gets `previous-refusals.yaml`. It reads the
+last completed or closed overseer run by start time, including another run on the same day.
+It also reads `earlier`, grouped by run and date, for refusals naming a case still parked
+for the overseer or a lesson still pending, deferred or live at the placement it had at the
+time of refusal. An intervening review that says nothing about it leaves that warning in
+place. An older refusal that names neither a lesson nor a case cannot be tied to open work.
+The runner supplies the run id and date. It gets the reasons for dropping pairs, sheet
+items, skill candidates or skill dispositions from the committed `runner_notes`.
+It joins unsuccessful dispositions to sheet items by number
+and includes refused skill steps, registrations and user-model changes. When the case writer
+refuses a case at application, its recipe keeps `case_refusals`, including any skill write that
+stood. Earlier recipes lack that detail. No report prose or journal passes to the next review.
+An empty list means no recorded refusals for that run. A null run means no previous review.
+Both readers name damaged records in `unreadable_runs` and keep the readable entries.
+To identify a damaged run, read its actor and start time from the original Git record.
+If that header was already unreadable, use the order the files entered Git. A damaged
+newest review, or a gap that prevents identifying the newest, gives `state: unavailable`.
+Phase B then lists the last readable review under `earlier` without calling it the latest.
+An unreadable lesson named by an older refusal is listed under `unreadable_lessons`.
+The reviewer checks what changed before trying again.
+
 *(Added 2026-10-31, S-105.)* **Phase B's premise-check facts and the hand-step
-census.** Phase B's `health.yaml` `catalogue_health` list (`overseer/health.py`
+census.** Phase B's `catalogue_health` list across the health files (`overseer/health.py`
 `gather`) gains four rows (the fourth, `stranded-lessons`, is S-115's, §3a.8), all measured by code from the ledger and its git history,
 neither calling a model nor writing anything. **`premise-check`** (premise design
 D11, `§3a.10.8`): `placed_lessons` and `without_premises` (a lesson whose `premises`
 field is absent; `[]`, a decision that nothing is checkable, counts as having
 premises); `broken_probes` (a written probe `unavailable` on the last three sweeps in
-a row, named by lesson, premise and reason); `failing_placements` (a placement premise,
-`<lesson>@reach`, `@writable` or `@intact`, failing on two sweeps running);
+a row, named by lesson, premise and reason); `failing_placements` (each placement premise
+failing with the same value on at least two successive sweeps, including `@budget`, `@canon`
+and `@disputed`). Each entry gives `placement` (lesson id plus premise id), `where` (the observed
+block path or current route including the project name), `failed_check` (the claim being tested),
+the sweep's `reason`, `since` and `last_observed`. Only observations on or after `routed_at`
+count. `since` gives the first matching observation, qualified with “at least since” after
+a gap in measurement or when the failure dates back to a cache that kept only recent
+observations. Sensitive readings are withheld.
+The row also includes
 `unmeasurable_placements`; `sweep` (`last_finished_at`, which is empty until a sweep has finished, never the
 time of an unfinished attempt; `last_attempt_at`; its last status; how many
 problems it logged); and `refreshed_this_week` (the `self-learn: premises refresh`
@@ -3265,9 +3300,20 @@ Withheld on purpose: lesson bodies (they arrive through the brief, §3a.8,
 not the feed), telemetry event text (counts and ids only), transcript text
 (the brief's evidence packs carry the excerpts).
 
-**The steward's cut (2026-09-26).** The table above is the whole feed, and
-the overseer still reads all of it (`health.yaml`, and its conditions diff
-filtered to `host.*` and the model/capability settings). The steward's
+**The overseer's second look (S-NEXT-a3).** In `health.yaml`, `catalogue_health` comes first
+and starts with `open-followups`, including those opened before this week. `surface-reach`
+keeps the report's counts by destination, unknowns and observation summary. Its `rows` list
+only unreachable and unmeasurable placements and reachable ones with a delivery gap.
+The remaining conditions in `facts.yaml` omit `report.open_followups`, `report.surface_reach`
+and `report.routed_live`. Individual placements are available in `lessons/`.
+The runner packs complete rows into numbered continuations (`health-002.yaml`,
+`facts-002.yaml` and so on), aiming for at most 32,000 characters and 1,600 lines
+per file. It names each file in the prompt. A read can still hit the token limit,
+especially for a single large row. Phase B continues from the next unread line until
+it reaches the end. The conditions diff still uses the full feed filtered to
+`host.*` and model and capability settings.
+
+**The steward's cut (2026-09-26).** The table above is the whole feed. The steward's
 brief gets `conditions.steward_feed(home, lessons)`, which leaves out every
 row no real case cited, quoted or opened (the 2026-09-20 forensic count over
 26 cases): `report.destinations`, `report.open_followups`,
@@ -4980,7 +5026,17 @@ whole file's hash; never `host.<path>.head`, which moves on every commit.
   `premise-extract` inputs like its other inputs; a `premise-review` input
   only once it is 7 days past due (3a.10.4).
 - Observations go to the cache, `<cache>/premises/observations.jsonl`, the
-  last three per probe and per placement premise (`NOT_REPO_TRUTH`). Losing
+  last three per probe and per placement premise (`NOT_REPO_TRUTH`). Each failing
+  placement row carries `failing_since` forward while the value keeps failing
+  on the same placement. A different value, a successful check or a new route
+  starts a new count. An unavailable reading breaks confirmation. It carries
+  `failing_since` and `failing_value_sha` separately from the measurement so
+  the same failure can recover its date after any number of missed nights.
+  It still needs two successive failing readings to confirm. After a gap, or
+  for a failure already in progress in an older cache, carry
+  `failing_since_lower_bound: true` with the oldest matching date. The steward
+  uses that date in `Movement.since` for ordering and `since_lower_bound` to
+  qualify it in the brief. Losing
   the cache delays a trigger by a day; the baseline is on the record.
 - **`self-learn premises check [--id lrn-…] [--json]`** is a read verb: it
   runs the probes and placement checks now and prints each claim, baseline,
