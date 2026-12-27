@@ -1174,3 +1174,29 @@ def test_the_knobs_at_the_top_of_the_module_change_the_output(
     assert [row for row in rows if row["name"] == "personal-one"] == [
         {"name": "personal-one", "where": "personal"}
     ]
+
+
+def test_discovery_reads_the_compiled_paths_of_the_whole_rule_file(world):
+    from self_learn.overseer import discovery, run
+
+    for i, patterns in enumerate((["src/**/*.py", "*.rst"], ["*.rst", "lib/*.js"]), 1):
+        rid = world.lesson(i, variant="rules", rules_topic="style")
+        path = world.home / "user" / "resolved" / f"{rid}.md"
+        record = Record.from_path(path)
+        record.set_routing({**record.routing, "rules_paths": patterns})
+        record.write(path)
+
+    def staged():
+        workspace = world.tmp / "discovery"
+        workspace.mkdir(exist_ok=True)
+        discovery.stage_inputs(world.home, workspace, run._write_stage, answers=[])
+        path, = (workspace / "catalogue").glob("*style*.md")
+        return path.read_text(encoding="utf-8")
+
+    scoped = staged()
+    assert "*.rst" in scoped and "lib/*.js" in scoped and "src/**/*.py" in scoped
+    assert scoped.count("*.rst") == 1 and "every session" not in scoped
+    world.lesson(3, variant="rules", rules_topic="style")
+    always = staged()
+    assert "every session" in always and "lrn-00000003" in always
+    assert "*.rst" not in always
