@@ -1396,9 +1396,9 @@ def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
     steward rehomed or rescoped is selected again by the next run, in its
     new bucket.
 
-    U3a (2026-09-27): no analyst proposal is needed. The worker still
-    writes proposals for now (U5 retires it); nothing here reads them
-    except to recognise a version a run decided before this change.
+    U3a (2026-09-27): no analyst proposal is needed. The only use of
+    a saved proposal here is to recognise its committed blob id in a
+    decision from before that change.
 
     S-81 (2026-10-08): a lesson the overseer holds (`cases.held_lessons`)
     is not selected, whatever parked it; once the overseer's decision
