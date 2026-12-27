@@ -608,6 +608,7 @@ class VerbResult:
     # overseer's O-5 display's job). `None` for every other verb, and
     # for a delegated (`register=False`) activation.
     hook_registered_entry: str | None = None
+    hook_registration_unchanged: bool = False
     hook_script_path: str | None = None
     hook_script_sha256: str | None = None
     # Fold r2, item G (Astra 8): the STRUCTURED replay status and the
@@ -3675,6 +3676,7 @@ def hook_activate(
     *,
     register: bool = True,
     rematch_only: bool = False,
+    unchanged_registration: bool = False,
     no_push: bool = False,
     by: str | None = None,
     note: str | None = None,
@@ -3735,7 +3737,7 @@ def hook_activate(
                         raise VerbError("this hook is no longer live")
                 result = hook_activation.activate(
                     home, record_id, claude_dir=claude_dir, register=register,
-                    rematch_only=rematch_only,
+                    rematch_only=rematch_only, unchanged_registration=unchanged_registration,
                 )
             except hook_activation.HookActivationError as exc:
                 # Fold r3, S1: fold the residual-effect notes in, or a
@@ -10958,6 +10960,7 @@ class _ReroutePlan:
     ref_name: str | None
     spec: TargetSpec
     hook_route: "_HookRoute | None"
+    hook_registration_unchanged: bool
 
 
 def _reroute_plan(
@@ -10969,6 +10972,7 @@ def _reroute_plan(
     note: str | None,
     user_claude_md: Path | str | None,
     hook_input: dict | None,
+    register_hook: bool = False,
     rules_paths: list[str] | None = None,
     allow_empty_glob: bool = False,
     allow_unpathed: bool = False,
@@ -10999,6 +11003,7 @@ def _reroute_plan(
         raise SheetLineError(
             f"reroute {record_id}: a hook compile input needs dest: hook, not {destination!r}"
         )
+    unchanged = False
     hook_route: _HookRoute | None = None
     if os.name == "nt" and destination == "hook":
         from ._windows_integration import refuse_hook
@@ -11006,7 +11011,10 @@ def _reroute_plan(
         refuse_hook(record_id)
     if destination == "hook" and hook_input is not None:
         hook_route = _prepare_sheet_hook(home, bucket_dir, record, hook_input, by=by)
-        if old_routing.get("destination") == "hook":
+        previous = old_routing.get("hook")
+        if register_hook and old_routing.get("destination") == "hook" and previous:
+            unchanged = hook_activation.same_registration(previous, hook_route.meta)
+        if register_hook and old_routing.get("destination") == "hook" and not unchanged:
             from . import selfcheck
 
             try:
@@ -11088,6 +11096,7 @@ def _reroute_plan(
         path=path, record=record, bucket_dir=bucket_dir, old_routing=old_routing,
         old_retire=old_retire, warnings=warnings, destination=destination,
         ref_name=ref_name, spec=spec, hook_route=hook_route,
+        hook_registration_unchanged=unchanged,
     )
 
 
@@ -11126,6 +11135,7 @@ def reroute(
     no_push: bool = False,
     user_claude_md: Path | str | None = None,
     hook_input: dict | None = None,
+    register_hook: bool = False,
     rules_paths: list[str] | None = None,
     allow_empty_glob: bool = False,
     allow_unpathed: bool = False,
@@ -11187,7 +11197,7 @@ def reroute(
     try:
         plan = _reroute_plan(
             home, record_id, dest=dest, by=by, note=note,
-            user_claude_md=user_claude_md, hook_input=hook_input,
+            user_claude_md=user_claude_md, hook_input=hook_input, register_hook=register_hook,
             rules_paths=rules_paths, allow_empty_glob=allow_empty_glob,
             allow_unpathed=allow_unpathed,
         )
@@ -11376,6 +11386,7 @@ def reroute(
             gitops.push_if_remote(old_host_repo)
         return VerbResult(
             action="reroute",
+            hook_registration_unchanged=plan.hook_registration_unchanged,
             record_id=record_id,
             commit_message=message,
             commit_sha=sha,

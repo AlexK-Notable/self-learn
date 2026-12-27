@@ -520,7 +520,9 @@ def _written_matcher(path: Path, record: Record, meta: dict, claude_dir: Path,
         if event == "hook-deactivated":
             return None
         note = str(row.get("note") or "")
-        if note == "no settings.json change (already registered)" or note.startswith("activation is delegated"):
+        if note == "no settings.json change (already registered)" or note.startswith(
+            ("activation is delegated", "registration left unchanged")
+        ):
             continue
         if (not isinstance(block, dict) or block.get("script_path") != meta.get("script_path")
                 or hook_event(block) != hook_event(meta) or not block.get("tools")):
@@ -555,6 +557,10 @@ def _matcher(meta: dict) -> str:
     return registered_matcher(meta) if os.name == "nt" else "|".join(meta["tools"])
 
 
+def same_registration(previous: dict, meta: dict) -> bool:
+    return hook_event(previous) == hook_event(meta) and _matcher(previous) == _matcher(meta)
+
+
 def _registrations(data: dict, meta: dict, claude_dir: Path) -> list[tuple[str, dict, dict]]:
     name = Path(meta["script_path"]).name
     if os.name == "nt":
@@ -571,6 +577,46 @@ def needs_rematch(data: dict, meta: dict, claude_dir: Path) -> bool:
                for event, item, _ in _registrations(data, meta, claude_dir))
 
 
+def _expected_handler(record: Record, meta: dict, claude_dir: Path) -> dict:
+    name = Path(meta["script_path"]).name
+    if os.name == "nt":
+        from .hook_compiler import hook_mode
+
+        rule = claude_dir / "hooks" / rule_file_name(name)
+        return rule_hook_entry(hook_program(), rule, hook_mode(meta), record.id)
+    return {"type": "command", "command": _command_for(name, claude_dir)}
+
+
+def _activation_settings(claude_dir: Path, record: Record, meta: dict, register: bool,
+                         unchanged: bool) -> tuple[bytes | None, dict, str | None, bool, bool]:
+    """A script-only correction may still place and replay the guard when
+    settings cannot be verified. Never treat that as a settings write."""
+    if not register:
+        return None, {}, None, False, False
+    raw, data, problem, bom, crlf = _read_settings_style(claude_dir / "settings.json")
+    if problem and not unchanged:
+        raise HookActivationError(f"{problem} — settings.json left untouched")
+    if unchanged and not problem:
+        mentions = _registrations(data, meta, claude_dir)
+        if mentions:
+            event, item, handler = mentions[0]
+            if (len(mentions) != 1 or event != hook_event(meta)
+                    or item.get("matcher") != _matcher(meta)
+                    or handler != _expected_handler(record, meta, claude_dir)):
+                problem = f"check settings.json for an edit or duplicate (expected {hook_event(meta)} {_matcher(meta)!r})"
+    return raw, data, problem, bom, crlf
+
+
+def _left_registration(steps: list[StepReceipt], progress: _Progress, problem: str,
+                       n_examples: int) -> ActivationResult:
+    note = f"registration left unchanged — {problem}"
+    steps.append(StepReceipt("warning", note))
+    return ActivationResult(
+        steps=tuple(steps), progress=progress, backup_note=note,
+        replay="ran" if n_examples else "skipped-no-examples",
+    )
+
+
 def _owned_previous(path: Path, record: Record, meta: dict, claude_dir: Path,
                     mentions: list[tuple[str, dict, dict]]) -> str | None:
     """Only move a single, unchanged handler. Siblings keep their matcher."""
@@ -581,15 +627,7 @@ def _owned_previous(path: Path, record: Record, meta: dict, claude_dir: Path,
     if (event != hook_event(meta) or not old or old == _matcher(meta)
             or set(item) != {"matcher", "hooks"}):
         return None
-    name = Path(meta["script_path"]).name
-    if os.name == "nt":
-        from .hook_compiler import hook_mode
-
-        rule = claude_dir / "hooks" / rule_file_name(name)
-        expected = rule_hook_entry(hook_program(), rule, hook_mode(meta), record.id)
-    else:
-        expected = {"type": "command", "command": _command_for(name, claude_dir)}
-    if handler != expected:
+    if handler != _expected_handler(record, meta, claude_dir):
         return None
     return old if old == _written_matcher(path, record, meta, claude_dir, handler) else None
 
@@ -605,6 +643,11 @@ def check_rematch(path: Path, record: Record, meta: dict, claude_dir: Path) -> N
         mentions = _registrations(data, meta, claude_dir)
         if _owned_previous(path, record, meta, claude_dir, mentions) is None:
             event, item, _ = mentions[0]
+            if event != hook_event(meta):
+                raise HookActivationError(
+                    f"{record.id}: the hook event changed from {event} to {hook_event(meta)}. "
+                    "Deactivate the old registration before changing the event."
+                )
             raise HookActivationError(
                 f"{record.id}: cannot move the {event} registration under matcher "
                 f"{item.get('matcher')!r} to {hook_event(meta)} {_matcher(meta)!r} — "
@@ -854,6 +897,7 @@ def activate(
     claude_dir: Path,
     register: bool = True,
     rematch_only: bool = False,
+    unchanged_registration: bool = False,
 ) -> ActivationResult:
     """Place the symlink; when ``register`` (the human path always
     passes the default, ``True``), also register + verify. See the
@@ -906,7 +950,8 @@ def activate(
     steps: list[StepReceipt] = []
     if os.name == "nt":
         return _activate_rule(
-            home, record, path, meta, list(tools), script_abs, claude_dir, register, rematch_only
+            home, record, path, meta, list(tools), script_abs, claude_dir, register,
+            rematch_only, unchanged_registration,
         )
 
     # ------------------------------------------------- Phase 1: prepare
@@ -936,7 +981,6 @@ def activate(
     if rematch_only and needs_placement:
         raise HookActivationError(f"{link} is missing — left the registration alone")
 
-    start_bytes: bytes | None = None
     command: str | None = None
     entry_json: str | None = None
     script_sha256: str | None = None
@@ -947,10 +991,10 @@ def activate(
     new_settings_bytes: bytes | None = None
     backup_path: Path | None = None
     old: str | None = None
-    if register:
-        start_bytes, data, problem, bom, crlf = _read_settings_style(settings_path)
-        if problem is not None:
-            raise HookActivationError(f"{problem} — settings.json left untouched")
+    start_bytes, data, warning, bom, crlf = _activation_settings(
+        claude_dir, record, meta, register, unchanged_registration,
+    )
+    if register and warning is None:
 
         command = _command_for(name, claude_dir)
         snippet = settings_snippet(
@@ -1072,6 +1116,9 @@ def activate(
                 "guard replay failed against the placed symlink — aborting "
                 "before registering (13 §7.4):\n  " + "\n  ".join(mismatches)
             )
+
+        if warning:
+            return _left_registration(steps, progress, warning, n_examples)
 
         # Replays run external examples. A permission approval or another
         # editor may have changed the file while they ran.
@@ -2157,6 +2204,7 @@ def _activate_rule(
     claude_dir: Path,
     register: bool,
     rematch_only: bool = False,
+    unchanged_registration: bool = False,
 ) -> ActivationResult:
     """:func:`activate` on native Windows: the rule file instead of the
     symlink, the exec-form entry instead of the shell command."""
@@ -2206,16 +2254,15 @@ def _activate_rule(
     entry_json = json.dumps(item, sort_keys=True)
     script_sha256 = hashlib.sha256(current_script.encode("utf-8")).hexdigest()
 
-    start_bytes: bytes | None = None
     changed = False
     brought_forward = False
     new_settings_bytes: bytes | None = None
     backup_path: Path | None = None
     old: str | None = None
-    if register:
-        start_bytes, data, problem, bom, crlf = _read_settings_style(settings_path)
-        if problem is not None:
-            raise HookActivationError(f"{problem} — settings.json left untouched")
+    start_bytes, data, warning, bom, crlf = _activation_settings(
+        claude_dir, record, meta, register, unchanged_registration,
+    )
+    if register and warning is None:
         mentions = _mentions(data, rule_path)
         old = _owned_previous(path, record, meta, claude_dir, mentions)
         if rematch_only and (state == "absent" or old is None):
@@ -2310,6 +2357,9 @@ def _activate_rule(
                 "before registering (13 §7.4):\n  " + "\n  ".join(mismatches)
             )
         n_examples = len(placed.examples)
+
+        if warning:
+            return _left_registration(steps, progress, warning, n_examples)
 
         # Replays run external examples. A permission approval or another
         # editor may have changed the file while they ran.
