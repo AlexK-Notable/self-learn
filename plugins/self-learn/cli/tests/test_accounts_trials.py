@@ -214,6 +214,30 @@ def test_trial_stops_when_the_real_cost_reaches_the_ceiling(home, monkeypatch, w
     assert "--max-usd" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("cap", [True, False])
+def test_a_call_dearer_than_its_booking_ends_the_trial_as_failed(home, monkeypatch, web, capsys, cap):
+    """The provider reports far more input than the text can hold. The charge is kept whole, answer or not."""
+    capture(home, monkeypatch, 2)
+    beyond = copy.deepcopy(OK)
+    beyond[1][-1]["response"]["usage"].update(output_tokens=59_000, total_tokens=59_000 + OA["input_tokens"])
+    web[0].extend([beyond, OK])
+    worst = prices.worst(OPEN, len(additions.told(STEP, "openai", "return JSON") + "Question 1"))
+    assert trial("--count", "1" if cap else "2", *(["--max-usd", str(worst)] if cap else [])) == 1
+    out = capsys.readouterr().out
+    assert len(web[1]) == 1 and "1 answered" in out and "more than the most" in out
+    (path,) = (folder(home) / "trials").glob("*.json")
+    saved = json.loads(path.read_text())
+    (month,) = json.loads((folder(home) / "openai-spend.json").read_text()).values()
+    assert float(saved["spent"]) == pytest.approx(month["api"]["usd"]) and float(saved["spent"]) > worst
+    assert saved["over_booking"] and rows(home, "job_status FROM runs WHERE job='trials'") == [("failed",)]
+
+
+def test_which_steps_have_an_addition():
+    assert set(additions._TEXT) == {("occasions.read", "openai"), ("occasions.judge", "openai")}
+    for (step, account), text in additions._TEXT.items():
+        assert text.strip() and additions.told(step, account, "Rules") == "Rules\n\n" + text
+
+
 def test_an_addition_reaches_only_its_step_and_account(home, monkeypatch, web):
     """After the instructions, once, booked with them, and never in a Claude session or a kept exchange."""
     monkeypatch.setattr(additions, "_TEXT", {(STEP, "openai"): "Hold back."})
@@ -230,6 +254,8 @@ def test_an_addition_reaches_only_its_step_and_account(home, monkeypatch, web):
     assert trial() == 0
     assert [body["input"][0]["content"] for body in web[1]] == ["return JSON\n\nHold back."] * 2
     assert booked == [len("return JSON\n\nHold back.question")] * 2
+    saved = [json.loads(p.read_text())["exchanges"][0] for p in (folder(home) / "trials").glob("*.json")]
+    assert [(x["instructions"], x["addition"]) for x in saved] == [("return JSON", "Hold back.")] * 2
     assert additions.told("occasions.check", "openai", "x") == additions.told(STEP, "gemini", "x") == "x"
 
 

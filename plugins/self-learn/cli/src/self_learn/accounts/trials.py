@@ -15,7 +15,7 @@ from typing import Any
 
 from .. import grants, settings, usage
 from ..usage.context import ONE_TURN
-from . import exchanges, keys, prices, route
+from . import additions, exchanges, keys, prices, route
 from .errors import CallFailed
 
 
@@ -122,7 +122,8 @@ def run(home: Path, args: argparse.Namespace) -> int:
                 trial=trial,
                 by_hand=True,
             )
-            result = dict(sample, request=tag.request)
+            own, added = additions.parts(args.step, account, sample["instructions"])
+            result = dict(sample, request=tag.request, instructions=own)
             try:
                 stop.calling = True
                 if stop.code:
@@ -137,10 +138,12 @@ def run(home: Path, args: argparse.Namespace) -> int:
             finally:
                 stop.calling = False
             results.append(result)
+            if result.get("sends"):
+                result["addition"] = added
             if "failure" in result:
                 failures[result["failure"]] += 1
             try:
-                data = dict(report, spent=str(trial.spent), held=str(trial.held), interrupted=bool(stop.code))
+                data = dict(report, spent=str(trial.spent), held=str(trial.held), over_booking=trial.over_booking, interrupted=bool(stop.code))
                 path = exchanges.save(home, run.id, data)
                 if stop.code and not data["interrupted"]:
                     exchanges.save(home, run.id, dict(data, interrupted=True))
@@ -154,7 +157,9 @@ def run(home: Path, args: argparse.Namespace) -> int:
         print(f"The calls cost ${trial.spent:.4f}.")
         if trial.held:
             print(f"Another ${trial.held:.4f} counts for calls whose cost is not known, at the most they could have cost.")
-        if trial.stopped:
+        if trial.over_booking:
+            print("Stopped because a call cost more than the most it should have cost, so --max-usd cannot be relied on.")
+        elif trial.stopped:
             print("Stopped because the next call could have taken the cost past --max-usd.")
         if path:
             print(f"Compare the answers in {path}")
@@ -162,5 +167,6 @@ def run(home: Path, args: argparse.Namespace) -> int:
             run.raised = "KeyboardInterrupt"
             print("Trial cut short. The comparison includes the answers received so far.")
             return stop.code
-        run.status = "failed" if failures else "ok"
-        return int(bool(failures))
+        bad = bool(failures) or trial.over_booking
+        run.status = "failed" if bad else "ok"
+        return int(bad)

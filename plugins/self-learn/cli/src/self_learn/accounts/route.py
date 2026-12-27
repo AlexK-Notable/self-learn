@@ -67,7 +67,9 @@ def allowance(take: Before, halt: threading.Event | None = None):
 class Trial:
     """*spent* is what calls really cost, *held* the most that those could
     have cost whose real cost nobody can say. A trial makes one call at a
-    time, so a call that fits can never take the real cost past *maximum*."""
+    time, so a call that fits keeps the real cost within *maximum*, as long as
+    it costs no more than was booked for it. One that did is *over_booking*:
+    its whole cost counts, and no call follows it."""
 
     account: str
     model: str
@@ -75,6 +77,7 @@ class Trial:
     spent: Decimal = Decimal(0)
     held: Decimal = Decimal(0)
     stopped: bool = False
+    over_booking: bool = False
 
     def fits(self, worst: Decimal) -> bool:
         if self.maximum is not None and self.spent + self.held + worst > self.maximum:
@@ -87,7 +90,9 @@ class Trial:
     def settle(self, worst: Decimal, cost: float | None) -> None:
         if cost is not None:
             self.held -= worst
-            self.spent += Decimal(str(cost))
+            self.spent += (real := Decimal(str(cost)))
+            if real > worst:
+                self.stopped = self.over_booking = True
 
 
 @dataclass(frozen=True)
