@@ -418,8 +418,9 @@ The nightly reader and its second look run on the dedicated key when `occasions.
 and the rates. The seam checks the child's final environment again, including caller overrides. A booking allows
 one launch. The other jobs use the plan unless explicitly configured otherwise (02 §3a.22).
 
-Check the sign-in against `claude auth status --json` at host startup and after four hours. The API key must be
-confirmed. A definite other payer holds sessions on the plan. An unclear status leaves them running with a notice.
+Check the sign-in against `claude auth status --json` at host startup and after four hours. Retry an unclear answer
+after five minutes. The API key must be confirmed. For the plan and explicitly chosen Bedrock, only a definite other
+payer holds sessions. An unclear status raises one notice and a warning, even when only the key is affected.
 User-enabled Claude usage credits may cost extra even on the plan.
 
 **The variable.** The key is read from `SELF_LEARN_ANTHROPIC_API_KEY` in the

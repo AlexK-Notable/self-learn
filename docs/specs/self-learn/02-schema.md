@@ -7694,19 +7694,21 @@ HTTP status and nothing the provider wrote.
 
 **What is said of a key** is "present" or "not set", with the variable's name; the host's heartbeat says which it has.
 An error from OpenAI or Google becomes its status and its `error.code`, and the code only when it is on the client's own
-list, else `unrecognised`.
+list, else `unrecognised`. When OpenAI sends a null or absent code, `error.type` of `invalid_request_error` still
+means `bad-request`.
 
 **Diagnostics of a paid Claude session** can repeat the key. `_map_result_message` and every other place in
 `invocation_sdk/backend.py` that logs or returns a failure first classify the raw words in memory, then pass them
 through `keys.clean`, and only then log them, raise them, put them in an outcome or journal them. `keys.clean` takes out
-a held key of any length and every run of five or more of its characters; the public beginning that all keys of a
-provider share does not count. Text a model wrote goes through it too, on every account, before a callback, a journal or
-a file gets it. Of streamed text the last four characters, or as many as could begin a shorter key, wait for the next
-piece, and what is left is cleaned at the end.
+a whole held key of any length. It also takes out every run of five or more characters wholly inside the secret part.
+The public beginnings are `sk-ant-api03-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-` and `AIzaSy`. For any other beginning
+the whole key is secret. Text a model wrote goes through the same check on every account before a callback, a journal
+or a file gets it. In a stream the last four characters and any longer possible beginning of a whole key wait for
+the next piece. The last piece is cleaned at the end.
 
 **A held key in the text itself**, whole and of any length, ends the call before a brief file is written or anything is
 booked or sent, to Claude too (`held-key`, a fault of the text). That is an exact match and no guess, unlike the secret
-scan below.
+scan below. The reader counts a try for that text. The steward and overseer have no reason to wait for a new login.
 
 **Who a Claude session would bill** is decided on the child's final environment: this process's, the caller's
 `extra_env` and what the seam lays over both. Two checks (`payer.py`):
@@ -7728,10 +7730,11 @@ Claude Code updates itself, and a renamed field must not stop every nightly job.
 closes anything. While it is not confirmed there is **one** notice, taken back when an answer is clear again, and a WARN
 in `doctor accounts`: that self-learn could not confirm who pays, with what it got. That is the error's kind or the
 values of those three fields, cleaned and cut to 40 characters each, never the rest of the answer, which holds the
-person's address.
+person's address. An unconfirmed key also raises this notice and warning. A clear answer for the login cannot clear
+a warning about the key. Chat runs this check off the web server's event loop.
 
-**When it is asked**: as the host starts, then before a session when the last answer is more than four hours old, and by
-`doctor accounts`; never for each session. The answer is saved in `<cache>/accounts/payer.json`, one for each set of the
+**When it is asked.** The host asks at startup. A session asks again after four hours for a clear answer or five minutes
+for an error or unclear answer. `doctor accounts` asks at once. The answer is saved in `<cache>/accounts/payer.json`, one for each set of the
 names below that are switched on (the names, no values), so that short commands use it too. The check by name still runs
 for every session.
 
@@ -7754,11 +7757,13 @@ billable key or token in their final environment, `extra_env` included, is empti
 person stay outside this:
 
 - `provider.name: bedrock` in self-learn's own settings. The agent jobs run on Bedrock as today; `apiProvider` `bedrock`
-  is then the clear answer. One-turn calls refuse it, as they do today. A `CLAUDE_CODE_USE_BEDROCK` that is only
+  confirms it. A definite other provider holds those jobs. An unclear answer lets them run with the same notice and
+  warning as for the login. One-turn calls refuse Bedrock as today. A `CLAUDE_CODE_USE_BEDROCK` that is only
   exported is no such choice.
 - `accounts.other_sign_in`, off as shipped, for a person who has no plan and signs in to Claude Code with a key, a
   Console account or a cloud. On, these sessions run on whatever that is, nothing is emptied, and self-learn sets no
-  limit. It opens nothing for one-turn calls.
+  limit. The settings page counts the exported key held by the service when it says who pays. This switch opens
+  nothing for one-turn calls.
 
 #### The one call
 
@@ -7845,7 +7850,9 @@ times as much for output. The Claude table stays as it is. Sources: `developers.
 model's page; `ai.google.dev/gemini-api/docs/pricing.md.txt`, `…/caching.md.txt`;
 `platform.claude.com/docs/en/about-claude/pricing.md`.
 
-**Requests.** Both clients stream, so that a long answer does not leave the connection silent.
+**Requests.** Both clients stream, so that a long answer does not leave the connection silent. One deadline covers the
+name lookup, every address tried, the TLS handshake, sending and every read. A failure before the POST begins gives
+the booking back. From the start of the POST the request counts as sent.
 
 | | OpenAI | Gemini |
 |---|---|---|
@@ -7862,6 +7869,9 @@ model's page; `ai.google.dev/gemini-api/docs/pricing.md.txt`, `…/caching.md.tx
 | Cut off | `response.incomplete` with the reason `max_output_tokens` | `interaction.completed` with the status `incomplete` |
 | The end | `response.completed`; `response.incomplete`, `response.failed`, `error` | `interaction.completed` with its `status`, which carries no text; `error` |
 
+- **The answering model.** The final `model` may be the requested name alone or that name followed by a dash and a
+  calendar date (`YYYY-MM-DD`) or numeric version (possibly dotted or prefixed with `v`). Use the booked rates.
+  Any other name means `unexpected-model` and keeps the booking.
 - **Thinking is paid for as output at both.** OpenAI's `output_tokens` contains it. For Gemini, output is
   `total_output_tokens` plus `total_thought_tokens`.
 - **Input.** OpenAI's `input_tokens` and Gemini's `total_input_tokens` contain the cached tokens
@@ -7889,7 +7899,9 @@ One record for each account that costs money, in the form of §3a.18, with its l
   report whose counts agree with each other.
 - **Given back** only when nothing was sent, or when the provider says that it does not bill such a request:
   - `anthropic-key`: the first request was refused with a 4xx, as in §3a.18, and that is proven: the status came as a
-    field and not out of the words, and the session brought no reply and no usage before it. ("Failed requests aren't
+    field and not out of the words, and the session brought no reply and no usage before it. Claude Code's
+    `<synthetic>` error message with zero counts is a diagnostic. An earlier real reply still counts, and the final
+    result must confirm zero usage. ("Failed requests aren't
     charged", `support.claude.com`, article 8977456, 2026-12-26.)
   - `gemini`: HTTP status 4xx or 5xx, as its billing page says.
   - `openai`: nothing that was sent. Its pages on prices, errors and rate limits do not say what a failed request costs.
@@ -8112,7 +8124,7 @@ is run through a function that tests replace, and under pytest it never starts t
 once to see its test fail.
 
 1. **Keys.** A provider repeats the key and the prompt in its error, headers, stream and a split delta; no file under
-   the ledger or cache, exception, outcome, callback, row or printed line has five characters of the key in a row (a
+   the ledger or cache, exception, outcome, callback, row or printed line has five secret characters in a row (a
    model's text too, across two pieces and at the end of a stream), also with a key shorter than that. A key in the
    prompt writes no brief and sends nothing. A redirect is refused, for embeddings too. Git, a hook, the version check
    and an unpaid session get none of the five names; the detached mining run, `mine kick` from the UI and the host's
