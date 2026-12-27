@@ -212,7 +212,7 @@ def test_the_schema_and_the_method_carry_tasks_only_while_it_is_on():
     assert "tasks" not in contract.model_output_json_schema(tasks=False)["properties"]
     on, version = engine.shared_instructions(tasks=True)
     off, _ = engine.shared_instructions(tasks=False)
-    assert version == "4"
+    assert version == "5"
     assert "## Unfinished work" in on and "## Unfinished work" not in off
     assert "<!-- tasks:" not in on and "<!-- tasks:" not in off
     # off, the method reads exactly as it did before the section existed

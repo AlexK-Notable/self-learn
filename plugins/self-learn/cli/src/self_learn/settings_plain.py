@@ -172,8 +172,9 @@ _TABLE: dict[str, Plain] = {
         "first, that check is not counted, and self-learn checks the work again another night."),
     "miner.read_tokens": _p("nightly", "Session size before reading in parts",
         "Self-learn counts the outline and the work it needs to open, in tokens (words or pieces of words). "
-        "Above this estimate it reads the session in parts so a summary is less likely to replace the details. "
-        "A smaller number means more calls and can leave more sessions for another night."),
+        "Above this estimate it tries to read in parts so a summary is less likely to replace the details. "
+        "If the outline alone reaches this size, it keeps the read together because every part needs the outline. "
+        "Smaller parts can mean more calls and leave more sessions for another night."),
     "miner.spine_tokens": _p("nightly", "Session size before shortening",
         "When a session is longer than this many tokens (a token is a word or a piece of one), self-learn shortens "
         "what the agent wrote before reading the session for lessons. Self-learn never shortens your own words and "

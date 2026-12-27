@@ -336,6 +336,11 @@ class Plan:
     retry_of: str | None = None
     parts: list[Plan] = field(default_factory=list)
 
+    @property
+    def page_tokens(self) -> int:
+        assert self.spine is not None
+        return self.read_tokens - self.spine.tokens_est
+
     def missing(self) -> dict[int, tuple[int, ...]]:
         if self.reader is None:
             return {}
@@ -442,26 +447,39 @@ def plan_session(
         # The last part repeats the full outline, including all typed
         # history. Don't multiply that cost if it already fills the read.
         if sp.tokens_est < read_tokens < current.read_tokens:
-            # Prefer a complete exchange. Within a single long exchange
-            # split before a later assistant message, never inside a row.
-            work = [n for n in range(lo, hi + 1) if (e := session.entries[n - 1])
-                    and e.get("type") == "assistant"
-                    and any(b.get("type") in ("text", "tool_use") for b in refs._blocks(e))]
-            # Never spend a call on the metadata before the first turn.
-            earliest = min([*work, *(n for n in sp.typed_lines if n >= lo)], default=hi)
-            cuts = [n for n in sp.typed_lines if earliest < n <= hi] or work[1:]
-            if cuts:
-                cut = cuts[(len(cuts) - 1) // 2]
+            for cut in _cuts(current):
                 left, right = part(lo, cut - 1), part(cut, hi)
-                # Keep a cut only if both halves fit or it buys at least
-                # ten percent headroom on the larger read.
-                peak = max(left.read_tokens, right.read_tokens)
-                if peak <= read_tokens or peak * 10 <= current.read_tokens * 9:
+                # The repeated outline cannot shrink on the right. Measure
+                # the saving on the pages that can actually be divided.
+                if (max(left.read_tokens, right.read_tokens) <= read_tokens or
+                        max(left.page_tokens, right.page_tokens) * 10 <= current.page_tokens * 9):
                     pending.extend([right, left])
-                    continue
+                    break
+            else:
+                ready.append(current)
+            continue
         ready.append(current)
     ready[0].parts = ready[1:]
     return ready[0]
+
+
+def _cuts(plan: Plan):
+    """Try a turn boundary, then a message boundary in the heaviest turn."""
+    sp, reader = plan.spine, plan.reader
+    assert sp is not None and reader is not None
+    work = [n for n in range(sp.first_line, sp.last_line + 1) if (e := sp.session.entries[n - 1])
+            and e.get("type") == "assistant"
+            and any(b.get("type") in ("text", "tool_use") for b in refs._blocks(e))]
+    earliest = min([*work, *(n for n in sp.typed_lines if n >= sp.first_line)], default=sp.last_line)
+    turns = [n for n in sp.typed_lines if earliest < n <= sp.last_line]
+    if turns:
+        yield turns[(len(turns) - 1) // 2]
+    if not plan.required:
+        return
+    turn = max(plan.required, key=lambda k: sum(len(reader.pages(k)[n - 1]) for n in plan.required[k]))
+    messages = [n for n in work if sp.stretch_of(n) == turn]
+    if len(messages) > 1:
+        yield messages[len(messages) // 2]
 
 
 def _read_size(sp: Spine, reader: tools_mod.SessionTools, required: Mapping[int, tuple[int, ...]]) -> int:

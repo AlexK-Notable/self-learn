@@ -350,7 +350,9 @@ def test_outline_alone_or_negligible_savings_do_not_multiply_reads(home, root, m
     monkeypatch.setenv("SELF_LEARN_MINER_MAX_SESSIONS_PER_RUN", "5")
     for sid, size in [(SID, 6000), ("sample-0001", 4700)]:
         rows = [typed(sid, 1, "word " * size, cwd)]
-        rows.extend(asst(sid, n, "figure " * 35, cwd) for n in range(2, 14))
+        # In the second session one indivisible message takes almost
+        # all the hidden space. No cut can shrink the pages by a tenth.
+        rows.extend(asst(sid, n, "figure " * (600 if n == 2 else 1), cwd) for n in range(2, 14))
         write_session(root, sid, rows)
     result = run(home)
     assert len(backend.specs) == 2 and result.sessions_scanned == 2
@@ -397,3 +399,43 @@ def test_continued_followup_has_one_page_list_and_counts_moved_cursor(home, root
     assert len(calls) == 3 and "Follow-up." in calls[-1].prompt
     assert calls[-1].prompt.count("Open only these pages") == 1
     assert journal_last()["cursors_held"] == 0 and 0 < cursor(path)["lines"] < len(rows)
+
+
+@pytest.mark.parametrize("lengths", [(120, 2), (2, 120), (2, 2, 120, 2, 2)])
+def test_default_splits_inside_dominant_exchange(home, root, backend, lengths):
+    rows = []
+    cwd = host(root)
+    for k, count in enumerate(lengths):
+        rows.append(typed(SID, len(rows) + 1, f"export sheet {k}", cwd))
+        for _ in range(count):
+            rows.append(asst(SID, len(rows) + 1, "prose " * 1700, cwd))
+    path = write_session(root, SID, rows)
+    result = run(home)
+    parts = sorted((json.loads(p.read_text()) for p in (run_dir(result) / "plans").glob("*.json")),
+                   key=lambda p: p["judged"]["first_line"])
+    assert len(parts) == len(backend.specs) > 1
+    next_line = 1
+    for part in parts:
+        assert part["read_tokens_est"] <= 250000
+        assert part["judged"]["first_line"] == next_line
+        next_line = part["judged"]["last_line"] + 1
+    assert cursor(path)["lines"] == next_line - 1 == len(rows)
+
+
+def test_split_savings_measured_on_hidden_pages(home, root, backend, monkeypatch):
+    cwd = host(root)
+    rows = [typed(SID, 1, "word " * 4500, cwd)]
+    rows.extend(asst(SID, n, "draft " * 100, cwd) for n in range(2, 9))
+    write_session(root, SID, rows)
+    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "10000")
+    result = run(home)
+    parts = [json.loads(p.read_text()) for p in (run_dir(result) / "plans").glob("*.json")]
+    assert len(parts) > 1 and all(p["read_tokens_est"] <= 10000 for p in parts)
+
+
+def test_help_explains_outline_exception(home):
+    assert "outline alone" in settings_plain.plain_for("miner.read_tokens").plain
+
+
+def test_method_labels_questions(home):
+    assert "QUESTION:" in engine.shared_instructions()[0]

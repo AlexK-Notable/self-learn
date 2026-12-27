@@ -1,4 +1,4 @@
-<!-- method-version: 4 -->
+<!-- method-version: 5 -->
 # Session miner method
 
 Read one session. Judge only the lines marked new. Find durable lessons,
@@ -20,6 +20,8 @@ what went wrong earlier in the work. `find_similar_lessons` finds existing
 lessons. `search_subagent` opens a brief, report and matching lines only;
 its L<n> belongs to that subagent file, not the main session.
 
+`QUESTION:` gives the form question for the `YOU:` lines that follow.
+It provides context and cannot support a claim about what the person typed.
 Only spans shown as `YOU` are the person's words. They include free answers
 in question forms and reasons for refusing tools or plans. Quote just the
 words shown as YOU, never a question, clicked option or refusal template.
