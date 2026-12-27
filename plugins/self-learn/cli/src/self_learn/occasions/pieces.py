@@ -204,19 +204,75 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
     return added
 
 
-def _exclude(db, session):
+def _own_work(cwd):
+    # Before recognizable openings, these jobs already used private work
+    # folders. Scheduled jobs can have their own cache root.
+    tail = Path(cwd or "").parts[-4:]
+    return (len(tail) == 4 and tail[0] == "self-learn" and re.fullmatch(r"home-[0-9a-f]{8}", tail[1])
+            and tail[2] in ("lesson-titles", "portrait", "occasions") and tail[3] == "work")
+
+
+def own_sessions(store):
+    """Sessions already cut before their openings were recognized. Only
+    the first main piece may supply an opening, never a later quotation."""
+    own = set()
+    for session, cwd, text, _ in store.db.execute("""
+            SELECT session,cwd,substr(text,1,512),min(start) FROM pieces
+            WHERE agent IS NULL GROUP BY session"""):
+        opening = re.match(r"^L[0-9]+ (?:USER|BRIEF) (.*)", text)
+        if _own_work(cwd) or (opening and miner._is_self_prompt(opening[1])):
+            own.add(session)
+    return own
+
+
+def _exclude(db, sessions):
     # A new skip entry also applies to yesterday's queued work.
-    ids = "SELECT id FROM pieces WHERE session=?"
+    arg = (json.dumps(list(sessions)),)
+    where = "session IN (SELECT value FROM json_each(?))"
+    ids = "SELECT id FROM pieces WHERE " + where
     for table, column in (("moments", "piece_id"), ("search_hits", "piece_id"), ("vectors", "id")):
-        db.execute(f"DELETE FROM {table} WHERE {column} IN ({ids})", (session,))
-    db.execute("DELETE FROM occasions WHERE session=?", (session,))
-    db.execute("DELETE FROM pieces WHERE session=?", (session,))
-    db.execute("DELETE FROM files WHERE session=?", (session,))
+        db.execute(f"DELETE FROM {table} WHERE {column} IN ({ids})", arg)
+    for table in ("occasions", "pieces", "files"):
+        db.execute(f"DELETE FROM {table} WHERE {where}", arg)
+
+
+def remove_own(store):
+    """Remove old work and its search completions in one transaction.
+    A saved judge answer lists all candidate pieces together, without
+    saying which lessons were paired with the rejected ones."""
+    sessions = own_sessions(store)
+    if not sessions:
+        return
+    db = store.db
+    with db:
+        ids = {key for key, in db.execute("SELECT id FROM pieces WHERE session IN (SELECT value FROM json_each(?))",
+                                         (json.dumps(list(sessions)),))}
+        again = set()
+        for saved in store.answers():
+            answer = saved["answer"]
+            if answer.get("part") != "search" or ids.isdisjoint(saved["piece_ids"]):
+                continue
+            keep = [key for key in saved["piece_ids"] if key not in ids]
+            answer["hits"] = [hit for hit in answer.get("hits", []) if hit["piece_id"] not in ids]
+            for row in answer.pop("finished", []):
+                # A later clean search already repaired this lesson.
+                rid = row["lesson"]
+                if not db.execute("SELECT 1 FROM searches WHERE lesson=? AND julianday(at)>julianday(?)",
+                                  (rid, row["at"])).fetchone():
+                    again.add(rid)
+            db.execute("UPDATE answers SET piece_ids=?, answer=? WHERE call=?",
+                       (json.dumps(keep), json.dumps(answer), saved["call"]))
+        if again:
+            db.executemany("DELETE FROM searches WHERE lesson=?", ((rid,) for rid in again))
+            db.executemany("INSERT OR REPLACE INTO meta VALUES (?, '1')", (("search-again:" + rid,) for rid in again))
+            db.execute("DELETE FROM meta WHERE key='search_attempt'")
+        _exclude(db, sessions)
 
 
 def refresh(home, store, now) -> int:
     """Return newly due pieces. Only changed files and newly quiet tails
     need parsing. Keep cut work if its source disappears or shrinks."""
+    remove_own(store)
     root = miner.transcripts_root(home)
     db = store.db
     files = {s: (stamp, settled, own) for s, stamp, settled, own in
@@ -233,8 +289,8 @@ def refresh(home, store, now) -> int:
     held = 0
     changed = []
     with db:
-        for session in skipped:
-            _exclude(db, session)
+        if skipped:
+            _exclude(db, skipped)
         for path, session, sub in skill_loads._transcript_files(root):
             if session in skipped or (sub and session in own_sessions) or not skill_loads._SESSION_RE.fullmatch(session):
                 continue
@@ -253,7 +309,7 @@ def refresh(home, store, now) -> int:
                     continue
                 if not sub and skill_loads._is_self_session(path):
                     skipped.add(session)
-                    _exclude(db, session)
+                    _exclude(db, [session])
                     db.execute("INSERT INTO files VALUES (?,?,?,?,1)", (source, session, stamp, True))
                     continue
                 agent = Path(*path.relative_to(root).parts[2:]).as_posix() if sub else None
@@ -284,6 +340,12 @@ def refresh(home, store, now) -> int:
                 if os.name == "nt" and not discovery.proof(lines, session)[0]:
                     continue
                 entries = [refs._entry(line) for line in lines]
+                folder = next((e["cwd"] for e in entries if e and isinstance(e.get("cwd"), str)), None)
+                if not agent and _own_work(folder):
+                    skipped.add(session)
+                    _exclude(db, [session])
+                    db.execute("INSERT INTO files VALUES (?,?,?,?,1)", (source, session, stamp, True))
+                    continue
                 count = _cut(db, path, session, agent, source, entries, sent, settled, now)
             except FileNotFoundError:
                 continue
