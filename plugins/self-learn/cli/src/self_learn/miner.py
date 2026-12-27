@@ -3822,7 +3822,8 @@ def _run_session_engine(
                 plan = engine_mod.plan_session(
                     s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=judged,
                     spine_tokens=cfg.spine_tokens, index=index, read_tokens=cfg.read_tokens,
-                    max_parts=cfg.max_sessions - len(to_call), continuing=s.continuing,
+                    max_parts=min(max(1, cfg.max_sessions - 1), cfg.max_sessions - len(to_call)),
+                    continuing=s.continuing,
                     records=mining_flags.for_session(home, s.session_id, records),
                     # a preview's tools read its own copy of the index, never the live file
                     index_file=(index.path if index is not None else folder.path / "copies" / "no-index")
@@ -3862,8 +3863,9 @@ def _run_session_engine(
             + ")"
         )
     skipped = Counter(p.skip for p in plans if p.skip)
-    summary.update(sessions=len(plans), skipped=dict(sorted(skipped.items())), deferred=deferred,
-                   to_call=len(to_call), judged_uuids=uuid_info)
+    ready_sources = {s.session_id for s, _, _ in to_call}
+    summary.update(sessions=len(ready_sources) + sum(skipped.values()), skipped=dict(sorted(skipped.items())),
+                   deferred=deferred, to_call=len(ready_sources), judged_uuids=uuid_info)
 
     # Flood gate (§8 Q3): nothing is called and no cursor moves; no
     # waiting answer lands either (`drain` checks the gate for every run)
@@ -3874,7 +3876,7 @@ def _run_session_engine(
     gated = bool(to_call) and not preview and gate_closed()
     calling = bool(to_call) and not gated
     if gated:
-        usage.limit("miner.pending_gate", gate_seen["pending"], left=len(to_call), value=gate_seen["gate"], home=home)
+        usage.limit("miner.pending_gate", gate_seen["pending"], left=len(ready_sources), value=gate_seen["gate"], home=home)
     else:
         usage.limit("miner.max_sessions_per_run", 0, len(to_call), left=over, value=cfg.max_sessions, home=home)
 
@@ -3887,6 +3889,9 @@ def _run_session_engine(
     calls: dict[str, engine_mod.CallRecord] = {}
     stopped = False
     results: dict[str, engine_mod.SessionResult] = {}
+    sources_by_id = {p.session_id: s for s, p, _ in to_call}
+    gaps: dict[str, dict[int, tuple[int, ...]]] = {}
+    followups: dict[str, engine_mod.Plan] = {}
     model = base["model"]  # read once a run: asked of every call, and recorded
     if calling:
         shared_path = folder.put("shared-instructions.md", shared_text)
@@ -3905,17 +3910,26 @@ def _run_session_engine(
                 disallowed_tools=READER_DISALLOWED_TOOLS, log=log, sweep=not preview, model=model,
             )
 
-        calls, stopped, retries = engine_mod.read_sessions(
+        roots = list(dict.fromkeys([transcripts_root(home), *refs.transcript_roots(home)]))
+
+        def check(plan: engine_mod.Plan, rec: engine_mod.CallRecord) -> engine_mod.SessionResult:
+            return engine_mod.check_session(
+                plan, rec, run_id=run_id, model=model, method_version=method_version, roots=roots,
+                judged_uuids=plan_judged.get(plan.retry_of or plan.session_id, snapshot),
+                known_records=known_records, search_mode=search_mode, sent=sent,
+            )
+
+        calls, stopped, retries, results = engine_mod.read_sessions(
             [plan for _s, plan, _h in to_call], folder=folder, make_spec=make_spec, call=_session_call,
-            parallel=cfg.parallel, max_usd=cfg.max_usd, max_sessions=cfg.max_sessions,
+            parallel=cfg.parallel, max_usd=cfg.max_usd, max_sessions=cfg.max_sessions, check=check, records=records,
         )
-        sources_by_id = {p.session_id: s for s, p, _ in to_call}
-        unopened = [{"session": s.session_id, "turn": k, "pages": list(ns)}
-                    for s, p, _ in to_call if calls[p.session_id].started
-                    for k, ns in p.missing().items()]
-        jbase["unopened"] = summary["unopened"] = unopened
+        for key, res in results.items():
+            # A tool can serve every page before the answer fails.
+            # For a failed retry, all pages requested of it remain due.
+            gaps[res.plan.retry_of or key] = res.plan.missing() if res.status == "ok" else res.plan.required
         for retry in retries:
             assert retry.retry_of is not None
+            followups[retry.retry_of] = retry
             plans.append(retry)
             to_call.append((sources_by_id[retry.retry_of], retry, False))
             plan_judged[retry.session_id] = plan_judged[retry.retry_of]
@@ -3930,42 +3944,39 @@ def _run_session_engine(
                 usage.limit("miner.spine_tokens", plan.spine.tokens_whole, item=plan.session_id, value=cfg.spine_tokens, home=home,
                             left=int(plan.spine.tokens_est < plan.spine.tokens_whole), left_as="shortened")
 
-        # ---- check
-        roots = list(dict.fromkeys([transcripts_root(home), *refs.transcript_roots(home)]))
-        for _s, plan, _halt in to_call:
-            rec = calls[plan.session_id]
-            if not rec.started:
-                continue
-            res = engine_mod.check_session(
-                plan, rec, run_id=run_id, model=model, method_version=method_version, roots=roots,
-                judged_uuids=plan_judged.get(plan.session_id, snapshot), known_records=known_records,
-                search_mode=search_mode, sent=sent,
-            )
-            results[plan.session_id] = res
-            engine_mod.save_result(folder, res)
+
+    called_sources = {s.session_id for s, p, _ in to_call if p.session_id in results}
+    successful_sources = {s.session_id for s, p, _ in to_call
+                          if p.session_id in results and results[p.session_id].status == "ok"}
+    attempts = sum(max(1, res.call.attempts) for res in results.values())
+    summary["calls"] = attempts
     ok = [(s, results[p.session_id], halt) for s, p, halt in to_call
           if p.session_id in results and results[p.session_id].status == "ok"]
 
     # ---- save: each checked answer is written as a waiting answer before
-    # anything of it lands. Once it is on disk, the judged-uuid store
-    # learns from it and the session's cursor moves: the model is never
-    # asked about those lines again. A failed call or check saves, moves
-    # and teaches nothing; the session is called again later.
+    # anything of it lands. Keep drafts even for an incomplete read,
+    # but let the next night return to a gap. Save the follow-up first
+    # so only a durable pair can move the cursor past that part.
     saved: dict[str, mining_waiting.Answer] = {}
     uuid_info.setdefault("added", 0)
+    moved: set[str] = set()
     if not preview:
         today = datetime.now(timezone.utc).date()
         # A later part may succeed across a gap. Save its lessons, but
         # never move the cursor beyond the first unsaved part. A partial
         # cursor must not carry the full file size (walk skips equal sizes).
         progress: dict[str, int] = {}
-        for original, res, halt in ok:
+        for original, res, halt in sorted(ok, key=lambda row: row[1].plan.retry_of is None):
             sid = original.session_id
             key = res.plan.session_id
             spine = res.plan.spine
             assert spine is not None
             upto = progress.get(sid, original.start_line)
-            if not res.plan.retry_of and spine.first_line == upto + 1:
+            retry = followups.get(key)
+            if retry and retry.session_id not in saved:
+                gaps[key] = retry.required
+            complete = not res.plan.retry_of and not gaps.get(key)
+            if complete and spine.first_line == upto + 1:
                 upto = spine.last_line
             else:
                 halt = False
@@ -3977,11 +3988,13 @@ def _run_session_engine(
             # only through that claimer's own save (a cited one too)
             judged = plan_judged.get(key, snapshot)
             others = judged - snapshot
-            # A second look only covers the missed pages. If the original
-            # was malformed or could not be saved it still needs a full read.
-            learn = check_mod.cited_uuids(res.checked) - others
-            if not res.plan.retry_of:
-                learn |= spine.moment_uuids - judged
+            # Don't teach even the cited UUIDs of a partial read: they
+            # might be the only moments that would trigger a fresh read.
+            learn = frozenset()
+            if complete:
+                learn = (spine.moment_uuids - judged) | (check_mod.cited_uuids(res.checked) - others)
+                if retry:
+                    learn |= check_mod.cited_uuids(results[retry.session_id].checked) - others
             try:
                 saved[key] = mining_waiting.save(
                     mdir, session=sid, transcript=str(s.path), run_id=run_id, method_version=method_version,
@@ -3999,18 +4012,25 @@ def _run_session_engine(
             except Exception:  # noqa: BLE001 -- sqlite3.Error: the answer is kept and teaches it next run
                 uuid_info["add_failed"] = uuid_info.get("add_failed", 0) + 1
             progress[sid] = upto
-            _advance_cursors([(s, halt)])
+            if upto > original.start_line:
+                moved.add(sid)
+                _advance_cursors([(s, halt)])
             for drop in res.checked["drops"]:
                 _outcome(result, f"transcript:{sid}", "dropped-check", reason=drop["reason"], item=drop["item"])
         if not gated:
             _advance_cursors(processed)
 
         # ---- land: every waiting answer, earlier runs' first
-        report = drain(list(saved.values()), len(results))
+        report = drain([saved[p.session_id] for _, p, _ in to_call if p.session_id in saved], len(called_sources))
         after_landing(report, earlier + list(saved.values()))
     else:
         report = DrainReport()
 
+    if calling:
+        jbase["unopened"] = summary["unopened"] = [
+            {"session": sources_by_id[key].session_id, "turn": turn, "pages": list(pages)}
+            for key, missing in gaps.items() for turn, pages in missing.items()
+        ]
     # ---- failing sessions: only a failed call or check counts, a run
     # where every call failed included (review B MAJOR 2: that run is
     # bounded by the night count below, not by leaving the counts alone).
@@ -4090,14 +4110,19 @@ def _run_session_engine(
         cause = "could not save the checked answers" if ok else "every model call failed"
         summary["reason"] = _night_failed(home, run_id, cause)
     waiting = _waiting_counts(report)
+    saved_sources = {s.session_id for s, p, _ in to_call if p.session_id in saved}
+    result.sessions_scanned = len(called_sources)
+    jbase.update(calls=attempts, sessions_scanned=len(called_sources), sessions_called=len(called_sources),
+                 sessions_failed=len(called_sources - successful_sources), sessions_saved=len(saved_sources),
+                 cursors_held=len(called_sources - moved))
     if gated or report.gate_held:
         result.status = "held-gate"
         _journal({**jbase, "status": "held-gate", "pending": gate_seen.get("pending"), "gate": gate_seen.get("gate"),
-                  "sessions_ready": len(to_call), "waiting": waiting,
+                  "sessions_ready": len(ready_sources), "waiting": waiting,
                   "duration_secs": round(time.time() - t0, 1)})
         return result
     if not calling and not report.found and not report.unreadable:
-        _journal({**jbase, "status": "idle", "sessions_scanned": 0, "sessions_called": 0,
+        _journal({**jbase, "status": "idle",
                   "excluded": len(processed), "deferred_files": deferred,
                   "duration_secs": round(time.time() - t0, 1)})
         log(f"run {run_id}: idle (nothing new to call)")
@@ -4106,20 +4131,16 @@ def _run_session_engine(
         result.status = "failed"
     else:
         result.status = "landed-uncommitted" if result.landing_uncommitted else "ok"
-    result.sessions_scanned = len(results)
     enriched = [_enrich_near_miss(o) for o in result.outcomes]
     _journal({**jbase, "status": result.status,
               **({"reason": summary["reason"]} if all_failed and "reason" in summary else {}),
               "landing_uncommitted": result.landing_uncommitted,
-              "sessions_scanned": len(results),
-              "sessions_called": len(results),
-              "sessions_failed": sum(1 for r in results.values() if r.status != "ok"),
               "save_failures": save_failures,
-              "sessions_saved": len(saved),
-              "not_run": run["totals"]["not_run"] if run else 0,
+              "not_run": len(ready_sources - called_sources),
+              "calls_not_run": run["totals"]["not_run"] if run else 0,
               "excluded": len(processed),
               "deferred_files": deferred,
-              "cap": cap_for(len(results), home=home),
+              "cap": cap_for(len(called_sources), home=home),
               "landed": len(result.landed),
               "folded": len(result.folded),
               "recurrences": len(result.recurrences),
@@ -4128,13 +4149,11 @@ def _run_session_engine(
               "outcomes": enriched,
               "near_miss_count": sum(1 for o in enriched if "disposition" in o),
               "corrupt_records": result.corrupt_records,
-              # called sessions whose cursor did not move (nothing saved)
-              "cursors_held": len(to_call) - len(saved) if calling else 0,
               "waiting": waiting,
               **job_days.models(model, *(r.call for r in results.values())),
               "duration_secs": round(time.time() - t0, 1)})
     log(
-        f"run {run_id}: {result.status} — {len(results)} sessions called, {len(saved)} saved, "
+        f"run {run_id}: {result.status} — {len(called_sources)} sessions called, {len(saved_sources)} saved, {attempts} calls, "
         f"{len(result.landed)} landed, {len(result.folded)} folded, {len(result.recurrences)} recurrence(s), "
         f"{result.fires} fire(s), {report.still_waiting} item(s) still waiting"
     )
@@ -4461,7 +4480,7 @@ def backfill_tasks(
                     plan = engine_mod.plan_session(
                         s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=frozenset(),
                         spine_tokens=cfg.spine_tokens, index=index, records=records, read_tokens=cfg.read_tokens,
-                        max_parts=max_sessions - len(plans),
+                        max_parts=min(max(1, max_sessions - 1), max_sessions - len(plans)),
                         index_file=index.path if index is not None else folder.path / "copies" / "no-index",
                     )
                 except engine_mod.IncompleteProvenance:
@@ -4488,33 +4507,37 @@ def backfill_tasks(
 
         for _s, plan in plans:
             engine_mod.save_plan(folder, plan)
-        calls, stopped, retries = engine_mod.read_sessions(
+        roots = list(dict.fromkeys([root, *refs.transcript_roots(home)]))
+
+        def check(plan: engine_mod.Plan, rec: engine_mod.CallRecord) -> engine_mod.SessionResult:
+            return engine_mod.check_session(
+                plan, rec, run_id=run_id, model=model, method_version=method_version, roots=roots,
+                judged_uuids=frozenset(), known_records=frozenset(records), search_mode="lexical-only", sent=sent,
+            )
+
+        calls, stopped, retries, results = engine_mod.read_sessions(
             [p for _s, p in plans], folder=folder, make_spec=make_spec, call=call, parallel=cfg.parallel,
-            max_usd=cfg.max_usd if max_usd is None else max_usd, max_sessions=max_sessions,
+            max_usd=cfg.max_usd if max_usd is None else max_usd, max_sessions=max_sessions, check=check, records=records,
         )
         sources_by_id = {p.session_id: s for s, p in plans}
         plans.extend((sources_by_id[p.retry_of], p) for p in retries if p.retry_of)
-        roots = list(dict.fromkeys([root, *refs.transcript_roots(home)]))
         store = mining_tasks.Store.load(
             folder.path / "tasks.json" if dry_run else mining_tasks.store_path(miner_dir())
         )
         before = set(store.items)
         read_cost = 0.0
-        called = failed = 0
+        called: set[str] = set()
+        succeeded: set[str] = set()
         for s, plan in plans:
             rec = calls.get(plan.session_id)
             if rec is None or not rec.started:
                 continue
-            called += 1
+            called.add(s.session_id)
             read_cost += rec.cost_usd or 0.0
-            res = engine_mod.check_session(
-                plan, rec, run_id=run_id, model=model, method_version=method_version, roots=roots,
-                judged_uuids=frozenset(), known_records=frozenset(records), search_mode="lexical-only", sent=sent,
-            )
-            engine_mod.save_result(folder, res)
+            res = results[plan.session_id]
             if res.status != "ok":
-                failed += 1
                 continue
+            succeeded.add(s.session_id)
             store.add(res.tasks, session=s.session_id, transcript=str(s.path), cwd=_slice_cwd(s), run_id=run_id)
         new_keys = [k for k in store.items if k not in before]
         store.save()
@@ -4533,7 +4556,7 @@ def backfill_tasks(
         store.save()
         if not dry_run:
             mining_tasks.append_night(miner_dir(), run_id, rep)
-        failure = rep.failure or ("all session reads failed" if called and failed == called else None)
+        failure = rep.failure or ("all session reads failed" if called and not succeeded else None)
         report = {
             "status": "failed" if failure else "stopped-ceiling" if stopped else "ok",
             **({"reason": failure} if failure else {}),
@@ -4541,9 +4564,10 @@ def backfill_tasks(
             "dry_run": dry_run,
             "days": days,
             "session_files": len(slices),
-            "sessions_planned": len(plans),
-            "sessions_read": called,
-            "sessions_failed": failed,
+            "sessions_planned": len({s.session_id for s, _ in plans}),
+            "sessions_read": len(called),
+            "sessions_failed": len(called - succeeded),
+            "calls": sum(max(1, res.call.attempts) for res in results.values()),
             "read_cost_usd": round(read_cost, 4),
             "check": rep.as_dict(),
             "found": len(new_keys),

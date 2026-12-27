@@ -89,8 +89,8 @@ def test_followup_obeys_run_limits(home, root, monkeypatch, knob):
 
 
 def test_large_hidden_work_split_failure_keeps_first_answer_and_retries_rest(home, root, monkeypatch):
-    path = sample(root, 1500)
-    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "4000")
+    path = sample(root, 3500)
+    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "10000")
     monkeypatch.setenv("SELF_LEARN_MINER_PARALLEL", "1")
     calls = []
 
@@ -123,7 +123,7 @@ def test_single_long_exchange_never_reopens_earlier_pages_as_new(home, root, mon
     rows = [typed(SID, 1, "read the sheets", cwd)]
     rows += [asst(SID, n, f"sheet {n} " + "column " * 700, cwd) for n in range(2, 12)]
     write_session(root, SID, rows)
-    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "8000")
+    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "10000")
     monkeypatch.setenv("SELF_LEARN_MINER_PARALLEL", "1")
     calls = []
 
@@ -139,13 +139,13 @@ def test_single_long_exchange_never_reopens_earlier_pages_as_new(home, root, mon
     done = run(home)
     assert len(calls) > 1
     parts = [json.loads(p.read_text()) for p in (run_dir(done) / "plans").glob("*.json")]
-    assert all(p["read_tokens_est"] <= 8000 for p in parts)
+    assert all(p["read_tokens_est"] <= 10000 for p in parts)
     assert all(p["required_pages"] for p in parts)
 
 
 def test_an_earlier_gap_does_not_lose_later_drafts_or_skip_the_gap(home, root, monkeypatch):
-    path = sample(root, 1500)
-    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "4000")
+    path = sample(root, 3500)
+    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "10000")
     monkeypatch.setenv("SELF_LEARN_MINER_PARALLEL", "1")
     calls = []
 
@@ -174,7 +174,7 @@ def test_bad_first_answer_cannot_be_marked_read_by_a_followup(home, root, monkey
         if len(calls) == 1:
             invoke(spec.mcp_toolset, "open_stretch", after_turn=1)
             return FakeOutcome(True, "broken response", cost_usd=0.1)
-        if len(calls) == 2:
+        if "Follow-up." in spec.prompt:
             invoke(spec.mcp_toolset, "open_stretch", after_turn=2)
             return FakeOutcome(True, answer(4), cost_usd=0.1)
         invoke(spec.mcp_toolset, "open_stretch", after_turn=1)
@@ -183,8 +183,9 @@ def test_bad_first_answer_cannot_be_marked_read_by_a_followup(home, root, monkey
     monkeypatch.setattr(miner, "_session_call", call)
     run(home)
     assert (cursor(path) or {"lines": 0})["lines"] == 0
+    assert len(calls) == 1
     run(home)
-    assert len(calls) >= 3 and "OPEN T1" in calls[2].prompt
+    assert len(calls) >= 2 and "OPEN T1" in calls[1].prompt
     assert len(pending(home)) == 2
 
 
@@ -221,7 +222,7 @@ def test_tool_heavy_single_turn_continues_after_session_ceiling(home, root, monk
             dict(type="user", message={"content": [
                 dict(type="tool_result", tool_use_id=str(n), content="some output " * 25)]})])
     path = write_session(root, SID, rows)
-    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "6000")
+    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "10000")
     monkeypatch.setenv("SELF_LEARN_MINER_MAX_SESSIONS_PER_RUN", "1")
     seen = []
 
@@ -238,7 +239,7 @@ def test_tool_heavy_single_turn_continues_after_session_ceiling(home, root, monk
         plans = list((run_dir(done) / "plans").glob("*.json"))
         assert len(plans) == 1
         planned = json.loads(plans[0].read_text())
-        assert planned["read_tokens_est"] <= 6000 and planned["required_pages"]
+        assert planned["read_tokens_est"] <= 10000 and planned["required_pages"]
         if cursor(path)["lines"] == len(rows):
             break
     assert night > 0 and set(seen) == set(range(2, 102, 2))
@@ -250,3 +251,149 @@ def test_nothing_hidden_is_explicit_and_needs_no_second_look(home, root, backend
     run(home)
     spec, = backend.specs
     assert "HIDDEN T1: none" in spec.prompt and "OPEN T1" not in spec.prompt
+
+
+@pytest.mark.parametrize("bad", ["exit", "malformed", "no-slot"])
+def test_unusable_recovery_returns_next_night(home, root, monkeypatch, bad):
+    path = sample(root)
+    if bad == "no-slot":
+        monkeypatch.setenv("SELF_LEARN_MINER_MAX_SESSIONS_PER_RUN", "1")
+    calls = []
+
+    def call(spec):
+        calls.append(spec)
+        if len(calls) == 1:
+            invoke(spec.mcp_toolset, "open_stretch", after_turn=1)
+            return FakeOutcome(True, answer(), cost_usd=0.1)
+        if "Follow-up." in spec.prompt:
+            invoke(spec.mcp_toolset, "open_stretch", after_turn=2)
+            if bad == "exit":
+                return FakeOutcome(False, failure="exit", detail="not logged in")
+            return FakeOutcome(True, "broken", cost_usd=0.1)
+        for turn in (1, 2):
+            invoke(spec.mcp_toolset, "open_stretch", after_turn=turn)
+        return FakeOutcome(True, answer(4), cost_usd=0.1)
+
+    monkeypatch.setattr(miner, "_session_call", call)
+    run(home)
+    row = journal_last()
+    assert row["unopened"] == [{"session": SID, "turn": 2, "pages": [1]}]
+    assert row["cursors_held"] == 1 and len(pending(home)) == 1
+    assert (cursor(path) or {"lines": 0})["lines"] == 0
+    count = len(calls)
+    run(home)
+    assert len(calls) == count + 1 and "OPEN T2" in calls[-1].prompt
+    assert cursor(path)["lines"] == 6 and len(pending(home)) == 2
+
+
+def test_followup_knows_first_findings_and_counts_one_session(home, root, monkeypatch):
+    from self_learn import job_days
+    from test_mining_engine import put_record, _sighting
+
+    rid = "lrn-0000aaa9"
+    put_record(home, rid)
+    sample(root)
+    specs = []
+
+    def call(spec):
+        specs.append(spec)
+        invoke(spec.mcp_toolset, "open_stretch", after_turn=len(specs))
+        if len(specs) == 1:
+            first = json.loads(answer())
+            first["sightings"] = [_sighting(SID, rid, 2, "first draft")]
+            return FakeOutcome(True, json.dumps(first), cost_usd=0.1)
+        return FakeOutcome(True, output(), cost_usd=0.1)
+
+    monkeypatch.setattr(miner, "_session_call", call)
+    result = run(home)
+    follow = specs[1].prompt
+    assert lesson()["trigger"] in follow and lesson()["instruction"] in follow
+    assert rid in follow and "Wait until Monday" in follow
+    row = journal_last()
+    assert result.sessions_scanned == row["sessions_scanned"] == row["sessions_called"] == row["sessions_saved"] == 1
+    assert row["calls"] == 2 and row["cursors_held"] == 0
+    assert job_days._mine_runs([row])[0].counts["sessions"] == 1
+
+
+def test_split_session_counts_once_for_landing_and_journal(home, root, monkeypatch, backend):
+    sample(root, 3500)
+    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "10000")
+    monkeypatch.setenv("SELF_LEARN_MINE_CAP_PER_SESSION", "1")
+    monkeypatch.setenv("SELF_LEARN_MINER_PARALLEL", "1")
+    backend.answers[SID] = [FakeOutcome(True, answer()), FakeOutcome(True, answer(4))]
+    result = run(home)
+    row = journal_last()
+    assert len(backend.specs) == 2
+    assert row["cap"] == 1 and len(result.landed) == 1 and row["waiting"]["still_waiting"] == 1
+    assert row["sessions_called"] == row["sessions_saved"] == result.sessions_scanned == 1
+    assert row["calls"] == 2
+
+
+def test_failed_last_part_of_halted_session_returns(home, root, monkeypatch, backend):
+    path = sample(root, 3500)
+    with path.open("a") as f:
+        f.write(json.dumps(typed(SID, 7, "<command-name>/self-learn:teach</command-name>", host(root))) + "\n")
+    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "10000")
+    monkeypatch.setenv("SELF_LEARN_MINER_PARALLEL", "1")
+    backend.answers[SID] = [FakeOutcome(True, answer()), FakeOutcome(False, failure="exit", detail="not logged in"),
+                            FakeOutcome(True, answer(4))]
+    run(home)
+    assert not cursor(path).get("halt") and cursor(path)["lines"] == 3
+    run(home)
+    assert len(backend.specs) == 3 and "judged: L4–L6" in backend.specs[-1].prompt
+    assert cursor(path)["halt"] and len(pending(home)) == 2
+
+
+def test_outline_alone_or_negligible_savings_do_not_multiply_reads(home, root, monkeypatch, backend):
+    cwd = host(root)
+    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "10000")
+    monkeypatch.setenv("SELF_LEARN_MINER_MAX_SESSIONS_PER_RUN", "5")
+    for sid, size in [(SID, 6000), ("sample-0001", 4700)]:
+        rows = [typed(sid, 1, "word " * size, cwd)]
+        rows.extend(asst(sid, n, "figure " * 35, cwd) for n in range(2, 14))
+        write_session(root, sid, rows)
+    result = run(home)
+    assert len(backend.specs) == 2 and result.sessions_scanned == 2
+    assert all("L1–L13" in s.prompt for s in backend.specs)
+
+
+def test_read_floor_rejects_less_than_a_page(home, monkeypatch):
+    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "9999")
+    assert engine.EngineSettings.resolve(home).read_tokens == 250000
+
+
+def test_one_long_session_leaves_room_for_another(home, root, monkeypatch, backend):
+    cwd = host(root)
+    rows = [typed(SID, 1, "read", cwd)]
+    rows.extend(asst(SID, n, "work " * 1800, cwd) for n in range(2, 18))
+    write_session(root, SID, rows)
+    other = "sample-0001"
+    write_session(root, other, [typed(other, 1, "another", cwd)])
+    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "10000")
+    monkeypatch.setenv("SELF_LEARN_MINER_MAX_SESSIONS_PER_RUN", "3")
+    run(home)
+    assert len(backend.specs) == 3 and any("YOU: another" in s.prompt for s in backend.specs)
+
+
+def test_continued_followup_has_one_page_list_and_counts_moved_cursor(home, root, monkeypatch):
+    cwd = host(root)
+    rows = [typed(SID, 1, "read", cwd)]
+    rows.extend(asst(SID, n, "work " * 1200, cwd) for n in range(2, 8))
+    path = write_session(root, SID, rows)
+    monkeypatch.setenv("SELF_LEARN_MINER_READ_TOKENS", "12000")
+    monkeypatch.setenv("SELF_LEARN_MINER_PARALLEL", "1")
+    calls = []
+
+    def call(spec):
+        calls.append(spec)
+        if "Follow-up." in spec.prompt:
+            return FakeOutcome(False, failure="exit", detail="not logged in")
+        if len(calls) == 1:
+            invoke(spec.mcp_toolset, "open_stretch", after_turn=1)
+        return FakeOutcome(True, output(), cost_usd=0.1)
+
+    monkeypatch.setattr(miner, "_session_call", call)
+    run(home)
+    assert len(calls) == 3 and "Follow-up." in calls[-1].prompt
+    assert calls[-1].prompt.count("Open only these pages") == 1
+    assert journal_last()["cursors_held"] == 0 and 0 < cursor(path)["lines"] < len(rows)

@@ -35,6 +35,7 @@ import re
 import shutil
 import threading
 import time
+from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -421,24 +422,26 @@ def plan_session(
             if numbers:
                 required[turn] = numbers
         if any(ns[0] > 1 for ns in required.values()):
-            sp = _instructions(sp, required, retry=False)
+            sp = _instructions(sp, required)
         size = _read_size(sp, reader, required)
         key = session.session_id + (f"~L{lo}" if lo != first else "")
         return dataclasses.replace(plan, session_id=key, spine=sp, reader=reader, required=required,
                                    read_tokens=size, toolset=reader.toolset(),
                                    request=usage.new_request())
 
-    pending = [(first, last)]
+    whole = part(first, last)
+    usage.limit("miner.read_tokens", whole.read_tokens, item=session.session_id, value=read_tokens,
+                reached=whole.read_tokens > read_tokens, home=home)
+    pending = [whole]
     ready: list[Plan] = []
     while pending and len(ready) < max_parts:
-        lo, hi = pending.pop()
-        current = part(lo, hi)
+        current = pending.pop()
         sp = current.spine
         assert sp is not None
-        if lo == first and hi == last:
-            usage.limit("miner.read_tokens", current.read_tokens, item=session.session_id, value=read_tokens,
-                        reached=current.read_tokens > read_tokens, home=home)
-        if current.read_tokens > read_tokens:
+        lo, hi = sp.first_line, sp.last_line
+        # The last part repeats the full outline, including all typed
+        # history. Don't multiply that cost if it already fills the read.
+        if sp.tokens_est < read_tokens < current.read_tokens:
             # Prefer a complete exchange. Within a single long exchange
             # split before a later assistant message, never inside a row.
             work = [n for n in range(lo, hi + 1) if (e := session.entries[n - 1])
@@ -449,8 +452,13 @@ def plan_session(
             cuts = [n for n in sp.typed_lines if earliest < n <= hi] or work[1:]
             if cuts:
                 cut = cuts[(len(cuts) - 1) // 2]
-                pending.extend([(cut, hi), (lo, cut - 1)])
-                continue
+                left, right = part(lo, cut - 1), part(cut, hi)
+                # Keep a cut only if both halves fit or it buys at least
+                # ten percent headroom on the larger read.
+                peak = max(left.read_tokens, right.read_tokens)
+                if peak <= read_tokens or peak * 10 <= current.read_tokens * 9:
+                    pending.extend([right, left])
+                    continue
         ready.append(current)
     ready[0].parts = ready[1:]
     return ready[0]
@@ -463,10 +471,10 @@ def _read_size(sp: Spine, reader: tools_mod.SessionTools, required: Mapping[int,
     )
 
 
-def _instructions(sp: Spine, required: Mapping[int, tuple[int, ...]], *, retry: bool) -> Spine:
+def _instructions(sp: Spine, required: Mapping[int, tuple[int, ...]], *, previous: str | None = None) -> Spine:
     pages = "; ".join(f"T{k} pages " + ",".join(map(str, ns)) for k, ns in required.items())
     text = sp.text
-    if retry:
+    if previous is not None:
         # Only generated headings start at column zero. A quoted instruction
         # in the session cannot add another turn to this follow-up.
         header, *body = text.splitlines()
@@ -475,12 +483,13 @@ def _instructions(sp: Spine, required: Mapping[int, tuple[int, ...]], *, retry: 
         for line in body[3:]:
             if match := re.match(r"T(\d+) · L", line):
                 turn = int(match[1])
-            if turn in required:
+            if turn in required and not line.startswith("Open only these pages before answering:"):
                 lines.append(line)
         text = "\n".join(lines) + "\nFollow-up. Judge only these missed pages. Do not repeat earlier findings.\n"
+        text += previous
     text += f"Open only these pages before answering: {pages}.\n"
     return dataclasses.replace(sp, text=text, tokens_est=spine_mod.estimate_tokens(text), required=tuple(required),
-                               only_turns=tuple(required) if retry else None)
+                               only_turns=tuple(required) if previous is not None else None)
 
 
 def _flags(
@@ -754,38 +763,69 @@ def call_sessions(
     return out, stopped
 
 
+def _findings(checked: dict, records: Mapping[str, tuple[Any, Record]]) -> str:
+    """Show the second reader what survived checking on the first read."""
+    lines = []
+    for lesson in checked["lessons"]:
+        body = " — ".join(f"{k}: {lesson[k]}" for k in ("trigger", "instruction", "fact") if lesson.get(k))
+        lines.append(f"Lesson {lesson['id']}: {body}")
+    for sighting in checked["sightings"]:
+        rid = sighting["record"]
+        body = flag_body(records[rid][1]) if rid in records else ""
+        lines.append(f"Sighting {rid}: {body}")
+    return "".join(tools_mod.display(line) + "\n" for line in lines)
+
+
 def read_sessions(
     plans: list[Plan], *, folder: RunFolder, make_spec: Callable[[Plan, int], invocation.SessionSpec],
     call: Callable[[Any], Any], parallel: int, max_usd: float, max_sessions: int,
-) -> tuple[dict[str, CallRecord], bool, list[Plan]]:
+    check: Callable[[Plan, CallRecord], SessionResult], records: Mapping[str, tuple[Any, Record]],
+) -> tuple[dict[str, CallRecord], bool, list[Plan], dict[str, SessionResult]]:
     """One follow-up for missed pages, after accounting for all first reads.
     Never overwrite an answer, even if a later read fails."""
     calls, stopped = call_sessions(plans, make_spec=make_spec, call=call, parallel=parallel, max_usd=max_usd)
     remaining = max_usd - sum(rec.counted_usd for rec in calls.values() if rec.started)
+    results: dict[str, SessionResult] = {}
+
+    def checked(reads: list[Plan]) -> None:
+        for plan in reads:
+            rec = calls[plan.session_id]
+            if rec.started:
+                result = check(plan, rec)
+                save_result(folder, result)
+                results[plan.session_id] = result
+
+    checked(plans)
     retries: list[Plan] = []
+    per_source = Counter(p.path for p in plans)
     for plan in plans:
         rec = calls[plan.session_id]
-        if not rec.ok or not plan.spine or not (missing := plan.missing()):
+        result = results.get(plan.session_id)
+        if not result or result.status != "ok" or not plan.spine or not (missing := plan.missing()):
             continue
         if len(plans) + len(retries) >= max_sessions:
             break
+        if per_source[plan.path] >= max(1, max_sessions - 1):
+            continue
         if stopped or remaining <= 0:
             stopped = True
             break
         assert plan.reader is not None
-        sp = _instructions(plan.spine, missing, retry=True)
+        sp = _instructions(plan.spine, missing, previous=_findings(result.checked, records))
         retry = dataclasses.replace(
             plan, session_id=plan.session_id + "~retry", retry_of=plan.session_id, parts=[],
             spine=sp, required=missing, read_tokens=_read_size(sp, plan.reader, missing),
             attempt=rec.attempts + 1,
         )
+        per_source[plan.path] += 1
         retries.append(retry)
         save_plan(folder, retry)
     if retries:
         more, stopped = call_sessions(retries, make_spec=make_spec, call=call, parallel=parallel,
                                       max_usd=remaining, offset=len(plans))
         calls.update(more)
-    return calls, stopped, retries
+    checked(retries)
+    return calls, stopped, retries, results
 
 
 # ------------------------------------------------------------------- checks

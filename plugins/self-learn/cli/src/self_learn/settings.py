@@ -991,7 +991,7 @@ REGISTRY: tuple[Setting, ...] = (
     ),
     sizing_knob(
         "miner.read_tokens",
-        default=250_000,
+        default=250_000, between=(10_000, 350_000),
         description="estimated tokens of the outline and required pages before the miner splits a session",
     ),
     sizing_knob(
