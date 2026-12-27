@@ -63,19 +63,35 @@ def test_host_only_key_checks_saved_payer_age(home, monkeypatch, capsys):
     )
     assert cli.main(["doctor", "accounts"]) == 0
     text = capsys.readouterr().out
-    assert "from this shell" in text and "WARN anthropic-key" in text and "WARN gemini" in text
-    clock = time.time()
+    assert "WARN anthropic-key" in text and "WARN gemini" in text
+    assert "where the host key is set" not in text and "the Anthropic key" in text
+    clock = 10_000_000
     monkeypatch.setattr(payer, "_now", lambda: clock)
     monkeypatch.setattr(
         payer,
         "auth_status",
-        lambda *_: dict(authMethod="api_key", apiProvider="firstParty", apiKeySource="ANTHROPIC_API_KEY"),
+        lambda cli, env, *_: (
+            dict(authMethod="api_key", apiProvider="firstParty", apiKeySource="ANTHROPIC_API_KEY")
+            if env.get(keys.EXPORTED)
+            else dict(authMethod="claude.ai", apiProvider="firstParty")
+        ),
     )
     payer.check(home, "fake", {keys.EXPORTED: "example"}, "anthropic-key", force=True)
     clock += 67
     assert cli.main(["doctor", "accounts"]) == 0
     text = capsys.readouterr().out
     assert "saved answer" in text and "67 seconds" in text
+    for hours in (5, 20):
+        clock = 10_000_000 + hours * 3600
+        assert cli.main(["doctor", "accounts"]) == 0
+        text = capsys.readouterr().out
+        assert "WARN anthropic-key" not in text
+        assert f"the Anthropic key (last confirmed {hours} hours ago), then the plan login" in text
+    monkeypatch.setattr(payer, "auth_status", lambda *_: dict(authMethod="claude.ai", apiProvider="firstParty"))
+    payer.check(home, "fake", {keys.EXPORTED: "example"}, "anthropic-key", force=True)
+    assert cli.main(["doctor", "accounts"]) == 0
+    text = capsys.readouterr().out
+    assert "WARN anthropic-key" in text and "the Anthropic key (unconfirmed), then the plan login" in text
 
 
 def test_usage_counts_requests_when_sent_on_not_retries_or_skips(home, monkeypatch, wire, capsys):
@@ -169,3 +185,19 @@ def test_doctor_warns_separately_for_each_job_with_no_account(home, monkeypatch,
     (group,) = [line for line in text.splitlines() if "would use:" in line]
     assert "the Anthropic key" in group
     assert all((usage.STEPS[step].words in group) == (step not in closed) for step in usage.context.ONE_TURN)
+
+
+def test_doctor_rechecks_trial_when_proof_and_setting_agree(home, monkeypatch, web, capsys):
+    capture(home, monkeypatch)
+    web[0].append(OK)
+    assert trial() == 0
+    run = trial_id(home)
+    assert set_open(entry(run), *NOTE) == 0
+    capsys.readouterr()
+    assert cli.main(["doctor", "accounts"]) == 0
+    assert "WARN openai" not in capsys.readouterr().out
+    for path in (folder(home) / "approved.json", home / "config.yaml"):
+        path.write_text(path.read_text().replace(run, "a" * 32))
+    assert cli.main(["doctor", "accounts"]) == 0
+    text = capsys.readouterr().out
+    assert "WARN openai" in text and "no matching answer" in text and "a" * 32 in text

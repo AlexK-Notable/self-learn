@@ -257,23 +257,41 @@ def now_line(home: Path) -> str:
     )
 
 
-def _check(home: Path, account: str) -> tuple[str | None, str, bool]:
+def _age(seconds: int) -> str:
+    if seconds < 3600:
+        return f"{seconds} second" + ("" if seconds == 1 else "s")
+    hours = seconds // 3600
+    return f"{hours} hour" + ("" if hours == 1 else "s")
+
+
+def _check(home: Path, account: str) -> tuple[str | None, str, bool, str]:
     from .. import provider
 
     paid = account == money.CLAUDE
     env = {**os.environ, **money._overlay(os.environ, paid, money._setting(home) == "api")}
-    if reason := payer.by_name(home, env, paid):
-        return reason, reason, True
-    remote = paid and not env.get(keys.EXPORTED)
-    prefix = ""
-    if remote:
+    if paid and not env.get(keys.EXPORTED):
+        # Only the host has the key. Its next send rechecks stale answers.
         env[keys.EXPORTED] = "present"
         row, age = payer.saved(home, env)
+        if not row:
+            return None, "The host has not reported its payer yet.", True, " (not yet confirmed)"
         reason, clear = payer._decision(row, env, account)
-        if not row or age >= (14400 if clear else 300):
-            text = "No fresh host answer is available from this shell. Run doctor accounts where the host key is set."
-            return text, text, True
-        prefix = f"Using the host’s saved answer from {age} seconds ago. "
+        if reason or not clear:
+            got = ", ".join(f"{k}={row[k]}" for k in (*payer._FIELDS, "error") if k in row)
+            return (
+                None,
+                f"The host’s saved answer {_age(age)} ago did not confirm the key ({got or 'unknown'}).",
+                True,
+                " (unconfirmed)",
+            )
+        return (
+            None,
+            f"The host’s saved answer confirmed the key {_age(age)} ago.",
+            False,
+            f" (last confirmed {_age(age)} ago)",
+        )
+    if reason := payer.by_name(home, env, paid):
+        return reason, reason, True, ""
     else:
         reason = payer.check(home, provider.resolve_cli_choice(home).path, env, account, force=True, notify=False)
         row, _ = payer.saved(home, env)
@@ -282,8 +300,8 @@ def _check(home: Path, account: str) -> tuple[str | None, str, bool]:
         reason = "Sign in to Claude Code."
     if not clear:
         got = ", ".join(f"{k}={row[k]}" for k in (*payer._FIELDS, "error") if k in row) or "no recognised fields"
-        return reason, prefix + f"Could not confirm who pays ({got}). Check Claude Code sign-in.", True
-    return reason, prefix + (reason or "Payer confirmed."), bool(reason)
+        return reason, f"Could not confirm who pays ({got}). Check Claude Code sign-in.", True, ""
+    return reason, reason or "Payer confirmed.", bool(reason), ""
 
 
 def doctor_lines(home: Path) -> list[str]:
@@ -319,9 +337,10 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
     if not rules.google and present["gemini"]:
         held["gemini"] = "Confirm the paid project before using Google."
     payers = {}
+    annotations = {}
     for account in ("plan", money.CLAUDE):
         if account not in held:
-            reason, text, warn = _check(home, account)
+            reason, text, warn, annotations[account] = _check(home, account)
             payers[account] = (text, warn)
             if reason:
                 held[account] = reason
@@ -359,6 +378,13 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
                 f"{STEPS[e.step].words} ({e.tier} on {e.model}, trial {e.run})" for e in entries if e.account == account
             ]
             detail.append("Opened — " + (", ".join(opened) or "none") + ".")
+            for entry in entries:
+                if entry.account == account:
+                    try:
+                        approvals.evidence(home, entry)
+                    except settings.InvalidSettingValueError:
+                        warning = True
+                        detail.append(f"Trial {entry.run} has no matching answer on record. Check usage status.")
         if account not in rules.order:
             detail.append("Outside the order.")
         elif account not in active:
@@ -375,7 +401,7 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
         if step not in options:
             continue
         order = options[step]
-        detail = ", then ".join(names[a] for a in order) or "No account can take this job."
+        detail = ", then ".join(names[a] + annotations.get(a, "") for a in order) or "No account can take this job."
         if not order and step in reasons:
             detail += " " + reasons[step]
         rows.append(("OK" if order else "WARN", step, detail))

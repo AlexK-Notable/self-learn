@@ -611,7 +611,8 @@ def test_the_running_host_is_asked_whether_it_has_the_key(home, monkeypatch):
     serve.write_heartbeat(folder, pid=os.getpid() + 1, next_job=None)
     monkeypatch.setattr(keys, "_held", {})
     assert money.status(home, NOW)["key_present"] and doctor_row(home).verdict == "WARN"
-    assert "from this shell" in doctor_row(home).detail
+    assert "not reported its payer" in doctor_row(home).detail
+    assert "the Anthropic key (not yet confirmed)" in doctor_row(home, "occasions.read").detail
     assert OURS not in serve.heartbeat_path(folder).read_text()
     serve.write_heartbeat(folder, pid=os.getpid() + 1, next_job=None)
     monkeypatch.setenv(keys.ANTHROPIC, OURS)  # in this shell only: the reader would not have it

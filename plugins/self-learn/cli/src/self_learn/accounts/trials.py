@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import argparse
 import sys
+import signal
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -32,6 +36,33 @@ def parser(sub: Any) -> None:
 def summary(answers: int, failures: Counter[str]) -> str:
     reasons = ", ".join(f"{n} {reason}" for reason, n in sorted(failures.items()))
     return f"{answers} answered, {sum(failures.values())} failed" + (f" ({reasons})" if reasons else "")
+
+
+@dataclass
+class _Stop:
+    code: int = 0
+    calling: bool = False
+
+    def receive(self, signum, frame):
+        # Unwind a blocking send now. Let a comparison or run record finish writing.
+        if not self.code:
+            self.code = 128 + signum
+            if self.calling:
+                raise KeyboardInterrupt(signum)
+
+
+@contextmanager
+def _interruptible():
+    stop = _Stop()
+    saved = {}
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                saved[sig] = signal.signal(sig, stop.receive)
+        yield stop
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
 
 
 def run(home: Path, args: argparse.Namespace) -> int:
@@ -73,7 +104,8 @@ def run(home: Path, args: argparse.Namespace) -> int:
     failures: Counter[str] = Counter()
     results: list[dict[str, Any]] = []
     report = dict(account=account, model=model, step=args.step, note=note, maximum=args.max_usd, exchanges=results)
-    with usage.run("trials", home=home) as run:
+    with _interruptible() as stop, usage.run("trials", home=home) as run:
+        path = None
         for sample in samples:
             tag = usage.Tag(args.step)
             options = sample["options"]
@@ -92,25 +124,41 @@ def run(home: Path, args: argparse.Namespace) -> int:
             )
             result = dict(sample, request=tag.request)
             try:
+                stop.calling = True
+                if stop.code:
+                    break
                 reply = route.answer(home, req)
                 result.update(reply=reply.text, model=reply.model, sends=reply.sends)
             except CallFailed as exc:
-                reason = exc.reason or "unknown"
-                failures[reason] += 1
-                result.update(failure=reason, why=str(exc), sends=exc.sends)
+                result.update(failure=exc.reason or "unknown", why=str(exc), sends=exc.sends)
+            except KeyboardInterrupt as exc:
+                stop.code = stop.code or 130
+                result.update(failure="interrupted", sends=getattr(exc, "sends", 0))
+            finally:
+                stop.calling = False
             results.append(result)
-            if trial.stopped:
+            if "failure" in result:
+                failures[result["failure"]] += 1
+            try:
+                data = dict(report, booked=str(trial.booked), interrupted=bool(stop.code))
+                path = exchanges.save(home, run.id, data)
+                if stop.code and not data["interrupted"]:
+                    exchanges.save(home, run.id, dict(data, interrupted=True))
+            except (OSError, ValueError):
+                print("Could not save the trial comparison. Stopped before another call.", file=sys.stderr)
+                run.status = "failed"
+                return stop.code or 1
+            if trial.stopped or stop.code:
                 break
         print(f"Trial {run.id} on {account}:{model}. " + summary(len(results) - sum(failures.values()), failures) + ".")
         print(f"Bookings total ${trial.booked}.")
         if trial.stopped:
             print("Stopped before the next booking would exceed --max-usd.")
-        try:
-            path = exchanges.save(home, run.id, dict(report, booked=str(trial.booked)))
-        except (OSError, ValueError):
-            print("Could not save the trial comparison.", file=sys.stderr)
-            run.status = "failed"
-            return 1
-        print(f"Compare the answers in {path}")
+        if path:
+            print(f"Compare the answers in {path}")
+        if stop.code:
+            run.raised = "KeyboardInterrupt"
+            print("Trial cut short. The comparison includes the answers received so far.")
+            return stop.code
         run.status = "failed" if failures else "ok"
         return int(bool(failures))

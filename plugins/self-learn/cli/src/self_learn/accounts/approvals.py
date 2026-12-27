@@ -55,7 +55,6 @@ def valid(value: object) -> bool:
 
 def verify(home: Path, value: object, note: str | None) -> tuple[list[Entry], list[str]]:
     from ..settings import InvalidSettingValueError
-    from .trials import summary
 
     if value == "":
         return [], []
@@ -64,34 +63,43 @@ def verify(home: Path, value: object, note: str | None) -> tuple[list[Entry], li
     entries = parse(value)
     lines = []
     for entry in entries:
-        try:
-            with closing(db.read_only(home)) as base:
-                rows = base.execute(
-                    """
-                    SELECT r.request_id,r.result,r.reason,r.step,r.tier,r.account,r.model,
-                           c.model_asked,c.ending,c.payer,c.step,c.request_id
-                    FROM runs t JOIN call_routes r ON r.run_id=t.id
-                    LEFT JOIN calls c ON c.run_id=t.id AND c.id=r.call_id
-                    WHERE t.id=? AND t.job='trials' AND t.ended_at IS NOT NULL
-                    ORDER BY r.seq
-                """,
-                    (entry.run,),
-                ).fetchall()
-        except sqlite3.Error:
-            raise InvalidSettingValueError("Could not read the trial record. Check usage status.") from None
-        last = {r[0]: r for r in rows}
-        if not any(
-            r[1] == "answered"
-            and r[3:7] == entry[:4]
-            and r[7:] == (entry.model, "answered", entry.account, entry.step, r[0])
-            for r in last.values()
-        ):
-            raise InvalidSettingValueError(
-                f"Trial {entry.run} has no matching answer for {entry.step} at {entry.tier} on {entry.account}:{entry.model}."
-            )
-        failures = Counter(r[2] or "unknown" for r in last.values() if r[1] != "answered")
-        lines.append(f"Trial {entry.run}. " + summary(len(last) - sum(failures.values()), failures) + ".")
+        lines.append(evidence(home, entry))
     return entries, lines
+
+
+def evidence(home: Path, entry: Entry) -> str:
+    """The issuer and the doctor use exactly the same evidence."""
+    from ..settings import InvalidSettingValueError
+    from .trials import summary
+
+    try:
+        with closing(db.read_only(home)) as base:
+            rows = base.execute(
+                """
+                SELECT r.request_id,r.result,r.reason,r.step,r.tier,r.account,r.model,
+                       c.model_asked,c.ending,c.payer,c.step,c.request_id,t.ending
+                FROM runs t JOIN call_routes r ON r.run_id=t.id
+                LEFT JOIN calls c ON c.run_id=t.id AND c.id=r.call_id
+                WHERE t.id=? AND t.job='trials' AND t.ended_at IS NOT NULL
+                ORDER BY r.seq
+            """,
+                (entry.run,),
+            ).fetchall()
+    except sqlite3.Error:
+        raise InvalidSettingValueError("Could not read the trial record. Check usage status.") from None
+    last = {r[0]: r for r in rows}
+    if not any(
+        r[1] == "answered"
+        and r[3:7] == entry[:4]
+        and r[7:12] == (entry.model, "answered", entry.account, entry.step, r[0])
+        for r in last.values()
+    ):
+        raise InvalidSettingValueError(
+            f"Trial {entry.run} has no matching answer for {entry.step} at {entry.tier} on {entry.account}:{entry.model}."
+        )
+    failures = Counter(r[2] or "unknown" for r in last.values() if r[1] != "answered")
+    stopped = " Trial cut short." if rows[0][-1] == "interrupted" else ""
+    return f"Trial {entry.run}." + stopped + " " + summary(len(last) - sum(failures.values()), failures) + "."
 
 
 def _path(home: Path) -> Path:
