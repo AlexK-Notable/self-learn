@@ -477,7 +477,8 @@ documents):
 
 An ordinary rate limit is also a 429 and stays `transient`.
 
-A refused key rests for 24 hours. A pace failure can be tried once more. An unknown Claude
+A 401 or 403 on the key rests it for 24 hours. Other 4xx refusals of the key itself rest it for an hour and
+let the router try the next account. A pace failure can be tried once more. An unknown Claude
 failure ends that request. See the full failure table in 02 §3a.22.
 
 **Compare before opening.** `SELF_LEARN_OPENAI_API_KEY` and `SELF_LEARN_GEMINI_API_KEY` are the dedicated

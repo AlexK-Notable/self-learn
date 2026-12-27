@@ -8084,6 +8084,7 @@ A route is **skipped** for one of these reasons:
 | `kept-to-plan` | `occasions.route` is `subscription`, for the occasions steps, on every account but the plan |
 | `limit`, `provider-limit`, `record` | the worst cost does not fit; the provider refused for want of money; the record cannot be used |
 | `resting` | the account, or this model on it, is being left alone |
+| `launch-refused` | the last payer or booking check refused the Claude launch. Return the booking, rest nothing and try the next account |
 
 **Opening a route.** `accounts.opened` has one entry for each step, tier and account:
 
@@ -8147,7 +8148,8 @@ fault. A code nobody knows is an unknown failure, whatever its status.
 | the model is not there | that model rests 1 hour | next route |
 | from OpenAI or Google: a request they call malformed or too long (`invalid_request`, `parameter_unknown`, `out_of_range`, `invalid_request_error`, `context_length_exceeded`, 413) | nothing | ends (`bad-request`): the fault is in the request, and nobody else is asked |
 | from OpenAI or Google: a refusal or block, no text, cut off at the output limit, any other 4xx, an unknown code or event | nothing | the next **Claude** route in the order, and after that only Claude ones, also when that one fails |
-| from Claude: its safeguards, no text, cut off, any other 4xx, an unknown failure | nothing | ends |
+| other 4xx refusal of the Anthropic key (`is_refused_call`), excluding malformed, oversized or blocked requests | rests one hour as `refused-key` | next route |
+| from Claude: its safeguards, no text, cut off, a malformed or oversized request, any remaining 4xx or unknown failure | nothing | ends |
 | out of time | nothing | ends |
 
 - **A block with no Claude route left.** If a Claude account comes later in the order and is only closed or resting now,
@@ -8163,13 +8165,21 @@ fault. A code nobody knows is an unknown failure, whatever its status.
 - **Once a visible piece of the answer was handed to `on_event`** nothing else is asked: the person would read two
   beginnings. Text in Google's `step.start` is such a piece.
 - **A rest** is an entry in `<cache>/accounts/rests.json`: the account, the model where only that is out, the reason and
-  the time. It ends by itself, when the account's limit is set again, or for a refused key when the host starts. If the
-  file cannot be read, nothing rests; the bookings still hold.
+  the time. It ends by itself or when the account's limit is set again. Host startup clears refused keys and
+  the login's `no-login` rest. A successful `attention check-login` also clears the latter. Neither clears a usage
+  or spending limit. A run by hand can try each resting Claude account once across its threads, with all the usual
+  booking checks. This probe gets no retry. Success clears only the rest it tested, failure leaves it unchanged.
+  If the file cannot be read, nothing rests and the bookings still hold.
 
 **When every route is closed**, or failed for a reason of the account, the caller gets one `CallFailed` with
 `environment=True` and `transient=False`. Its text names each account in order with its reason in plain words and, where
 there is one, the time it opens again. For the jobs this is what a missing login is today: the work waits and nothing
 counts against the text. A call that **ended** at its own fault carries `environment=False`.
+
+Running out of a job's own allowance during a retry ends that part alone. The You page passes the known
+login, key or quota remedy to the host beside a generic reason. Only a login or a rejected credential raises the
+sign-in item. Summaries keep exit 4 for an account hold. Only a setup that would bill money hides the button.
+A busy service, an expired login or a used-up plan keeps its own explanation and any next step.
 
 **Usage credits** can pay for a login that is out of usage, if the owner switched them on in their Claude account. That
 is money outside every limit here, and it holds for the agent jobs too, as today. Where Claude Code reports it during a
@@ -8226,7 +8236,8 @@ cost cannot be bounded from the documentation, so nothing of it is built until a
 - **`doctor accounts`** replaces the row `reader-billing`. For each account: whether the host has its key, spent and
   limit, since when its record exists, whether it rests, until when and why, and what is opened on it. Then for each
   one-turn step the accounts it would use now. A WARN is an invalid setting, an account in the order that cannot be used
-  though its key is there, a step that no account can take, and a payer that is not confirmed. It changes nothing but
+  though its key is there, a step that no account can take, and a payer that is not confirmed. A missing
+  host key also warns when it is the only account in the order or its record shows use this month. It changes nothing but
   the saved answer about the payer and its lock. It never sends or writes a notice. When this shell lacks
   the host's key it identifies a fresh saved answer and its age, or warns how to check from a shell with the key.
 
@@ -8328,7 +8339,9 @@ settings` and the first save of a new usage database work.
    §§3a.17, 3a.18, 3a.21, 17 §1d and 09 §4.2 brought up to date. Until it lands no route can be approved.
 
 **Known limits, not built for.** What the web UI starts has no paid key and, outside `mine kick`, no Gemini key, so it
-uses the plan. A failed OpenAI request keeps its booking though it may have cost nothing. A sign-in that changes is seen
+uses the plan. Even on the plan, a busy service gets only one retry after five seconds unless the provider
+specifies another delay. A lost connection or timeout after a paid send keeps the full booking. A retry books
+again. A failed OpenAI request keeps its booking though it may have cost nothing. A sign-in that changes is seen
 up to four hours later; `doctor accounts` asks at once. `claude auth status` also reads the person's Claude Code
 settings, which a session of self-learn does not, so a key set there holds the plan without need. A Gemini key that is
 exchanged while its switch is on is not noticed.
