@@ -48,7 +48,7 @@ plugins/self-learn/
   assets/tray/                 the tray's four icons (idle, new, needs-you, broken)
 docs/specs/self-learn/  the ratified spec corpus (00–13 + fixtures + reviews)
 systemd/                self-learn-host.service (resident host process: nightly mine at
-                        03:30 + worker + steward; weekly overseer)
+                        03:30 + steward; weekly overseer)
                         self-learn-ui.service (G-3 surface, resident web server)
                         self-learn-tray.service (the tray icon; needs only the session bus)
                         self-learn-miner.{service,timer} (legacy timer route, opt-in via --legacy-miner; superseded by the host service)
@@ -76,7 +76,7 @@ the parts that live outside a plugin's boundary:
 - the `~/.local/bin` shims — `self-learn`, `self-learn-ui`, `self-learn-ui-open`,
   `self-learn-notify`, `self-learn-tray`
 - the `systemd --user` units: `self-learn-host.service` (the resident host
-  process that schedules the nightly mine and the worker) and
+  process that schedules mining and review) and
   `self-learn-ui.service` (the G-3 surface) and `self-learn-tray.service`
   (the tray icon) — the legacy
   `self-learn-miner.{service,timer}` route is opt-in, see below
@@ -92,7 +92,7 @@ For those, clone and run `install.sh`:
 git clone https://github.com/AlexK-Notable/self-learn.git ~/repos/self-learn
 cd ~/repos/self-learn && ./install.sh
 # then (manual, load-bearing): register both hooks in ~/.claude/settings.json
-systemctl --user enable --now self-learn-host.service  # nightly mine + worker
+systemctl --user enable --now self-learn-host.service  # nightly mine and review
 systemctl --user enable --now self-learn-ui.service    # G-3 surface, see below
 systemctl --user enable --now self-learn-tray.service  # tray icon (needs a tray host such as Waybar's)
 ```

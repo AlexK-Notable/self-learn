@@ -154,6 +154,13 @@ ignoring costs nothing. This section pins the mechanics.
 
 ## 2. Surfaces
 
+**S-NEXT-a2, 2026-12-26.** With `worker.enabled` off, Home names the
+retirement and the setting that restores drafting. It omits the run
+button, overdue alert and missing-suggestion column. A direct kick
+request is refused. A lesson with no saved suggestion has no implied
+wait. Existing proposals and manual review remain available. Worker
+controls and freshness indicators below apply when drafting is enabled.
+
 ### 2.1 Front page — the bucket walk
 
 *Amended 2026-11-01 (S-136, humane lane 1; proposal
