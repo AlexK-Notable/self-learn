@@ -745,10 +745,10 @@ def test_the_page_shows_how_the_reader_is_paid_for(tmp_path: Path, monkeypatch) 
     _write_config(sb.ledger, "occasions", "route", "api")
     monkeypatch.setenv("SELF_LEARN_ANTHROPIC_API_KEY", "placeholder-ours")
     client, _ = make_client(sb)
-    r = client.get("/settings?group=occasions")
-    row = _row_html(r.text, "setting-row-occasions-route")
+    r = client.get("/settings?group=accounts")
+    row = _row_html(r.text, "setting-row-accounts-order")
     # The settings child receives no answer key. Only a live host can report its own.
-    assert "In use: the API key. API key present: no. Spent on the key this month: about $0.00 of $200.00." in row
+    assert "In use: the plan login. API key present: no. Spent on the key this month: about $0.00 of $200.00." in row
     assert "placeholder-ours" not in r.text
     assert "data-setting-now" not in _row_html(r.text, "setting-row-occasions-api_monthly_usd")
 

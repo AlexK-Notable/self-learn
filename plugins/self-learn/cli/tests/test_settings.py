@@ -537,7 +537,7 @@ def test_accepts_entries_clamp_on_read_exactly_like_any_other_validate(name, tmp
 #: on/off (and `auto`, the old default, read as on) as `off`, never as its
 #: default `on`, so a mistyped rollback fails closed (03-decisions.md S-107
 #: part 6).
-_FAIL_CLOSED_FOLDS = {"overseer.skill_writing": "off"}
+_FAIL_CLOSED_FOLDS = {"overseer.skill_writing": "off", "occasions.route": "subscription", "accounts.order": "plan"}
 
 
 @pytest.mark.parametrize("name", _ACCEPTS_NAMES)

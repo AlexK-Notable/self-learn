@@ -580,6 +580,17 @@ def _try_override(home: Path | str, setting: Setting) -> tuple[SettingValue, str
     return None
 
 
+ACCOUNT_ORDER = "anthropic-key, openai, plan, gemini"
+
+
+def account_order(value: object) -> tuple[str, ...]:
+    if not isinstance(value, str):
+        return ()
+    names = tuple(n.strip() for n in value.split(","))
+    known = ACCOUNT_ORDER.split(", ")
+    return names if len(set(names)) == len(names) and all(n in known for n in names) else ()
+
+
 #: Limits on real money (`_spending_limit`).
 _SPENDING_LIMITS = frozenset({"occasions.embed_monthly_usd", "occasions.api_monthly_usd",
                               "accounts.openai_monthly_usd", "accounts.gemini_monthly_usd"})
@@ -1295,10 +1306,10 @@ REGISTRY: tuple[Setting, ...] = (
         "search each week for lessons that have not come up", tier="C", override_channel=False,
     ),
     Setting(
-        "occasions.route", None, "occasions", "route", "str", "subscription",
-        "pay for these model calls with the Claude subscription or Anthropic API credits",
-        validate=lambda v: v if v in ("subscription", "api") else "subscription",
-        accepts=lambda v: v in ("subscription", "api"), accepts_hint="subscription or api",
+        "occasions.route", None, "occasions", "route", "str", "auto",
+        "where to run the search for lesson use",
+        validate=lambda v: v if v in ("auto", "subscription", "api") else "subscription",
+        accepts=lambda v: v in ("auto", "subscription", "api"), accepts_hint="auto or subscription",
         tier="C", override_channel=False,
     ),
     Setting(
@@ -1306,6 +1317,24 @@ REGISTRY: tuple[Setting, ...] = (
         "monthly limit in US dollars for search embeddings (0 turns them off)",
         validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
         validate_hint="must be finite and at least zero", tier="C", override_channel=False,
+    ),
+    Setting(
+        "accounts.order", None, "accounts", "order", "str", ACCOUNT_ORDER,
+        "accounts to ask in order for short model jobs",
+        validate=lambda v: v if account_order(v) else "plan",
+        accepts=lambda v: bool(account_order(v)), accepts_hint="one or more accounts, each once: " + ACCOUNT_ORDER,
+        tier="C", override_channel=False,
+    ),
+    Setting(
+        "accounts.opened", None, "accounts", "opened", "str", "",
+        "short jobs approved for other models after a trial",
+        validate=lambda v: "",
+        accepts=lambda v: v == "", accepts_hint="no routes can open until a successful trial is recorded",
+        tier="C", override_channel=False,
+    ),
+    Setting(
+        "accounts.gemini_paid_project", None, "accounts", "gemini_paid_project", "bool", False,
+        "the Google project for this key has billing enabled", tier="C", override_channel=False,
     ),
     Setting(
         "accounts.other_sign_in", None, "accounts", "other_sign_in", "bool", False,
@@ -1326,7 +1355,7 @@ REGISTRY: tuple[Setting, ...] = (
     # S-263. Real money: what the nightly reader may spend on the API key.
     Setting(
         "occasions.api_monthly_usd", None, "occasions", "api_monthly_usd", "float", 200.0,
-        "monthly limit in US dollars for the nightly reader on the API key (0 allows no calls)",
+        "monthly limit in US dollars for the Anthropic key (0 allows no calls)",
         validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
         validate_hint="must be finite and at least zero", tier="C", override_channel=False,
     ),
@@ -2650,13 +2679,13 @@ def _fold_note(home: Path | str, setting: Setting, source: str) -> str | None:
 
 def _now_line(home: Path | str, setting: Setting) -> str | None:
     """What a setting comes to right now, where its value alone does not say:
-    for `occasions.route`, the route in use and this month's estimate; for
+    for `accounts.order`, the route in use and this month's estimate; for
     `provider.name`, who pays, as the process that answers would start a session."""
     if setting.name == "provider.name":
         from . import ask, reads  # deferred: they import this module
 
         return ask.who_pays(home, by="service" if reads.answering.get() else "command")
-    if setting.name != "occasions.route":
+    if setting.name != "accounts.order":
         return None
     from datetime import datetime, timezone
 
