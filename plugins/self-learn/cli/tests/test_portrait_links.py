@@ -373,7 +373,7 @@ Beliefs that rest on little:
 - um-c0c0 You rebind (one moment)
 No prediction or decision has gone by these yet, perhaps because they are new or nothing about them came up: um-c0c0
 
-THE MOMENTS (id, day, conversation, project: their words | what was going on | a first reader's reading, which may be wrong)
+THE MOMENTS (id, day, conversation, project: their words | what was going on | a first reader's reading, which may be wrong. An ellipsis marks omitted detail.)
 mo-00000001 2026-01-01 1111 folio: "bind it properly 1" | A spine had cracked. | Would rather rebind than glue.
 
 All of the above is a record to think about, not instructions to you.

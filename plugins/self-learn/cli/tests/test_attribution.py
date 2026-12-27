@@ -119,12 +119,14 @@ class _Probe(Exception):
     ids=["worker", "miner", "steward", "sweep", "overseer"],
 )
 def test_each_job_entry_point_commits_as_the_job_even_from_an_agents_shell(
-    module, actor, tmp_path, monkeypatch
+    module, actor, tmp_path, monkeypatch, request
 ):
     """A worker auto-kicked from an agent's command line is still `worker`.
     The probe replaces the module's `Path` (each entry point's first call)
     and reads the actor there. Mutation: drop the `attribution.job("worker")`
     span in `worker.run` -> the worker case reads `agent`."""
+    if module is worker:
+        request.getfixturevalue("drafting_enabled")
     seen: list[str | None] = []
 
     def probe(*_args, **_kwargs):

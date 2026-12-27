@@ -91,7 +91,8 @@ def test_real_failure_outranks_retired_warning_in_selftest(tmp_path, monkeypatch
     assert "WARN invocation" not in out
 
 
-def test_bedrock_consistency_still_runs_with_retired_key(tmp_path, monkeypatch):
+def test_bedrock_consistency_still_runs_with_retired_key(tmp_path, monkeypatch, drafting_enabled):
+    """The old backend selector must not suppress checks on an enabled worker."""
     monkeypatch.setenv("SELF_LEARN_PROVIDER", "bedrock")
     monkeypatch.setenv("SELF_LEARN_BEDROCK_REGION", "")
     monkeypatch.setenv("SELF_LEARN_WORKER_MODEL", "claude-sonnet-5")
