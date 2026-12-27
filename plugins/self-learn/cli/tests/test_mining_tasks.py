@@ -428,7 +428,7 @@ def test_night_checks_ripe_items_files_approved_ones_and_respects_the_cap(tmp_pa
     assert created["quote"] == "The README still does not mention --dry-run."  # a line the person typed
     toolset = made[0][1]
     assert toolset.qualified_names == ("mcp__tasks__search_later_sessions", "mcp__tasks__tracker_items",
-                                       "mcp__tasks__search_notes")
+                                       "mcp__tasks__search_notes", "mcp__tasks__repository")
     # the next night files the one left over first, without a check call
     made.clear()
     rep2 = mt.night(s, tracker=tr, root=tmp_path, make_spec=_spec_maker(made),
