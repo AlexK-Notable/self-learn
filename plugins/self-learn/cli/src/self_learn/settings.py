@@ -837,6 +837,16 @@ def _bedrock_active(provider_value: str) -> bool:
 REGISTRY: tuple[Setting, ...] = (
     # ------------------------------------------------------- worker
     Setting(
+        name="worker.enabled",
+        env_var=None,
+        config_section="worker",
+        config_key="enabled",
+        kind="bool",
+        default=False,
+        description="restore retired suggestion drafting and its repair pass",
+        tier="C",
+    ),
+    Setting(
         name="worker.coalesce_secs",
         env_var="SELF_LEARN_COALESCE_SECS",
         config_section="worker",
@@ -2289,6 +2299,13 @@ def by_name(name: str) -> Setting:
     """The one registry entry named `name`. Raises `KeyError` for a name
     outside `REGISTRY` (a programming error, never operator input)."""
     return _BY_NAME[name]
+
+
+DRAFTING_RETIRED = "Drafting suggestions is retired. Turn on worker.enabled to bring it back."
+
+
+def worker_enabled(home: Path | str) -> bool:
+    return resolve_setting(home, by_name("worker.enabled"))[0] is True
 
 
 def resolve_int(home: Path | str, name: str) -> int:

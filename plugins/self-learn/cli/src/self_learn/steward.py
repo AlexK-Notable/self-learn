@@ -1396,9 +1396,9 @@ def _eligible_lessons(home: Path) -> list[tuple[ledger_ops.QueueEntry, dict]]:
     steward rehomed or rescoped is selected again by the next run, in its
     new bucket.
 
-    U3a (2026-09-27): no analyst proposal is needed. The worker still
-    writes proposals for now (U5 retires it); nothing here reads them
-    except to recognise a version a run decided before this change.
+    U3a (2026-09-27): no analyst proposal is needed. The only use of
+    a saved proposal here is to recognise its committed blob id in a
+    decision from before that change.
 
     S-81 (2026-10-08): a lesson the overseer holds (`cases.held_lessons`)
     is not selected, whatever parked it; once the overseer's decision
@@ -7736,6 +7736,12 @@ def _merge_results(results: list[RunResult]) -> RunResult:
     return merged
 
 
+def _write_shared_files(brief: Path, shared: str, tables: str) -> None:
+    """Restore both files from memory before a session can read them."""
+    fsops.atomic_write(brief.with_name(conditions.FULL_TABLES), tables, fsync=True)
+    fsops.atomic_write(brief, shared, fsync=True)
+
+
 def _drive_run(
     home: Path, resume: dict | None, eligible: list[dict], *, dry_run: bool
 ) -> RunResult:
@@ -7772,6 +7778,7 @@ def _drive_run(
     # Read once: what every call of this attempt asks for is what is recorded.
     model = provider.model_for("steward", home=home)
     outcomes: list[invocation.Outcome] = []
+    table_text = ""
     feed_items: list[conditions.Item] | None = None  # built once, on the first model call
     if resume is not None:
         manifest = resume
@@ -7987,9 +7994,8 @@ def _drive_run(
                 # per packet: the feed gathers the report, the status
                 # probe and every host's HEAD, and a 29-lesson run
                 # rebuilt it three times for the same night.
-                # 2026-09-26: the steward's cut of the feed, its two
-                # per-lesson sections sliced to EVERY lesson of the run
-                # (not this packet's), so each packet reads the same block.
+                # One snapshot for every packet and its on-demand tables.
+                full_tables: list[conditions.Item] = []
                 feed_items = conditions.steward_feed(
                     home,
                     [
@@ -7997,8 +8003,9 @@ def _drive_run(
                         for packet in manifest["packets"]
                         for row in packet.get("inputs") or []
                     ],
-                    cache_dir(home),
+                    cache_dir(home), full_tables=full_tables,
                 )
+                feed_items, table_text = steward_prompt.prepare_tables(feed_items, full_tables)
             # U3a: the per-lesson briefs -- the record, its evidence pack,
             # the closest existing lessons, the packet's links -- built
             # here, where the index and the packet's group are known.
@@ -8017,13 +8024,13 @@ def _drive_run(
                 workspace_questions=questions_now,
                 workspace_questions_omitted=questions_omitted,
             )
-            # 2026-09-26: two files. `brief-shared.md` is the part every
+            # `brief-shared.md` is the part every
             # packet of the run shares, appended to the system prompt;
             # it is rebuilt from current ledger evidence before each call, so a
             # session cannot leave the next one a changed copy.
             # `packet-NNNN.md` is this packet's part, the user message.
             shared_brief = run_dir / "brief-shared.md"
-            fsops.atomic_write(shared_brief, prompt.shared, fsync=True)
+            _write_shared_files(shared_brief, prompt.shared, table_text)
             fsops.atomic_write(
                 run_dir / f"packet-{packet_index:04d}.md", prompt.per_packet, fsync=True
             )
@@ -8212,7 +8219,7 @@ def _drive_run(
                 if not dry_run:
                     _update_manifest(home, run_id, reason=f"packet {packet_index} repair allowance", update=lambda current: current["packets"][packet_index - 1].update(repair_remaining=0))
                 repair_started = time.monotonic()
-                fsops.atomic_write(shared_brief, prompt.shared, fsync=True)
+                _write_shared_files(shared_brief, prompt.shared, table_text)
                 repair_spec = _repair_spec(spec, repair_message)
                 repair = invocation.write_session(repair_spec)
                 outcomes.append(repair)

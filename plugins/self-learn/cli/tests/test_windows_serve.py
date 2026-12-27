@@ -1307,7 +1307,8 @@ def test_windows_kick_without_a_host_starts_detached_work_that_outlives_the_kick
     out = win.out("kicked")
     kicker = tmp_path / "kicker.py"
     kicker.write_text(_KICKER)
-    env = dict(win.env, W7_STAND_IN_OUT=str(out), SELF_LEARN_WORKER_AUTOKICK="1",
+    env = dict(win.env, W7_STAND_IN_OUT=str(out), SELF_LEARN_OVERRIDE_WORKER_ENABLED="1",
+               SELF_LEARN_WORKER_AUTOKICK="1",
                SELF_LEARN_MINER_AUTOKICK="1")
     for name in ("SELF_LEARN_OVERRIDE_MINER_AUTOKICK", "SELF_LEARN_OVERRIDE_WORKER_AUTOKICK"):
         env.pop(name)

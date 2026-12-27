@@ -841,3 +841,17 @@ def test_the_top_of_the_page_says_who_pays_and_who_was_asked(tmp_path: Path, mon
     says = _by_the_service(payer) if asked == "the service" else _by_the_web_ui(payer)
     assert top.endswith(" groups. " + says)
     assert says in html.unescape(_row_html(text, "setting-row-provider-name"))  # the same there
+
+
+def test_drafting_controls_explain_when_they_apply(tmp_path):
+    client, _ = make_client(make_env(tmp_path))
+    page = client.get("/settings")
+    assert page.status_code == 200
+    controls = (
+        "worker.autokick", "worker.batch_cap", "worker.tries_per_lesson", "worker.repair",
+        "sdk.max_turns.worker", "models.worker", "worker.no_notify", "worker.coalesce_secs",
+        "worker.invoke_timeout_secs", "worker.repair_timeout_secs",
+    )
+    for name in controls:
+        row = _row_html(page.text, "setting-row-" + name.replace(".", "-"))
+        assert "When drafting is enabled" in row, name

@@ -3992,3 +3992,25 @@ class TestHumanePlacesAtPhoneWidth:
             " return [t.scrollWidth, t.clientWidth]; })()"
         )
         assert box[0] <= box[1], f"the table still scrolls sideways inside its box: {box}"
+
+
+def test_home_left_open_when_drafting_is_retired(page: "Page", tmp_path: Path) -> None:
+    """A stale Run now button must lead back to a visible explanation."""
+    from contextlib import contextmanager
+    from support import commit_all
+
+    ledger = _seed_ledger(tmp_path)
+    config = ledger / "config.yaml"
+    config.write_text("worker:\n  enabled: true\n", encoding="utf-8")
+    commit_all(ledger)
+    with contextmanager(_start_server)(ledger, "retire-drafting") as home:
+        _open(page, home, "/")
+        button = page.locator('#jobs button[hx-post="/worker/kick"]')
+        expect(button).to_be_visible()
+        config.write_text("worker:\n  enabled: false\n", encoding="utf-8")
+        commit_all(ledger)
+        button.click()
+        expect(page.locator("#jobs").get_by_text("Drafting suggestions is retired.")).to_be_visible()
+        expect(page.locator("#jobs")).to_contain_text("worker.enabled")
+        expect(button).to_have_count(0)
+        assert home.runner.calls == []

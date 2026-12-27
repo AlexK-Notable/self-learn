@@ -54,13 +54,15 @@ adds."""
 from __future__ import annotations
 
 import io
+import json
 import re
 import textwrap
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ruamel.yaml import YAML
+from ruamel.yaml.emitter import Emitter
 
 from . import always_loaded
 from . import prompt_platform
@@ -848,36 +850,63 @@ CONDITIONS_CITATION_NOTE = (
 )
 
 
-def _plain_tree(value: object) -> object:
+def _plain_tree(value: object, *, lookup: bool = False) -> object:
     """A value made safe and deterministic for YAML: mappings with sorted
     keys, tuples as lists, anything unfamiliar as its `str`."""
     if isinstance(value, dict):
-        return {str(k): _plain_tree(value[k]) for k in sorted(value, key=str)}
+        keys = sorted(value, key=str)
+        if lookup:
+            keys.sort(key=lambda k: {"record_id": 0, "id": 0, "state": 1}.get(k, 2))
+        return {str(k): _plain_tree(value[k], lookup=lookup) for k in keys}
     if isinstance(value, (list, tuple)):
-        return [_plain_tree(v) for v in value]
+        return [_plain_tree(v, lookup=lookup) for v in value]
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     return str(value)
 
 
-def _yaml_block(value: object) -> str:
-    """Block-style YAML, one scalar per line: no line wrapping (a wrapped
-    scalar is no longer a verbatim substring), non-ASCII kept as written,
-    keys sorted."""
+class _TableEmitter(Emitter):
+    """YAML width alone never breaks a long word such as a file path."""
+
+    def process_scalar(self) -> None:
+        text = self.event.value
+        # Even if quoting doubles the field, leave room for its key and indentation.
+        if len(text.encode("utf-8")) <= 180 and text.isprintable():
+            return super().process_scalar()
+        # A backslash continuation inside a double-quoted scalar adds no
+        # spaces. Escape a leading space so indentation cannot absorb it.
+        parts = []
+        for start in range(0, len(text), 60):
+            part = json.dumps(text[start:start + 60], ensure_ascii=False)[1:-1]
+            # YAML forbids or folds some characters that JSON leaves literal.
+            part = re.sub(r"[\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]",
+                          lambda match: f"\\u{ord(match[0]):04x}", part)
+            parts.append("\\" + part if part.startswith(" ") else part)
+        joiner = "\\\n" + " " * (self.indent or 2)
+        self.write_indicator('"' + joiner.join(parts) + '"', True)
+        self.analysis = self.style = None
+
+
+def _yaml_block(value: object, *, lookup: bool = False) -> str:
+    """Compact, unwrapped rows in the brief. In the lookup file put fields
+    on separate lines, with ids and states first and long values folded."""
     yaml = YAML(typ="safe", pure=True)
     # Block style for structure; a collection holding only scalars goes on
     # one line (`{id: lrn-..., state: reachable}`), one row per line.
-    yaml.default_flow_style = None
+    yaml.default_flow_style = False if lookup else None
+    if lookup:
+        yaml.Emitter = _TableEmitter
+        yaml.representer.sort_base_mapping_type_on_output = False
     yaml.allow_unicode = True
     yaml.width = 1_000_000
     buf = io.StringIO()
-    yaml.dump(_plain_tree(value), buf)
+    yaml.dump(_plain_tree(value, lookup=lookup), buf)
     text = buf.getvalue()
     # A bare scalar dumps with a document-end marker; the block does not need it.
     return text.removesuffix("...\n").rstrip("\n")
 
 
-def _render_conditions(items: list[Item]) -> str:
+def _render_conditions(items: list[Item], *, lookup: bool = False) -> str:
     """2026-09-26: the small rows in one table; each `report.*` section in a
     sub-block of its own after it, headed ``cond:<key>@<observed_at>`` -- the
     citation the model writes -- as YAML instead of a Python ``repr`` in one
@@ -886,15 +915,34 @@ def _render_conditions(items: list[Item]) -> str:
     sections: list[str] = []
     for item in items:
         if item.key.startswith("report."):
+            source = "# source: " + " ".join(str(item.source).split())
+            if lookup:
+                source = textwrap.fill(source, width=110, subsequent_indent="# ")
             sections.append(
                 f"cond:{item.key}@{item.observed_at}\n"
-                f"# source: {' '.join(str(item.source).split())}\n"
-                f"{_yaml_block(item.value)}"
+                f"{source}\n"
+                f"{_yaml_block(item.value, lookup=lookup)}"
             )
             continue
         cells = (item.key, item.value, item.observed_at, item.source)
         lines.append("| " + " | ".join(_escape_cell(c) for c in cells) + " |")
     return "\n\n".join(["\n".join(lines), *sections])
+
+
+def prepare_tables(items: list[Item], full_tables: list[Item]) -> tuple[list[Item], str]:
+    """Pair each summary with directions to its complete, same-run source."""
+    text = _render_conditions(full_tables, lookup=True)
+    keys = {item.key for item in full_tables}
+    pointer = (
+        f" {conditions.FULL_TABLES} in your working directory holds {len(text):,} characters. "
+        "To check a row, search by lesson id or read just the section you need. "
+        "To save context, never read the whole file."
+    )
+    linked = [
+        replace(item, source=item.source + pointer) if item.key in keys else item
+        for item in items
+    ]
+    return linked, text
 
 
 def _later_observations(home: Path, case_id: str, since: str | None) -> list[str]:

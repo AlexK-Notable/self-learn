@@ -1870,7 +1870,7 @@ class TestRebindCrashWindows:
 # ========================================================= worker.run
 
 class TestWorkerRunFindsAnIntent:
-    def test_worker_run_recovers_an_interrupted_intent_at_start(self, env, tmp_path):
+    def test_worker_run_recovers_an_interrupted_intent_at_start(self, drafting_enabled, env, tmp_path):
         """Positive control (coordinator pin): a leftover intent is found
         and resolved by `worker.run`'s START, not just by an explicit
         `reconcile()` call. This plants the intent directly (via the
@@ -1900,7 +1900,7 @@ class TestWorkerRunFindsAnIntent:
         log_text = (worker.cache_dir() / "worker.log").read_text(encoding="utf-8")
         assert "recovered intent" in log_text
 
-    def test_worker_run_ends_at_start_on_a_live_stop(self, env, tmp_path):
+    def test_worker_run_ends_at_start_on_a_live_stop(self, drafting_enabled, env, tmp_path):
         """§7.2a.5(4)/§7.2a.8: "a run that sees a `stopped` outcome ends
         there... before enumeration and before any model session is
         spent." Same unresolvable-anywhere plant as
@@ -2363,7 +2363,7 @@ class TestCoreMechanics:
         assert (found["entry"], found["clearable"]) == ("deadbeef0003.json", False)
         assert found["started"], "dated by the link itself"
 
-    def test_recover_reports_a_non_utf8_intent_file_as_unreadable(self, tmp_path):
+    def test_recover_reports_a_non_utf8_intent_file_as_unreadable(self, drafting_enabled, tmp_path):
         """Gate r3: the r2 fold's read-leg guard was `(OSError,
         json.JSONDecodeError)` -- too narrow. `f.read_text(encoding=
         "utf-8")` on a non-UTF-8 file raises `UnicodeDecodeError` BEFORE

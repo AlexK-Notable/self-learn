@@ -215,6 +215,7 @@ class TestWorkerOverdueRendersAsATextLabel:
     ) -> None:
         sb = make_env(tmp_path)
         rec = make_behavior(scope="skill:s")
+        (sb.ledger / "config.yaml").write_text("worker:\n  enabled: true\n")
         seed_record(sb.ledger, rec)  # no proposal seeded -> unanalyzed supply
         c, _runner = make_client(sb)
         r = c.get("/")

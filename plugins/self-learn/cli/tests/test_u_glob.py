@@ -733,3 +733,37 @@ class TestT13MixedFailures:
         assert result.commit_sha
         routed = Record.from_path(env.home / "user" / "resolved" / f"{OLD}.md")
         assert routed.routing["glob_bypass_reason"] == "zero-match"
+
+
+def test_route_accepts_floating_literal_folder_and_file(tmp_path, env):
+    target = tmp_path / "dot-claude" / "CLAUDE.md"
+    target.parent.mkdir()
+    target.write_text("# user conduct\n", encoding="utf-8")
+    folder = tmp_path / "projects" / "sample" / "handbook"
+    folder.mkdir(parents=True)
+    seed_user_record(env)
+    pattern = "**/handbook/intro.md"
+    write_proposal(env.home, OLD, proposal_dict(
+        scope="user", destination="claude-md", variant="rules",
+        rules_topic="handbook", rules_paths=[pattern],
+    ))
+    with pytest.raises(verbs.VerbError, match="match nothing"):
+        verbs.route(env.home, OLD, user_claude_md=target)
+    (folder / "intro.md").write_text("start here", encoding="utf-8")
+    assert verbs.route(env.home, OLD, user_claude_md=target).commit_sha
+    record = Record.from_path(env.home / "user" / "resolved" / f"{OLD}.md")
+    assert record.routing["rules_paths"] == [pattern]
+    assert not record.routing.get("allow_empty_glob")
+
+
+def test_new_literal_file_match_cannot_follow_symlinks(tmp_path):
+    root = tmp_path / "tree"
+    folder = root / "nested" / "docs"
+    folder.mkdir(parents=True)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "page").write_text("page")
+    (folder / "page").symlink_to(outside / "page")
+    (folder / "link").symlink_to(outside, target_is_directory=True)
+    assert glob_reaches((root,), "**/docs/page") == "none"
+    assert glob_reaches((root,), "**/docs/link/page") == "none"

@@ -417,7 +417,7 @@ class TestWorkerCommits:
         )
         return path
 
-    def test_run_commits_validated_proposals(self, worker_env, monkeypatch):
+    def test_run_commits_validated_proposals(self, drafting_enabled, worker_env, monkeypatch):
         env = worker_env
         record = self._seed(env)
         proposal = self._shim_writes_proposal(env, monkeypatch, record.id)
@@ -435,7 +435,7 @@ class TestWorkerCommits:
             env.ledger, "ls-files"
         ).stdout
 
-    def test_run_pushes_its_proposals(self, worker_env, tmp_path, monkeypatch):
+    def test_run_pushes_its_proposals(self, drafting_enabled, worker_env, tmp_path, monkeypatch):
         env = worker_env
         bare = bare_remote(tmp_path, env.ledger, "worker-remote.git")
         record = self._seed(env)
@@ -447,7 +447,7 @@ class TestWorkerCommits:
             bare, "log", "--format=%s"
         ).stdout
 
-    def test_run_commits_its_orphan_sweeps(self, worker_env, monkeypatch):
+    def test_run_commits_its_orphan_sweeps(self, drafting_enabled, worker_env, monkeypatch):
         env = worker_env
         # one live pending record (so the run does real work) …
         record = self._seed(env)
@@ -470,7 +470,7 @@ class TestWorkerCommits:
         assert git(env.ledger, "status", "--porcelain").stdout.strip() == ""
         assert "lrn-0000dead.yaml" not in git(env.ledger, "ls-files").stdout
 
-    def test_run_staging_stays_surgical(self, worker_env, monkeypatch):
+    def test_run_staging_stays_surgical(self, drafting_enabled, worker_env, monkeypatch):
         """Never `add -A`: unrelated dirt stays out of the worker's commit."""
         env = worker_env
         record = self._seed(env)

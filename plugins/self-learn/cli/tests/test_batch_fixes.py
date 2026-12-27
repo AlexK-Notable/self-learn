@@ -350,6 +350,7 @@ class TestNoPushBindsSpawnedWorker:
         home = env.ledger
         remote = bare_remote(tmp_path, home)
 
+        monkeypatch.setenv("SELF_LEARN_OVERRIDE_WORKER_ENABLED", "1")
         # Autokick ENABLED — the suite-wide default disables it, which is
         # exactly why this leak was invisible. Coalesce 0.
         monkeypatch.setenv("SELF_LEARN_HOME", str(home))

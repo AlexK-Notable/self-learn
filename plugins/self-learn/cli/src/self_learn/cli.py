@@ -1937,6 +1937,7 @@ def _status_fast_parts(home: Path) -> tuple[dict, intents.StatusClass | None]:
     queued_ids: list[str] = []
     unreadable_paths: list[Path] = []
     data = worker.fast_status(home, queued_ids, unreadable_paths)
+    data["worker_enabled"] = settings.worker_enabled(home)
     data["total_unreadable"] = len(unreadable_paths)
     data["home_state"] = state
     data["miner_last_run"] = miner.last_run_iso()
@@ -2038,7 +2039,7 @@ _MINE_RUN_EXIT = {
     "failed": 1,
 }
 
-#: FW-85 (U0): `RunResult.status` is only `ok | idle | failed | stopped`
+#: FW-85 (U0): an enabled worker returns `ok | idle | failed | stopped`
 #: (`worker.py`'s own docstring on the class) — `stopped` is handled by
 #: a dedicated branch in `_cmd_worker` before this map is consulted.
 #: `idle` (0 eligible this run — nothing due) is `EXIT_HELD` for the
@@ -2435,8 +2436,19 @@ def _cmd_canary(args: argparse.Namespace) -> int:
     return EXIT_USAGE
 
 
+def _drafting_retired(args: argparse.Namespace) -> int:
+    if getattr(args, "as_json", False):
+        print(json.dumps({"command": f"worker {args.worker_command}", "outcome": "retired",
+                          "ok": False, "message": settings.DRAFTING_RETIRED}))
+    else:
+        print(settings.DRAFTING_RETIRED, file=sys.stderr)
+    return EXIT_HELD
+
+
 def _cmd_worker(args: argparse.Namespace) -> int:
     home = resolve_home()
+    if args.worker_command in ("kick", "run") and not settings.worker_enabled(home):
+        return _drafting_retired(args)
     if args.worker_command == "kick":
         outcome = worker.kick(home)
         if getattr(args, "as_json", False):
@@ -2466,6 +2478,8 @@ def _cmd_worker(args: argparse.Namespace) -> int:
         result = worker.run(
             home, coalesce=args.coalesce, no_push=worker.no_push_requested()
         )
+        if result.status == "retired":
+            return _drafting_retired(args)
         ok = result.status in ("ok", "idle")
         if getattr(args, "as_json", False):
             print(
@@ -3000,7 +3014,7 @@ def _kick_after_capture(*, no_push: bool = False) -> None:
         return
     if outcome == "spawned":
         print("worker: analysis window opened", file=sys.stderr)
-    if os.name == "nt" and outcome == "disabled":
+    if os.name == "nt" and outcome == "disabled" and settings.worker_enabled(resolve_home()):
         from .primitives import capabilities
 
         if not capabilities.AVAILABLE["background"]:
@@ -3034,6 +3048,7 @@ def status_json(home: Path) -> dict:
         "open_followups": followups,
         # 08 §7.1 amendment: iso8601 | null (null = never ran here)
         "worker_last_run": worker.last_run_iso(),
+        "worker_enabled": settings.worker_enabled(home),
         "steward_last_run_at": steward.last_run_iso(home),
         "steward_cases_since_overseer": steward.cases_since_overseer(home),
         "overseer_last_run": overseer_run.last_run_iso(home),
@@ -3082,11 +3097,14 @@ def _cmd_status(as_json: bool) -> int:
 
     plural = "s" if len(infos) != 1 else ""
     print(f"self-learn: {total_pending} pending across {len(infos)} bucket{plural}")
+    drafting = settings.worker_enabled(home)
+    if not drafting:
+        print(settings.DRAFTING_RETIRED)
     for i in infos:
         age = "" if i["oldest_days"] is None else f", oldest {i['oldest_days']}d"
         print(
-            f"  {i['bucket']} ({i['scope']}): {i['pending']} pending, "
-            f"{i['unanalyzed']} unanalyzed{age}"
+            f"  {i['bucket']} ({i['scope']}): {i['pending']} pending"
+            + (f", {i['unanalyzed']} unanalyzed" if drafting else "") + age
         )
     if followups:
         plural = "s" if followups != 1 else ""

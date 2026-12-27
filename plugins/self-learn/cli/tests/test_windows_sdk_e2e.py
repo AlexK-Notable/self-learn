@@ -263,7 +263,7 @@ def ledger(tmp_path, monkeypatch):
 
 def _seed(home: Path) -> None:
     (home / "config.yaml").write_text(
-        "steward:\n  enabled: true\noverseer:\n  enabled: true\n  max_model_calls: 10\n", encoding="utf-8")
+        "worker:\n  enabled: true\nsteward:\n  enabled: true\noverseer:\n  enabled: true\n  max_model_calls: 10\n", encoding="utf-8")
     report = home / "overseer" / f"{REPORT_DATE}-report.md"
     report.parent.mkdir(exist_ok=True)
     report.write_text("# Overseer report\n\n## Examined\n- nothing\n", encoding="utf-8")

@@ -120,6 +120,11 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   Every case either agent writes is ledger content
   (`$SELF_LEARN_HOME/cases/**`, `$SELF_LEARN_HOME/overseer/**`) and never
   appears in this repository, exactly like every other lesson.
+- Agents set `worker.enabled` (tier C) only under the user's standing grant,
+  with a reason, and report it. It ships off, which retires automatic and
+  manual suggestion drafting and repair. On restores drafting with the
+  existing repair and autokick settings. The nightly title comparison runs
+  either way.
 - Agents set `overseer.skill_writing` or `overseer.skill_discovery`
   (skill writing, S-107), `premises.enabled`,
   `premises.changed_per_night`, `premises.backfill_per_night`,

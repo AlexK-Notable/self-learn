@@ -213,7 +213,7 @@ class TestGroupPrecedence:
         )
         (group,) = model.groups
         assert group.key == "no-analysis"
-        assert group.label == "No analysis yet"
+        assert group.label == "No saved suggestion"
 
     def test_has_proposal_routes_to_its_destination_even_if_stale(self):
         items = [_item(has_proposal=True, destination="skill-md", proposal_fresh=False)]

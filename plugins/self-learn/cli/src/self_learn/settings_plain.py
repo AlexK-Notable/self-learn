@@ -115,8 +115,10 @@ _TABLE: dict[str, Plain] = {
         "Each day, check whether the facts a rule depends on (a file, a version, a setting) are still true."),
     "always_loaded.user_word_budget": _p("runs", "Room for lessons every session loads",
         "The most words of lessons your main instructions file may hold. Over it, the nightly review moves the least-used lessons somewhere cheaper. 0 turns the limit off."),
+    "worker.enabled": _p("runs", "Bring back retired drafting",
+        "The nightly review decides lessons directly. Turn this on to let the worker draft suggestions again, including runs started by hand."),
     "worker.autokick": _p("runs", "Drafting starts itself",
-        "Let drafting start a follow-on run by itself when more lessons arrive. A safety switch."),
+        "When drafting is enabled, let it start a follow-on run by itself when more lessons arrive. A safety switch."),
     "miner.autokick": _p("runs", "Overnight read starts itself",
         "Let the overnight read be started by its watchdog when a run was missed. A safety switch."),
     "miner.tasks_enabled": _p("runs", "Keep track of unfinished work",
@@ -306,10 +308,10 @@ _TABLE: dict[str, Plain] = {
         "longer."),
     # ------------------------------------------------------------ deciding
     "worker.batch_cap": _p("deciding", "Lessons drafted per call",
-        "For new lessons self-learn drafts a suggestion of what kind of lesson each one is and where it belongs. "
+        "When drafting is enabled, self-learn suggests a kind and a destination for each new lesson. "
         "Self-learn drafts this many lessons in one call and makes another call for the rest, so nothing is left out."),
     "worker.tries_per_lesson": _p("deciding", "Tries to draft one lesson",
-        "Sometimes self-learn's suggestion for a lesson has mistakes and cannot be used. After this many unusable "
+        "When drafting is enabled, self-learn tries again if a suggestion cannot be used. After this many unusable "
         "suggestions in a row self-learn leaves the lesson for a day, or until it changes. The nightly review can "
         "still decide the lesson without a suggestion, so more tries only make it more likely that one is there."),
     "steward.packet_size": _p("deciding", "Lessons per nightly review call",
@@ -359,7 +361,7 @@ _TABLE: dict[str, Plain] = {
         "lesson or report without one until its text changes. With more tries fewer are left without one."),
     # ---------------------------------------------------------------- runs
     "worker.repair": _p("runs", "Retry a failed draft",
-        "When self-learn's suggestions for new lessons have mistakes, self-learn makes one more call to correct them. "
+        "When drafting is enabled, turn this on to allow one more call to correct mistakes in suggestions. "
         "Off, self-learn drafts those lessons again later from the start."),
     # --------------------------------------------------------------- asked
     "ask.at_once": _p("asked", "Replies written at the same time",
@@ -384,7 +386,7 @@ _TABLE: dict[str, Plain] = {
         "In the nightly review self-learn may take this many steps, such as reading a session or a rules file, for "
         "each lesson in the call. At the limit the call fails, and self-learn tries those lessons again."),
     "sdk.max_turns.worker": _p("turns", "Steps for drafting suggestions for new lessons",
-        "When self-learn drafts suggestions for new lessons, it may take this many steps in one call, such as reading "
+        "When drafting is enabled, self-learn may take this many steps in one call, such as reading "
         "a rules file. At the limit the call stops, and self-learn drafts the lessons left over in a later call."),
     "sdk.max_turns.miner": _p("turns", "Steps for the overnight read of your sessions",
         "When self-learn reads one of your sessions for lessons, it may take this many steps, such as looking up an "
@@ -403,7 +405,7 @@ _TABLE: dict[str, Plain] = {
         "When you ask about something in the inbox, the agent may take this many steps, such as opening the lesson, "
         "to answer. At the limit the answer stops, the page tells you, and you can ask something narrower."),
     # -------------------------------------------------------------- models
-    "models.worker": _p("models", "Drafting suggestions", "The model that drafts suggestions for new lessons."),
+    "models.worker": _p("models", "Drafting suggestions", "When drafting is enabled, this model drafts suggestions for new lessons."),
     "models.miner": _p("models", "Overnight read", "The model that reads your sessions and writes lessons."),
     "models.analyst": _p("models", "One-off suggestion", "The model behind the one-off suggestion for a single lesson."),
     "models.steward": _p("models", "Nightly review", "The model that decides lessons each night."),
@@ -428,7 +430,7 @@ _TABLE: dict[str, Plain] = {
     "models.title": _p("models", "Lesson titles", "The model that writes a short title after a lesson is saved."),
     # ----------------------------------------------------------- attention
     "worker.no_notify": _p("attention", "Quiet drafting's notifications",
-        "On: drafting sends no desktop notifications."),
+        "When drafting is enabled, turn this on to silence its desktop notifications."),
     "attention.terminal": _p("attention", "Terminal for approved work",
         "The terminal an approved change or a login opens in, such as 'alacritty -e'. Empty: your $TERMINAL, else the first one found."),
     # ------------------------------------------------------------- reading
@@ -448,9 +450,9 @@ _TABLE: dict[str, Plain] = {
         "self-learn/provenance."),
     # ---------------------------------------------------------------- time
     "worker.coalesce_secs": _p("time", "Wait before drafting",
-        "Seconds drafting waits for more lessons to arrive before it starts, so several go in one call."),
-    "worker.invoke_timeout_secs": _p("time", "Drafting time limit", "Seconds one drafting call may run."),
-    "worker.repair_timeout_secs": _p("time", "Repair time limit", "Seconds one repair round may run."),
+        "When drafting is enabled, it waits this many seconds for more lessons so several can go in one call."),
+    "worker.invoke_timeout_secs": _p("time", "Drafting time limit", "When drafting is enabled, one drafting call may run for this many seconds."),
+    "worker.repair_timeout_secs": _p("time", "Repair time limit", "When drafting is enabled, one repair round may run for this many seconds."),
     "miner.schedule_time": _p("time", "Overnight read starts at",
         "The time of day, as 24-hour HH:MM like 03:30, when the overnight read of your sessions starts. "
         "It may begin up to 15 minutes later, and a missed night is made up when the machine wakes."),

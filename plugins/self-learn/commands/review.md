@@ -57,9 +57,8 @@ default value), and paths take backslashes.
 ## Per record: analyze BEFORE presenting
 
 For each queued record **without a fresh valid proposal** (`has_proposal`
-false, or `proposal_fresh` false), perform the inline analysis the M2
-worker will later take over (a pure producer swap — same file, same
-schema):
+false, or `proposal_fresh` false), analyse the record here. Background drafting is
+retired by default. Follow these steps.
 
 1. Read the record (`pending/lrn-<id>.md` in its bucket under `LEDGER`:
    `skills/<name>/` for `skill:<name>` scope, `projects/<slug>/` for
@@ -79,9 +78,8 @@ schema):
 Only then present the card. A card must never show an unanalyzed record.
 
 **Fast path (M2):** a record whose proposal is fresh and schema-valid
-(`has_proposal` + `proposal_fresh` both true — usually the background
-worker's output) is presented AS-IS, one tap, no re-analysis. The inline
-analysis above is the fallback, kept forever, never the default.
+(`has_proposal` + `proposal_fresh` both true) is presented AS-IS, one
+tap, no re-analysis.
 
 ## The card
 
@@ -373,7 +371,7 @@ Apply resolves the whole cluster in one verb call:
 `self-learn route <survivor-id> --collapse <cluster-id> [--dest …]` —
 all mechanics (evidence merge, sightings, losers superseded, proposal
 sweep) live in the verb. A cluster with any resolved member is
-invalidated — never show its card; the worker sweeps the file.
+invalidated. Never show its card.
 
 **Contradiction edges.** If a proposal carries `contradicts:`, judge each
 edge yourself: apply the ones you judge real with

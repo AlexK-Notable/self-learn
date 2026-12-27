@@ -1789,7 +1789,7 @@ def _resolve_destination(
     proposal_path = bucket_dir / "proposals" / f"{record_id}.yaml"
     if not proposal_file_exists(proposal_path):
         raise NoProposalError(
-            f"{NO_PROPOSAL_MARKER} {record_id} — pass --dest or run review"
+            f"{NO_PROPOSAL_MARKER} {record_id} — name a destination with --dest (dest on a sheet)"
         )
     data = read_proposal(proposal_path)
     validate_proposal(data)

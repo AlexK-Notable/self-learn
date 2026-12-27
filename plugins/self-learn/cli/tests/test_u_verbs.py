@@ -1504,7 +1504,7 @@ class TestProd:
             ("depth-limited", cli.EXIT_HELD),
         ],
     )
-    def test_prod1_worker_kick_json(self, env2, monkeypatch, capsys, outcome, expect_rc):
+    def test_prod1_worker_kick_json(self, drafting_enabled, env2, monkeypatch, capsys, outcome, expect_rc):
         """PROD1: `worker kick --json` passes the library's own outcome
         string through UNCHANGED, for all five outcomes -- never a
         re-derived label -- and `ok` stays True for every outcome (none
@@ -1569,7 +1569,7 @@ class TestProd:
             ("stopped", False, gitops.EXIT_GIT_FAILED),
         ],
     )
-    def test_prod2_and_prod3_worker_run_json(self, env2, monkeypatch, capsys, status, expect_ok, expect_rc):
+    def test_prod2_and_prod3_worker_run_json(self, drafting_enabled, env2, monkeypatch, capsys, status, expect_ok, expect_rc):
         """PROD2 (ok flag correctness, unchanged by FW-85) and PROD3
         (the exit code) in one table -- worker run's four statuses
         (`worker.py`'s own `RunResult.status` docstring: `ok | idle |
@@ -1652,7 +1652,7 @@ class TestProd:
         with pytest.raises(ValueError, match="unmapped MineResult.status"):
             cli.main(["mine", "run"])
 
-    def test_prod5_worker_run_unmapped_status_raises(self, env2, monkeypatch):
+    def test_prod5_worker_run_unmapped_status_raises(self, drafting_enabled, env2, monkeypatch):
         """S3 (code gate r1 fold, U0): the same guard's `worker run`
         twin, `cli.py:1373-1378` against `_WORKER_RUN_EXIT`. A status
         absent from that map must raise, not exit 0."""

@@ -42,6 +42,7 @@ def test_status_zero_state_json_exact_shape(sandbox_home, capsys, monkeypatch):
         "total_pending": 0,
         "total_unreadable": 0,
         "open_followups": 0,
+        "worker_enabled": False,
         "worker_last_run": None,
         "steward_last_run_at": None,
         "steward_cases_since_overseer": 0,
@@ -85,7 +86,7 @@ def test_status_counts_seeded_pending_record(monkeypatch, tmp_path, capsys):
         "scope": "skill",
         "pending": 1,
         "oldest_days": 0,
-        "unanalyzed": 1,  # no proposal sibling → eligible (08 §7.1 step 2)
+        "unanalyzed": 0,  # drafting retired
         "unreadable": 0,
         # S-135: a skill bucket's label is its name; its folder is
         # found through the skills root, so no path is recorded.

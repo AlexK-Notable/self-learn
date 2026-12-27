@@ -340,6 +340,7 @@ def test_wrapper_runs_through_symlink(tmp_path):
         "total_pending": 0,
         "total_unreadable": 0,
         "open_followups": 0,
+        "worker_enabled": False,
         "worker_last_run": None,
         "steward_last_run_at": None,
         "steward_cases_since_overseer": 0,

@@ -3330,6 +3330,22 @@ containment block already says when the steward last ran) and
 | `report.routed_live` | the same, SLICED to the records in the buckets — `(scope, name)` — of this run's lessons, plus every record a lesson's record names (its `supersedes`, `superseded_by`, `contradicts`; since 2026-09-27, §3a.8, no longer any `lrn-` id in an analyst proposal) |
 | `report.surface_reach` | the same, its `rows` SLICED to the scopes this run's lessons can route to (their own bucket, every project bucket whose host is an ancestor of theirs, the user bucket) plus named records; its counts stay the whole machine's |
 
+**S-NEXT-a2, 2026-12-26.** For a run, the steward instead gets whole-machine
+counts for `report.routed_live` and `report.surface_reach`, plus the rows
+for its lessons, records they name (including body mentions) and placements
+whose reach is broken or unknown. In `report.context_budget` it gets the
+aggregates, a count of the skills whose descriptions exceed the soft
+limit, the crowded scopes without their topic lists and pairs, and the
+rest of the budget in full. Each of these sources gives the size of
+`conditions-full.md` and directs the steward to search by lesson id or
+read only the section it needs. The file holds the three complete tables
+with the same citations. Each row starts with the lesson id and state
+where present. Lines fit within the search result limit of 500 characters.
+Before each packet the runner restores the file beside `brief-shared.md`
+in the session's working directory from the same snapshot.
+If selection fails the brief carries the tables whole with the reason.
+Standalone previews without a file keep the slices described above.
+
 A slice states its rule in the sub-block's `# source:` line. The slice is
 computed once per run over EVERY lesson of the run, not one packet's, so
 all of a run's packets read the same block; when the lessons cannot be
@@ -3677,9 +3693,11 @@ Refs without a uuid are never the same moment.
 
 **Excerpt.** The ref's entry and up to K entries with text before and after
 it, in file order, each with its ref; each text redacted by the secret
-scan's `redact`, then clipped (head and tail kept), and the entries
-farthest from the ref dropped first until the total fits a character
-bound. Every text this module returns passes the secret scan's `redact`.
+scan's `redact`, then clipped. For a long cited entry with a supplied
+quote found literally or with the usual folding, centre the window on
+the passage and mark clipped ends. Otherwise keep the head and tail.
+Drop the entries farthest from the ref first until the total fits the
+character limit. Every text this module returns passes the secret scan's `redact`.
 
 ### 3a.7 The lesson index and related lessons
 
@@ -3953,14 +3971,18 @@ keeps the fire's as `fire_nonce`), so one decision clears both. Measured
 4 of them already confirmed or dismissed by the user; the rule leaves 5
 events on 4 records.
 
-The analyst still runs (U5 retires it). What still reads its proposal
-files after this change: the worker (freshness), `status`/`list` (the
-`unanalyzed` count), `route` itself (a route with no `--dest` takes the
-proposal's destination, and a `claude-md:rules:<topic>` route takes its
-path globs from a proposal naming the same topic), the hook route (the
-generated script) and merge proposals (`collapse`), the `/self-learn:review`
-cards, and the web UI. The steward's brief reads none of them; its output
-contract asks for `dest` on every route.
+**S-NEXT-a2, 2026-12-26.** Drafting is retired (08 §7.1). `list`, the
+`/self-learn:review` cards and the web UI can still read old proposals.
+Enabling drafting restores the worker and status freshness checks.
+A route without `--dest` takes a saved proposal's destination, and
+`claude-md:rules:<topic>` can inherit path globs from a proposal for the
+same topic. Hook routes can take generated scripts and `collapse` reads
+merge proposals. The steward's brief reads none of these files. Its
+contract and the overseer's instructions ask for `dest` on every route.
+The shared route engine retains these fallbacks for old decisions and
+manual review. A route with neither destination nor proposal refuses
+and asks for a destination. The steward still recognises a proposal's
+committed blob id when reading old decisions.
 
 **Packets.** The run's input ids are grouped by §3a.7's
 `group_for_steward` — at most 10 per packet, at most 5 unrelated —
@@ -3982,8 +4004,11 @@ byte-identical across a run's packets). Under `### brief: <id>`:
    deferred without a case, and is decided with `kind: resolution`.
 2. `[lesson]` / `[routed]` / `[record]` — type, scope, bucket, status,
    sightings, created; where a routed lesson went; the record's path as
-   `ledger@<run start commit>:<path>`, then its `Trigger`/`Instruction` or
-   `Fact`/`Context` with their file lines (citable as `#L<a>-<b>`), and the
+   `ledger@<run start commit>:<path>`, then its full `Trigger`, `Instruction`,
+   `Context` and `Episode brief` where present (behaviour) or `Fact`,
+   `Context` and `Episode brief` where present (knowledge), with their
+   file lines (citable as `#L<a>-<b>`), the
+   behaviour lesson's incident cost if present and the
    miner's `verified_how`, labelled as carrying no ref and unchecked.
 3. `[evidence pack]` — for each evidence item: what the record cites, the
    resolved ref (§3a.6: session, project folder, line, uuid, the entry's
