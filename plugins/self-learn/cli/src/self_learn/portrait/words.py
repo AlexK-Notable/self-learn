@@ -45,6 +45,7 @@ class Turn:
     before: str          #: what the agent had just said
     asked: str = ""      #: the question form they were answering, with every option
     typed: tuple[str, ...] = ()  #: each unbroken stretch of their typing, whole; only these can be quoted
+    omitted: bool = False
 
     @property
     def ref(self) -> str:
@@ -248,10 +249,11 @@ class _Talk:
         return ("\n".join(shown for shown, _typed in fields if shown), tuple(t for _shown, typed in fields for t in typed),
                 ask.redact(" | ".join(picked))[:4000] or None, _form(call["questions"]))
 
-    def facing(self, at: int | None, reply: str) -> tuple[str, str]:
+    def facing(self, at: int | None, reply: str) -> tuple[str, str, bool]:
         """Agent messages back to the previous reply, and the open form."""
         form = ""
         messages: list[str] = []
+        follow_up = False
         while at is not None:
             entry, at, _sure = self.rows[at]
             if entry is None:
@@ -259,9 +261,13 @@ class _Talk:
             if entry.get("type") != "assistant":
                 shown, _typed, picked, _asked = self.reply(entry)
                 if shown or picked:
-                    break
+                    if messages:
+                        break
+                    # A follow-up can still answer the same report, but
+                    # the previous reply already closed any earlier form.
+                    follow_up = True
                 continue
-            if not form and not messages:
+            if not follow_up and not form and not messages:
                 form = "\n".join(_form(call.get("questions")) for call in _calls(entry).values())
             if text := _said(entry):
                 messages.append(text)
@@ -274,20 +280,27 @@ class _Talk:
             shared = terms.intersection(re.findall(r"\w{4,}", messages[i].casefold()))
             return len(shared), len(messages[i])
 
-        return _fit(messages, sorted(range(len(messages)), key=priority, reverse=True), BEFORE_CHARS), form
+        if not messages:
+            return "", form, False
+        older = sorted(range(1, len(messages)), key=priority, reverse=True)
+        before, dropped = _fit(messages, [0, *older], BEFORE_CHARS)
+        return before, form, follow_up or bool(dropped)
 
 
-def _fit(parts: list[str], priority: list[int], limit: int) -> str:
-    """Take whole messages in priority order, show them in conversation order.
-    Both lists address the newest message as zero."""
-    keep = set()
-    room = limit + 2
-    for i in priority:
-        cost = len(parts[i]) + 2
-        if cost <= room:
-            keep.add(i)
-            room -= cost
-    return "\n\n".join(parts[i] for i in sorted(keep, reverse=True))
+def _fit(parts: list[str], priority: list[int], limit: int) -> tuple[str, set[int]]:
+    """Keep the newest words and give the best earlier report the
+    remaining space, even if it needs a cut. Restore conversation order."""
+    kept = {}
+    room = limit
+    for rank, i in enumerate(priority):
+        if len(parts[i]) <= room:
+            kept[i] = parts[i]
+        elif rank < 2 and room >= 100:
+            kept[i] = _clip(parts[i], room, include_mark=True)
+        else:
+            continue
+        room -= len(kept[i]) + 2
+    return "\n\n".join(kept[i] for i in sorted(kept, reverse=True)), set(priority) - kept.keys()
 
 
 def _session_turns(path: Path, sent: provenance.SentIndex, after: str, until: str,
@@ -316,10 +329,11 @@ def _session_turns(path: Path, sent: provenance.SentIndex, after: str, until: st
             shown, typed, picked, asked = talk.reply(entry)
             if not (shown or picked):
                 continue
-            before, form = talk.facing(place, shown or picked or "")
+            before, form, omitted = talk.facing(place, shown or picked or "")
             cwd = entry.get("cwd")
             project = Path(cwd).name if isinstance(cwd, str) and cwd else path.parent.name
-            yield Turn(uuid, path.stem, number, at, ask.redact(project), _clip(shown, TURN_CHARS), picked, before, asked or form, typed)
+            yield Turn(uuid, path.stem, number, at, ask.redact(project), _clip(shown, TURN_CHARS), picked, before,
+                       asked or form, typed, omitted)
 
 
 class Lost(Exception):
@@ -399,8 +413,9 @@ def replies(home: Path, cases: Iterable[dict]) -> dict[str, str]:
                             continue
                         shown, _typed, picked, _asked = talk.reply(row)
                         if shown or picked:
+                            text = json.dumps(_clip(shown, TURN_CHARS), ensure_ascii=False)
                             for m in wanted.pop(uid):
-                                result[m["id"]] = "Their reply: " + json.dumps(shown, ensure_ascii=False) if shown else ""
+                                result[m["id"]] = "Their reply: " + text if shown else ""
                         if not wanted:
                             break
                 if not wanted:
@@ -413,6 +428,8 @@ def replies(home: Path, cases: Iterable[dict]) -> dict[str, str]:
 def _lead(talk: _Talk, at: int | None, sure: bool) -> str:
     parts: list[str] = []
     priority: list[int] = []
+    reports: list[int] = []
+    reached_owner = False
     while at is not None and sure:
         entry, at, sure = talk.rows[at]
         if entry is None:
@@ -430,18 +447,41 @@ def _lead(talk: _Talk, at: int | None, sure: bool) -> str:
                 said = [("Another agent", _clip(_typing(refs._raw_text(entry))[0], TURN_CHARS))]  # noqa: SLF001
         piece = "\n\n".join(f"{who}: {json.dumps(text, ensure_ascii=False)}" for who, text in said if text)
         if piece:
-            # The last question stays. Earlier personal turns come first,
-            # then reports and questions, then brief updates (newest first).
+            if parts and not reached_owner and entry.get("type") == "assistant":
+                reports.append(len(parts))
             if owner:
                 # The first answer to an earlier turn can be a very
                 # short recommendation, followed by many progress notes.
+                if reports:
+                    reached_owner = True
                 priority[-1] = min(priority[-1], 2)
             report = len(piece) >= 800 or "?" in piece
             priority.append(0 if not parts else 1 if owner else 2 if report else 3)
             parts.append(_clip(piece, LEAD_CHARS, include_mark=True))
     if not parts and not sure:
         raise Lost
-    return _fit(parts, sorted(range(len(parts)), key=priority.__getitem__), LEAD_CHARS)
+    if sum(len(p) + 2 for p in parts) <= LEAD_CHARS + 2:
+        return "\n\n".join(reversed(parts))
+    # Even many long personal turns must leave the recommendation and
+    # the final question together. Reserve room for the omission counts.
+    limit = LEAD_CHARS - 100
+    if reports:
+        # In the latest exchange prefer a substantial report over the
+        # updates on either side. Also keep a short first recommendation
+        # if it fits alongside the report within one message allowance.
+        best = min(reports, key=lambda i: (priority[i], -len(parts[i])))
+        first = reports[-1]
+        reserve = min(len(parts[best]), BEFORE_CHARS)
+        priority[best] = 0
+        if first != best and reserve + 2 + len(parts[first]) <= BEFORE_CHARS:
+            reserve += 2 + len(parts[first])
+            priority[first] = 0
+        parts[0] = _clip(parts[0], limit - reserve - 2, include_mark=True)
+    text, dropped = _fit(parts, sorted(range(len(parts)), key=priority.__getitem__), limit)
+    if not dropped:
+        return text
+    personal = sum(priority[i] == 1 for i in dropped)
+    return f"[{personal} personal messages left out, {len(dropped) - personal} agent messages left out]\n\n{text}"
 
 
 def turns(home: Path, *, after: str, until: str, retry: dict[str, str] | None = None,
@@ -504,7 +544,9 @@ def chunks(found: Iterable[Turn], size: int) -> list[list[Turn]]:
 def _shown(n: int, turn: Turn) -> str:
     parts = [f"T{n} {turn.at[:16].replace('T', ' ')} UTC",
              f"  the agent had said: {json.dumps(turn.before, ensure_ascii=False)}" if turn.before
-             else "  (this opened the conversation)"]
+             else "  (no earlier agent message is shown)"]
+    if turn.omitted:
+        parts.append("  (some intervening messages left out)")
     if turn.asked:
         parts.append(f"  the agent had asked, with these options:\n{_indented(turn.asked)}")
     if turn.picked:
