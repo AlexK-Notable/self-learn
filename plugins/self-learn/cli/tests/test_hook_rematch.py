@@ -106,10 +106,11 @@ def test_surface_names_the_lesson_and_why(placed):
     assert RID in text and "matcher-mismatch" in text and OLD in text and "Bash" in text
 
 
-def test_hand_edit_refuses_before_a_checkpointed_route_would_halt(placed, tmp_path):
+@pytest.mark.parametrize("manual", [b"Write", b"*"])
+def test_hand_edit_refuses_before_a_checkpointed_route_would_halt(placed, tmp_path, manual):
     home, settings, case = placed
     sheet = _correction(tmp_path, home, case)
-    before = settings.read_bytes().replace(OLD.encode(), b"Write")
+    before = settings.read_bytes().replace(OLD.encode(), manual)
     settings.write_bytes(before)
     head = gitops.head_sha(home)
     result = _run(home, sheet)
@@ -117,7 +118,7 @@ def test_hand_edit_refuses_before_a_checkpointed_route_would_halt(placed, tmp_pa
     assert gitops.head_sha(home) == head and settings.read_bytes() == before
 
 
-@pytest.mark.parametrize("edit", ["matcher", "handler", "duplicate", "event", "disabled", "missing"])
+@pytest.mark.parametrize("edit", ["matcher", "handler", "duplicate", "event", "disabled"])
 def test_maintenance_leaves_and_names_conflicts(placed, tmp_path, monkeypatch, edit):
     home, settings, _ = placed
     _interrupted(home)
@@ -133,17 +134,14 @@ def test_maintenance_leaves_and_names_conflicts(placed, tmp_path, monkeypatch, e
         data["hooks"]["PostToolUse"] = data["hooks"].pop(EVENT)
     elif edit == "disabled":
         monkeypatch.setattr(config, "hook_activation_enabled", lambda home: False)
-    elif edit == "missing":
-        items.clear()
     before = json.dumps(data).encode()
     settings.write_bytes(before)
     head = gitops.head_sha(home)
     cache = tmp_path / "job"
     result = maintenance.run(home, cache)
     assert settings.read_bytes() == before and gitops.head_sha(home) == head
-    if edit != "missing":
-        assert RID in result.hooks_refused
-        assert maintenance.read_state(cache)["hooks_refused"][RID]
+    assert RID in result.hooks_refused
+    assert maintenance.read_state(cache)["hooks_refused"][RID]
 
 
 def test_failed_verification_undoes_the_move_and_retries_next_day(placed, tmp_path, monkeypatch):
@@ -221,8 +219,8 @@ def test_verifying_a_manual_registration_does_not_make_it_ours(placed, tmp_path)
     settings.write_bytes(manual)
     verbs.hook_activate(home, RID, no_push=True)
     assert "already registered" in _record(home, RID).history[-1]["note"]
-    with pytest.raises(verbs.NeedsPerson, match="matcher"):
-        _interrupted(home)
+    result = _run(home, _correction(tmp_path, home, placed[2]))
+    assert result.state == "refused" and "matcher" in result.detail
     assert settings.read_bytes() == manual
 
 
@@ -298,3 +296,214 @@ def test_original_created_profile_is_proved_by_the_activation_receipt(placed, tm
     result = maintenance.run(home, tmp_path / "job")
     assert result.hooks_rematched == [RID], result.hooks_refused
     assert _items(settings)[0]["matcher"] == NEW
+
+
+def _change_sheet(tmp_path, home, case, *, tools=OLD, event=EVENT):
+    line = _line(tools)
+    line["hook"]["hook"].update(event=event, warn_message="Check the generated files first")
+    second = _reconsider(home, tmp_path, RID, case)
+    return batch.load_sheet(_sheet(tmp_path, [line], second), home=home)
+
+
+@pytest.mark.parametrize("gate,tools,manual", [
+    (True, OLD, "Write"), (True, OLD, "*"), (True, OLD, None),
+    (False, OLD, None), (False, NEW, None),
+])
+def test_correction_keeps_settings_and_finishes_the_checkpoint(
+        placed, tmp_path, gate, tools, manual):
+    home, settings, case = placed
+    sheet = _change_sheet(tmp_path, home, case, tools=tools)
+    before = settings.read_bytes().replace(OLD.encode(), manual.encode()) if manual else b"{broken"
+    settings.write_bytes(before)
+    script = next((settings.parent / "hooks").glob("*.sh"))
+    original = script.read_bytes()
+    preview = batch.dry_run(home, sheet, actor="steward", hook_activation=gate)
+    result = batch.run(
+        home, sheet, no_push=True, actor="steward", hook_activation=gate,
+        continuation=batch.BatchContinuation("fix-round", sheet.case, sheet.sheet_digest, {}),
+        checkpoint=lambda partial: {"state": "ok"},
+    )
+    item = result.items[0]
+    assert item.state == "applied" and item.rc == 0, item.detail
+    assert preview.items[0].state == "would-apply"
+    assert result.preserved_receipt_items == {item.n}
+    assert script.read_bytes() != original and b"Check the generated files first" in script.read_bytes()
+    assert settings.read_bytes() == before
+    if gate:
+        assert "left" in item.detail and "registration" in item.detail
+    else:
+        assert "delegated" in item.detail
+
+
+def test_event_change_is_explained_before_any_commit(placed, tmp_path):
+    home, settings, case = placed
+    sheet = _change_sheet(tmp_path, home, case, event="PostToolUse")
+    head = gitops.head_sha(home)
+    result = _run(home, sheet)
+    assert result.state == "refused" and gitops.head_sha(home) == head
+    assert "event" in result.detail and EVENT in result.detail and "PostToolUse" in result.detail
+    assert "hand edit" not in result.detail
+
+
+def test_history_records_the_actual_write_and_move_only(placed, tmp_path):
+    home, _, case = placed
+    result = _run(home, _correction(tmp_path, home, case))
+    assert result.state == "applied"
+    verbs.hook_activate(home, RID, no_push=True)
+    rows = [r for r in _record(home, RID).history if r["event"] == "hook-activated"]
+    assert [(r.get("registered_event"), r.get("registered_matcher")) for r in rows] == [
+        (EVENT, OLD), (EVENT, NEW), (None, None),
+    ]
+
+
+def _fresh_route(home):
+    verbs.retire(home, RID, covered_by="skill-md:s", no_push=True)
+    verbs.reopen(home, RID, no_push=True)
+    verbs.route(home, RID, dest="hook", hook_input=_input(NEW), no_push=True)
+    assert any(row["event"] == "resolution" for row in _record(home, RID).history)
+
+
+def test_fresh_route_uses_the_stored_matcher_after_reopen(placed, tmp_path):
+    home, settings, _ = placed
+    _fresh_route(home)
+    assert _items(settings)[0]["matcher"] == OLD
+    result = maintenance.run(home, tmp_path / "job")
+    assert result.hooks_rematched == [RID], result.hooks_refused
+    assert _items(settings)[0]["matcher"] == NEW
+
+
+def _legacy(home):
+    from support import commit_all
+
+    path = verbs.find_record_path(home, RID)
+    record = _record(home, RID)
+    for row in record._fm["history"]:
+        row.pop("registered_event", None)
+        row.pop("registered_matcher", None)
+    record.write(path)
+    if gitops.paths_dirty(home, path):
+        commit_all(home, "Earlier format")
+
+
+def test_legacy_activation_cannot_claim_a_new_matcher_after_reopen(placed):
+    home, settings, _ = placed
+    _legacy(home)
+    _fresh_route(home)
+    manual = settings.read_bytes().replace(OLD.encode(), NEW.encode())
+    settings.write_bytes(manual)
+    verbs.reroute(home, RID, dest="hook", hook_input=_input(OLD), no_push=True)
+    with pytest.raises(verbs.VerbError, match="matcher"):
+        verbs.hook_activate(home, RID, no_push=True)
+    assert settings.read_bytes() == manual
+
+
+def test_legacy_activation_still_proves_an_ordinary_reroute(placed, tmp_path):
+    home, settings, _ = placed
+    _legacy(home)
+    _interrupted(home)
+    result = maintenance.run(home, tmp_path / "job")
+    assert result.hooks_rematched == [RID]
+    assert _items(settings)[0]["matcher"] == NEW
+
+
+@pytest.mark.parametrize("initial", [b"{}\n", b'{"permissions":{}}'])
+def test_settings_without_indentation_get_two_spaces(placed, initial):
+    home, settings, _ = placed
+    verbs.hook_deactivate(home, RID, no_push=True)
+    settings.write_bytes(initial)
+    verbs.hook_activate(home, RID, no_push=True)
+    assert _items(settings)[0]["matcher"] == OLD
+    assert b'\n  "hooks": {' in settings.read_bytes()
+
+
+def _second_hook(home):
+    other = "lrn-b6300002"
+    from test_u3b_steward_authority import _behavior_lesson
+    from types import SimpleNamespace
+
+    _behavior_lesson(SimpleNamespace(ledger=home), other)
+    verbs.route(home, other, dest="hook", hook_input=_input(OLD), no_push=True)
+    verbs.hook_activate(home, other, no_push=True)
+    return other
+
+
+def test_broken_settings_reported_once_for_two_hooks(placed, tmp_path, capsys):
+    home, settings, _ = placed
+    _second_hook(home)
+    assert len(_items(settings)) == 2
+    settings.write_bytes(b"{broken")
+    cache = tmp_path / "job"
+    capsys.readouterr()
+    maintenance.run(home, cache)
+    assert capsys.readouterr().err.count("unparseable") == 1
+    assert json.dumps(maintenance.read_state(cache)).count("unparseable") == 1
+
+
+@pytest.mark.parametrize("matcher", ["*", "Bash|Write|Edit|Read"])
+def test_maintenance_leaves_a_covering_manual_matcher_quiet(placed, tmp_path, matcher):
+    home, settings, _ = placed
+    _interrupted(home)
+    manual = settings.read_bytes().replace(OLD.encode(), matcher.encode())
+    settings.write_bytes(manual)
+    assert selfcheck._check_surface(home, settings.parent)[0] is selfcheck.Verdict.PASS
+    result = maintenance.run(home, tmp_path / "job")
+    assert not result.hooks_refused and not result.hooks_rematched
+    assert settings.read_bytes() == manual
+
+
+def test_missing_registration_stays_missing_while_its_neighbor_moves(placed, tmp_path):
+    home, settings, _ = placed
+    other = _second_hook(home)
+    _interrupted(home)
+    verbs.reroute(home, other, dest="hook", hook_input=_input(NEW), no_push=True)
+    data = json.loads(settings.read_bytes())
+    items = data["hooks"][EVENT]
+    assert len(items) == 2
+    del items[1]
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    result = maintenance.run(home, tmp_path / "job")
+    assert result.hooks_rematched == [RID]
+    assert _items(settings) == [{"matcher": NEW, "hooks": items[0]["hooks"]}]
+
+
+@pytest.fixture
+def earlier_windows(placed, monkeypatch):
+    """Drive the Windows activation code on Linux with a real rule file."""
+    from types import SimpleNamespace
+    from test_windows_hook_activation import _program
+    from self_learn import hook_activation as activation
+
+    home, settings, _ = placed
+    _interrupted(home)
+    settings.write_bytes(b"{}")
+    program = _program()
+    monkeypatch.setattr(activation, "os", SimpleNamespace(name="nt", path=os.path))
+    monkeypatch.setattr(activation, "hook_program", lambda: program)
+    verbs.hook_activate(home, RID, no_push=True)
+    data = json.loads(settings.read_bytes())
+    item = data["hooks"][EVENT][0]
+    assert item["matcher"] == NEW + "|PowerShell"
+    item["matcher"] = NEW
+    settings.write_bytes(json.dumps(data, indent=4).replace("\n", "\r\n").encode())
+    return home, settings
+
+
+@pytest.mark.parametrize("operation", ["preflight", "maintenance", "recompile"])
+def test_windows_bash_only_entry_is_owned_and_keeps_style(earlier_windows, tmp_path, operation):
+    from self_learn import hook_activation as activation
+
+    home, settings = earlier_windows
+    path = verbs.find_record_path(home, RID)
+    record = _record(home, RID)
+    meta = record.routing["hook"]
+    rule = next((settings.parent / "hooks").glob("*.rule.json"))
+    if operation == "preflight":
+        activation.check_rematch(path, record, meta, settings.parent)
+        return
+    if operation == "maintenance":
+        result = maintenance.run(home, tmp_path / "job")
+        assert result.hooks_rematched == [RID], result.hooks_refused
+    else:
+        assert activation._bring_forward_settings(record, meta, settings.parent, rule) is None
+    assert _items(settings)[0]["matcher"] == NEW + "|PowerShell"
+    assert b'\r\n    "hooks"' in settings.read_bytes() and not settings.read_bytes().endswith(b"\n")
