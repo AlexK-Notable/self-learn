@@ -825,3 +825,18 @@ def test_cited_entry_keeps_the_quote_in_context(tmp_path, roots, quote):
     assert "first stop the volume then edit" in excerpt
     assert excerpt.count("[clipped]") == 2
     assert 0 < brief.stats["excerpt_chars"] <= steward_inputs.EXCERPT_ENTRY_CHARS
+
+
+def test_knowledge_brief_shows_the_episode(tmp_path, roots):
+    from support import make_knowledge
+
+    home = make_env(tmp_path).ledger
+    rid = "lrn-e0000010"
+    record = make_knowledge(scope="skill:s", record_id=rid)
+    record.set_body(record.body + "\n## Episode brief\n\nThe spare router took over.\n")
+    ledger_ops.create_record(home, record)
+    body = steward_inputs.build_briefs(
+        home, [{"id": rid}], find_record_path=ledger_ops.find_record_path,
+    )[rid].body
+    assert "The router reserves" in body
+    assert "Episode brief (L" in body and "The spare router took over." in body

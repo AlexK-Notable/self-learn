@@ -2482,7 +2482,7 @@ def render_premise_review(
 _HEADING = re.compile(r"^## (.+?)\s*$")
 _LESSON_SECTIONS = {
     "behavior": ("Trigger", "Instruction", "Context", "Episode brief"),
-    "knowledge": ("Fact", "Context"),
+    "knowledge": ("Fact", "Context", "Episode brief"),
 }
 
 
