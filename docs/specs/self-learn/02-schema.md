@@ -7794,6 +7794,7 @@ The code is a new package, `self_learn/accounts/`. It imports neither `portrait`
 | `claude.py` | one tool-free answer through Claude Code, on the login or the key |
 | `https.py`, `openai.py`, `gemini.py` | one tool-free answer over HTTPS |
 | `route.py` | the policy, what closes a route, `answer` |
+| `additions.py` | what a step tells the models of one account on top of its instructions *(S-NEXT-reader)* |
 | `exchanges.py`, `trials.py` | private examples, expiry and the trial command |
 | `approvals.py` | the check against a trial and the local approval |
 | `display.py` | monthly figures, settings and `doctor accounts` |
@@ -8120,6 +8121,13 @@ key. No child gets the answer key, so one host with one key is the whole case.
 
 The search asks two different questions, so it becomes two steps: `occasions.search` words a search, and the new
 `occasions.judge` judges what it found. Each opens by itself. Older rows of `occasions.search` hold both.
+
+**An addition for one account** *(S-NEXT-reader)*. A step makes its instructions before the router knows who will
+answer. `accounts/additions.py` may hold a text for a step and an account. The router puts it after the
+instructions when that account is asked, so what repeats from call to call stays the same, and books it with them.
+A trial sends it too, and text that already ends with it does not get it twice. A kept exchange is always Claude's and
+never has it. It works for the accounts asked over HTTPS, not for a Claude session. Two are in use, for OpenAI on
+`occasions.read` and `occasions.judge`: its models report more than the piece bears out, and the text asks for restraint.
 
 **Trials.** `self-learn accounts trial <step> --on openai:gpt-6.2-sol [--count N | --file F] [--max-usd X] [--note TEXT]`
 tries the five newest exchanges of a step by default. Choose 1–30 with `--count`. A file contains one saved JSON

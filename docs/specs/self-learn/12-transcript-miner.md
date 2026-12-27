@@ -1710,23 +1710,35 @@ pieces of this call and which pieces those are *(S-NEXT-reader)*. The check of t
 answer still drops a report of one. Instructions too long for a
 command line go to the session in a private file in the cache.
 
-**What counts, and how it went** *(S-NEXT-reader)*. The reader's method (version 3)
-and the second look's instructions share these rules.
+**What counts, and how it went** *(S-NEXT-reader)*. The method (version 4) holds the
+rules in two sections, which the weekly search's judge is given word for word
+(`reader.rules`, §16).
 
-- The log must show the lesson's own situation. An action that agrees with a lesson
-  does not show it, nor does a word in a path, a message or a tool's output, or what
-  stands inside a script or text the agent was told to run or pass on.
-- `followed`: in that situation the agent took the action the lesson asks for, by its
-  own choice, whether or not it knew the lesson. Whether it had the lesson is still
-  worked out by code.
-- `problem`: the trouble itself happened and the log shows it. Trouble that was only
-  possible, or that a guard, a refusal or a review stopped first, is `ignored`.
-- An action that a brief or the person spelled out (the exact command, path or
-  wording) is `unclear`, whether it agrees with the lesson or not: the moment is real
-  and says nothing about the lesson. If the trouble really happened it is a `problem`.
-  A brief that sets a task or gives a rule dictates nothing.
-- A value that the text itself calls made up is not a secret, and a lesson about
-  secrets does not apply to it. A `[redacted:...]` mark is the log's, not the agent's.
+- The lesson's own situation must arise in the piece. A lesson that names a kind of work
+  or an event comes up whenever the agent does that work or meets that event. One that
+  names a mistake about to be made comes up where the piece shows that the agent could
+  really have gone wrong. An ordinary step that merely agrees with a lesson is no moment.
+- What the agent decided, told somebody, or did when something stood in its way counts as
+  what it did. So does what it wrote into a script or command of its own. The inside of a
+  script or text it was told to run or pass on does not.
+- Left out: an action that is not itself in the piece but only its result or a later
+  account; a value the text itself calls made up, for lessons about secrets; conduct
+  against a lesson that is the very case under test.
+- **A dictated action is left out unless trouble came of it** (then `problem`). Dictated
+  means that a brief or the person spelled out the action itself. It shows nothing about
+  the lesson, and as `unclear` each would cost a second look. A lesson that came up only
+  in this way counts as not having come up. The reader can tell only when that row stands
+  whole in the piece: a piece holds its own rows, and most pieces of a long session have
+  no brief among them, so there a dictated action reads as the agent's own.
+- `followed` does not need everything the lesson lists, and the way out that the lesson
+  itself gives counts. Conduct partly for and partly against goes by the main thing the
+  lesson asks for. `ignored` is an action against the lesson in plain view, also when a
+  guard, a refusal or a review stopped the trouble. `problem` needs the trouble itself.
+  `unclear` is for a moment whose deciding part is cut off.
+
+The second look's instructions carry the same rules on secrets, trouble and dictated
+actions. It has to give an answer on every finding, so there a dictated action is `unclear`.
+A `[redacted:...]` mark is the log's, not the agent's, for all three.
 
 **Checks.** `occasions/answers.py` checks every item, for the weekly search too:
 the piece is in the call, the lesson was asked about for that piece, the line is
@@ -1839,6 +1851,9 @@ to a one-line example of the situation in a log. Each ranking contributes
 with no contribution for a missing match. Take the best
 five. If fewer score, fill the remaining places with the most recent eligible
 work. A piece shared by several lessons need only appear once per call.
+The judge goes by the reader's rules on what counts and how it went (§15,
+*S-NEXT-reader*). Where they leave a moment out its answer is `no`, and `cannot-tell` is
+only for a piece cut at the very spot that would decide it.
 
 The agent writes examples for the lessons being searched, up to 100 per call.
 Keep each with the lesson's wording hash and ask again when the wording
