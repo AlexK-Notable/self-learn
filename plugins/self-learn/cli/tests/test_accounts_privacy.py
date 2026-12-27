@@ -19,7 +19,9 @@ from self_learn.primitives import names
 
 
 @pytest.fixture(autouse=True)
-def private(monkeypatch):
+def private(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr("self_learn.settings.worker_enabled", lambda _: True)
     # Adding another private directory must reach every consumer automatically.
     monkeypatch.setattr(
@@ -46,8 +48,47 @@ def targets(home):
         yield cache / p
 
 
+def check_spellings(decide, public, cache, allowed):
+    def check(tool, args, expected, unclear=False):
+        result = asyncio.run(decide(tool, args, None))
+        assert result.behavior == ("allow" if expected else "deny"), (tool, args, result)
+        if unclear:
+            assert "plain absolute path" in result.message
+
+    def refuse(raw):
+        check("Grep", {"path": raw, "pattern": "word"}, False, True)
+        check("Read", {"file_path": raw}, False, True)
+        check("Glob", {"path": raw, "pattern": "*.md"}, False, True)
+        check("Glob", {"path": str(public.parent), "pattern": raw}, False, True)
+        check("Grep", {"path": str(public.parent), "pattern": "word", "glob": raw}, False, True)
+        for tool in ("Write", "Edit"):
+            check(tool, {"file_path": raw}, False, True)
+
+    for target in (
+        cache / "accounts/samples/x.json",
+        cache / "accounts/trials/t.json",
+        cache / "sessions/copy.jsonl",
+        public,
+    ):
+        for tool in ("Read", "Grep", "Glob"):
+            args = {"file_path": str(target)} if tool == "Read" else {"path": str(target), "pattern": "word"}
+            check(tool, args, target == public and tool in allowed)
+        short = "~/" + target.relative_to(Path.home()).as_posix()
+        for raw in (short, f" {target}", f"{target} ", f" {target} ", f" {short} "):
+            refuse(raw)
+    for raw in ("~", "~another/file", "$HOME/private", "${DIR}/file", "%USERPROFILE%/file", "  "):
+        refuse(raw)
+    check("Grep", {"path": str(public), "pattern": "word$"}, "Grep" in allowed)
+
+
 def check(home, policy, cwd, *, no_reads=False):
     decide = charter.build_can_use_tool(policy, cwd=cwd)
+
+    if not no_reads:
+        public = Path(cwd) / "public.md"
+        public.parent.mkdir(parents=True, exist_ok=True)
+        public.write_text("word")
+        check_spellings(decide, public, attention.cache_dir(home), policy.allowed_tools.split(","))
 
     def permits(tool, path):
         args = {"file_path": str(path)} if tool == "Read" else {"path": str(path), "pattern": "*"}
@@ -146,3 +187,12 @@ def test_overseer_limited_to_stage(tmp_path, monkeypatch):
     monkeypatch.setattr(invocation, "write_session", inspect)
     with pytest.raises(Captured):
         review._invoke(home, tmp_path / "overseer", "test", 30, "phase-b", "test", model="sonnet")
+
+
+def test_steward_write_scope_is_unchanged(tmp_path):
+    work = tmp_path / "work"
+    spec = steward._session_spec(tmp_path / "ledger", work, "brief", label="test")
+    decide = charter.build_can_use_tool(spec.containment, cwd=spec.cwd)
+    for tool in ("Write", "Edit"):
+        for name, verdict in ((str(work / "steward/file.md"), "allow"), (str(work / "other"), "deny")):
+            assert asyncio.run(decide(tool, {"file_path": name}, None)).behavior == verdict

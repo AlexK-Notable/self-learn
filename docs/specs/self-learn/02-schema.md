@@ -8141,6 +8141,13 @@ and removed after 30 days. Only an explicit trial reads the exchanges for a mode
 for Ask, the steward, premise probes, the worker and its repair, the analyst and UI chat share the private
 cache paths in `primitives.names`. These include session copies, the whole accounts folder and the original
 Anthropic spending file. The overseer can read only its workspace. The miner has no general file reader.
+Before either charter makes any other permission decision, it refuses file paths with leading or trailing
+whitespace, a leading `~` or an unexpanded variable (`$NAME`, `${NAME}` or `%NAME%`). The agent must supply
+a plain absolute path. This includes the file pattern in Glob and the `glob` filter in Grep. Grep's search
+expression is text. The charters leave every other spelling to the existing checks, including the UI ban
+on absolute Glob patterns. Claude Code can trim or expand a path after the callback, so the callback
+never tries to guess what the tool will open.
+
 The session copy setting explains this retention. "Self-learn keeps a copy of each model session’s transcript with summarised thinking. While this is on, self-learn also keeps the newest 30 exchanges of each kind of short job on this machine for 30 days so you can compare answers in trials."
 
 **What a failure leads to.** What counts first is the provider's own code, then the HTTP status, then the kind of the
