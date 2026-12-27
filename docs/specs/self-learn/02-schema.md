@@ -3288,11 +3288,15 @@ containment block already says when the steward last ran) and
 counts for `report.routed_live` and `report.surface_reach`, plus the rows
 for its lessons, records they name (including body mentions) and placements
 whose reach is broken or unknown. In `report.context_budget` it gets the
-aggregates, the skills whose descriptions exceed the soft limit, the
-crowded scopes without their topic lists and pairs, and the rest of the
-budget in full. Each source line points to `conditions-full.md` beside
-`brief-shared.md` in the session's working directory. This file holds the
-three complete tables from the same observation with the same citations.
+aggregates, a count of the skills whose descriptions exceed the soft
+limit, the crowded scopes without their topic lists and pairs, and the
+rest of the budget in full. Each of these sources gives the size of
+`conditions-full.md` and directs the steward to search by lesson id or
+read only the section it needs. The file holds the three complete tables
+with the same citations. Each row starts with the lesson id and state
+where present. Lines fit within the search result limit of 500 characters.
+Before each packet the runner restores the file beside `brief-shared.md`
+in the session's working directory from the same snapshot.
 If selection fails the brief carries the tables whole with the reason.
 Standalone previews without a file keep the slices described above.
 
@@ -3955,8 +3959,9 @@ byte-identical across a run's packets). Under `### brief: <id>`:
 2. `[lesson]` / `[routed]` / `[record]` — type, scope, bucket, status,
    sightings, created; where a routed lesson went; the record's path as
    `ledger@<run start commit>:<path>`, then its full `Trigger`, `Instruction`,
-   `Context` and `Episode brief` where present (behaviour) or `Fact` and
-   `Context` (knowledge), with their file lines (citable as `#L<a>-<b>`), the
+   `Context` and `Episode brief` where present (behaviour) or `Fact`,
+   `Context` and `Episode brief` where present (knowledge), with their
+   file lines (citable as `#L<a>-<b>`), the
    behaviour lesson's incident cost if present and the
    miner's `verified_how`, labelled as carrying no ref and unchecked.
 3. `[evidence pack]` — for each evidence item: what the record cites, the

@@ -629,11 +629,11 @@ _TABLE_KEYS = {"report.routed_live", "report.surface_reach", "report.context_bud
 
 
 def _budget_exceptions(value: dict) -> dict:
-    """Keep aggregates, unusually long descriptions and crowded scopes."""
+    """Count overlong descriptions and retain the crowded scopes."""
     view = deepcopy(value)
     for row in view.get("budget", {}).get("surfaces", []):
         if row.get("surface") == "skill-descriptions" and isinstance(row.get("skills"), list):
-            row["skills_over_soft_max"] = [s for s in row.pop("skills") if s.get("over_soft_max")]
+            row["skills_over_soft_max"] = sum(1 for s in row.pop("skills") if s.get("over_soft_max"))
     cofire = view.get("conditional", {}).get("rules_cofire")
     if isinstance(cofire, dict) and isinstance(cofire.get("scopes"), list):
         cofire["crowded_scopes"] = [
@@ -662,10 +662,10 @@ def _summarise(items: list[Item], keep: set[str]) -> list[Item]:
         else:
             out.append(item)
             continue
-        rule = ("only overlong descriptions and crowded scopes listed"
+        rule = ("overlong descriptions counted and crowded scopes listed"
                 if item.key == "report.context_budget" else
                 "rows for this run, linked lessons and placements with reach other than reachable")
-        source = f"{item.source}. Machine totals, {rule}. Read {FULL_TABLES} in your working directory for all rows."
+        source = f"{item.source}. Machine totals, {rule}."
         out.append(Item(item.key, value, item.observed_at, source))
     return out
 

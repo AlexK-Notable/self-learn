@@ -7736,6 +7736,12 @@ def _merge_results(results: list[RunResult]) -> RunResult:
     return merged
 
 
+def _write_shared_files(brief: Path, shared: str, tables: str) -> None:
+    """Restore both files from memory before a session can read them."""
+    fsops.atomic_write(brief.with_name(conditions.FULL_TABLES), tables, fsync=True)
+    fsops.atomic_write(brief, shared, fsync=True)
+
+
 def _drive_run(
     home: Path, resume: dict | None, eligible: list[dict], *, dry_run: bool
 ) -> RunResult:
@@ -7772,6 +7778,7 @@ def _drive_run(
     # Read once: what every call of this attempt asks for is what is recorded.
     model = provider.model_for("steward", home=home)
     outcomes: list[invocation.Outcome] = []
+    table_text = ""
     feed_items: list[conditions.Item] | None = None  # built once, on the first model call
     if resume is not None:
         manifest = resume
@@ -7998,10 +8005,7 @@ def _drive_run(
                     ],
                     cache_dir(home), full_tables=full_tables,
                 )
-                fsops.atomic_write(
-                    run_dir / conditions.FULL_TABLES,
-                    steward_prompt._render_conditions(full_tables), fsync=True,
-                )
+                feed_items, table_text = steward_prompt.prepare_tables(feed_items, full_tables)
             # U3a: the per-lesson briefs -- the record, its evidence pack,
             # the closest existing lessons, the packet's links -- built
             # here, where the index and the packet's group are known.
@@ -8020,13 +8024,13 @@ def _drive_run(
                 workspace_questions=questions_now,
                 workspace_questions_omitted=questions_omitted,
             )
-            # 2026-09-26: two files. `brief-shared.md` is the part every
+            # `brief-shared.md` is the part every
             # packet of the run shares, appended to the system prompt;
             # it is rebuilt from current ledger evidence before each call, so a
             # session cannot leave the next one a changed copy.
             # `packet-NNNN.md` is this packet's part, the user message.
             shared_brief = run_dir / "brief-shared.md"
-            fsops.atomic_write(shared_brief, prompt.shared, fsync=True)
+            _write_shared_files(shared_brief, prompt.shared, table_text)
             fsops.atomic_write(
                 run_dir / f"packet-{packet_index:04d}.md", prompt.per_packet, fsync=True
             )
@@ -8215,7 +8219,7 @@ def _drive_run(
                 if not dry_run:
                     _update_manifest(home, run_id, reason=f"packet {packet_index} repair allowance", update=lambda current: current["packets"][packet_index - 1].update(repair_remaining=0))
                 repair_started = time.monotonic()
-                fsops.atomic_write(shared_brief, prompt.shared, fsync=True)
+                _write_shared_files(shared_brief, prompt.shared, table_text)
                 repair_spec = _repair_spec(spec, repair_message)
                 repair = invocation.write_session(repair_spec)
                 outcomes.append(repair)
