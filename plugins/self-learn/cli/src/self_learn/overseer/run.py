@@ -950,7 +950,8 @@ Read previous-refusals.yaml before proposing changes. It names decisions the run
 your last finished review and earlier refusals about still-open cases or lessons, with reasons
 and dates. Do not repeat a refused move unchanged. Check the
 current lesson and show what resolves the refusal, or leave the move out. A refused sheet item
-does not undo the other items. If the record is unavailable, say what you could not verify.
+does not undo the other items. Check unreadable_runs and unreadable_lessons for gaps. If the
+latest record is unavailable, say so and use earlier entries only as evidence of those runs.
 {LESSONS_DIR}/lrn-<id>.md is the current record of every lesson in the ledger: its status, routing,
 history, and loaded text (## Trigger and ## Instruction). Read the record of any lesson you name or
 compare, such as both members of a near-duplicate pair in health.yaml, before you decide on it; a
@@ -1967,20 +1968,66 @@ def _decision_refusals(manifest: dict[str, Any]) -> list[str]:
     return [scan.redact(line)[0] for line in lines]
 
 
-def _finished_reviews(home: Path) -> list[dict[str, Any]]:
-    """Read one committed snapshot, newest first, including same-day reruns.
-    A damaged file could be the newest run. Never silently skip it here."""
+def _could_be_latest(home: Path, head: str, rid: str, latest: dict[str, Any] | None) -> bool:
+    """Date a damaged record by its original header, never the damage commit.
+    Use that header only for identity and ordering, never for decisions."""
+    path = f"cases/runs/{rid}.json"
+    try:
+        added = gitops._git_ok(home, "log", "-1", "--diff-filter=A", "--format=%H", head, "--", path)
+        if not added.stdout.strip():
+            return True
+        original = execution_evidence.read_manifest(home, rid, at=added.stdout.strip())
+        if original.get("run_id") == rid:
+            if original.get("actor") == "steward":
+                return False
+            started = chrono.to_dt(original.get("started"))
+            if started is not None and latest is not None:
+                return started.timestamp() >= latest["epoch"]
+    except (gitops.GitOpsError, execution_evidence.ExecutionEvidenceError, OSError):
+        pass
+    # No usable header even when first committed. Run ids are random. Look
+    # at the order the files entered this snapshot, treating a tie as unknown.
+    if latest is None:
+        return True
+    other = f"cases/runs/{latest['run']}.json"
+    try:
+        added = gitops._git_ok(home, "log", "-1", "--diff-filter=A", "--format=", "--name-only",
+                              head, "--", path, other)
+    except (gitops.GitOpsError, OSError):
+        return True
+    return added.stdout.split() != [other]
+
+
+def _finished_reviews(home: Path, *, candidates_only: bool = False) -> tuple[list[dict], dict]:
+    """Readable finished reviews, newest first, and any holes in that snapshot."""
+    head = gitops.head_sha(home)
+    reviews, unreadable = _read_overseer_tree(home, head, full=True)
     finished = []
-    reviews, _ = _read_overseer_tree(home, gitops.head_sha(home), full=True)
     for row in reviews:
-        if row.get("status") in _TERMINAL_RUN_STATUSES:
-            if _iso_epoch(row["started"]) is None:
-                raise ValueError("invalid review start")
-            finished.append(row)
-    return sorted(finished, key=lambda row: _iso_epoch(row["started"]) or 0, reverse=True)
+        if row.get("status") == "unfinished":
+            continue
+        try:
+            epoch = _iso_epoch(row["started"])
+            if epoch is None or row.get("status") not in _TERMINAL_RUN_STATUSES:
+                raise ValueError("invalid review header")
+            lines = _candidate_drops(row) if candidates_only else _decision_refusals(row)
+            finished.append({"run": row["run_id"], "date": row["started"][:10],
+                             "epoch": epoch, "refusals": lines})
+        except (ValueError, TypeError, KeyError, AttributeError):
+            unreadable.append(row["run_id"])
+    finished.sort(key=lambda row: row["epoch"], reverse=True)
+    gaps: dict[str, Any] = {}
+    if unreadable:
+        gaps["unreadable_runs"] = sorted(unreadable)
+        latest = finished[0] if finished else None
+        if any(_could_be_latest(home, head, rid, latest) for rid in unreadable):
+            gaps["state"] = "unavailable"
+    return finished, gaps
 
 
-def _refusal_still_open(home: Path, line: str, started: str, parked: set[str]) -> bool:
+def _refusal_still_open(
+    home: Path, line: str, epoch: float, parked: set[str], unreadable: set[str],
+) -> bool:
     """A refused move can concern a lesson that was already routed.
     Keep it until the lesson leaves service or a later placement lands."""
     if parked.intersection(re.findall(r"\bcase-[0-9a-f]{8}\b", line)):
@@ -1990,12 +2037,14 @@ def _refusal_still_open(home: Path, line: str, started: str, parked: set[str]) -
             record = ledger_ops.read_record_or_refuse(ledger_ops.find_record_path(home, rid))
         except ledger_ops.RecordNotFound:
             continue
+        except ledger_ops.UnreadableRecord:
+            unreadable.add(rid)
+            continue
         if record.status in ("pending", "deferred"):
             return True
         if domain.is_canon_live(record):
             routed = chrono.to_dt((record.routing or {}).get("routed_at"))
-            when = chrono.to_dt(started)
-            if routed is None or (when is not None and routed <= when):
+            if routed is None or routed.timestamp() <= epoch:
                 return True
     return False
 
@@ -2004,19 +2053,24 @@ def _previous_refusals(home: Path) -> dict[str, Any]:
     """Always show the last finished review. An unrelated review does
     not erase a refusal about a lesson or case still waiting for action."""
     try:
-        reviews = _finished_reviews(home)
+        reviews, gaps = _finished_reviews(home)
         if not reviews:
-            return {"run": None, "refusals": []}
+            return gaps or {"run": None, "refusals": []}
         parked = {r["case"] for r in cases.awaiting_overseer(home)} if len(reviews) > 1 else set()
+        unreadable: set[str] = set()
         earlier = []
         for review in reviews[1:]:
-            lines = [line for line in _decision_refusals(review)
-                     if _refusal_still_open(home, line, review["started"], parked)]
+            lines = [line for line in review["refusals"]
+                     if _refusal_still_open(home, line, review["epoch"], parked, unreadable)]
             if lines:
-                earlier.append({"run": review["run_id"], "date": review["started"][:10], "refusals": lines})
+                earlier.append({"run": review["run"], "date": review["date"], "refusals": lines})
+        if unreadable:
+            gaps["unreadable_lessons"] = sorted(unreadable)
         last = reviews[0]
-        return {"run": last["run_id"], "date": last["started"][:10],
-                "refusals": _decision_refusals(last), "earlier": earlier}
+        last.pop("epoch")
+        if gaps.get("state") == "unavailable":
+            return {**gaps, "earlier": [last, *earlier]}
+        return {**last, **gaps, "earlier": earlier}
     except (gitops.GitOpsError, ledger_ops.LedgerOpsError, OSError, ValueError, TypeError, KeyError, AttributeError):
         return {"state": "unavailable"}
 
@@ -4765,15 +4819,15 @@ def _committed_overseer_manifests(home: Path) -> list[dict[str, Any]]:
     # Pin the scan even if HEAD moves after the fast check.
     head = gitops.head_sha(repo)
     tree = gitops._git_ok(repo, "ls-tree", head, "--", "cases/runs").stdout
-    found, cacheable = _read_overseer_tree(repo, head, full=False)
-    if cacheable:
+    found, unreadable = _read_overseer_tree(repo, head, full=False)
+    if not unreadable:
         _manifest_cache = (repo, tree, found)
     return found
 
 
-def _read_overseer_tree(repo: Path, head: str, *, full: bool) -> tuple[list[dict[str, Any]], bool]:
+def _read_overseer_tree(repo: Path, head: str, *, full: bool) -> tuple[list[dict[str, Any]], list[str]]:
     rows = gitops._git_ok(repo, "ls-tree", "-r", "--name-only", head, "--", "cases/runs").stdout.splitlines()
-    cacheable = True
+    unreadable: list[str] = []
     found: list[dict[str, Any]] = []
     for relpath in rows:
         if not relpath.startswith("cases/runs/") or not relpath.endswith(".json"):
@@ -4781,19 +4835,19 @@ def _read_overseer_tree(repo: Path, head: str, *, full: bool) -> tuple[list[dict
         run_id = Path(relpath).stem
         try:
             manifest = execution_evidence.read_manifest(repo, run_id, at=head)
-        except (execution_evidence.ExecutionEvidenceError, gitops.GitOpsError):
-            if full:
-                raise
-            cacheable = False
+        except (execution_evidence.ExecutionEvidenceError, gitops.GitOpsError, OSError):
+            unreadable.append(run_id)
             continue
-        if full and (not manifest.get("actor") or manifest.get("run_id") != run_id):
-            raise ValueError("invalid committed run")
+        if full and (not manifest.get("actor") or manifest.get("run_id") != run_id
+                     or manifest.get("version") != 1):
+            unreadable.append(run_id)
+            continue
         if manifest.get("version") == 1 and manifest.get("actor") == "overseer":
             if not full and manifest.get("status") in _TERMINAL_RUN_STATUSES:
                 fields = ("run_id", "status", "week", "started", "start_head", "trigger", "attempt_count")
                 manifest = {k: manifest.get(k) for k in fields}
             found.append(manifest)
-    return found, cacheable
+    return found, unreadable
 
 
 #: A committed overseer run record a later run must never pick up again.

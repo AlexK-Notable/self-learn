@@ -25,6 +25,62 @@ def _refusals(home, stage):
     return YAML(typ="safe").load(stage / "previous-refusals.yaml")
 
 
+def _search_history(home, workspace):
+    discovery.stage_inputs(home, workspace, run._write_stage, answers=[])
+    return YAML(typ="safe").load(workspace / "history.yaml")
+
+
+def test_damaged_older_review_and_newer_steward_do_not_hide_readable_runs(tmp_path):
+    home = make_home(tmp_path)
+    old = _review(home, "ffff9999", SWEEP_1)
+    drop = "skill-candidates.yaml: candidate build dropped — name missing"
+    _review(home, "aaaa1111", SWEEP_2, drop)
+    steward = home / "cases" / "runs" / "bbbb2222.json"
+    steward.write_text(json.dumps({"version": 1, "run_id": steward.stem, "started": SWEEP_3,
+                                   "actor": "steward", "status": "complete"}), encoding="utf-8")
+    commit_all(home, "later steward")
+    for path in (old, steward):
+        path.write_text("{", encoding="utf-8")
+    commit_all(home, "damage two records after the latest review")
+    prior = _refusals(home, tmp_path / "second")
+    assert prior["run"] == "aaaa1111" and drop in prior["refusals"]
+    assert set(prior["unreadable_runs"]) == {old.stem, steward.stem}
+    past = _search_history(home, tmp_path / "search")
+    assert set(past["unreadable_runs"]) == {old.stem, steward.stem}
+    assert drop in past["refused_candidates"][0]["refusals"]
+
+
+def test_unreadable_lesson_does_not_erase_other_refusals(tmp_path):
+    env = make_env(tmp_path)
+    home = env.ledger
+    _seed(env, A)
+    _seed(env, B)
+    move = f"sheet-ok.yaml item 1 (reroute {A}): not applied — missing file"
+    _review(home, "aaaa1111", SWEEP_1, f"case-b.yaml: dropped — cannot place {B}", move)
+    _review(home, "bbbb2222", SWEEP_2, "case-next.yaml: dropped — missing sheet")
+    ledger_ops.find_record_path(home, B).write_text("broken", encoding="utf-8")
+    commit_all(home, "damage one lesson")
+    prior = _refusals(home, tmp_path / "second")
+    assert prior["run"] == "bbbb2222" and prior["refusals"]
+    assert move in prior["earlier"][0]["refusals"] and prior["unreadable_lessons"] == [B]
+
+
+def test_record_damaged_from_creation_is_ordered_by_git_introduction(tmp_path):
+    home = make_home(tmp_path)
+    runs = home / "cases" / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    (runs / "ffff9999.json").write_text("{", encoding="utf-8")
+    commit_all(home, "old run missing even its first header")
+    _review(home, "aaaa1111", SWEEP_2, "case-b.yaml: dropped — bad pair")
+    prior = _refusals(home, tmp_path / "second")
+    assert prior["run"] == "aaaa1111" and prior["unreadable_runs"] == ["ffff9999"]
+    (runs / "00001111.json").write_text("{", encoding="utf-8")
+    commit_all(home, "new run missing even its first header")
+    newest = _refusals(home, tmp_path / "third")
+    assert newest["state"] == "unavailable" and newest.get("run") is None
+    assert set(newest["unreadable_runs"]) == {"ffff9999", "00001111"}
+
+
 def test_quiet_review_does_not_erase_unresolved_lesson_or_parked_case(tmp_path):
     env = make_env(tmp_path)
     home = env.ledger
@@ -51,11 +107,18 @@ def test_quiet_review_does_not_erase_unresolved_lesson_or_parked_case(tmp_path):
 
 def test_unreadable_newest_review_does_not_pass_off_an_older_one_as_latest(tmp_path):
     home = make_home(tmp_path)
-    _review(home, "dddd1111", SWEEP_1, "case-old.yaml: dropped — obsolete")
+    drop = "skill-candidates.yaml: candidate earlier dropped — missing name"
+    _review(home, "dddd1111", SWEEP_1, drop)
     path = _review(home, "eeee2222", SWEEP_2)
     path.write_text("{", encoding="utf-8")
     commit_all(home, "damaged record")
-    assert _refusals(home, tmp_path / "second") == {"state": "unavailable"}
+    prior = _refusals(home, tmp_path / "second")
+    assert prior["state"] == "unavailable" and prior.get("run") is None
+    assert prior["unreadable_runs"] == ["eeee2222"]
+    assert prior["earlier"][0]["run"] == "dddd1111" and drop in prior["earlier"][0]["refusals"]
+    past = _search_history(home, tmp_path / "search")
+    assert past["unreadable_runs"] == ["eeee2222"]
+    assert drop in str(past["refused_candidates"])
 
 
 def test_review_gets_both_skill_drops(tmp_path):
