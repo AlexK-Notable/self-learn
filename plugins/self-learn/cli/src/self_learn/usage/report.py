@@ -49,6 +49,10 @@ def status(home: Path) -> dict[str, Any]:
             out["gaps"] = [dict(zip(("reason", "times", "runs_lost", "calls_lost", "other_lost", "last_at"), row)) for row in base.execute(
                 "SELECT reason, count(*), sum(runs_lost), sum(calls_lost), sum(other_lost), max(last_at) FROM gaps GROUP BY reason")]
             out["left_out"] = dict(base.execute("SELECT column_name, times FROM refused_values ORDER BY column_name"))
+            # What the doctor still speaks of: a value left out once, long ago, is not a warning for ever.
+            week_ago = db.stamp(datetime.now(timezone.utc) - timedelta(days=7))
+            out["left_out_lately"] = dict(base.execute(
+                "SELECT column_name, last_at FROM refused_values WHERE last_at >= ? ORDER BY column_name", (week_ago,)))
             day_ago = db.stamp(datetime.now(timezone.utc) - timedelta(days=1))
             out["never_ended"] = base.execute(
                 "SELECT count(*) FROM calls WHERE ended_at IS NULL AND started_at < ?", (day_ago,)).fetchone()[0]
@@ -131,8 +135,9 @@ def _database_rows(home: Path, found: dict[str, Any]) -> list[tuple[str, str, st
         rows.append(("WARN", "usage", f"{found['unnamed']} calls are of no known step, or nobody knows who pays for them"))
     for gap in found["gaps"]:
         rows.append(("WARN", "usage", f"rows are missing: {gap['reason']}, last on {gap['last_at'][:10]}"))
-    if found["left_out"]:
-        rows.append(("WARN", "usage", "values of an unexpected shape were left out of: " + ", ".join(found["left_out"])))
+    if found["left_out_lately"]:
+        rows.append(("WARN", "usage", "values of an unexpected shape were left out in the last week, of: " + ", ".join(
+            f"{name} ({found['left_out'][name]} in all, last on {last[:10]})" for name, last in found["left_out_lately"].items())))
     return rows
 
 

@@ -451,7 +451,12 @@ def test_the_status_counts_what_is_there_and_what_is_not(home, monkeypatch, caps
     assert found["jobs"]["ask"]["calls"] == 2 and found["unnamed"] == 1
     assert found["left_out"] == {"calls.model_asked": 1, "calls.payer": 1}
     assert cli.main(["doctor", "usage"]) == 0
-    assert "left out of: calls.model_asked, calls.payer" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "left out in the last week, of: calls.model_asked (1 in all, last on 2" in said and ", calls.payer (1 in all" in said
+    with closing(sqlite3.connect(db.path(home))) as base, base:  # more than a week ago: no longer a warning
+        base.execute("UPDATE refused_values SET last_at = '2020-01-01T00:00:00.000Z'")
+    assert cli.main(["doctor", "usage"]) == 0 and "left out" not in capsys.readouterr().out
+    assert cli.main(["usage", "status", "--json"]) == 0 and json.loads(capsys.readouterr().out)["left_out"]["calls.payer"] == 1
     db.path(home).write_bytes(b"no database" * 500)
     assert cli.main(["usage", "status"]) == 1
 
