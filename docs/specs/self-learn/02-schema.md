@@ -4419,8 +4419,11 @@ remain outside that count.
 `typed_turns` supplies those lines and their unredacted spans. It includes
 nonblank text of role `user`, free text and notes in a matched question
 form, and the recorded reason for a user rejection. Multiple fields on
-one row make one turn. Clicked options, SDK answers and ordinary tool
-errors do not qualify.
+one row make one turn. The outline labels the question separately
+before each group of free words. The checker compares the displayed
+quote with the redacted span before replacing sensitive stored quotes.
+Clicked options, SDK answers and ordinary tool errors do not qualify.
+Occasions preserves the result context or refusal beside the free words.
 
 **What each field is for.** `shape` — the rubric's four shapes; a
 `correction` or a `standing-preference` needs user evidence (amended by R1a,

@@ -1174,7 +1174,7 @@ tools. The tools get the spine's own subagent logs (`Spine.subagents`) and its
 `end_ts`, so `search_subagent` and `open_stretch` never show a log or a line
 the checker would refuse. The lesson index is refreshed once per run
 (`steward_inputs.refresh_index`); without it there are no flags (flag mode
-`unavailable`). At most `miner.max_sessions_per_run` (30) sessions are called
+`unavailable`). At most `miner.max_sessions_per_run` (30) reads start
 (a skipped session uses no place); the rest, and a second file with a session
 id already planned, wait behind their cursors (`deferred`). The judged-uuid
 store is read once, before anything is judged; the moments
@@ -1213,19 +1213,33 @@ The engine estimates the outline plus the required rendered pages at
 about two thirds of the context observed at compaction), it divides the
 judged range at a typed turn, or within one exchange at a message boundary,
 and checks the sizes again. The margin leaves room for instructions,
-lesson searches and the answer. This is an estimate. An indivisible
-message or the typed context alone can exceed it. Each part keeps the
+lesson searches and the answer. The setting accepts 10,000 to 350,000.
+A full page needs nearly 10,000 estimated tokens. The estimate is a
+target. Keep an oversized part intact when its outline alone fills the
+target or no cut is possible. Accept a cut when both parts fit or the
+larger one is at least ten percent smaller than the unsplit read.
+Each part keeps the
 original transcript line and turn numbers and stops its tools at its own
 end. The outline still carries the earlier typed turns in full.
 
-After the initial calls the engine asks once about just the missing pages,
-as another attempt on the same usage request. Each part and second look
-uses a place under `miner.max_sessions_per_run` and a second look starts
-only with room under the same dollar guard. The journal lists remaining
-gaps in `unopened` by session, turn and page number. A missed page does not
-invalidate the findings already returned. Each answer is checked and saved
-separately, preserving the per-answer caps. Only a contiguous prefix of
-saved parts advances the cursor. A partial cursor has size zero, so even
+After checking each initial answer the engine asks once about just
+the missing pages of a successful read. The new prompt gives one page
+list and the checked lessons and sightings from that read, with their
+ids and redacted rule or fact. A malformed first answer waits for the
+next night. The second look is another attempt on the same usage request.
+Each part and second look uses a place under `miner.max_sessions_per_run`.
+When the limit exceeds one, each source leaves at least one place for
+another session. The dollar guard applies before further calls.
+
+The journal lists remaining gaps in `unopened` by session, turn and
+page number. A failed or malformed follow-up leaves all its requested
+pages due even if a tool served them. Keep each successful answer and
+its per-answer caps. Save a successful follow-up before its first answer
+so that both are durable before the cursor can pass the part. The first
+answer teaches the combined moments only when the part is complete.
+A missing page, including one left by a limit, keeps the part eligible
+for a fresh read next night. Only a contiguous prefix of complete saved
+parts advances the cursor. A partial cursor has size zero, so even
 an unchanged transcript comes back next night. A stretch split within
 one exchange stays new until its last part, even if only tool calls and
 results remain. Earlier pages stay available as context and the outline
@@ -1271,8 +1285,9 @@ id, the method version, the halt flag, the session's cwd, the cursor entry
 the session takes, what the judged-uuid store learns from it, and one state
 per item (each lesson, sighting and rule check, in that order: `waiting`,
 `landed`, or `dropped` on purpose, with its failure count and, once it has
-them, its outcome, reason and last error). Once the file is on disk, the
-judged-uuid store learns the spine's moments except those its spine showed
+them, its outcome, reason and last error). Once the complete read is
+on disk (including any required second look, as above), the judged-uuid
+store learns the spine's moments except those its spine showed
 as already judged or claimed by another session this run, plus the uuids the
 checked output cites, a moment another session of the run claimed excepted
 (it reaches the store only through its claimer's own save); then the
@@ -1409,7 +1424,7 @@ incident-cost`); a withheld quote (`check.quote_withheld`) is stored without
 (the first main-session evidence item's origin), the secret scan (body,
 quotes, `verified_how`, `incident_cost`, `why_durable`), skill-scope checks
 and `capture_host_path` for project scope follow the digest engine's landing.
-The lesson cap (`cap_for` over the sessions called) counts every lesson the
+The lesson cap (`cap_for` over distinct source sessions called) counts every lesson the
 run lands, drained ones included; a lesson over it stays waiting
 (`waiting-cap`, in a halted session too) and lands first on a later run. A
 `hosts.yaml` that does not load leaves the lesson waiting, as a failed write
@@ -1465,8 +1480,16 @@ digest-engine key and adds `engine: "session"`, `method_version`,
 `sessions_called`, `sessions_failed`, `sessions_saved`, `not_run`, `drops`
 by reason, `waiting` (the counts below, stuck items counted) and, when a
 reply named a model, `models` (`{asked, answered}`, 02 §3a.5), which each
-called session's `calls/<session>.json` has too;
-`cursors_held` counts the called sessions whose answer was not saved. A run
+called session's `calls/<session>.json` has too.
+
+Under S-NEXT-a1 the journal counts distinct source conversations. A
+source with a started read counts once toward `sessions_scanned`,
+`sessions_called` and the landing allowance. One saved answer suffices
+for `sessions_saved`. A source counts toward `sessions_failed` if every
+started read failed its call or check. `not_run` counts sources with no
+started read and `cursors_held` counts called sources whose cursor did
+not move. The journal gives attempts separately in `calls`, including
+transient retries, and unstarted reads in `calls_not_run`. A run
 that called no one and found no waiting answer journals `idle` as before; a
 flood-gate run journals `held-gate`, with its `waiting` counts. `run.json` is
 written after the landing, by every run that called a session or found a
@@ -1552,11 +1575,18 @@ later sessions in the same transcript folder and its worktrees' folders, or
 every folder; never the folders of self-learn's own sessions, found by the
 folder name of its cache root, except the item's own), `tracker_items` (the
 project's items, open and closed, newest first), `search_notes` and
-`repository` (S-NEXT-a1). Session search includes queued human messages and
-checks their senders. For commit, merge or push work the method also asks
-for the local branches, remote-tracking refs, commit containment and
-recent commit subjects and file names. Only the item id is accepted.
-The directory comes from the stored item. Fixed Git argument lists run
+`repository` (S-NEXT-a1). Session search includes queued human messages,
+free form answers and reasons for refusals, with the same checks on
+senders and question forms as the outline. The matching question may
+precede the item. For commit, merge or push work the method also asks
+for the local branches, remote-tracking refs and commit containment.
+The tool lists up to 40 commits between a day before and six hours after
+the item, then up to 40 newest commits, each list with subjects and files
+up to 4,000 characters. It shows up to 2,000 characters of porcelain
+status, excluding submodules. Only the item id is accepted.
+The directory comes from the stored item. For a removed Claude worktree
+the parent checkout supplies the repository. The tool identifies which checkout supplies HEAD
+and working tree status. Fixed Git argument lists run
 without a shell or fetching. A remote-tracking ref describes the local
 snapshot and can be stale. When two
 items in one call are the same work, at most one is filed. It decides each
