@@ -55,10 +55,14 @@ def tag_for(name: str) -> usage.Tag:
     return tag
 
 
+class CallsUsed(Exception):
+    """End this job's work when it cannot afford the next send."""
+
+
 def counted(done: dict, limit: int | None):
     """Reserve one send against the job's remaining calls."""
     if limit is not None and done["calls"] >= limit:
-        raise CallFailed("This run has used its calls.", environment=True)
+        raise CallsUsed
     done["calls"] += 1
 
     def undo():

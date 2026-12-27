@@ -26,7 +26,7 @@ from .. import settings, usage, user_model
 from ..primitives import fsops
 from ..scan import scan as secret_scan
 from . import foresight, moments, voice
-from .call import reserved, counted, CallFailed, answer, as_json, cache_dir
+from .call import CallsUsed, reserved, counted, CallFailed, answer, as_json, cache_dir
 
 KEYS = ("acted_on", "acted_against")
 PHRASE_MAX = 160
@@ -478,8 +478,12 @@ def refresh(home: Path, *, only: set[str] | None = None, calls: int | None = Non
                 break
             if line := describe(done):
                 say(line)
+    except CallsUsed:
+        pass  # Leave the batch waiting. Other jobs still have their own calls.
     except CallFailed as exc:  # no login or no quota: every other call would fail the same way
         done.update(problem=str(exc), stopped=True)
+        if exc.fix:
+            done["fix"] = exc.fix
     stock = _Stock(home)
     finished = finished and not stock.waiting()  # they may have opened a draft just now
     if finished:

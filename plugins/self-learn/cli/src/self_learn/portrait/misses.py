@@ -34,7 +34,7 @@ from .. import settings, usage, user_model
 from ..primitives import chrono, fsops
 from ..scan import scan as secret_scan
 from . import challenge, fit, foresight, moments, outcomes, places, view, voice
-from .call import reserved, counted as count_call, CallFailed, answer, as_json, cache_dir
+from .call import CallsUsed, reserved, counted as count_call, CallFailed, answer, as_json, cache_dir
 
 TIMEOUT = 900.0
 #: Misses in one session: few enough that each is read as a case of its own.
@@ -773,9 +773,13 @@ def _rule(home: Path, batch: list[dict], done: dict[str, Any], calls: int | None
             with reserved(lambda: count_call(done, calls)):
                 found = as_json(answer(home, request=request, task="user_distiller", name=f"misses-{int(time.time()):x}-{done['calls']}",
                                    doctrine=TASK + distil.HOW + RULE, prompt=prompt, timeout=TIMEOUT))
+        except CallsUsed:
+            return asked, None
         except CallFailed as exc:
             if exc.environment:
                 done.update(problem=str(exc), stopped=True)
+                if exc.fix:
+                    done["fix"] = exc.fix
                 return asked, None
             failed = str(exc)
             faults = {r["moment"]: [failed] for r in put}

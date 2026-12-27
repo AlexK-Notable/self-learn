@@ -184,6 +184,8 @@ def _read_chunks(home: Path, todo: list[list[words.Turn]], done: dict[str, Any],
                 if tries[key] < most:
                     fsops.private_write(tries_path, json.dumps(tries))
                     done["problem"] = str(exc)
+                    if exc.fix:
+                        done["fix"] = exc.fix
                     for other in futures:
                         other.cancel()
                     break

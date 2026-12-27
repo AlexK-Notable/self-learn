@@ -166,6 +166,8 @@ def run(home: Path, *, now: float | None = None, chunks: int | None | Literal["n
                 except CallFailed as exc:  # a missed test never stops the learning
                     untested = f"The model could not be tested: {exc}"
                     done["cut_off"] = exc.environment
+                    if exc.fix:
+                        done["fix"] = exc.fix
                     say(untested)
                 if distilling is not False:
                     done["looked"] = misses.look(home, calls=misses.a_night(home), say=say)
@@ -189,10 +191,19 @@ def run(home: Path, *, now: float | None = None, chunks: int | None | Literal["n
                         done["findings"] = _findings(home, say)
         except CallFailed as exc:
             done["problem"] = str(exc)
+            if exc.fix:
+                done["fix"] = exc.fix
         except Exception as exc:
             done["problem"] = f"The reading stopped on an error: {type(exc).__name__}: {exc}"[:500]
             raise
         finally:
+            if done["problem"]:
+                for part in ("read","looked","words","links"):
+                    if fix := (done[part] or {}).get("fix"):
+                        done["fix"] = fix
+                        break
+                if done.get("fix"):
+                    done["problem"] = f"{done['problem']} Next step — {done['fix']}."
             fsops.private_write(folder / "state.json", json.dumps({**state, "problem": done["problem"]}))
             if nightly and not reached:
                 _not_reached(home, "earlier_step", say)
