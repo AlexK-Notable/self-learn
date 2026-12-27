@@ -323,6 +323,9 @@ class RealAskRunner(AskRunner):
 
     def _full_env(self) -> dict[str, str]:
         full = dict(self._env if self._env is not None else os.environ)
+        from self_learn.accounts import keys
+
+        keys.child(full, embed=False)
         full["SELF_LEARN_HOME"] = str(self._home)
         return full
 
