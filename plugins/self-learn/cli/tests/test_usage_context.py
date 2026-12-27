@@ -401,4 +401,4 @@ def test_other_retries_count_too():
         return sum(_name(n) == "again" for n in ast.walk(tree) if isinstance(n, ast.Call))
 
     assert {p: sent_again(p) for p in ("ask.py", "steward.py", "overseer/run.py", "lesson_title_job.py", "mining/engine.py")} == {
-        "ask.py": 2, "steward.py": 2, "overseer/run.py": 1, "lesson_title_job.py": 1, "mining/engine.py": 1}
+        "ask.py": 2, "steward.py": 2, "overseer/run.py": 1, "lesson_title_job.py": 2, "mining/engine.py": 1}
