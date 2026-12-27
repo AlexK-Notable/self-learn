@@ -168,7 +168,7 @@ def finish(home, store, now) -> dict:
     return answers.finish(store, "search", lambda saved: _apply(home, store, saved, lessons(), now))
 
 
-def _ask_all(home, store, now, batches, doctrine, prompt, take, result, by_hand):
+def _ask_all(home, store, now, batches, doctrine, prompt, take, result, by_hand, limit):
     """Only model work runs in threads. The owner of the store takes each answer."""
     if not batches:
         return
@@ -178,7 +178,7 @@ def _ask_all(home, store, now, batches, doctrine, prompt, take, result, by_hand)
 
     def ask(n):
         try:
-            return call.answer(home, job="search", name=names[n], doctrine=doctrine, by_hand=by_hand,
+            return call.answer(home, job="search" if clues else "judge", name=names[n], doctrine=doctrine, by_hand=by_hand,
                                prompt=doctrine.splitlines()[0] + "\n" + prompt(batches[n]))
         except call.CallFailed as exc:
             failed[n] = not exc.environment
@@ -189,7 +189,7 @@ def _ask_all(home, store, now, batches, doctrine, prompt, take, result, by_hand)
         store.set_meta(_ATTEMPT, now)
         return take(names[n], batches[n], answers.whole(answer.text) or {})
 
-    tally = answers.ask_all(range(len(batches)), ask, accept, parallel=settings.resolve_int(home, "occasions.parallel"))
+    tally = answers.ask_all(range(len(batches)), ask, accept, calls=limit, parallel=settings.resolve_int(home, "occasions.parallel"))
     for key in ("calls", "usable", "failed_calls", "cost_usd"):
         result[key] += getattr(tally, key)
     result["usage"] = dict(tally.usage + Counter(result["usage"]))
@@ -207,7 +207,7 @@ def _rules(lessons):
     return "\n".join(lesson.row for lesson in lessons.values())
 
 
-def _write_clues(home, store, now, lessons, live, result, by_hand):
+def _write_clues(home, store, now, lessons, live, result, by_hand, limit):
     missing = [rid for rid, lesson in lessons.items() if not lesson.clue]
     batches = [{rid: lessons[rid] for rid in missing[i:i + 100]} for i in range(0, len(missing), 100)]
 
@@ -228,7 +228,7 @@ def _write_clues(home, store, now, lessons, live, result, by_hand):
         _apply(home, store, saved, live, now)
         return True
 
-    _ask_all(home, store, now, batches, _CLUES, _rules, take, result, by_hand)
+    _ask_all(home, store, now, batches, _CLUES, _rules, take, result, by_hand, limit)
 
 
 # Providers return unit vectors. Scan one block of float lists at a time:
@@ -371,7 +371,7 @@ def _candidates(batch, ranked):
     return candidates
 
 
-def _judge(home, store, now, batches, ranked, pieces, live, result, by_hand):
+def _judge(home, store, now, batches, ranked, pieces, live, result, by_hand, limit):
     def prompt(batch):
         data = []
         for n, (key, ids) in enumerate(_candidates(batch, ranked).items()):
@@ -426,7 +426,7 @@ def _judge(home, store, now, batches, ranked, pieces, live, result, by_hand):
         result["unjudged"] += sum(map(len, candidates.values())) - len(judged)
         return bool(judged)
 
-    _ask_all(home, store, now, batches, _JUDGE, prompt, take, result, by_hand)
+    _ask_all(home, store, now, batches, _JUDGE, prompt, take, result, by_hand, limit)
 
 
 def run(home, store, now, calls=None, by_hand=False) -> dict:
@@ -449,8 +449,8 @@ def run(home, store, now, calls=None, by_hand=False) -> dict:
     lessons = {rid: lesson for batch in batches for rid, lesson in batch.items()}
     wanted = set().union(*(lesson.eligible for lesson in lessons.values()))
     pieces = {p.id: p for p, _ in sorted(work, key=lambda row: row[1], reverse=True) if p.id in wanted}
-    _write_clues(home, store, now, lessons, live, result, by_hand)
+    _write_clues(home, store, now, lessons, live, result, by_hand, limit)
     if not result["stopped"]:
         ranked = _rank(home, store, now, lessons, list(pieces.values()), result)
-        _judge(home, store, now, batches, ranked, pieces, live, result, by_hand)
+        _judge(home, store, now, batches, ranked, pieces, live, result, by_hand, limit)
     return result

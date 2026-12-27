@@ -272,7 +272,7 @@ def test_a_portrait_call_refused_for_its_bill_names_who_would_have_paid(home, mo
 
 
 def test_an_occasions_call_over_its_allowance_is_saved_as_not_started(home, monkeypatch):
-    (home / "config.yaml").write_text("occasions:\n  route: api\n  reader_enabled: true\n  api_monthly_usd: 0.0001\n", encoding="utf-8")
+    (home / "config.yaml").write_text("accounts:\n  order: anthropic-key\noccasions:\n  route: api\n  reader_enabled: true\n  api_monthly_usd: 0.0001\n", encoding="utf-8")
     monkeypatch.setenv(keys.ANTHROPIC, "placeholder")
     with pytest.raises(occasions_call.CallFailed):
         occasions_call.answer(home, name="n", doctrine="d", prompt="p", job="reader")

@@ -9,7 +9,7 @@ from self_learn import ask, hosts, miner, occasions
 from self_learn.index import gemini, registry
 from self_learn.index.fake import FakeEmbeddingProvider
 from self_learn.invocation.fake import Exits, FakeBackend, Text, TimesOut
-from self_learn.occasions import answers, call, job, presence, search, spend, states, store
+from self_learn.occasions import call, job, presence, search, spend, states, store
 from self_learn.primitives import chrono
 from test_usage_limits import noted  # noqa: F401
 from support import make_home
@@ -25,7 +25,7 @@ RID = "lrn-00000001"
 def home(tmp_path, monkeypatch):
     ledger = make_home(tmp_path)
     monkeypatch.setenv("SELF_LEARN_HOME", str(ledger))
-    monkeypatch.setattr(answers, "PAUSE_SECS", 0)
+    monkeypatch.setattr("self_learn.accounts.route._sleep", lambda _: None)
     return ledger
 
 
@@ -104,6 +104,8 @@ def test_rotation_after_failure_and_rewording(home, db, monkeypatch, noted):  # 
     assert not search.is_due(home, db, NOW + timedelta(days=1))
     assert ids[100] in fake.prompts[0] and ids[101] not in fake.prompts[0]
     assert ids[120] in fake.prompts[1] and ids[-1] not in fake.prompts[1]
+    from self_learn.accounts import rests
+    rests.clear(home, account="plan")  # simulated next week, after the login rest
     changed = put(home, ids[1], status="routed", trigger="docker reworded")
     (home / "config.yaml").write_text("occasions:\n  search_calls: 1\n")
     result = search.run(home, db, NOW + WEEK)
@@ -219,15 +221,15 @@ def test_a_bad_group_cannot_block_the_next_or_lead_twice(home, db, monkeypatch, 
     ids = [put(home, f"lrn-{i:08x}", status="routed").id for i in range(1, 42)]
     for i in range(5):
         _piece(db, str(i))
-    fake = FakeBackend([_clues(ids[:40]), bad, Exits(1, "API Error: 529 overloaded"), _no(ids[20:40]),
+    fake = FakeBackend([_clues(ids[:40]), bad, _no(ids[20:40]),
                         _clues(ids[40:]), _no([ids[40], *ids[:19]])])
     monkeypatch.setattr(ask, "_backend", fake)
     result = search.run(home, db, NOW, calls=2)
     assert set(db.searches()) == set(ids[20:40]) and not result["stopped"]
-    assert (result["calls"], result["usable"], result["failed_calls"]) == (4, 2, 2)
-    assert fake.prompts[2] == fake.prompts[3]
+    assert (result["calls"], result["usable"], result["failed_calls"]) == (3, 2, 1)
+    assert fake.prompts[1] != fake.prompts[2]
     again = search.run(home, db, NOW + WEEK, calls=1)
-    assert ids[40] in fake.prompts[4] and again["searched"] == 20
+    assert ids[40] in fake.prompts[3] and again["searched"] == 20
     assert db.searches()[ids[40]].at == chrono.now_iso(NOW + WEEK)
 
 
@@ -452,3 +454,21 @@ def test_the_search_says_whether_a_person_asked(home, db, monkeypatch, only):
     monkeypatch.setattr(call, "answer", answer)
     done = job.run(home, NOW.timestamp(), only=only)
     assert asked == [bool(only)] * 2 and done["status"] == "failed" and done["search"]["searched"] == 0
+
+
+def test_both_search_steps_spend_their_own_second_send_and_rotate(home, db, monkeypatch):
+    (home / "config.yaml").write_text("occasions:\n  parallel: 1\n  search_calls: 2\n")
+    ids = [put(home, f"lrn-{i:08x}", status="routed").id for i in range(1, 41)]
+    for i in range(5):
+        _piece(db, str(i))
+    busy = Exits(1, "API Error: 529 overloaded")
+    fake = FakeBackend([busy, _clues(ids), busy, _no(ids[:20]), _no(ids[20:])])
+    monkeypatch.setattr(ask, "_backend", fake)
+    chart = search.run(home, db, NOW)
+    assert (chart["clue_calls"], chart["calls"], chart["failed_calls"], chart["searched"]) == (2, 4, 2, 20)
+    assert [s.usage.step for s in fake.specs] == ["occasions.search"] * 2 + ["occasions.judge"] * 2
+    assert fake.prompts[0] == fake.prompts[1] and fake.prompts[2] == fake.prompts[3]
+    assert set(db.searches()) == set(ids[:20])
+    again = search.run(home, db, NOW + WEEK, calls=1)
+    assert again["calls"] == 1 and again["searched"] == 20
+    assert {k for k, v in db.searches().items() if v.at == chrono.now_iso(NOW + WEEK)} == set(ids[20:])

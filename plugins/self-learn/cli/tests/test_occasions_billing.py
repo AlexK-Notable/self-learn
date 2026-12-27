@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from datetime import datetime, timezone
@@ -59,8 +60,10 @@ def home(tmp_path, monkeypatch):
     return home
 
 
-def configure(home, **values):
+def configure(home, *, order=None, **values):
     lines = ["occasions:"] + [f"  {key}: {json.dumps(value)}" for key, value in values.items()]
+    if order:
+        lines.extend(["accounts:", f"  order: {order}"])
     (home / "config.yaml").write_text("\n".join(lines) + "\n")
 
 
@@ -188,13 +191,15 @@ def test_the_key_reaches_the_reader_and_its_checker(home, launches, monkeypatch,
 
 
 @pytest.mark.parametrize("surface", [*_FOUR_SURFACES, "search"])
-def test_no_other_session_carries_either_key(home, launches, monkeypatch, surface):
+def test_only_booked_search_gets_a_key_among_these_sessions(home, launches, monkeypatch, surface):
     configure(home, route="api")
     monkeypatch.setenv(keys.ANTHROPIC, OURS)
     monkeypatch.setenv("ANTHROPIC_API_KEY", THEIRS)
     monkeypatch.setenv("CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK", "1")  # no command has started here
     if surface == "search":
-        spawn_once(home, "search")
+        assert spawn_once(home, "search").account == "anthropic-key"
+        assert held(launches.take()) == [["none", "ours"]]
+        return
     else:
         session(home, surface)
     assert held(launches.take()) == [["none", "none"]]
@@ -266,14 +271,16 @@ def test_an_exported_key_is_held_even_without_a_dedicated_key(home, launches, mo
     assert held(launches.take())[-1] == ["none", "none"]
 
 
-def test_a_missing_key_starts_nothing_and_does_not_fall_back_to_the_login(home, launches, monkeypatch):
+def test_a_missing_dedicated_key_falls_through_without_using_an_exported_one(home, launches, monkeypatch):
     configure(home, route="api")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", THEIRS)  # never taken as the reader's
-    with pytest.raises(CallFailed, match=keys.ANTHROPIC) as failed:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", THEIRS)
+    keys.hold()
+    assert spawn_once(home).account == "plan"
+    assert held(launches.take())[-1] == ["none", "none"]
+    configure(home, route="api", order="anthropic-key")
+    with pytest.raises(CallFailed, match="no key is set") as failed:
         spawn_once(home)
     assert failed.value.environment and not launches.take()
-    assert keys.ANTHROPIC in money.refusal(home, "reader", NOW)
-    assert money.refusal(home, "search", NOW) is None
 
 
 @pytest.mark.parametrize("ours", [True, False])
@@ -358,7 +365,8 @@ def test_haiku_costs_more_over_a_long_prompt_and_an_unknown_model_has_no_price()
 @pytest.fixture
 def paid(home, monkeypatch):
     monkeypatch.setenv(keys.ANTHROPIC, OURS)
-    configure(home, route="api", api_monthly_usd=10.0)
+    configure(home, route="api", api_monthly_usd=10.0, order="anthropic-key")
+    monkeypatch.setattr("self_learn.accounts.route._sleep", lambda _: None)
     return home
 
 
@@ -405,7 +413,7 @@ def test_the_limit_stops_the_calls_until_the_month_turns(paid):
     assert spent(paid) == pytest.approx(1.332, abs=1e-3)
     with pytest.raises(CallFailed, match="nearly reached"):
         money.reserve(paid, "reader", "sonnet", 1, NOW)
-    configure(paid, route="api", api_monthly_usd=1.3)
+    configure(paid, route="api", api_monthly_usd=1.3, order="anthropic-key")
     assert "is reached" in money.refusal(paid, "checker", NOW)
     assert money.status(paid, NOW)["stopped"]
     configure(paid, route="api", api_monthly_usd=5.2)
@@ -563,6 +571,9 @@ def test_doctor_and_the_settings_say_the_route_and_the_estimate(home, monkeypatc
     assert doctor_row(home).verdict == "INFO"
     configure(home, route="api", reader_enabled=True)
     missing = doctor_row(home)
+    assert missing.verdict == "PASS" and "the plan login" in missing.detail
+    configure(home, route="api", reader_enabled=True, order="anthropic-key")
+    missing = doctor_row(home)
     assert missing.verdict == "WARN"
     assert "API key present: no." in missing.detail and keys.ANTHROPIC in missing.detail
 
@@ -571,9 +582,9 @@ def test_doctor_and_the_settings_say_the_route_and_the_estimate(home, monkeypatc
     money.settle(home, money.reserve(home, "reader", "sonnet", 1, now), MEASURED, now)
     line = "In use: the API key. API key present: yes. Spent on the key this month: about $0.44 of $200.00."
     assert (doctor_row(home).verdict, doctor_row(home).detail) == ("PASS", line)
-    assert line in next(r.detail for r in settings.preflight(home) if r.name == "occasions.route")
+    assert line in next(r.detail for r in settings.preflight(home) if r.name == "accounts.order")
     rows = {row["name"]: row["now"] for row in cli.config_rows(home)}
-    assert rows.pop("occasions.route") == line
+    assert rows.pop("accounts.order") == line
     assert "use your Claude plan" in rows.pop("provider.name") and not any(rows.values())
     for command in (["doctor", "invocation"], ["doctor", "settings"], ["config", "get", "--json"]):
         cli.main(command)
@@ -583,7 +594,7 @@ def test_doctor_and_the_settings_say_the_route_and_the_estimate(home, monkeypatc
 
 def test_doctor_warns_when_not_even_one_call_fits_under_the_limit(home, monkeypatch):
     monkeypatch.setenv(keys.ANTHROPIC, OURS)
-    configure(home, route="api", reader_enabled=True, api_monthly_usd=0.10)
+    configure(home, route="api", reader_enabled=True, api_monthly_usd=0.10, order="anthropic-key")
     row = doctor_row(home)
     assert row.verdict == "WARN" and "one call could cost $4.16" in row.detail and "Raise it" in row.detail
     configure(home, route="api", reader_enabled=True, api_monthly_usd=4.20)
@@ -592,7 +603,7 @@ def test_doctor_warns_when_not_even_one_call_fits_under_the_limit(home, monkeypa
 
 def test_the_running_host_is_asked_whether_it_has_the_key(home, monkeypatch):
     """`doctor` runs in a person's shell, which has no key; the host does."""
-    configure(home, route="api", reader_enabled=True)
+    configure(home, route="api", reader_enabled=True, order="anthropic-key")
     folder = money._path(home).parent.parent
     monkeypatch.setattr(serve.procs, "pid_alive", lambda _pid: True)
     monkeypatch.setattr(keys, "_held", {keys.ANTHROPIC: OURS})
@@ -672,6 +683,7 @@ def refused_result(detail):
 
 @pytest.mark.parametrize("earlier", [False, True])
 def test_synthetic_first_refusal_through_reader(paid, launches, earlier):
+    configure(paid, route="api", order="anthropic-key", timeout_secs=4)
     keys.hold()
     launches.answers(is_error=True, synthetic=True, earlier_reply=earlier, usage=NOTHING, num_turns=1,
                      api_error_status=429, total_cost_usd=0, result="API Error: Request rejected (429) rate limit")
@@ -701,10 +713,10 @@ def test_a_paid_call_is_booked_settled_and_journalled(paid, monkeypatch):
     assert sessions.booked == [pytest.approx(7.36)] and total(paid) == 0.5
     assert OURS not in repr(sessions.specs[0]) and sessions.specs[0].model == "claude-sonnet-5-6"
     ask_once(paid, "search")
-    assert total(paid) == 0.5  # the search is on the plan login
+    assert total(paid) == pytest.approx(0.5 + 0.4440738)
     first, second = journal(paid)
     assert (first["job"], first["route"], first["usage"], first["estimated_usd"]) == ("reader", "api", MEASURED, 0.5)
-    assert (second["job"], second["route"]) == ("search", "subscription")
+    assert (second["job"], second["route"]) == ("search", "api")
     assert second["estimated_usd"] == pytest.approx(0.4440738)
     assert OURS not in json.dumps([first, second]) and "ppp" not in json.dumps([first, second])
 
@@ -714,6 +726,8 @@ def test_a_call_that_never_started_costs_nothing_and_a_silent_one_keeps_its_book
     with pytest.raises(CallFailed):
         ask_once(paid)
     assert total(paid) == 0
+    from self_learn.accounts import rests
+    rests.clear(paid, account="anthropic-key")
     with pytest.raises(CallFailed, match="did not answer within"):
         ask_once(paid)
     assert total(paid) == pytest.approx(7.36)
@@ -731,16 +745,18 @@ def test_a_call_that_never_started_costs_nothing_and_a_silent_one_keeps_its_book
     (lambda: refused_result("Prompt is too long"), 0),
 ])
 def test_only_a_refusal_gives_a_booking_back(paid, monkeypatch, outcome, usd):
-    Sessions(paid, monkeypatch, outcome())
+    configure(paid, route="api", order="anthropic-key", api_monthly_usd=10, timeout_secs=4)
+    sessions = Sessions(paid, monkeypatch, outcome())
     try:
         ask_once(paid)
     except CallFailed as why:
-        assert not why.environment
+        assert why.environment == (why.reason in ("busy", "lost"))
+    assert len(sessions.specs) == 1
     assert total(paid) == pytest.approx(usd)
 
 
 def test_the_stop_and_the_booking_are_saved_together_or_the_owner_is_told(paid, monkeypatch):
-    configure(paid, route="api", api_monthly_usd=20)
+    configure(paid, route="api", api_monthly_usd=20, order="anthropic-key")
     sessions = Sessions(paid, monkeypatch, *(refused_result(SPENT[0]) for _ in range(3)))
     write, broken, written = money.fsops.private_write, [], []
 
@@ -786,7 +802,7 @@ def test_a_refusal_after_midnight_stops_the_new_month(paid, monkeypatch):
 
 @pytest.mark.parametrize("message", SPENT)
 def test_a_spent_key_ends_the_month_and_a_run_by_hand_may_try_once(paid, monkeypatch, message):
-    configure(paid, route="api", api_monthly_usd=20)
+    configure(paid, route="api", api_monthly_usd=20, order="anthropic-key")
     sessions = Sessions(paid, monkeypatch, failed(message, usage=NOTHING), failed(message, usage=NOTHING))
     for by_hand, started in ((False, 1), (False, 1), (True, 2)):
         with pytest.raises(CallFailed, match="its monthly limit is reached or its credit is gone") as why:
@@ -800,13 +816,24 @@ def test_a_spent_key_ends_the_month_and_a_run_by_hand_may_try_once(paid, monkeyp
     failed("API Error: Request rejected (429) · This key may spend no more.", usage=NOTHING),
     failed("This key may spend no more.", usage=NOTHING, api_status=403),
 ])
-def test_a_refusal_in_unknown_words_ends_the_run_but_not_the_month(paid, monkeypatch, outcome):
-    configure(paid, route="api", api_monthly_usd=20)
-    Sessions(paid, monkeypatch, outcome, said())
-    with pytest.raises(CallFailed, match="Anthropic refused a call on the API key.*This key may spend no more") as why:
-        ask_once(paid)
-    assert why.value.environment
-    assert ask_once(paid).text == "An answer."
+def test_unknown_spend_words_do_not_close_the_month(paid, monkeypatch, outcome):
+    configure(paid, route="api", api_monthly_usd=20, order="anthropic-key")
+    sessions = Sessions(paid, monkeypatch, outcome, said())
+    status = outcome.api_status or failure_class.refused_status(outcome)
+    if status == 429:
+        assert ask_once(paid).sends == 2
+    else:
+        with pytest.raises(CallFailed) as why:
+            ask_once(paid)
+        assert why.value.environment == (status == 403)
+        if status == 403:
+            from self_learn.accounts import rests
+            assert rests.active(paid, "anthropic-key", "sonnet", time.time()).reason == "refused-key"
+            rests.clear(paid, account="anthropic-key")
+        else:
+            assert "This key may spend no more" in str(why.value)
+        assert ask_once(paid).text == "An answer."
+    assert len(sessions.specs) == 2 and money.refusal(paid, "reader", datetime.now(timezone.utc)) is None
 
 
 @pytest.mark.parametrize("outcome", [
@@ -817,13 +844,18 @@ def test_a_refusal_in_unknown_words_ends_the_run_but_not_the_month(paid, monkeyp
     failed("claude exited 1"),
 ])
 def test_trouble_with_one_call_does_not_end_the_run(paid, monkeypatch, outcome):
-    Sessions(paid, monkeypatch, outcome)
+    sessions = Sessions(paid, monkeypatch, outcome, said())
+    if outcome.api_status in (429, 500):
+        configure(paid, route="api", order="anthropic-key", api_monthly_usd=20)
+        assert ask_once(paid).sends == len(sessions.specs) == 2
+        return
     with pytest.raises(CallFailed, match="could not answer") as why:
         ask_once(paid)
     assert not why.value.environment
 
 
 def test_a_refusal_on_the_plan_login_does_not_speak_of_the_key(paid, monkeypatch):
+    configure(paid, route="subscription")
     Sessions(paid, monkeypatch, failed("API Error: 400 Unknown words."))
     with pytest.raises(CallFailed) as why:
         ask_once(paid, "search")

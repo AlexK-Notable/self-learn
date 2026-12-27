@@ -269,7 +269,7 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
             dropped.update(bad)
             return True
 
-        tally = ask_all(range(len(batches)), ask, take, parallel=settings.resolve_int(home, "occasions.parallel"))
+        tally = ask_all(range(len(batches)), ask, take, calls=limit, parallel=settings.resolve_int(home, "occasions.parallel"))
         done.update(tally.report(), dropped=dict(dropped))
     done["waiting"] = len(store.pieces(states=["waiting", "failed"]))
     return done

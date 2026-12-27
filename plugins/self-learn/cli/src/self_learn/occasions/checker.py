@@ -258,7 +258,7 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
             sizes.append(len(batch[0]))
             yield batch
 
-    tally = ask_all(enumerate(batches()), ask, take, parallel=settings.resolve_int(home, "occasions.parallel"))
+    tally = ask_all(enumerate(batches()), ask, take, calls=limit, parallel=settings.resolve_int(home, "occasions.parallel"))
     usage.limit("occasions.calls_per_night", 0, len(sizes), left=max(0, len(claims) - sum(sizes) - done["unavailable"]) if len(sizes) >= limit else 0, of="findings",
                 value=limit, step="occasions.check", home=home)
     if sizes:
