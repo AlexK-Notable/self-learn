@@ -647,3 +647,19 @@ def test_summary_route_for_plan_and_closed_order(home, monkeypatch):
     assert code == 0 and backend.specs[0].no_tools
     with closing(db.read_only(home)) as base:
         assert base.execute("SELECT payer,usable FROM calls WHERE ending='answered'").fetchall() == [("plan", 1)]
+
+@pytest.mark.parametrize(
+    "why,code,fix",
+    [
+        ("API Error: 529 overloaded", "busy", None),
+        ("Not logged in · Please run /login", "login", "/login"),
+        ("You've hit your weekly limit", "out-of-usage", "quota to reset"),
+    ],
+)
+def test_account_failure_keeps_its_own_explanation(home, monkeypatch, why, code, fix):
+    monkeypatch.setattr("self_learn.accounts.route._sleep", lambda _: None)
+    rc, events, backend, _ = _run(monkeypatch, home, "overseer-report:2026-10-25", [Exits(1, why), Exits(1, why)])
+    assert rc == 4 and events[-1]["code"] == code and not _saved_files(home)
+    assert len(backend.specs) == (2 if code == "busy" else 1)
+    if fix:
+        assert fix in events[-1]["fix"]

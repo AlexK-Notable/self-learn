@@ -648,7 +648,9 @@ def _run(home: Path, target: str, *, again: bool, stream: bool, out: TextIO, err
         except CallFailed as error:
             code, exit_code, text, fix = "failed", EXIT_FAILED, str(error), None
             if error.environment:
-                code, exit_code = "money", EXIT_MONEY
+                exit_code, fix = EXIT_MONEY, error.fix
+                code = {"would-bill": "money", "no-login": "login", "refused-key": "login",
+                        "busy": "busy", "out-of-usage": "out-of-usage"}.get(error.reason or "", "failed")
             elif error.reason == "held-key":
                 code = "secret"
             elif error.outcome is not None and not getattr(error.outcome, "ok", False):
