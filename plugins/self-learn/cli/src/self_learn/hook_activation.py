@@ -514,9 +514,9 @@ def _written_matcher(path: Path, record: Record, meta: dict, claude_dir: Path,
             continue
         if event == "routing" and block is not None:
             routing = row.get("routing")
-            if not isinstance(routing, dict) or routing.get("destination") != "hook":
+            if not isinstance(routing, dict):
                 return None
-            block = routing.get("hook")
+            block = routing.get("hook") if routing.get("destination") == "hook" else None
             continue
         if event not in ("hook-activated", "hook-deactivated") or os_fit._known_elsewhere(row):
             continue
@@ -615,22 +615,23 @@ def _expected_handler(record: Record, meta: dict, claude_dir: Path) -> dict:
     return {"type": "command", "command": _command_for(name, claude_dir)}
 
 
-def _activation_settings(claude_dir: Path, record: Record, meta: dict, register: bool,
+def _activation_settings(path: Path, claude_dir: Path, record: Record, meta: dict, register: bool,
                          unchanged: bool) -> tuple[bytes | None, dict, str | None, bool, bool]:
     """A script-only correction may still place and replay the guard when
     settings cannot be verified. Never treat that as a settings write."""
     if not register:
         return None, {}, None, False, False
     raw, data, problem, bom, crlf = _read_settings_style(claude_dir / "settings.json")
-    if problem and not unchanged:
+    if problem and (not unchanged or _written_matcher(
+        path, record, meta, claude_dir, _expected_handler(record, meta, claude_dir), _matcher(meta),
+    ) is None):
         raise HookActivationError(f"{problem} — settings.json left untouched")
     if unchanged and not problem:
         mentions = _registrations(data, meta, claude_dir)
-        if mentions:
+        if mentions and _owned_previous(path, record, meta, claude_dir, mentions) is None:
             event, item, handler = mentions[0]
             if (len(mentions) != 1 or event != hook_event(meta)
-                    or (item.get("matcher") != _matcher(meta)
-                        and not _earlier_windows(meta, item.get("matcher")))
+                    or item.get("matcher") != _matcher(meta)
                     or handler != _expected_handler(record, meta, claude_dir)):
                 problem = f"check settings.json for an edit or duplicate (expected {hook_event(meta)} {_matcher(meta)!r})"
     return raw, data, problem, bom, crlf
@@ -1026,7 +1027,7 @@ def activate(
     backup_path: Path | None = None
     old: str | None = None
     start_bytes, data, warning, bom, crlf = _activation_settings(
-        claude_dir, record, meta, register, unchanged_registration,
+        path, claude_dir, record, meta, register, unchanged_registration,
     )
     if register and warning is None:
         command = _command_for(name, claude_dir)
@@ -2293,7 +2294,7 @@ def _activate_rule(
     backup_path: Path | None = None
     old: str | None = None
     start_bytes, data, warning, bom, crlf = _activation_settings(
-        claude_dir, record, meta, register, unchanged_registration,
+        path, claude_dir, record, meta, register, unchanged_registration,
     )
     if register and warning is None:
         mentions = _mentions(data, rule_path)

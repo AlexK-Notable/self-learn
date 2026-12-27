@@ -1085,18 +1085,14 @@ def _claude_md_qualifier(routing: dict) -> str | None:
 
 
 def _hook_activation_registered(record: Record) -> bool | None:
-    """Fold r1 (F4): what the record's OWN LAST ``hook-activated``
-    history entry says about registration -- ``True`` (a full
-    activation: registered + activation-checked), ``False`` (F1's
-    delegated/placed-only note -- the ONE marker durably distinguishing
-    the two on the ledger, since a history entry carries only ``event``/
-    ``note``), or ``None`` (no ``hook-activated`` entry at all -- never
-    activated, successfully or not, e.g. after F5's undo)."""
-    entries = [h for h in (record.history or []) if h.get("event") == "hook-activated"]
-    if not entries:
-        return None
-    note = entries[-1].get("note") or ""
-    return "delegated" not in note
+    """A left-alone warning says nothing about prior registration. Use
+    the last full or delegated activation, or retry if neither exists."""
+    for entry in reversed(record.history):
+        if entry.get("event") == "hook-activated":
+            note = entry.get("note") or ""
+            if not note.startswith("registration left unchanged"):
+                return "delegated" not in note
+    return None
 
 
 def hook_input_changes_placed(record: Record, fields: Mapping) -> bool:

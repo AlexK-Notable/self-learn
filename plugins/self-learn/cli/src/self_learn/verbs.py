@@ -11022,7 +11022,7 @@ def _reroute_plan(
         previous = old_routing.get("hook")
         if register_hook and old_routing.get("destination") == "hook" and previous:
             unchanged = hook_activation.same_registration(previous, hook_route.meta)
-        if register_hook and old_routing.get("destination") == "hook" and not unchanged:
+        if register_hook and not unchanged:
             from . import selfcheck
 
             try:
