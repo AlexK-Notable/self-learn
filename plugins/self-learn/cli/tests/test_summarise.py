@@ -181,7 +181,7 @@ def test_a_setup_that_would_bill_money_is_refused_before_any_call(monkeypatch, h
     assert code == summarise.EXIT_MONEY == 4
     assert backend.specs == []
     assert events[-1]["ev"] == "error" and events[-1]["code"] == "money"
-    assert "subscription" in err
+    assert "No account could answer." in err and "plan:" in err and var in err
     assert _saved_files(home) == []
     who = "api-key" if var == "ANTHROPIC_API_KEY" else "bedrock"
     assert usage_rows(home, "calls", "step, payer, ending") == [("summaries.write", who, "not-started")]
@@ -630,3 +630,20 @@ def test_held_key_is_refused_as_report_content(monkeypatch, home):
     monkeypatch.setattr(summarise, "prompt_for", lambda _: "question test-held-value")
     code, events, backend, _ = _run(monkeypatch, home, "overseer-report:2026-10-25", [])
     assert code and events[-1]["code"] == "secret" and not backend.specs
+
+
+def test_summary_route_for_plan_and_closed_order(home, monkeypatch):
+    from contextlib import closing
+    from self_learn.usage import db
+
+    target = "overseer-report:2026-10-25"
+    cfg = home / "config.yaml"
+    old = cfg.read_bytes() if cfg.exists() else b""
+    cfg.write_text("accounts:\n  order: openai\n")
+    code, events, backend, _ = _run(monkeypatch, home, target, [])
+    assert code == 4 and not backend.specs and "openai" in str(events).lower()
+    cfg.write_bytes(old)
+    code, events, backend, _ = _run(monkeypatch, home, target, [Text(ANSWER)])
+    assert code == 0 and backend.specs[0].no_tools
+    with closing(db.read_only(home)) as base:
+        assert base.execute("SELECT payer,usable FROM calls WHERE ending='answered'").fetchall() == [("plan", 1)]

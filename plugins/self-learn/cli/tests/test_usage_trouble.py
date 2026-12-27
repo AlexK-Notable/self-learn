@@ -471,7 +471,7 @@ def test_a_title_refused_for_its_bill_is_recorded(home, monkeypatch, tmp_path):
     monkeypatch.setattr(ask, "summary_session", lambda _spec: pytest.fail("sent"))
     one = lesson_title_job.Candidate(make_behavior(record_id="lrn-0000aaa1"), "user")
     title, why = lesson_title_job._generate(home, tmp_path, one, "haiku", automatic=False, before_call=lambda: None)
-    assert title is None and "Subscription required" in why
+    assert title is None and "No account could answer." in why and "plan:" in why
     assert refusals(home) == [("titles.lesson", "api-key", "not-started")]
 
 
@@ -479,6 +479,12 @@ def test_a_title_refused_for_its_bill_is_recorded(home, monkeypatch, tmp_path):
 def test_each_exit_before_the_session_records_the_refusal(module):
     """Every ``spec_billing`` that turns a call away is followed by the record of it."""
     source = cli.Path(module.__file__).read_text(encoding="utf-8")
+    if module in (summarise, lesson_title_job):
+        from self_learn.accounts import route
+        assert "ask.spec_billing(" not in source and "route.answer(" in source
+        source = cli.Path(route.__file__).read_text(encoding="utf-8")
+        assert "if not totals.sends:" in source and "record.turned_down(tag," in source
+        return
     exits = source.count("if reason is not None:")
     assert exits and source.count("if reason is not None:\n        usage_record.refused(") == exits
 
@@ -516,7 +522,7 @@ def test_embeddings_of_an_index_go_to_its_own_ledger(home, tmp_path):
         index.close()
     db.save(other, [])
     assert not db.path(home).exists() and rows(other, "calls", "step") == [("index.embed-lessons",)]
-    assert schema.VERSION == 1
+    assert schema.VERSION == 2
 
 
 def test_a_row_whose_call_never_comes_is_given_up_in_the_end(home):

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -14,7 +13,8 @@ from .lesson_titles import Rejection, model_title, source_digest, source_fields
 from .invocation import failure_class
 from .primitives import chrono, fsops, locks, names
 from .records import Record, RecordError
-from .usage import record as usage_record
+from .accounts import route
+from .accounts.errors import CallFailed
 
 SERVE_LIMIT = 1
 # Bump when the lesson or report generation contract changes. A cap belongs
@@ -198,8 +198,12 @@ def _excerpt_prompt(text: str) -> str:
         keep //= 2
 
 
+class _Held(str):
+    """A reason to return the pass to the queue, regardless of its wording."""
+
+
 def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *,
-              automatic: bool, before_call: Callable[[], None]) -> tuple[str | None, str]:
+              automatic: bool, before_call: route.Before) -> tuple[str | None, str]:
     report = isinstance(candidate, report_titles.ReportCandidate)
     if isinstance(candidate, report_titles.ReportCandidate):
         try:
@@ -227,35 +231,25 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
         sidecar_key=sidecar, skip_orphan_sweep=True,
         usage=usage.Tag("titles.report" if report else "titles.lesson", items=1),
     )
-    from .accounts import keys
-
-    if keys.contains(spec.prompt) or keys.contains(spec.doctrine or ""):
-        usage_record.refused(spec)
-        return None, keys.HELD
-    reason = ask.spec_billing(spec)
-    if reason is not None:
-        usage_record.refused(spec)
-        return None, f"Subscription required. {reason}"
     if locks.held_here(gitops.commit_lock_path(home)):
         raise ledger_ops.LedgerOpsError("A title model call requires the ledger lock to be released.")
-    from .invocation_sdk import lifecycle
-
-    lifecycle.sweep_orphan("ask", sidecar, spec.log)
     last_rule = None
     for attempt in (1, 2):
         if automatic and not _enabled(home):
             return None, "Automatic titles are switched off."
-        before_call()
         label = "interrupted"
         last_rule = None
         started = time.monotonic()
         cost = None
         outcome: Any = None
         try:
-            outcome = ask.summary_session(spec)
-            amount = getattr(outcome, "cost_usd", None)
-            cost = float(amount) if isinstance(amount, (int, float)) else None
-            if not getattr(outcome, "ok", False):
+            try:
+                sent = route.answer(home, route.Ask.session(spec, by_hand=not automatic, before_send=before_call))
+            except CallFailed as error:
+                cost, outcome = error.cost_usd, error.outcome
+                label = "held" if error.environment else "failed"
+                if error.environment:
+                    return None, _Held(str(error))
                 if report and attempt == 1 and (
                     failure_class.refused_status(outcome) == 413
                     or failure_class._TOO_LONG.search(str(getattr(outcome, "detail", "")))
@@ -263,13 +257,12 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
                     label = "report-too-long"
                     spec = usage.again(replace(spec, prompt=_excerpt_prompt(data["report"])))
                     continue
-                label, _, reason, _ = ask._failure(outcome, home)
-                if label == "timeout":
-                    reason = f"The title model did not answer within {timeout:g} seconds."
-                return None, reason
-            raw = str(getattr(outcome, "stdout", "") or "").strip(" \r\n")
+                return None, str(error)
+            outcome, cost, model = sent.outcome, sent.cost_usd, sent.model
+            raw = sent.text
             checked = report_titles.check_answer(raw) if report else model_title(raw)
-            usage_record.usable(home, spec.usage, not isinstance(checked, Rejection))
+            if sent.used:
+                sent.used(not isinstance(checked, Rejection))
             if not isinstance(checked, Rejection):
                 label = "valid"
                 if isinstance(checked, tuple):
@@ -283,10 +276,11 @@ def _generate(home: Path, folder: Path, candidate: TitleCandidate, model: str, *
             label = "failed"
             return None, f"Title call failed ({type(exc).__name__})."
         finally:
-            _journal(folder, {"at": chrono.now_iso(), "id": candidate.id,
+            if label != "held" or outcome is not None:
+                _journal(folder, {"at": chrono.now_iso(), "id": candidate.id,
                               "model": model, "attempt": attempt, "outcome": label,
                               **({"rule": last_rule} if last_rule else {}),
-                              **job_days.models(model, outcome),
+                              **job_days.models(spec.model or model, outcome),
                               "cost_usd": cost, "duration_secs": round(time.monotonic() - started, 3)})
     return None, f"The model returned an invalid title twice ({last_rule})."
 
@@ -356,10 +350,15 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: boo
             "calls": prior.get("calls", 0), "passes": passes + 1,
             "retry_at": now + RETRY_SECONDS * (passes + 1),
         }
-        def reserve_call() -> None:
+        def reserve_call():
             state[rid] = pending
             pending["calls"] += 1
             _save_retry_state(state_path, state)
+
+            def undo():
+                pending["calls"] -= 1
+                _save_retry_state(state_path, state)
+            return undo
 
         try:
             title, reason = _generate(home, folder, candidate, model, automatic=automatic, before_call=reserve_call)
@@ -376,7 +375,13 @@ def _pass(home: Path, folder: Path, *, limit: int, automatic: bool, reports: boo
                 _save_retry_state(state_path, state)
                 continue
         skipped[rid] = reason
-        if reason.startswith("Subscription required."):
+        if isinstance(reason, _Held):
+            if prior:
+                state[rid] = {**prior, "calls": pending["calls"]}
+            elif pending["calls"]:
+                state[rid] = {**pending, "passes": 0, "retry_at": 0, "reason": str(reason)}
+            else:
+                state.pop(rid, None)
             state["billing_hold"] = {"reason": reason, "retry_at": now + RETRY_SECONDS}
             _save_retry_state(state_path, state)
             break

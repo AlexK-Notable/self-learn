@@ -160,7 +160,7 @@ def test_subscription_refusal_precedes_spawn_and_retries_after_login(home, monke
     backend = use_fake(monkeypatch, Text(ANSWER))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "example-key")
     result = job.run_serve_step(home, now=0)
-    assert result["skipped"][RID].startswith("Subscription required.")
+    assert result["skipped"][RID].startswith("No account could answer.")
     assert backend.specs == [] and Record.from_path(path).display_title is None
     assert not (job.cache_dir(home) / "journal.jsonl").exists()
     monkeypatch.delenv("ANTHROPIC_API_KEY")
@@ -463,7 +463,7 @@ def test_report_title_billing_hold_redaction_and_changed_publication(home, monke
     backend = ChangedDuringCall([Text(json.dumps({"headline": ANSWER, "gist": f"Recorded {secret}."})), Text(valid)])
     monkeypatch.setattr(ask, "_backend", backend)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "example-key")
-    assert job.run_serve_step(home, now=0)["skipped"][report_id].startswith("Subscription required.")
+    assert job.run_serve_step(home, now=0)["skipped"][report_id].startswith("No account could answer.")
     assert not backend.specs
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     assert not job.serve_due(home, now=1)
@@ -590,7 +590,7 @@ def test_repeated_billing_holds_leave_the_lesson_eligible(home, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "example-key")
     for n in range(3):
         result = job.run_serve_step(home, now=n * job.RETRY_SECONDS * 3)
-        assert result["skipped"][RID].startswith("Subscription required.")
+        assert result["skipped"][RID].startswith("No account could answer.")
     assert not backend.specs
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     assert job.serve_due(home, now=86400)
@@ -781,7 +781,8 @@ def test_the_journal_names_the_model_that_answered(home, monkeypatch):
         ok=True, stdout=ANSWER, cost_usd=0, assistant_models=("m-1", "m-1")))
     assert job.backfill(home, limit=1)["updated"]
     row, = [json.loads(line) for line in (job.cache_dir(home) / "journal.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert row["models"] == {"asked": row["model"], "answered": ["m-1"]}
+    assert row["models"] == {"asked": job._model(home), "answered": ["m-1"]}
+    assert row["model"] == "m-1"
 
 
 def test_how_often_one_title_is_tried_is_a_setting(home, monkeypatch):
@@ -843,3 +844,42 @@ def test_held_key_is_refused_as_title_content(home, monkeypatch):
     backend = use_fake(monkeypatch, Text(ANSWER))
     reason = job.backfill(home, reports=True, limit=1)["skipped"][report_id]
     assert "held" in reason and "Subscription" not in reason and not backend.specs
+
+
+def test_title_corrections_share_routed_attempts(home, monkeypatch):
+    from self_learn.usage import db
+    from contextlib import closing
+
+    capture(home)
+    backend = use_fake(monkeypatch, Text("Bad"), Text(ANSWER))
+    assert job.backfill(home, limit=1)["updated"]
+    assert len(backend.specs) == 2 and all(s.no_tools and s.billing_token.account == "plan" for s in backend.specs)
+    with closing(db.read_only(home)) as base:
+        assert base.execute(
+            "SELECT count(distinct request_id),count(*) FROM call_routes WHERE result='answered'"
+        ).fetchone() == (1, 2)
+        assert base.execute("SELECT attempt, usable FROM calls ORDER BY attempt").fetchall() == [(1, 0), (2, 1)]
+
+
+def test_title_pass_returned_after_login_refusal(home, monkeypatch):
+    capture(home)
+    backend = use_fake(monkeypatch, Exits(1, "not logged in"))
+    assert job.run_serve_step(home, now=0)["status"] == "held-billing"
+    assert len(backend.specs) == 1
+    state = json.loads((job.cache_dir(home) / "retry.json").read_text())
+    assert state.get(RID, {}).get("passes", 0) == 0 and state["billing_hold"]
+
+
+def test_environment_hold_uses_the_flag_and_keeps_the_real_send_count(home, monkeypatch):
+    from self_learn.accounts.errors import CallFailed
+
+    capture(home)
+
+    def model(home, request):
+        request.before_send()
+        raise CallFailed("Please sign in.", environment=True)
+
+    monkeypatch.setattr(job.route, "answer", model)
+    assert job.run_serve_step(home, now=0)["status"] == "held-billing"
+    state = json.loads((job.cache_dir(home) / "retry.json").read_text())
+    assert state[RID]["passes"] == 0 and state[RID]["calls"] == 1
