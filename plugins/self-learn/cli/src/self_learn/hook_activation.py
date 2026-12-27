@@ -233,6 +233,7 @@ class _Progress:
     link_removed: bool = False
     start_bytes: bytes | None = None
     settings_written: bool = False
+    settings_restored: bool = False
     settings_after: bytes | None = None
     settings_conflict: bool = False
     backup_path: Path | None = None
@@ -279,14 +280,10 @@ def _undo(progress: _Progress) -> list[str]:
     regardless — this function never raises, and never decides what the
     caller's error should be.
 
-    Fold r3, N7: a pre-commit ledger failure (the verb's own
-    ``record.write``/``_commit_ledger`` raising) leaves the ledger
-    record on disk DIRTY with a ``hook-activated``/``hook-deactivated``
-    history entry, by design — this function only ever touches the
-    Claude runtime directory (the symlink, ``settings.json``, the
-    backup file) and never the ledger record itself; the next call's
-    recover-or-refuse path (§7.2a.5) is what reconciles that dirty
-    record, not this function."""
+    Fold r3, N7: this function only touches the runtime directory. The
+    caller handles the ledger under its lock. When a settings write was
+    rolled back it must also retract the corresponding record change,
+    otherwise reconciliation could commit a registration we just undid."""
     if os.name == "nt" and progress.rule_path is not None:
         return _undo_windows(progress)
     residual: list[str] = []
@@ -2021,6 +2018,7 @@ def _restore_settings(progress: _Progress, residual: list[str]) -> bool:
     except Exception as exc:
         write_exc = exc
     if _restore_landed(progress.settings_path, expected):
+        progress.settings_restored = True
         return True
     detail = write_exc or "the file on disk does not match the expected restored bytes"
     residual.append(f"settings.json restore failed: {detail}")

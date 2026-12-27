@@ -3602,6 +3602,7 @@ def _hook_commit_or_undo(
         "\n\n".join(part for part in (note, "\n".join(result.receipts)) if part), by
     )
     head_before = gitops.head_sha(home)
+    prior = None
     try:
         path = ledger_ops.find_record_path(home, record_id)
         record = Record.from_path(path)
@@ -3624,6 +3625,12 @@ def _hook_commit_or_undo(
             os_fit.MACHINE_KEY: telemetry.actor(),
             **({os_fit.INSTALLATION_KEY: installation} if installation is not None else {}),
         })
+        if result.progress is not None and result.progress.settings_written:
+            # A failed commit may have staged the new history already.
+            # Keep this path's prior index entry as well as its exact bytes.
+            rel = path.relative_to(home).as_posix()
+            index = gitops._git_ok(home, "ls-files", "--stage", "--", rel).stdout
+            prior = path, path.read_bytes(), record, rel, index
         record.write(path)
         return _commit_ledger(home, [path], message, commit_body)
     except BaseException as exc:
@@ -3639,6 +3646,25 @@ def _hook_commit_or_undo(
             ) from exc
         assert result.progress is not None
         residual = hook_activation._undo(result.progress)  # noqa: SLF001
+        if prior is not None and result.progress.settings_restored:
+            path, original, record, rel, index = prior
+            try:
+                written = record.to_text().encode("utf-8")
+                current = path.read_bytes()
+                if current == written:
+                    fsops.atomic_write(path, original, preserve_mode=True, fsync=True)
+                elif current != original:
+                    residual.append(f"kept a later edit to {path} during rollback")
+                # Reverse only our own git add, preserving any earlier staged version.
+                staged = gitops._git(home, "show", f":{rel}", binary=True)
+                if staged.returncode == 0 and staged.stdout == written:
+                    if index:
+                        mode, oid = index.split()[:2]
+                        gitops._git_ok(home, "update-index", "--cacheinfo", mode, oid, rel)
+                    else:
+                        gitops._git_ok(home, "update-index", "--force-remove", "--", rel)
+            except Exception as undo_error:
+                residual.append(f"could not restore hook history for {path}: {undo_error}")
         for line in residual:
             exc.add_note(line)
         raise
