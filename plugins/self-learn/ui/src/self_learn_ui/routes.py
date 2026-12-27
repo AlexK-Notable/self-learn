@@ -37,6 +37,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
 
 from self_learn.hosts import HOST_MODES
+from self_learn import settings as sl_settings
 from self_learn.verbs import GITOPS_DIRTY_MARKER, NO_PROPOSAL_MARKER
 
 from . import health, ledger, models, pane, place_names, proposals, readcache, rendering, runner, settings_view
@@ -1497,6 +1498,9 @@ async def worker_kick(request: Request) -> Response:
     --coalesce`` it spawns is NOT covered, by design — S-20's R-1
     posture stands: no claim about that longer-running work's own
     latency)."""
+    if not await run_in_threadpool(sl_settings.worker_enabled, _home(request)):
+        return Response(sl_settings.DRAFTING_RETIRED, status_code=409, media_type="text/plain",
+                        headers={"HX-Redirect": "/#jobs"})
     runner = request.app.state.runner
     await _publish_applying(request, "worker", "kick", "start")
     result = await runner.run(["worker", "kick"])

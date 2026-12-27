@@ -16,6 +16,7 @@ def _status(buckets=None, **overrides):
         "total_pending": sum(b["pending"] for b in (buckets or [])),
         "open_followups": 0,
         "worker_last_run": None,
+        "worker_enabled": True,
         "supply_mix": {},
         "metrics": {},
     }

@@ -1223,6 +1223,7 @@ def test_windows_action_runs_a_stand_in_cli_and_shows_its_result(tmp_path):
     port = _free_port()
     env = _base_env(tmp_path, home, port)
     _init_ledger(home, env)
+    (home / "config.yaml").write_text("worker:\n  enabled: true\n")
     log = tmp_path / "calls.jsonl"
     env[SELF_LEARN_BIN_ENV] = json.dumps([sys.executable, str(_FAKE_SELF_LEARN)])
     env["FAKE_SELF_LEARN_LOG"] = str(log)

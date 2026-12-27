@@ -173,7 +173,7 @@ class TestChangeRegionNoProposal:
         text so an accidental wording change is a visible diff here."""
         # Humane lane 1: plain words; the key is drawn as a key cap by
         # detail.html, never as literal backticks.
-        assert NO_ANALYSIS_MESSAGE == "No suggestion yet."
+        assert NO_ANALYSIS_MESSAGE == "No saved suggestion."
 
 
 class TestChangeRegionUnrenderable:
