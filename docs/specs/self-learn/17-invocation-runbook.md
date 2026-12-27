@@ -411,6 +411,8 @@ text (02 §3a.13) and no `--again`, it makes no session at all.
 
 ### 1d. Who pays: the API key for the nightly reader *(S-263)*
 
+*02 §3a.22 is the design that lets more jobs use the key. What this section measured of Claude Code holds for them too.*
+
 Every session runs on the plan login except, when `occasions.route` is `api`, the
 nightly reader's and its re-checker's. `billing.reserve` runs before every
 occasions call (`reader`, `checker` or `search`) and decides once: the route, the
