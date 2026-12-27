@@ -566,12 +566,12 @@ def doctor_row(home, name="anthropic-key"):
 
 def test_doctor_and_the_settings_say_the_route_and_the_estimate(home, monkeypatch, capsys):
     assert "No host key" in doctor_row(home).detail
-    assert doctor_row(home, "occasions.read").detail == "plan"
+    assert doctor_row(home, "occasions.read").detail == "the plan login"
     configure(home, route="api", reader_enabled=False)
-    assert doctor_row(home, "occasions.read").detail == "plan"
+    assert doctor_row(home, "occasions.read").detail == "the plan login"
     configure(home, route="api", reader_enabled=True)
     missing = doctor_row(home, "occasions.read")
-    assert missing.verdict == "OK" and missing.detail == "plan"
+    assert missing.verdict == "OK" and missing.detail == "the plan login"
     configure(home, route="api", reader_enabled=True, order="anthropic-key")
     assert doctor_row(home, "occasions.read").verdict == "WARN"
     assert "No host key" in doctor_row(home).detail and keys.ANTHROPIC in doctor_row(home).detail
@@ -581,7 +581,7 @@ def test_doctor_and_the_settings_say_the_route_and_the_estimate(home, monkeypatc
     money.settle(home, money.reserve(home, "reader", "sonnet", 1, now), MEASURED, now)
     line = "Anthropic estimate $0.44 of $200.00."
     assert doctor_row(home).verdict == "OK" and line in doctor_row(home).detail
-    assert doctor_row(home, "occasions.read").detail == "anthropic-key"
+    assert doctor_row(home, "occasions.read").detail == "the Anthropic key"
     assert line in next(r.detail for r in settings.preflight(home) if r.name == "accounts.order")
     rows = {row["name"]: row["now"] for row in cli.config_rows(home)}
     assert line in rows.pop("accounts.order")

@@ -8236,8 +8236,11 @@ cost cannot be bounded from the documentation, so nothing of it is built until a
   went on if it was sent to the account, got no answer there and was sent to a later account. Skips and repeat
   attempts on the same account add nothing.
 - **`doctor accounts`** replaces the row `reader-billing`. For each account: whether the host has its key, spent and
-  limit, since when its record exists, whether it rests, until when and why, and what is opened on it. Then for each
-  one-turn step the accounts it would use now. A WARN is an invalid setting, an account in the order that cannot be used
+  limit, since when its record exists, whether it rests, until when and why, and what is opened on it. Group the short jobs
+  by the accounts they would use now, in order. When all share one order, print it once for every short job.
+  Otherwise name the jobs in each group with the descriptions from the usage steps list. Use those words for
+  approvals too. Each job with no available account has its own WARN line.
+  A WARN is an invalid setting, an account in the order that cannot be used
   though its key is there, a step that no account can take, and a payer that is not confirmed. A missing
   host key also warns when it is the only account in the order or its record shows use this month. It changes nothing but
   the saved answer about the payer and its lock. It never sends or writes a notice. When this shell lacks

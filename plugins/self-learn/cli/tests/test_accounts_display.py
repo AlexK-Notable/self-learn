@@ -29,7 +29,8 @@ def test_doctor_changes_only_saved_answer_even_when_unclear(home, monkeypatch, c
     assert cli.main(["doctor", "accounts"]) == 0
     text = capsys.readouterr().out
     assert "WARN" in text and "TimeoutError" in text and called == [1]
-    assert all(step in text for step in usage.context.ONE_TURN)
+    assert "Every short job would use: the plan login" in text
+    assert not any(step in text for step in usage.context.ONE_TURN)
     after = snapshot(home.parent)
     assert {p for p in set(before) | set(after) if before.get(p) != after.get(p)} == {
         payer.path(home).relative_to(home.parent)
@@ -107,8 +108,17 @@ def test_opened_in_order_and_kept_receipt(home, monkeypatch, web, capsys):
     assert cli.main(["doctor", "accounts"]) == 0
     text = capsys.readouterr().out
     assert "quota" in text and "until" in text and "kept" in text and OPEN in text and "record" in text
-    step = next(line for line in text.splitlines() if " occasions.read " in line)
-    assert step.index("openai") < step.index("plan")
+    assert not any(step in text for step in usage.context.ONE_TURN)
+    assert "Every short job" not in text
+    groups = [line for line in text.splitlines() if "would use:" in line]
+    assert len(groups) == 2
+    reader = next(line for line in groups if usage.STEPS["occasions.read"].words in line)
+    assert "the OpenAI key, then the plan login" in reader
+    other = next(line for line in groups if line != reader)
+    assert "the plan login" in other and "OpenAI" not in other
+    for step in usage.context.ONE_TURN - {"occasions.read"}:
+        assert usage.STEPS[step].words in other and usage.STEPS[step].words not in reader
+    assert usage.STEPS["occasions.read"].words not in other
 
 
 def test_missing_key_warns_if_paid_this_month_or_only_option(home, monkeypatch, capsys):
@@ -123,7 +133,7 @@ def test_missing_key_warns_if_paid_this_month_or_only_option(home, monkeypatch, 
     assert cli.main(["doctor", "accounts"]) == 0
     text = capsys.readouterr().out
     assert "WARN anthropic-key" in text and "next account" in text
-    assert "occasions.read — plan" in text
+    assert "Every short job would use: the plan login" in text
 
 
 def test_unpriced_plan_work_does_not_look_free(home, monkeypatch, capsys):
@@ -133,3 +143,29 @@ def test_unpriced_plan_work_does_not_look_free(home, monkeypatch, capsys):
     line = next(s for s in capsys.readouterr().out.splitlines() if s.startswith("plan —"))
     assert "1 call without a full estimate" in line and "$0.00" not in line
     assert "at API prices" in line and "No charge or limit" in line
+
+
+def test_doctor_one_line_for_all_jobs_in_order(home, monkeypatch, capsys):
+    config(home, "plan,anthropic-key")
+    monkeypatch.setenv(keys.ANTHROPIC, "trial-example")
+    assert cli.main(["doctor", "accounts"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 5
+    assert lines[-1] == "doctor: OK Every short job would use: the plan login, then the Anthropic key"
+    assert not any(step in line for step in usage.context.ONE_TURN for line in lines)
+
+
+def test_doctor_warns_separately_for_each_job_with_no_account(home, monkeypatch, capsys):
+    monkeypatch.setenv(keys.ANTHROPIC, "trial-example")
+    (home / "config.yaml").write_text("accounts:\n  order: anthropic-key\noccasions:\n  route: subscription\n")
+    assert cli.main(["doctor", "accounts"]) == 0
+    text = capsys.readouterr().out
+    assert "Every short job" not in text and not any(step in text for step in usage.context.ONE_TURN)
+    warnings = [line for line in text.splitlines() if "WARN" in line and "No account" in line]
+    closed = {step for step in usage.context.ONE_TURN if step.startswith("occasions.")}
+    assert len(warnings) == len(closed)
+    assert all(sum(usage.STEPS[step].words in line for line in warnings) == 1 for step in closed)
+    assert all(sum(usage.STEPS[step].words in line for step in closed) == 1 for line in warnings)
+    (group,) = [line for line in text.splitlines() if "would use:" in line]
+    assert "the Anthropic key" in group
+    assert all((usage.STEPS[step].words in group) == (step not in closed) for step in usage.context.ONE_TURN)

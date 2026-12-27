@@ -16,7 +16,7 @@ from ruamel.yaml import YAMLError
 from .. import config, settings
 from ..primitives import yamlio
 from ..usage import db
-from ..usage.context import ONE_TURN
+from ..usage.context import ONE_TURN, STEPS
 from . import approvals, keys, money, payer, prices, rests, route
 
 LABELS = {money.CLAUDE: "Anthropic", "openai": "OpenAI", "plan": "Claude plan", "gemini": "Gemini"}
@@ -286,6 +286,26 @@ def _check(home: Path, account: str) -> tuple[str | None, str, bool]:
     return reason, prefix + (reason or "Payer confirmed."), bool(reason)
 
 
+def doctor_lines(home: Path) -> list[str]:
+    """Keep warnings separate even if every other short job has the same route."""
+    lines = []
+    groups: dict[str, list[str]] = {}
+    for verdict, name, detail in doctor_rows(home):
+        if name in ONE_TURN:
+            if verdict == "OK":
+                groups.setdefault(detail, []).append(STEPS[name].words)
+                continue
+            name = STEPS[name].words
+        lines.append(f"doctor: {verdict} {name} — {detail}")
+    for order, jobs in groups.items():
+        if len(jobs) == len(ONE_TURN):
+            lines.append(f"doctor: OK Every short job would use: {order}")
+        else:
+            subject = "This job" if len(jobs) == 1 else "These jobs"
+            lines.append(f"doctor: OK {subject} would use: {order} — {' '.join(jobs)}")
+    return lines
+
+
 def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
     now = datetime.now(timezone.utc)
     funds = month(home, now)
@@ -335,7 +355,9 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
         ]
         detail.append("Resting — " + ", ".join(resting) + "." if resting else "No rest.")
         if account in ("openai", "gemini"):
-            opened = [f"{e.step}:{e.tier} on {e.model} ({e.run})" for e in entries if e.account == account]
+            opened = [
+                f"{STEPS[e.step].words} ({e.tier} on {e.model}, trial {e.run})" for e in entries if e.account == account
+            ]
             detail.append("Opened — " + (", ".join(opened) or "none") + ".")
         if account not in rules.order:
             detail.append("Outside the order.")
@@ -347,8 +369,13 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
             if reasons.get(account) not in detail:
                 detail.append(reasons.get(account, "No available step."))
         rows.append(("WARN" if warning else "OK", account, keys.clean(" ".join(detail))))
-    for step, order in options.items():
-        detail = " → ".join(order) or "No account can take this step."
+    names = {account: f"the {label} key" for account, label in LABELS.items()}
+    names["plan"] = "the plan login"
+    for step in STEPS:
+        if step not in options:
+            continue
+        order = options[step]
+        detail = ", then ".join(names[a] for a in order) or "No account can take this job."
         if not order and step in reasons:
             detail += " " + reasons[step]
         rows.append(("OK" if order else "WARN", step, detail))

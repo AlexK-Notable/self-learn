@@ -494,7 +494,9 @@ To approve, set `accounts.opened` to the complete comma-separated list of
 at least once for that exact combination. A typed or copied setting alone grants no approval.
 
 **Seeing it.** `self-learn doctor accounts` shows keys present on the host, spending records, rests,
-approved steps and the accounts available to each step. It refreshes `accounts/payer.cache` without sending
+approved jobs and the accounts each job would use. Jobs that would use the same accounts in the same
+order share a line. Each job with no available account has its own warning.
+It refreshes `accounts/payer.cache` without sending
 a notice. If the host alone has a key it reports the age of the saved answer or where to check again.
 The heartbeat contains presence flags only. The host's other variables may still change what happens on a call.
 `usage status` adds counts of requests answered and passed on. The plan figure compares API prices.
