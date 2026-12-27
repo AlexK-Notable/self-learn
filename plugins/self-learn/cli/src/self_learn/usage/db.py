@@ -39,7 +39,7 @@ from typing import Any
 
 from ..primitives import fsops, locks
 from . import schema, shape
-from .context import JOBS, SHARED, STARTERS, STEPS
+from .context import JOBS, STARTERS, STEPS, fits
 
 __all__ = ["DEADLINE_SECS", "began_at", "damaged", "drain", "filling", "flush", "folder", "path", "read_only", "save", "snapshot",
            "stamp", "takes_part", "waiting"]
@@ -294,7 +294,9 @@ def _bring_up(db: sqlite3.Connection, home: Path, clock: _Clock, *, lost: str | 
             for statement in schema.VERSIONS[number - 1]:
                 db.execute(statement)
             db.execute("INSERT INTO schema_history VALUES (?, ?)", (number, stamp()))
-            if lost is not None and number == schema.VERSION:
+            # The gap belongs to the transaction that first creates its table.
+            # An interruption before a later upgrade must not hide the loss.
+            if lost is not None and number == 1:
                 _gap(db, lost)
             db.execute(f"PRAGMA user_version = {number}")
 
@@ -315,7 +317,7 @@ def _seed(db: sqlite3.Connection, clock: _Clock) -> None:
         put("jobs", "job", JOBS.items())
         put("steps", "step", ((name, s.words) for name, s in STEPS.items()))
         db.executemany("INSERT INTO job_steps VALUES (?, ?) ON CONFLICT DO NOTHING",
-                       {(job, name) for name, s in STEPS.items() for job in (JOBS if name in SHARED else (s.job,))})
+                       {(job, name) for name in STEPS for job in JOBS if fits(name, job)})
         put("starters", "started_by", ((n, h, w) for n, (h, w) in STARTERS.items()))
         put("payers", "payer", ((n, r, w) for n, (r, w) in shape.PAYERS.items()))
         put("endings", "ending", shape.ENDINGS.items())
@@ -381,7 +383,7 @@ def _set_aside(home: Path) -> None:
 
 # ---------------------------------------------------------------- saving
 
-_KEYS = {"runs": ("id",), "calls": ("id",), "call_models": ("call_id", "slot"), "limit_checks": ("id",),
+_KEYS = {"call_routes": ("request_id", "seq"), "runs": ("id",), "calls": ("id",), "call_models": ("call_id", "slot"), "limit_checks": ("id",),
          "plan_windows": ("id",), "period_totals": ("id",), "imports": ("id",), "imported_sessions": ("claude_session_id",)}
 
 

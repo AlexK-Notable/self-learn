@@ -30,6 +30,7 @@ _S = TypeVar("_S")
 
 #: Every job, and what it does.
 JOBS: dict[str, str] = {
+    "trials": "Tries one job on a different model.",
     "mine": "Reads your finished sessions and writes down lessons and unfinished work.",
     "worker": "Drafts a suggestion for each new lesson.",
     "analyst": "Drafts a suggestion for one lesson, when asked.",
@@ -75,7 +76,8 @@ STEPS: dict[str, Step] = {
     "scripts.review": Step("scripts", "Review one helper script."),
     "occasions.read": Step("occasions", "Look in pieces of work for moments when a lesson applied."),
     "occasions.check": Step("occasions", "Look again at moments that seemed to go wrong."),
-    "occasions.search": Step("occasions", "Word a search for lessons, or judge what it found."),
+    "occasions.search": Step("occasions", "Word a search for lessons."),
+    "occasions.judge": Step("occasions", "Judge the places the search found."),
     "occasions.embed": Step("occasions", "Compare pieces of work with lessons by meaning."),
     "user-model.read": Step("user-model", "Read a stretch of conversation for what it says about you."),
     "user-model.frame": Step("user-model", "Describe a decision of yours without what you decided."),
@@ -111,6 +113,11 @@ STEPS: dict[str, Step] = {
     "unknown": Step("unknown", "Work whose step was not named."),
 }
 
+ONE_TURN = frozenset(name for name, step in STEPS.items()
+                     if step.job in ("occasions", "talk", "titles", "summaries", "user-model")
+                     and name != "occasions.embed")
+
+
 #: The steps that belong to no job alone: whichever job needs lessons found
 #: by meaning asks for them. A script is reviewed in the weekly check too.
 SHARED = frozenset({"mine.embed-stretches", "index.embed-lessons", "index.embed-text", "select.embed-task",
@@ -127,6 +134,13 @@ STARTERS: dict[str, tuple[bool | None, str]] = {
 }
 
 
+@dataclass
+class Progress:
+    """These counts follow corrections as well as retries of the same request."""
+    attempts: int = 0
+    routes: int = 0
+
+
 @dataclass(frozen=True)
 class Tag:
     """What one session is for. *items*: how many lessons, sessions or
@@ -137,6 +151,7 @@ class Tag:
     items: int | None = None
     #: The same for every attempt at one piece of work.
     request: str = field(default_factory=lambda: uuid.uuid4().hex, compare=False)
+    progress: Progress = field(default_factory=Progress, compare=False, hash=False, repr=False)
 
 
 @dataclass
@@ -188,6 +203,8 @@ _TRY: ContextVar[tuple[int, int | None, str | None]] = ContextVar("self_learn_us
 
 def fits(step: str, job: str) -> bool:
     """Whether *step* may happen in a run of *job*."""
+    if job == "trials":
+        return step in ONE_TURN
     return step in SHARED or step in STEPS and STEPS[step].job == job
 
 

@@ -159,8 +159,9 @@ def test_no_column_takes_a_sentence_a_path_an_address_or_a_key(table, column):
 
 def test_every_column_that_is_written_has_a_rule():
     with closing(sqlite3.connect(":memory:")) as base:
-        for statement in schema.VERSIONS[0]:
-            base.execute(statement)
+        for version in schema.VERSIONS:
+            for statement in version:
+                base.execute(statement)
         for table in db._KEYS:
             assert {c[1] for c in base.execute(f"PRAGMA table_info({table})")} == set(shape.RULES[table]), table
 
@@ -313,31 +314,31 @@ def test_a_file_of_a_newer_version_is_left_alone(home):
 
 # ------------------------------------------------------- a new version
 
-SECOND = ("ALTER TABLE runs ADD COLUMN note INTEGER", "CREATE TABLE extra (id INTEGER PRIMARY KEY) STRICT",
+THIRD = ("ALTER TABLE runs ADD COLUMN note INTEGER", "CREATE TABLE extra (id INTEGER PRIMARY KEY) STRICT",
           "UPDATE runs SET note = 1")
 
 
-@pytest.mark.parametrize("broken", range(len(SECOND)))
+@pytest.mark.parametrize("broken", range(len(THIRD)))
 def test_a_new_version_that_fails_at_any_statement_leaves_the_old_file(home, monkeypatch, broken):
     db.save(home, [run_row()])
     with closing(db.read_only(home)) as base:
         before = list(base.iterdump())
-    bad = [*SECOND[:broken], "UPDATE nothing SET at = all"]
+    bad = [*THIRD[:broken], "UPDATE nothing SET at = all"]
     with monkeypatch.context() as m:
         m.setattr(schema, "VERSIONS", (*schema.VERSIONS, tuple(bad)))
-        m.setattr(schema, "VERSION", 2)
+        m.setattr(schema, "VERSION", 3)
         db.save(home, [run_row()])
     with closing(db.read_only(home)) as base:
         assert list(base.iterdump()) == before
-        assert base.execute("PRAGMA user_version").fetchone() == (1,)
+        assert base.execute("PRAGMA user_version").fetchone() == (2,)
     assert len(waiting(home)) == 1
-    monkeypatch.setattr(schema, "VERSIONS", (*schema.VERSIONS, SECOND))
-    monkeypatch.setattr(schema, "VERSION", 2)
+    monkeypatch.setattr(schema, "VERSIONS", (*schema.VERSIONS, THIRD))
+    monkeypatch.setattr(schema, "VERSION", 3)
     db.save(home, [run_row()])
     assert len(rows(home, "runs", "note")) == 3 and waiting(home) == []
-    assert [v for v, _at in rows(home, "schema_history")] == [1, 2]
-    with closing(sqlite3.connect(db.folder(home) / "usage.before-v2.sqlite3")) as copy:
-        assert copy.execute("PRAGMA user_version").fetchone() == (1,)
+    assert [v for v, _at in rows(home, "schema_history")] == [1, 2, 3]
+    with closing(sqlite3.connect(db.folder(home) / "usage.before-v3.sqlite3")) as copy:
+        assert copy.execute("PRAGMA user_version").fetchone() == (2,)
         assert copy.execute("SELECT count(*) FROM runs").fetchone() == (1,)
 
 
@@ -347,8 +348,8 @@ def _many(home, start, count):
         db.save(home, [run_row()])
 
 
-def _many_at_v2(home, start, count):
-    schema.VERSIONS, schema.VERSION = (*schema.VERSIONS, SECOND), 2
+def _many_at_v3(home, start, count):
+    schema.VERSIONS, schema.VERSION = (*schema.VERSIONS, THIRD), 3
     _many(home, start, count)
 
 
@@ -372,8 +373,8 @@ def test_several_processes_make_the_file_and_save_at_once_without_losing_a_row(h
 
 def test_two_processes_bring_the_file_to_a_new_version_at_once(home):
     db.save(home, [run_row()])
-    _together(_many_at_v2, home, 2, 5)
-    assert [v for v, _at in rows(home, "schema_history")] == [1, 2]
+    _together(_many_at_v3, home, 2, 5)
+    assert [v for v, _at in rows(home, "schema_history")] == [1, 2, 3]
     assert len(rows(home, "runs", "note")) + sum(len(json.loads(f.read_text())["rows"]) for f in waiting(home)) == 11
 
 
@@ -477,3 +478,46 @@ def test_the_daily_maintenance_looks_for_missing_estimates_before_the_copy_and_s
     assert maintenance.run(home, tmp_path / "cache").status in ("idle", "ran")
     err = capsys.readouterr().err
     assert "could not look for missing estimates" in err and "private" not in err
+
+
+def test_route_migration_preserves_every_table_and_both_waiting_formats(home, monkeypatch):
+    first = run_row()
+    call = call_row(first)
+    before = {}
+    older = run_row()
+    with monkeypatch.context() as m:
+        m.setattr(schema, "VERSION", 1)
+        db.save(home, [first, call])
+        db._wait(home, [older, call_row(older)])
+        with closing(sqlite3.connect(db.path(home))) as base, base:
+            base.execute("PRAGMA foreign_keys = ON")
+            base.execute("INSERT INTO imports VALUES(1,'old',?,?,1,1,0,NULL)", (NOW, NOW))
+            base.execute("INSERT INTO imported_sessions VALUES('session',1)")
+            base.execute("INSERT INTO call_models(call_id,slot,role) VALUES(?,0,'answer')", (call[1]["id"],))
+            base.execute("INSERT INTO limit_checks(id,run_id,limit_name,at,value_from,filled,reached) "
+                         "SELECT 'check',?,limit_name,?,'default',0,0 FROM limits LIMIT 1", (first[1]["id"], NOW))
+            base.execute("INSERT INTO plan_windows(id,call_id,at,status) VALUES('window',?,?,'allowed')", (call[1]["id"], NOW))
+            base.execute("INSERT INTO period_totals(id,job,step,payer,period_start,period_end,import_id) "
+                         "VALUES('total','ask','ask.answer','plan',?,?,1)", (NOW.replace("26T", "25T"), NOW))
+            base.execute("INSERT INTO gaps(id,last_at,noticed_at,reason) VALUES('gap',?,?,'missing-file')", (NOW, NOW))
+            base.execute("INSERT INTO taken_up VALUES('already-applied')")
+            base.execute("INSERT INTO refused_values VALUES('old',1,?)", (NOW,))
+            for table, in base.execute("SELECT name FROM sqlite_schema WHERE type='table'"):
+                before[table] = set(base.execute(f"SELECT * FROM {table}"))
+                assert before[table], table
+    trial = run_row(job="trials")
+    attempt = call_row(trial, step="occasions.judge", payer="openai")
+    route = ("call_routes", dict(request_id=attempt[1]["request_id"], seq=1, run_id=trial[1]["id"],
+                                 step="occasions.judge", at=NOW, account="openai", tier="standard",
+                                 model="gpt-6.2-sol", result="answered", call_id=attempt[1]["id"]))
+    db._wait(home, [trial, attempt, route])
+    assert len(waiting(home)) == 2
+    db.drain(home)
+    assert not waiting(home)
+    with closing(sqlite3.connect(db.folder(home) / "usage.before-v2.sqlite3")) as copy:
+        for table, data in before.items():
+            assert set(copy.execute(f"SELECT * FROM {table}")) == data
+            if table != "taken_up":  # temporary receipts for waiting files are pruned on drain
+                assert data <= set(rows(home, table)), table
+    assert len(rows(home, "calls")) == 3
+    assert rows(home, "call_routes", "call_id") == [(attempt[1]["id"],)]

@@ -322,5 +322,26 @@ def _statements(text: str) -> tuple[str, ...]:
     return tuple(out)
 
 
-VERSIONS: tuple[tuple[str, ...], ...] = (_statements(_V1),)
+_V2 = f"""
+CREATE TABLE call_routes (
+  request_id TEXT NOT NULL,
+  seq INTEGER NOT NULL CHECK(seq >= 1),
+  run_id TEXT NOT NULL REFERENCES runs,
+  step TEXT NOT NULL REFERENCES steps,
+  {_time('at', needed=True)},
+  account TEXT NOT NULL,
+  tier TEXT,
+  model TEXT,
+  result TEXT NOT NULL CHECK(result IN ('answered', 'failed', 'skipped')),
+  reason TEXT,
+  call_id TEXT,
+  PRIMARY KEY(request_id, seq),
+  FOREIGN KEY (run_id, call_id) REFERENCES calls (run_id, id),
+  CHECK((result = 'skipped') = (call_id IS NULL)),
+  CHECK((result = 'answered') = (reason IS NULL))
+) STRICT, WITHOUT ROWID;
+CREATE INDEX routes_by_account ON call_routes (account, at);
+"""
+
+VERSIONS: tuple[tuple[str, ...], ...] = (_statements(_V1), _statements(_V2))
 VERSION = len(VERSIONS)

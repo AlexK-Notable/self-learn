@@ -215,6 +215,10 @@ class Call:
     bounds: dict[str, tuple[float, int]] = field(default_factory=dict)
     _began: float = field(default_factory=time.monotonic)
     _over: float | None = None
+    route_row: dict[str, Any] | None = None
+    reset: float | None = None
+    overage: bool = False
+    limited_family: str | None = None
 
     @classmethod
     def of(cls, tag: Tag | None, home: Path | str, **more: Any) -> Call:
@@ -298,6 +302,12 @@ class Call:
         def when(at: Any) -> str | None:
             return db.stamp(datetime.fromtimestamp(at, timezone.utc)) if isinstance(at, (int, float)) else None
 
+        overage = (getattr(info, "raw", None) or {}).get("isUsingOverage") is True
+        if overage or info.status == "rejected":
+            self.overage |= overage
+            if type(info.resets_at) in (int, float):
+                self.reset = float(info.resets_at)
+            self.limited_family = {"seven_day_opus": "opus", "seven_day_sonnet": "sonnet"}.get(info.rate_limit_type)
         self.windows.append({
             "id": new_request(), "call_id": self.id, "at": db.stamp(), "plan_window": info.rate_limit_type,
             "status": info.status, "used_fraction": info.utilization, "resets_at": when(info.resets_at),
@@ -319,6 +329,8 @@ class Call:
             ending = shape.ending(None, type(raised).__name__)
         else:
             ending = "answered" if getattr(outcome, "ok", False) else "timed-out" if failure == "timeout" else "failed"
+        if ending == "answered" and self.route_row and self.route_row.get("result") == "failed":
+            ending = "failed"
         if not self.sent and ending != "answered":
             ending = "interrupted" if ending == "interrupted" else "not-started"
         self.session_id = getattr(outcome, "session_id", None) or self.session_id
@@ -350,6 +362,22 @@ class Call:
         if raised is not None and not isinstance(raised, Exception):
             ending = "interrupted"
         self._save({"ending": ending, "failure": failure, "http_status": http_status})
+
+    @_never_fails
+    def skipped(self, route: dict[str, Any]) -> None:
+        db.save(self.home, [("runs", _of(self.run)), ("call_routes", route)], soon=True)
+
+    @_never_fails
+    def response(self, reply: Any, estimate: float | None) -> None:
+        from ..accounts.prices import PRICES_OF
+
+        models = []
+        if reply.usage:
+            models.append({"model": reply.model, "role": "answer", **_counts(reply.usage),
+                           "estimated_usd": estimate, "price_list": PRICES_OF})
+        ending = "timed-out" if reply.reason == "timed-out" else "failed" if reply.reason else "answered"
+        self._save({"ending": ending, "http_status": reply.status, "usage_from": "response",
+                    "tokens_known": "complete" if models else "none"}, models)
 
     def _used(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """What the call cost and used, from the best that is there: the
@@ -457,6 +485,7 @@ class Call:
             ("runs", _of(self.run)), ("calls", row),
             *(("call_models", {"call_id": self.id, "slot": n, **m}) for n, m in enumerate(models or ())),
             *(("plan_windows", w) for w in (self.windows if end is not None else ())),
+            *([("call_routes", self.route_row)] if end and self.route_row else []),
             *checks, *_checks(self.run),
         ], soon=True)
 
