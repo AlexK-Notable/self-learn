@@ -580,9 +580,23 @@ def _registrations(data: dict, meta: dict, claude_dir: Path) -> list[tuple[str, 
 
 
 def needs_rematch(data: dict, meta: dict, claude_dir: Path) -> bool:
-    """A missing registration is never an invitation to activate."""
-    return any(event != hook_event(meta) or item.get("matcher") != _matcher(meta)
-               for event, item, _ in _registrations(data, meta, claude_dir))
+    """Daily repair leaves missing and already covering registrations alone.
+    An older Windows Bash registration needs its PowerShell companion.
+    """
+    from .reachability import _matcher_covers
+
+    wanted = _matcher(meta)
+    for event, item, _ in _registrations(data, meta, claude_dir):
+        matcher = item.get("matcher", "")
+        if event != hook_event(meta) or not isinstance(matcher, str):
+            return True
+        if matcher == wanted:
+            continue
+        if os.name == "nt" and matcher == earlier_matcher(meta):
+            return True
+        if not all(_matcher_covers(matcher, tool) for tool in wanted.split("|")):
+            return True
+    return False
 
 
 def _expected_handler(record: Record, meta: dict, claude_dir: Path) -> dict:
@@ -609,7 +623,9 @@ def _activation_settings(claude_dir: Path, record: Record, meta: dict, register:
         if mentions:
             event, item, handler = mentions[0]
             if (len(mentions) != 1 or event != hook_event(meta)
-                    or item.get("matcher") != _matcher(meta)
+                    or (item.get("matcher") != _matcher(meta)
+                        and not (os.name == "nt" and earlier_matcher(meta)
+                                 and item.get("matcher") == earlier_matcher(meta)))
                     or handler != _expected_handler(record, meta, claude_dir)):
                 problem = f"check settings.json for an edit or duplicate (expected {hook_event(meta)} {_matcher(meta)!r})"
     return raw, data, problem, bom, crlf
@@ -637,6 +653,8 @@ def _owned_previous(path: Path, record: Record, meta: dict, claude_dir: Path,
         return None
     if handler != _expected_handler(record, meta, claude_dir):
         return None
+    if os.name == "nt" and old == earlier_matcher(meta):
+        return old
     return old if old == _written_matcher(path, record, meta, claude_dir, handler) else None
 
 
@@ -647,8 +665,11 @@ def check_rematch(path: Path, record: Record, meta: dict, claude_dir: Path) -> N
     _, data, problem, _, _ = _read_settings_style(claude_dir / "settings.json")
     if problem:
         raise HookActivationError(problem)
-    if needs_rematch(data, meta, claude_dir):
-        mentions = _registrations(data, meta, claude_dir)
+    # A real tool change needs permission to move the exact entry, even
+    # when the old matcher would still cover every tool after narrowing.
+    mentions = _registrations(data, meta, claude_dir)
+    if any(event != hook_event(meta) or item.get("matcher") != _matcher(meta)
+           for event, item, _ in mentions):
         if _owned_previous(path, record, meta, claude_dir, mentions) is None:
             event, item, _ = mentions[0]
             if event != hook_event(meta):
@@ -1621,7 +1642,7 @@ def _bring_forward_settings(record: Record, meta: dict, claude_dir: Path,
                                      {"matcher": matcher, "hooks": [entry]})
     if not changed:
         return None
-    new_bytes = _render_settings(merged, bom, crlf)
+    new_bytes = _render_settings(merged, bom, crlf, original=start)
     backup = claude_dir / f"settings.json.self-learn-bak.{time.time_ns()}"
     _write_claude_runtime(backup_path=backup, backup_bytes=start)
     try:
@@ -1686,7 +1707,7 @@ def _read_settings_style(
 def _render_settings(data: dict, bom: bool, crlf: bool, *, original: bytes | None = None) -> bytes:
     """Keep the file's indentation, line endings, final newline and BOM.
     New files get two spaces and a final newline."""
-    indent = None if original else "  "
+    indent = "  "
     if original and (match := re.search(rb'\n([ \t]+)"', original)):
         indent = match[1].decode("ascii")
     text = json.dumps(data, indent=indent)
@@ -2382,7 +2403,8 @@ def _activate_rule(
             backup_note = str(backup_path) if backup_path is not None else (
                 "settings.json created — no prior file to back up"
             )
-            what = (f"moved the {event} entry for {rule_path.name} from matcher {old!r} to" if old else
+            what = (f"moved the {event} entry for {rule_path.name} from matcher {old!r} to"
+                    if old and old != earlier_matcher(meta) else
                     f"brought forward the {event} entry for {rule_path.name} from the "
                     f"Bash tool only (matcher {earlier!r}) to" if brought_forward
                     else f"inserted the {event} entry for {rule_path.name}:")

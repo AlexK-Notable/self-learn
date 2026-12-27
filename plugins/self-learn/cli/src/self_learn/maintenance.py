@@ -183,12 +183,14 @@ def _rematch(home: Path, registrations: dict[str, dict], refused: dict[str, str]
         return moved
     folder = selfcheck.claude_runtime_dir()
     _, data, problem, _, _ = hook_activation._read_settings_style(folder / "settings.json")
+    if problem:
+        refused["settings.json"] = _clip(problem)
+        print(f"serve: maintenance skipped hook registrations — {_clip(problem)}", file=sys.stderr)
+        return moved
     for rid, meta in registrations.items():
         if rid in refused or rid in pending:
             continue
         try:
-            if problem:
-                raise verbs.VerbError(problem)
             if not hook_activation.needs_rematch(data, meta, folder):
                 continue
             verbs.hook_activate(home, rid, rematch_only=True, no_push=True, note=COMMIT_NOTE)
