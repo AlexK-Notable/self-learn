@@ -7862,10 +7862,10 @@ closes anything. While it is not confirmed there is **one** notice, taken back w
 in `doctor accounts`: that self-learn could not confirm who pays, with what it got. That is the error's kind or the
 values of those three fields, cleaned and cut to 40 characters each, never the rest of the answer, which holds the
 person's address. An unconfirmed key also raises this notice and warning. A clear answer for the login cannot clear
-a warning about the key. Chat runs this check off the web server's event loop.
+a warning about the key. A warning drops any check that is a day old. Chat runs this check off the web server's event loop.
 
 **When it is asked.** The host asks at startup. A session asks again after four hours for a clear answer or five minutes
-for an error or unclear answer. `doctor accounts` asks at once. The answer is saved in `<cache>/accounts/payer.json`, one for each set of the
+for an error or unclear answer. `doctor accounts` asks at once. The answer is saved in `<cache>/accounts/payer.cache`, one for each set of the
 names below that are switched on (the names, no values), so that short commands use it too. The check by name still runs
 for every session.
 

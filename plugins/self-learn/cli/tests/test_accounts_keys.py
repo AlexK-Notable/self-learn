@@ -619,3 +619,20 @@ def test_portrait_counts_held_key_as_text(home, monkeypatch):
     done = reader.read(home)
     assert "held" in done["problem"] and "subscription" not in done["problem"]
     assert json.loads(reader._tries_path(home).read_text()) == {"u": 1}
+
+
+def test_old_key_warning_expires_on_login_check(home, monkeypatch):
+    from self_learn.accounts import payer
+
+    now = [0]
+    monkeypatch.setattr(payer, "_now", lambda: now[0])
+    monkeypatch.setattr(payer, "auth_status", lambda *args: {})
+    assert payer.check(home, "cli", {"ANTHROPIC_API_KEY": "fake"}, "anthropic-key")
+    assert payer.warning(home)
+    assert payer.path(home).name == "payer.cache"
+    if os.name != "nt":
+        assert payer.path(home).stat().st_mode & 0o777 == 0o600
+    monkeypatch.setattr(payer, "auth_status", lambda *args: {"authMethod": "claude.ai", "apiProvider": "firstParty"})
+    for now[0] in (86399, 86400):
+        assert not payer.check(home, "cli", {}, "plan", force=True)
+        assert bool(payer.warning(home)) == (now[0] < 86400)

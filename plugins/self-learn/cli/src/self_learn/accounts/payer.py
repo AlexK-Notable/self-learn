@@ -59,7 +59,7 @@ def auth_status(cli: str | None, env: Mapping[str, str], timeout: float) -> dict
 
 
 def path(home: Path | str) -> Path:
-    return names.home_cache_for(names.cache_root(), Path(home)) / "accounts" / "payer.json"
+    return names.home_cache_for(names.cache_root(), Path(home)) / "accounts" / "payer.cache"
 
 
 def _slot(env: Mapping[str, str]) -> str:
@@ -142,6 +142,7 @@ def _notice(home: Path | str, data: Mapping[str, Any]) -> None:
         r["uncertain"]: r
         for r in data.values()
         if isinstance(r, dict) and r.get("uncertain") in ("anthropic-key", "plan", "bedrock")
+        and type(r.get("at")) in (int, float) and 0 <= _now() - r["at"] < 86400
     }
     if not pending:
         notices.clear_health(home, project=project, key="claude-payer")
@@ -202,7 +203,7 @@ def check(
             _notice(home, data)
             return reason
     except (OSError, ValueError, OverflowError, RecursionError) as exc:
-        _notice(home, {slot: {"uncertain": account, "error": type(exc).__name__}})
+        _notice(home, {slot: {"uncertain": account, "error": type(exc).__name__, "at": _now()}})
         return _decision({}, env, account)[0]
 
 

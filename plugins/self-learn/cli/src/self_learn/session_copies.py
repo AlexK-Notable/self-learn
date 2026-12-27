@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import re
 import shutil
 from collections import Counter
@@ -208,17 +209,24 @@ def _copy(source: Path, target: Path) -> None:
     if not any(keys.presence().values()):
         shutil.copyfile(source, target)
         return
-    with source.open("rb") as src, target.open("wb") as out:
-        for line in src:
-            try:
-                row = json.loads(line)
-            except (ValueError, RecursionError):
-                line = keys.clean(line.decode(errors="replace")).encode()
-            else:
-                safe = keys.cleaned(row)
-                if row != safe:
-                    line = (json.dumps(safe) + "\n").encode()
-            out.write(line)
+    from .primitives import fsops
+
+    # Stream large transcripts, but publish only the finished private copy.
+    with tempfile.TemporaryDirectory(dir=target.parent) as stage:
+        with source.open("rb") as src, tempfile.NamedTemporaryFile(dir=stage, delete=False) as out:
+            for line in src:
+                try:
+                    row = json.loads(line)
+                except (ValueError, RecursionError):
+                    line = keys.clean(line.decode(errors="replace")).encode()
+                else:
+                    safe = keys.cleaned(row)
+                    if row != safe:
+                        line = (json.dumps(safe) + "\n").encode()
+                out.write(line)
+            out.flush()
+            fsops.flush_file(out.fileno())
+        fsops.replace_staged(out.name, target)
 
 
 def _capture(
