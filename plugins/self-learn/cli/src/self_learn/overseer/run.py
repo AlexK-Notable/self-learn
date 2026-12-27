@@ -41,6 +41,7 @@ from .. import effects as effects_mod
 from .. import prompt_platform
 from .. import hosts as hosts_mod
 from .. import job_days
+from .. import domain, ledger_ops
 from .. import notices as project_notices
 from .. import report as report_mod
 from .. import report_impacts, report_titles
@@ -946,7 +947,8 @@ it may be empty, with the user's chosen options and feedback clicks beside them)
 {OPEN_ASKS_FILE} (the questions still open from earlier runs, and stale approvals);
 projects.yaml lists the projects a notice may name.
 Read previous-refusals.yaml before proposing changes. It names decisions the runner refused in
-your last finished review and explains why. Do not repeat a refused move unchanged. Check the
+your last finished review and earlier refusals about still-open cases or lessons, with reasons
+and dates. Do not repeat a refused move unchanged. Check the
 current lesson and show what resolves the refusal, or leave the move out. A refused sheet item
 does not undo the other items. If the record is unavailable, say what you could not verify.
 {LESSONS_DIR}/lrn-<id>.md is the current record of every lesson in the ledger: its status, routing,
@@ -1911,6 +1913,14 @@ def _stage_citing(home: Path, stage: Path, answers: list[dict[str, Any]]) -> int
     return staged
 
 
+def _candidate_drops(manifest: dict[str, Any]) -> list[str]:
+    return [
+        line for line in manifest.get("runner_notes") or []
+        if isinstance(line, str) and line.startswith("skill-candidates.yaml: candidate ")
+        and " dropped — " in line
+    ]
+
+
 def _decision_refusals(manifest: dict[str, Any]) -> list[str]:
     """Only runner evidence. The report mixes the runner's corrections with
     the model's own claims, and the previous run's journal stays private."""
@@ -1921,6 +1931,12 @@ def _decision_refusals(manifest: dict[str, Any]) -> list[str]:
         if isinstance(line, str) and re.match(r"^(case|sheet)(-.*)?\.yaml\b", line)
         and (": dropped" in line or ": not applied" in line)
     ]
+    lines.extend(_candidate_drops(manifest))
+    lines.extend(
+        line for line in manifest.get("runner_notes") or []
+        if isinstance(line, str) and line.startswith("skill-dispositions.yaml: ")
+        and (" dropped — " in line or ": no disposition for " in line)
+    )
     for registration in manifest.get("registrations") or []:
         if registration.get("result") == "refused":
             lines.append(f"Register {registration['path']}: refused — {registration.get('reason') or 'unknown reason'}")
@@ -1951,23 +1967,57 @@ def _decision_refusals(manifest: dict[str, Any]) -> list[str]:
     return [scan.redact(line)[0] for line in lines]
 
 
+def _finished_reviews(home: Path) -> list[dict[str, Any]]:
+    """Read one committed snapshot, newest first, including same-day reruns.
+    A damaged file could be the newest run. Never silently skip it here."""
+    finished = []
+    reviews, _ = _read_overseer_tree(home, gitops.head_sha(home), full=True)
+    for row in reviews:
+        if row.get("status") in _TERMINAL_RUN_STATUSES:
+            if _iso_epoch(row["started"]) is None:
+                raise ValueError("invalid review start")
+            finished.append(row)
+    return sorted(finished, key=lambda row: _iso_epoch(row["started"]) or 0, reverse=True)
+
+
+def _refusal_still_open(home: Path, line: str, started: str, parked: set[str]) -> bool:
+    """A refused move can concern a lesson that was already routed.
+    Keep it until the lesson leaves service or a later placement lands."""
+    if parked.intersection(re.findall(r"\bcase-[0-9a-f]{8}\b", line)):
+        return True
+    for rid in re.findall(r"\blrn-[0-9a-f]{8}\b", line):
+        try:
+            record = ledger_ops.read_record_or_refuse(ledger_ops.find_record_path(home, rid))
+        except ledger_ops.RecordNotFound:
+            continue
+        if record.status in ("pending", "deferred"):
+            return True
+        if domain.is_canon_live(record):
+            routed = chrono.to_dt((record.routing or {}).get("routed_at"))
+            when = chrono.to_dt(started)
+            if routed is None or (when is not None and routed <= when):
+                return True
+    return False
+
+
 def _previous_refusals(home: Path) -> dict[str, Any]:
-    """The last terminal review, including same-day reruns. A failed
-    attempt can overwrite latest-report.md without making any decisions."""
+    """Always show the last finished review. An unrelated review does
+    not erase a refusal about a lesson or case still waiting for action."""
     try:
-        last = max(
-            (m for m in _committed_overseer_manifests(home)
-             if m.get("status") in _TERMINAL_RUN_STATUSES and isinstance(m.get("started"), str)),
-            key=lambda m: _iso_epoch(m["started"]) or 0, default=None,
-        )
-        if last is None:
+        reviews = _finished_reviews(home)
+        if not reviews:
             return {"run": None, "refusals": []}
-        # The calendar cache deliberately keeps only terminal headers.
-        manifest = execution_evidence.read_manifest(home, last["run_id"])
-        if manifest.get("actor") != "overseer" or manifest.get("run_id") != last["run_id"]:
-            raise ValueError("wrong review")
-        return {"run": last["run_id"], "refusals": _decision_refusals(manifest)}
-    except (gitops.GitOpsError, ValueError, TypeError, KeyError, AttributeError):
+        parked = {r["case"] for r in cases.awaiting_overseer(home)} if len(reviews) > 1 else set()
+        earlier = []
+        for review in reviews[1:]:
+            lines = [line for line in _decision_refusals(review)
+                     if _refusal_still_open(home, line, review["started"], parked)]
+            if lines:
+                earlier.append({"run": review["run_id"], "date": review["started"][:10], "refusals": lines})
+        last = reviews[0]
+        return {"run": last["run_id"], "date": last["started"][:10],
+                "refusals": _decision_refusals(last), "earlier": earlier}
+    except (gitops.GitOpsError, ledger_ops.LedgerOpsError, OSError, ValueError, TypeError, KeyError, AttributeError):
         return {"state": "unavailable"}
 
 
@@ -4715,6 +4765,13 @@ def _committed_overseer_manifests(home: Path) -> list[dict[str, Any]]:
     # Pin the scan even if HEAD moves after the fast check.
     head = gitops.head_sha(repo)
     tree = gitops._git_ok(repo, "ls-tree", head, "--", "cases/runs").stdout
+    found, cacheable = _read_overseer_tree(repo, head, full=False)
+    if cacheable:
+        _manifest_cache = (repo, tree, found)
+    return found
+
+
+def _read_overseer_tree(repo: Path, head: str, *, full: bool) -> tuple[list[dict[str, Any]], bool]:
     rows = gitops._git_ok(repo, "ls-tree", "-r", "--name-only", head, "--", "cases/runs").stdout.splitlines()
     cacheable = True
     found: list[dict[str, Any]] = []
@@ -4725,16 +4782,18 @@ def _committed_overseer_manifests(home: Path) -> list[dict[str, Any]]:
         try:
             manifest = execution_evidence.read_manifest(repo, run_id, at=head)
         except (execution_evidence.ExecutionEvidenceError, gitops.GitOpsError):
+            if full:
+                raise
             cacheable = False
             continue
+        if full and (not manifest.get("actor") or manifest.get("run_id") != run_id):
+            raise ValueError("invalid committed run")
         if manifest.get("version") == 1 and manifest.get("actor") == "overseer":
-            if manifest.get("status") in _TERMINAL_RUN_STATUSES:
+            if not full and manifest.get("status") in _TERMINAL_RUN_STATUSES:
                 fields = ("run_id", "status", "week", "started", "start_head", "trigger", "attempt_count")
                 manifest = {k: manifest.get(k) for k in fields}
             found.append(manifest)
-    if cacheable:
-        _manifest_cache = (repo, tree, found)
-    return found
+    return found, cacheable
 
 
 #: A committed overseer run record a later run must never pick up again.

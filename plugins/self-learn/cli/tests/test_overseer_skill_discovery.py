@@ -307,6 +307,24 @@ def _load_text(text: str):
     return YAML(typ="safe").load(text)
 
 
+def test_dropped_candidate_and_disposition_reach_the_next_review(home, monkeypatch):
+    _model(monkeypatch, candidates={"candidates": [
+        _candidate(), _candidate(BAD, lessons=(RID_A, UNKNOWN)),
+    ]}, dispositions={"dispositions": [
+        {"source": "candidate", "id": GOOD, "disposition": "unsupported"},
+    ]})
+    first = _run(home)
+    seen = {}
+    _model(monkeypatch, candidates={"candidates": []}, seen=seen)
+    _run(home)
+    refused = _load_text(seen["phase-b"]["texts"]["previous-refusals.yaml"])
+    assert refused["run"] == first.run
+    assert any(f"candidate {BAD} dropped" in line for line in refused["refusals"])
+    assert any("skill-dispositions.yaml:" in line and " dropped" in line for line in refused["refusals"])
+    search = _load_text(seen["phase-s"]["texts"][discovery.HISTORY_FILE])["refused_candidates"]
+    assert f"candidate {BAD} dropped" in str(search) and "skill-dispositions.yaml" not in str(search)
+
+
 # ======================================= (d) every candidate and proposal
 
 
