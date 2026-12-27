@@ -72,3 +72,23 @@ def test_occasions_labels_the_free_words(desk):
         text = "\n".join(p.text for p in db.pieces())
     assert f"L3 USER {FREE}" in text and f"L5 USER {NO}" in text
     assert "L7 FAILED" in text
+    assert "Suggested path" in text.split("L3 USER")[1].split("L4")[0]
+    assert "REFUSED" in text.split("L5 USER")[1].split("L6")[0]
+
+
+def test_masked_form_and_refusal_quotes_still_count_as_typed(roots):
+    from test_mining_tools import token
+
+    data = json.loads(json.dumps(rows()).replace(FREE, FREE + " " + token()).replace(NO, NO + " " + token()))
+    sp = spine_of(roots, data, first=1)
+    assert token() not in sp.text
+    for n, words in ((3, FREE), (5, NO)):
+        quote = words + " [redacted:github-token]"
+        checked = run(sp, output([lesson(evidence=[dict(line=n, quote=quote)])]), roots)
+        assert len(checked.checked["lessons"]) == 1, reasons(checked)
+        assert token() not in json.dumps(checked.checked)
+
+
+def test_free_answer_in_outline_keeps_question_separate(roots):
+    sp = spine_of(roots, rows(), first=1)
+    assert "QUESTION: " + ASK in sp.text and "YOU: " + FREE in sp.text

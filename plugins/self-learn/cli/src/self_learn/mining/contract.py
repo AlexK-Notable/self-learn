@@ -1066,13 +1066,14 @@ def refusal_words(e: dict, sent: provenance.SentIndex | None) -> str:
     return ""
 
 
-def _answer(e: dict, calls: dict[str, dict], sent: provenance.SentIndex | None) -> tuple[str, ...]:
+def _answer(e: dict, calls: dict[str, dict], sent: provenance.SentIndex | None) -> tuple[tuple[str, str], ...]:
+    """Pairs of question and typed span. An empty question marks a refusal."""
     from .. import statements
 
     if not _interactive(e):
         return ()
     if reason := refusal_words(e, sent):
-        return (reason,)
+        return (("", reason),)
     result = e.get("toolUseResult")
     if not isinstance(result, dict) or "afkTimeoutMs" in result:
         return ()
@@ -1091,19 +1092,20 @@ def _answer(e: dict, calls: dict[str, dict], sent: provenance.SentIndex | None) 
             answers, notes = result.get("answers"), result.get("annotations")
             answer = answers.get(key) if isinstance(answers, dict) else None
             if isinstance(answer, str):
-                fields.append(statements._free_answer(answer, q))
+                fields.append((key, statements._free_answer(answer, q)))
             note = notes.get(key) if isinstance(notes, dict) else None
             if isinstance(note, dict):
-                fields.append(note.get("notes"))
-        fields.append(result.get("response"))
-        return tuple(t for t in fields if isinstance(t, str) and t.strip()
+                fields.append((key, note.get("notes")))
+        fields.append((" / ".join(q["question"] for q in call["questions"]), result.get("response")))
+        return tuple((key, t) for key, t in fields if isinstance(t, str) and t.strip()
                      and t not in ("(notes only)", "(Image attached)", "__other__")
                      and not provenance.agent_written(e, t, sent))
     return ()
 
 
 def typed_turns(
-    entries: Sequence[dict[str, Any] | None], sent: provenance.SentIndex | None = None
+    entries: Sequence[dict[str, Any] | None], sent: provenance.SentIndex | None = None, *,
+    questions: dict[int, tuple[str, ...]] | None = None,
 ) -> dict[int, tuple[str, ...]]:
     """Physical lines and unredacted typed spans. One interactive result is
     one turn, even when the person filled in several fields."""
@@ -1124,7 +1126,9 @@ def typed_turns(
                         and isinstance(b.get("id"), str) and isinstance(b.get("input"), dict)):
                     calls[b["id"]] = b["input"]
         elif interactive and role == "tool_result" and (fields := _answer(e, calls, sent)):
-            turns[i] = fields
+            turns[i] = tuple(text for _, text in fields)
+            if questions is not None and fields[0][0]:
+                questions[i] = tuple(key for key, _ in fields)
     return turns
 
 

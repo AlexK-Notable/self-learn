@@ -631,7 +631,8 @@ def build_spine(
         )
     red = _Redactor()
     entries = session.entries[:last_line]
-    spans = contract.typed_turns(entries, sent=sent)
+    questions: dict[int, tuple[str, ...]] = {}
+    spans = contract.typed_turns(entries, sent=sent, questions=questions)
     typed = tuple(spans)
     end_ts = _end_ts(entries)
     subagents = {
@@ -701,7 +702,13 @@ def build_spine(
             assert e is not None
             state = "new" if k in new_turns else "already mined"
             out.append(f"T{k} · L{line} · {state}")
-            out.append("YOU: " + indent_typed(red.raw("\n".join(spans[line]))))
+            if line in questions:
+                for question in dict.fromkeys(questions[line]):
+                    words = [word for key, word in zip(questions[line], spans[line]) if key == question]
+                    out.append("QUESTION: " + _clip(red(question), 400))
+                    out.append("YOU: " + indent_typed(red.raw("\n".join(words))))
+            else:
+                out.append("YOU: " + indent_typed(red.raw("\n".join(spans[line]))))
         new = stretch_new[k]
         omitted = _Hidden(k, new)
         hidden.append(omitted)

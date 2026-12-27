@@ -151,7 +151,8 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
             flush()
             continue
         if typed and refs.role_of(entry, sent=sent) == "tool_result":
-            shown = "USER " + tools.clip(" ".join(turns[n]), 900)
+            context = "REFUSED" if contract.refusal_words(entry, sent) else _text(entry, False)
+            shown = "USER " + tools.clip(" ".join(turns[n]), 900) + " · " + context
         else:
             shown = _text(entry, typed)
         text = _SURROGATE.sub("�", shown)
