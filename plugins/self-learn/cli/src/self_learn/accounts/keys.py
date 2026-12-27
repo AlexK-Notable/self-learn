@@ -94,6 +94,8 @@ class Stream:
             elif not self._hidden:
                 out.append("[key]")
             self._hidden = bool(mark)
+        if final:
+            self._hidden = False
         return "".join(out)
 
 
@@ -103,10 +105,15 @@ def clean(text: str) -> str:
 
 def cleaned(value: Any) -> Any:
     """Nested SDK metadata can include provider text in names and values."""
-    if isinstance(value, str):
-        return clean(value)
-    if isinstance(value, dict):
-        return {cleaned(k): cleaned(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return type(value)(cleaned(v) for v in value)
-    return value
+    stream = Stream()
+
+    def visit(item: Any) -> Any:
+        if isinstance(item, str):
+            return stream.feed(item, final=True)
+        if isinstance(item, dict):
+            return {visit(k): visit(v) for k, v in item.items()}
+        if isinstance(item, (list, tuple)):
+            return type(item)(visit(v) for v in item)
+        return item
+
+    return visit(value)
