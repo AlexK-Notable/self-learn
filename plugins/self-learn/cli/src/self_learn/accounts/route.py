@@ -78,6 +78,8 @@ class Trial:
     held: Decimal = Decimal(0)
     stopped: bool = False
     over_booking: bool = False
+    #: A request of the exchange at hand was sent, as far as anybody can tell.
+    posted: bool = False
 
     def fits(self, worst: Decimal) -> bool:
         if self.maximum is not None and self.spent + self.held + worst > self.maximum:
@@ -523,6 +525,12 @@ def _answer(home: Path, req: Ask) -> Answer:
         if req.trial:
             req.trial.start(amount)
         started = time.monotonic()
+
+        def begin() -> None:
+            call.begin()
+            if req.trial:
+                req.trial.posted = True
+
         listen = event if req.on_event else None
         last = None
         try:
@@ -537,7 +545,7 @@ def _answer(home: Path, req: Ask) -> Answer:
                     wants_json=wants_json,
                     deadline=started + req.timeout,
                     on_event=listen,
-                    on_send=call.begin,
+                    on_send=begin,
                 )
                 if req.trial and reply.problem == "unexpected-model":
                     reply.reason = "unknown"

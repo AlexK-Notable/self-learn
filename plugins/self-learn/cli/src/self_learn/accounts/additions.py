@@ -34,4 +34,6 @@ def told(step: str, account: str, instructions: str) -> str:
 def parts(step: str, account: str, instructions: str) -> tuple[str, str]:
     """What :func:`told` makes of *instructions*, as the step's own text and the addition ("" for none)."""
     more = _TEXT.get((step, account), "")
-    return instructions.removesuffix(more).removesuffix("\n\n") if more else instructions, more
+    if more and instructions.endswith(more):
+        instructions = instructions.removesuffix(more).removesuffix("\n\n")
+    return instructions, more

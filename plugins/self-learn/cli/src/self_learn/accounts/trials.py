@@ -124,6 +124,7 @@ def run(home: Path, args: argparse.Namespace) -> int:
             )
             own, added = additions.parts(args.step, account, sample["instructions"])
             result = dict(sample, request=tag.request, instructions=own)
+            trial.posted = False
             try:
                 stop.calling = True
                 if stop.code:
@@ -138,7 +139,7 @@ def run(home: Path, args: argparse.Namespace) -> int:
             finally:
                 stop.calling = False
             results.append(result)
-            if result.get("sends"):
+            if trial.posted:
                 result["addition"] = added
             if "failure" in result:
                 failures[result["failure"]] += 1

@@ -111,6 +111,7 @@ def web(home, monkeypatch):
     @contextmanager
     def send(url, headers, body, deadline, reply):
         requests.append(body)
+        reply.on_send()  # as `https._post` does, once connected
         reply.sent = True
         status, events, headers = responses.pop(0)
         stream = io.BytesIO(
@@ -238,24 +239,28 @@ def test_which_steps_have_an_addition():
         assert text.strip() and additions.told(step, account, "Rules") == "Rules\n\n" + text
 
 
-def test_an_addition_reaches_only_its_step_and_account(home, monkeypatch, web):
-    """After the instructions, once, booked with them, and never in a Claude session or a kept exchange."""
+@pytest.mark.parametrize("own", ["return JSON", "return JSON\n\n"])
+def test_an_addition_reaches_only_its_step_and_account(home, monkeypatch, web, own):
+    """After the instructions, once, booked with them, and never in a Claude session or a kept exchange.
+    The comparison keeps the step's own text to the last byte, whether or not the file had the addition."""
     monkeypatch.setattr(additions, "_TEXT", {(STEP, "openai"): "Hold back."})
     session = Sessions(home, monkeypatch, said())
-    ask_one(home, instructions="return JSON")
-    assert session.specs[0].doctrine == "return JSON"
+    ask_one(home, instructions=own)
+    assert session.specs[0].doctrine == own
     (kept,) = (folder(home) / "samples" / STEP).glob("*.json")
-    assert json.loads(kept.read_text())["instructions"] == "return JSON"
+    sample = json.loads(kept.read_text())
+    assert sample["instructions"] == own
     booked, real = [], money.reserve
     monkeypatch.setattr(money, "reserve", lambda *a, **k: booked.append(a[3]) or real(*a, **k))
     web[0].extend([OK, OK])
     assert trial() == 0
-    kept.write_text(kept.read_text().replace("return JSON", "return JSON\\n\\nHold back."))
+    sent = own + "\n\nHold back."
+    kept.write_text(json.dumps(dict(sample, instructions=sent)))
     assert trial() == 0
-    assert [body["input"][0]["content"] for body in web[1]] == ["return JSON\n\nHold back."] * 2
-    assert booked == [len("return JSON\n\nHold back.question")] * 2
+    assert [body["input"][0]["content"] for body in web[1]] == [sent] * 2
+    assert booked == [len(sent + "question")] * 2
     saved = [json.loads(p.read_text())["exchanges"][0] for p in (folder(home) / "trials").glob("*.json")]
-    assert [(x["instructions"], x["addition"]) for x in saved] == [("return JSON", "Hold back.")] * 2
+    assert [(x["instructions"], x["addition"]) for x in saved] == [(own, "Hold back.")] * 2
     assert additions.told("occasions.check", "openai", "x") == additions.told(STEP, "gemini", "x") == "x"
 
 
@@ -464,25 +469,32 @@ def test_empty_opened_closes_without_a_judgement(home, monkeypatch, web):
     assert ask_one(home).account == "plan"
 
 
+@pytest.mark.parametrize("sent", [False, True])
 @pytest.mark.parametrize("which", ["SIGINT", "SIGTERM"])
-def test_stopped_trial_keeps_completed_answers(home, monkeypatch, web, capsys, which):
+def test_stopped_trial_keeps_completed_answers(home, monkeypatch, web, capsys, which, sent):
     import signal
 
     capture(home, monkeypatch, 3)
-    web[0].extend([OK, OK])
+    web[0].extend([OK, OK, OK])
     previous = signal.getsignal(getattr(signal, which))
     snapshots = []
     real = https.open_response
 
+    def stop():
+        snapshots.extend(json.loads(p.read_text()) for p in (folder(home) / "trials").glob("*.json"))
+        # Never deliver a terminating signal to pytest without the product handler.
+        handler = signal.getsignal(getattr(signal, which))
+        assert callable(handler) and handler is not previous
+        signal.raise_signal(getattr(signal, which))
+
     @contextmanager
     def interrupt(*args):
-        if len(web[1]) == 2:
-            snapshots.extend(json.loads(p.read_text()) for p in (folder(home) / "trials").glob("*.json"))
-            # Never deliver a terminating signal to pytest without the product handler.
-            handler = signal.getsignal(getattr(signal, which))
-            assert callable(handler) and handler is not previous
-            signal.raise_signal(getattr(signal, which))
+        third = len(web[1]) == 2
+        if third and not sent:
+            stop()
         with real(*args) as response:
+            if third:
+                stop()
             yield response
 
     monkeypatch.setattr(https, "open_response", interrupt)
@@ -493,6 +505,8 @@ def test_stopped_trial_keeps_completed_answers(home, monkeypatch, web, capsys, w
     assert ending == "interrupted" and ended
     saved = json.loads((folder(home) / "trials" / f"{run}.json").read_text())
     assert saved["exchanges"][2]["failure"] == "interrupted" and saved["interrupted"]
+    text = additions._TEXT[STEP, "openai"]
+    assert [x.get("addition") for x in saved["exchanges"]] == [text, text, text if sent else None]
     assert "cut short" in capsys.readouterr().out
     assert set_open(entry(run), *NOTE) == 0
     assert "cut short" in capsys.readouterr().out
