@@ -1297,7 +1297,8 @@ REGISTRY: tuple[Setting, ...] = (
         validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
         validate_hint="must be finite and at least zero", tier="C", override_channel=False,
     ),
-    sizing_knob("occasions.calls_per_night", default=12, description="reader calls per night, and at most as many again for the second look"),
+    sizing_knob("occasions.calls_per_night", default=45, description="reader calls per night, plus as many again for checks. "
+                "At 40 pieces a call, 45 covers up to 1,800 pieces on a busy day. At 12, earlier work can expire unread"),
     sizing_knob("occasions.pieces_per_call", default=40, description="pieces of work per reader call"),
     sizing_knob("occasions.wait_days", default=7, between=(1, 30), description="days a piece of work may wait for the nightly reader before it is left unread"),
     sizing_knob("occasions.checks_per_call", default=20, between=(1, 50), description="reported problems per call of the second look"),
