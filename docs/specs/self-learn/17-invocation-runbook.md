@@ -413,19 +413,14 @@ text (02 §3a.13) and no `--again`, it makes no session at all.
 
 *02 §3a.22 is the design that lets more jobs use the key. What this section measured of Claude Code holds for them too.*
 
-Every session runs on the plan login except, when `occasions.route` is `api`, the
-nightly reader's and its re-checker's. `billing.reserve` runs before every
-occasions call (`reader`, `checker` or `search`) and decides once: the route, the
-model and the booking. The token it returns goes into `SessionSpec.billing_token`,
-and the session is started from it with no setting read again, so a setting
-changed in between applies to the next call. Only a token of the first two jobs
-that this process booked and has not settled is given the key. The spec never
-holds the key: the seam adds it as it builds the child's environment.
+The nightly reader and its second look run on the dedicated key when `occasions.route` is `api`.
+`money.reserve` decides the account before each occasions call. `SessionSpec.billing_token` carries the full model
+and the rates. The seam checks the child's final environment again, including caller overrides. A booking allows
+one launch. The other jobs use the plan unless explicitly configured otherwise (02 §3a.22).
 
-`reserve` refuses, with a plain sentence, any call that would be paid for otherwise
-than `occasions.route` says: on the plan login a key or token that Claude Code would
-bill first, and on either route Bedrock, Vertex AI, Foundry, another base URL or an
-`x-api-key` or `authorization` line in `ANTHROPIC_CUSTOM_HEADERS`.
+Check the sign-in against `claude auth status --json` at host startup and after four hours. The API key must be
+confirmed. A definite other payer holds sessions on the plan. An unclear status leaves them running with a notice.
+User-enabled Claude usage credits may cost extra even on the plan.
 
 **The variable.** The key is read from `SELF_LEARN_ANTHROPIC_API_KEY` in the
 environment of the process that runs the reader, normally the host service, and
@@ -433,15 +428,15 @@ from nowhere else. It has its own name because Claude Code prefers an exported
 `ANTHROPIC_API_KEY` to the login, so the standard name would move every job to
 the key. An `ANTHROPIC_API_KEY` found there is never taken as the reader's.
 
-**What each child gets** (`billing.child_env`, laid last over the options' `env`
+**What each child gets** (`money.child_env`, laid last over the options' `env`
 in `CliSessionPolicy.env`, and by the web UI's pane engine):
 
 | Session | `ANTHROPIC_API_KEY` |
 |---|---|
 | reader or re-checker, route `api` | the key; a second token or login in the environment is emptied |
 | the same with no key set, or not booked | no session starts: `ProviderRefused`, an environment failure. It never falls back to the login |
-| any other, with the reader's key set or route `api` | emptied if the environment has one |
-| any other, with neither | left as it is, so a person who signs in to Claude Code with an exported key keeps working |
+| background agent with `accounts.other_sign_in` enabled | the person's exported key, if any, without a self-learn limit |
+| all others | no key |
 
 The Agent SDK lays `env` over the whole inherited environment, so a variable can
 be emptied there but not removed. Emptying is enough: Claude Code 2.1.358 with
@@ -449,7 +444,7 @@ be emptied there but not removed. Emptying is enough: Claude Code 2.1.358 with
 the variable absent, and with a value sent the key instead of the login (measured
 2026-12-24 against a local stand-in for the API).
 
-**What a session on the key also gets** (`billing._PAID_CHILD`): the full name of
+**What a session on the key also gets** (`money._PAID_CHILD`): the full name of
 the priced model, so an alias setting of Claude Code cannot change it;
 `CLAUDE_CODE_MAX_OUTPUT_TOKENS` at the booked 60,000 (the longest answer measured
 was 5,942); no retries and no other model, so a pace limit or an overload comes
@@ -458,15 +453,12 @@ and `CLAUDE_CODE_SKIP_PROMPT_HISTORY`, so Claude Code writes no transcript. The 
 keeps no copy of such a session and drops what the child prints to stderr.
 Measured 2026-12-24 with Claude Code 2.1.358 and a closed-off stand-in at the API's
 own address: one request to the model for each refusal, overload and lost reply.
-One case is still open: an answer cut off at 60,000 tokens is asked for up to three
-more times inside Claude Code, which has no switch for that.
+Claude Code can ask up to three more times for a cut-off answer. The booking covers all four requests.
+Only an unsent session or a proven first-request 4xx returns it. A stop for lack of money is independent of a refund.
 
-**Everything else a process starts** (git, hook tests, a detached run, the Agent
-SDK's version check, which gets no `env`) inherits the plain environment. So each
-`self-learn` command, the host, the web UI's server and the session hook take the
-key out of their own environment as they start and keep it in memory
-(`billing.hold_key`). An `ANTHROPIC_API_KEY` goes too when there is a key of ours or
-the route is `api`. The host puts the key back only for its own restart.
+**Everything else a process starts** gets no key by inheritance. `accounts.keys.hold` removes all five names
+(02 §3a.22) at startup. The host gives all five back to its own restart. The detached mining run and the UI's
+`mine kick` receive the selected embedding key as `GEMINI_API_KEY` only.
 
 **When Anthropic refuses the key for want of money**, the failure is `environment`,
 so nothing retries it, and `failure_class.is_spend_refusal` tells it from the rest.

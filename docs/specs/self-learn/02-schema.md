@@ -7249,16 +7249,15 @@ cannot be read, counts as zero.
   spelling of the ledger folder's path: the same ledger reached through a link
   counts apart, and only Anthropic's own limit covers both.
 - **Booking.** Before a call starts, the most it may cost is booked under a
-  lock, so parallel calls cannot cross the limit together: every character as
-  one token and 20,000 tokens of Claude Code's own instructions, at the dearest
-  input price, and 60,000 tokens of output. When it is answered, the larger of
-  the estimate from its usage and Claude Code's own figure replaces the booking.
-  The booking is given back when no session started or the API answered with a
-  refusal (a 4xx). Any other failure keeps it: zeros in the usage of a reply
-  that got lost prove nothing. When a limit cannot hold even the smallest
-  call, that is said before one is tried.
-- **Prices** are one table in `occasions/billing.py`, which names its source
-  and date. A model that is not in it may not run on the key.
+  lock, so parallel calls cannot cross the limit together. Count one token per UTF-8 byte, 20,000 more for Claude Code
+  and up to 60,000 for each output. Book four requests at the dearest input rate for each length, carrying all earlier
+  outputs forward (§3a.22). Only complete usage on an answer replaces the booking with the larger of the estimate
+  and Claude Code's own figure. Only an unsent call or a proven first-request 4xx returns the booking. A status in
+  words alone is insufficient. A kept booking may have an entry in `kept`, by booking id, with UTC `at` and `reason`.
+  This includes a spend refusal without a status field, an unexpected OpenAI 12-hour write or Gemini tool use.
+  A nonzero Claude cache write needs the five-minute and one-hour counts to settle. An older plan estimate with
+  only the total can still use the dearer rate.
+- **Prices** live in `accounts/prices.py`. A model with no current price cannot run on the key.
 - **A record that is missing, empty, damaged or cannot be saved stops the
   calls.** It never counts as zero. `api-spend.lock` beside it holds one byte once a record has
   been written, which is how a missing record is told from a first run.
@@ -7266,7 +7265,7 @@ cannot be read, counts as zero.
   month in which it was seen, or until `config set occasions.api_monthly_usd` is
   run again, the same figure included. A run started by hand
   (`answer(by_hand=True)`) may try once. The stop is saved in the same write that
-  gives the booking back. If that write fails, the booking stays, the message
+  keeps or returns the booking. If that write fails, the booking stays, the message
   says so, and no call starts while the record cannot be written.
 - **The journal** (`<cache>/occasions/journal.jsonl`) has a row for every call on
   either route: `at`, `name`, `job`, `model`, `route`, `ok`, `usage` (its token
@@ -7636,8 +7635,11 @@ None of the four calls a model.
 
 ### 3a.22 Accounts and routing *(S-NEXT-b)*
 
-**Designed, not yet built.** Until a part of the build order at the end has landed, §§3a.17, 3a.18 and 17 §1d describe
-what runs. The part that replaces a sentence there changes it in the same commit.
+**Part 1 built.** The payer checks, key handling, money records, prices, rests and two HTTPS clients are in place.
+Only the occasions reader and its second look can use the dedicated Anthropic key. No job calls the new clients.
+Until `doctor accounts` arrives, the reader billing row in `doctor invocation` shows a warning for an unconfirmed
+payer. The shared router, order, trials, account display and their settings are still designs. §§3a.17, 3a.18 and 17 §1d
+describe what runs.
 
 Self-learn can pay for a model call from four accounts. The one-turn jobs, which are given a text and return one, use
 them in a set order. The steward, the overseer and the miner stay on the login, and are held when it is out of usage, as
@@ -7674,8 +7676,7 @@ The code is a new package, `self_learn/accounts/`. It imports neither `portrait`
 
 **Keys** come from the environment of the process that makes the call and from nowhere else. At the start of every
 process `keys.hold` takes them out of the environment and keeps them in memory: the three above, `GEMINI_API_KEY`, which
-stays good for embeddings only, and always an exported `ANTHROPIC_API_KEY`. (Today that one stays unless there is a key
-of ours or `occasions.route` says `api`, and an agent job could then be charged to it.) Nothing the process starts
+stays good for embeddings only, and always an exported `ANTHROPIC_API_KEY`. Nothing the process starts
 inherits any of the five, not git, the SDK's version check or a hook. They are handed on in four places:
 
 - the host gives all five to its own restart;
