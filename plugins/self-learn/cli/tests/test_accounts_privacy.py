@@ -196,3 +196,32 @@ def test_steward_write_scope_is_unchanged(tmp_path):
     for tool in ("Write", "Edit"):
         for name, verdict in ((str(work / "steward/file.md"), "allow"), (str(work / "other"), "deny")):
             assert asyncio.run(decide(tool, {"file_path": name}, None)).behavior == verdict
+
+
+def test_cli_reads_use_session_cwd_and_scoped_writes_need_absolute_paths(tmp_path, monkeypatch):
+    home = tmp_path / "ledger"
+    work = home / "one/two/three"
+    process = work / "steward"
+    process.mkdir(parents=True)
+    monkeypatch.chdir(process)
+    public = process / "public.md"
+    public.write_text("word")
+    private = attention.cache_dir(home) / "accounts/samples/x.json"
+    private.parent.mkdir(parents=True)
+    private.write_text("private")
+    (work / public.name).symlink_to(private)
+    spec = steward._session_spec(home, work, "brief", label="test")
+    decide = charter.build_can_use_tool(spec.containment, cwd=spec.cwd)
+
+    for tool in ("Read", "Grep", "Glob"):
+
+        def check(path):
+            args = {"file_path": str(path)} if tool == "Read" else {"path": str(path), "pattern": "word"}
+            return asyncio.run(decide(tool, args, None)).behavior
+
+        assert check(public) == check("steward/public.md") == "allow"
+        assert check(public.name) == check(private) == "deny"
+    for tool in ("Write", "Edit"):
+        assert asyncio.run(decide(tool, {"file_path": str(public)}, None)).behavior == "allow"
+        result = asyncio.run(decide(tool, {"file_path": public.name}, None))
+        assert result.behavior == "deny" and "absolute path" in result.message

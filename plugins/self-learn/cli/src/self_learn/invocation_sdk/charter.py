@@ -371,6 +371,9 @@ def build_can_use_tool(containment: Containment, *, cwd: Path | str | None = Non
                         f"target path for this {tool_name} call — denied by default"
                     )
                 )
+            # Unlike reads, this scope check resolves from the host's directory.
+            if not Path(raw_target).is_absolute():
+                return PermissionResultDeny(message=f"Give {tool_name} an absolute path.")
             target = Path(raw_target).resolve()
             if _matches_write_scope(target, paths):
                 return PermissionResultAllow()
