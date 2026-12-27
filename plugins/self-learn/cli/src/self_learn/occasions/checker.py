@@ -81,19 +81,29 @@ def _finding(store: Store, claim: Occasion, piece: Piece, lessons: Lessons, expa
     heading = ("The lesson: " + tools.display(lessons.records[claim.lesson].body)
                + f"\nThe finding: its moment came up at line L{claim.line} of the piece, and {said}. "
                + tools.display(claim.what))
-    cited = expand(piece).get(claim.line)
-    if not cited:
+    rows = expand(piece)
+    if claim.line not in rows:
         return None
+    cited = rows[claim.line]
+    if not cited:
+        raise _CannotCheck
     minimum = f"{heading}\n--- The piece\nL{claim.line} {cited}"
     if len(minimum) > _ROOM:
-        return None
+        raise _CannotCheck
+    body = "\n".join(f"L{n} {text}" for n, text in rows.items() if text)
+    alone = f"{heading}\n--- The piece\n{body}"
+    if len(alone) > _ROOM:
+        return minimum
     parts = [heading]
     for title, near in _around(store, piece):
-        rows = expand(near)
-        if rows:
-            parts.append(f"--- {title}\n" + "\n".join(f"L{n} {text}" for n, text in rows.items()))
+        text = body if near.id == piece.id else "\n".join(tools.display(line) for line in near.text.split("\n"))
+        parts.append(f"--- {title}\n{text}")
     full = "\n".join(parts)
-    return full if len(full) <= _ROOM else minimum
+    return full if len(full) <= _ROOM else alone
+
+
+class _CannotCheck(Exception):
+    """The cited row cannot yet be verified or shown in full."""
 
 
 def _prompt(findings: Sequence[str]) -> str:
@@ -109,7 +119,7 @@ _ROOM = CHARS_PER_CALL - len(_prompt([])) - 24
 
 
 def _batches(home: Path, store: Store, claims: Sequence[tuple[Occasion, Piece]],
-             lessons: Lessons, most: int, done: dict) -> Iterator[tuple[list[Occasion], str]]:
+             lessons: Lessons, most: int, done: dict, tried: list[Occasion]) -> Iterator[tuple[list[Occasion], str]]:
     """The findings of each call with its prompt, made when it is asked for."""
     @lru_cache(maxsize=6)
     def expand(piece):
@@ -117,7 +127,11 @@ def _batches(home: Path, store: Store, claims: Sequence[tuple[Occasion, Piece]],
 
     batch, texts = [], []
     for claim, piece in claims:
-        text = _finding(store, claim, piece, lessons, expand)
+        try:
+            text = _finding(store, claim, piece, lessons, expand)
+        except (OSError, RecursionError, _CannotCheck):
+            tried.append(claim)
+            continue
         if text is None:
             store.set_occasion(claim.lesson, claim.piece_id, status="cannot-tell")
             done["unavailable"] += 1
@@ -240,7 +254,7 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
     most, sizes = settings.resolve_int(home, "occasions.checks_per_call"), []
 
     def batches() -> Iterator[tuple[list[Occasion], str]]:
-        for batch in islice(_batches(home, store, claims, lessons, most, done), limit):
+        for batch in islice(_batches(home, store, claims, lessons, most, done, tried), limit):
             sizes.append(len(batch[0]))
             yield batch
 

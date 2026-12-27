@@ -146,10 +146,17 @@ def _apply(home, store, saved, lessons, now):
     else:
         held_back = set()
     for row in checked.get("finished", []):
-        if row["lesson"] not in held | held_back:
+        rid = row["lesson"]
+        if rid in held:
+            continue
+        if rid in held_back:
+            # A repeated undecided hit proves neither presence nor absence.
+            # Give older searches their turn before trying this lesson again.
+            store.set_meta(f"search-tried:{rid}:{row['text_sha']}", row["at"])
+        else:
             store.save_search(Search(**row))
-            if store.meta("search-again:" + row["lesson"]):
-                store.set_meta("search-again:" + row["lesson"], "")
+        if store.meta("search-again:" + rid):
+            store.set_meta("search-again:" + rid, "")
     if not held:
         store.mark_answer_landed(saved["call"])
     return added

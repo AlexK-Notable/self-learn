@@ -16,6 +16,9 @@ from ..mining import discovery, sources, spine, tools
 from ..primitives import chrono, names
 
 _SETTLE_SECONDS = 15 * 60
+_PIECE_TARGET = 3600
+_PIECE_LIMIT = 5000
+_RESULT_ROOM = 1024  # a 1,000-character row plus its line number and separator
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
 #: What Claude Code writes. Anything else in its place could be anybody's words.
 _UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
@@ -34,8 +37,8 @@ class Piece:
     at: str
     cwd: str | None
     text: str
-    #: JSON, each line to its entry's own time and uuid (or null) as they were
-    #: when it was cut: the file can change or go afterwards.
+    #: Line to time, UUID (or null) and, for new pieces, the original
+    #: entry's digest. Redaction rules may change before a second look.
     moments: str = "{}"
 
     def moment(self, line: int) -> tuple[str, str | None] | None:
@@ -68,31 +71,50 @@ def _text(entry, typed, *, whole=False, tool_limit=2000):
     return show(" ".join(parts), row_limit)
 
 
-def whole_rows(home, db, piece):
-    """Expand only rows originally admitted by the cutter. A moved or
-    replaced line must never supply evidence for the old finding."""
+def _legacy_match(entry, typed, saved, whole):
+    # Older caches have only excerpts, including calls cut at 700. A
+    # new redaction can change how much fits on either side of a cut.
+    def visible(text):
+        return re.sub(r"\[redacted:[^\]]+\]", "[redacted]", _SURROGATE.sub("�", text))
+
+    current = visible(tools.display(saved))
+    if any(visible(_text(entry, typed, tool_limit=cap)) == current for cap in (2000, 700)):
+        return True
+    whole = visible(whole)
+    head, cut, tail = current.partition(" ⋯ ")
+    return bool(cut and whole.startswith(head) and whole.endswith(tail))
+
+
+def whole_rows(home, db, piece) -> dict[int, str | None]:
+    """Expand only original rows. Missing rows are final. None means a
+    legacy redaction prevents verification, so a citation must wait."""
     path = Path(piece.path)
-    if not discovery.ordinary_below(miner.transcripts_root(home), path):
-        return {}
     keys = {key for key, in db.execute("SELECT uuid FROM moments WHERE piece_id=?", (piece.id,))}
     saved = {int(line[1:].split(" ", 1)[0]): line.split(" ", 1)[1] for line in piece.text.split("\n")}
+    moments = json.loads(piece.moments)
     rows = {}
     try:
+        if not discovery.ordinary_below(miner.transcripts_root(home), path):
+            # A link or a parent we could not inspect. Never follow it.
+            raise OSError("Cannot verify transcript path")
         for n, raw in enumerate(transcript_lines.iter_file(path, end=piece.end, errors="replace"), 1):
             if n not in saved:
                 continue
             entry = refs._entry(raw)
-            moment = piece.moment(n)
+            moment = moments.get(str(n))
             if not entry or not moment or spine.epoch(entry.get("timestamp")) != spine.epoch(moment[0]):
                 continue
             if _key(entry, piece.source, n) not in keys:
                 continue
-            typed = saved[n].startswith("USER ")
-            # Older cached calls were cut at 700.
-            if not any(_SURROGATE.sub("�", _text(entry, typed, tool_limit=cap)) == saved[n] for cap in (2000, 700)):
+            if len(moment) > 2 and _digest(entry) != moment[2]:
                 continue
-            rows[n] = _SURROGATE.sub("�", _text(entry, typed, whole=True))
-    except (OSError, RecursionError):
+            typed = saved[n].startswith("USER ")
+            whole = _SURROGATE.sub("�", _text(entry, typed, whole=True))
+            if len(moment) > 2 or _legacy_match(entry, typed, saved[n], whole):
+                rows[n] = whole
+            elif "[redacted:" in saved[n] or "[redacted:" in whole:
+                rows[n] = None
+    except FileNotFoundError:
         return {}
     return rows
 
@@ -190,13 +212,19 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
         if not text:
             continue
         line = f"L{n} {text}"
-        if lines and (typed or copied != bool(seen) or size >= 1800 or size + len(line) > 2500):
+        # Leave room for a result when placing its call. A result can
+        # carry a nearly full piece past the target, up to the hard limit.
+        blocks = [b.get("type") for b in tools.blocks(entry)]
+        reserve = _RESULT_ROOM if "tool_use" in blocks else 0
+        full = size >= _PIECE_TARGET and "tool_result" not in blocks
+        if lines and (typed or copied != bool(seen) or full or size + len(line) + reserve > _PIECE_LIMIT):
             flush()
         if not lines:
             start, copied = n, bool(seen)
         lines.append(line)
         keys.append(uid)
-        moments[n] = (datetime.fromtimestamp(when, timezone.utc).isoformat(), uid if _UUID.fullmatch(uid) else None)
+        moments[n] = (datetime.fromtimestamp(when, timezone.utc).isoformat(), uid if _UUID.fullmatch(uid) else None,
+                      _digest(entry))
         size += len(line) + 1
         end, last, place = n, stamp, cwd
     if settled:
