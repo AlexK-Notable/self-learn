@@ -101,3 +101,76 @@ def test_record_write_scope_is_unchanged(tmp_path):
         for folder, verdict in (("proposals", "allow"), ("elsewhere", "deny")):
             args = {"file_path": str(tmp_path / "user" / folder / "lrn-12345678.yaml")}
             assert asyncio.run(decide(tool, args, None)).behavior == verdict
+
+
+@pytest.mark.parametrize("bucket", [False, True])
+@pytest.mark.parametrize("tool", ["Read", "Grep", "Glob"])
+@pytest.mark.parametrize("climb", [True, False])
+def test_chat_rejects_relative_targets_from_deep_in_ledger(tmp_path, monkeypatch, bucket, tool, climb):
+    import os
+
+    home = tmp_path / "ledger"
+    chat = home / "user"
+    process = chat / "one/two/three"
+    process.mkdir(parents=True)
+    monkeypatch.chdir(process)
+    public = process / "public.md"
+    public.write_text("word")
+    private = names.home_cache_for(names.cache_root(), home) / "accounts/samples/x.json"
+    private.parent.mkdir(parents=True)
+    private.write_text("private")
+    (chat / public.name).symlink_to(private)
+    relative = os.path.relpath(private, chat) if climb else public.name
+    assert (chat / relative).resolve() == private
+    assert Path(relative).resolve().is_relative_to(home)
+    decide = build_can_use_tool(
+        self_learn_home=home,
+        bucket_root=chat,
+        record_id="lrn-12345678",
+        canon_read_roots_fn=lambda: (),
+        zero_write=bucket,
+    )
+
+    def check(path):
+        args = {"file_path": str(path)} if tool == "Read" else {"path": str(path), "pattern": "word"}
+        return asyncio.run(decide(tool, args, None))
+
+    assert check(public).behavior == "allow"
+    assert check(private).behavior == "deny"
+    result = check(relative)
+    assert result.behavior == "deny" and "absolute path" in result.message
+
+
+def test_relative_proposal_path_cannot_move_with_the_chat(tmp_path, monkeypatch):
+    home = tmp_path / "ledger"
+    chat = home / "projects/one/user"
+    process = chat / "deep"
+    process.mkdir(parents=True)
+    monkeypatch.chdir(process)
+    decide = build_can_use_tool(
+        self_learn_home=home,
+        bucket_root=chat,
+        record_id="lrn-12345678",
+        canon_read_roots_fn=lambda: (),
+    )
+    for tool in ("Write", "Edit"):
+        proposal = chat / "proposals/lrn-12345678.yaml"
+        assert asyncio.run(decide(tool, {"file_path": str(proposal)}, None)).behavior == "allow"
+        args = {"file_path": "../proposals/lrn-12345678.yaml"}
+        result = asyncio.run(decide(tool, args, None))
+        assert result.behavior == "deny" and "absolute path" in result.message
+
+
+def test_chat_relative_filter_cannot_climb_out_of_absolute_root(tmp_path):
+    home = tmp_path / "ledger"
+    decide = build_can_use_tool(
+        self_learn_home=home,
+        bucket_root=home / "user",
+        record_id="lrn-12345678",
+        canon_read_roots_fn=lambda: (),
+    )
+    for tool, field in (("Grep", "glob"), ("Glob", "pattern")):
+        args = {"path": str(home), "pattern": "word", field: "*.md"}
+        assert asyncio.run(decide(tool, args, None)).behavior == "allow"
+        args[field] = "../*.md"
+        assert asyncio.run(decide(tool, args, None)).behavior == "deny"

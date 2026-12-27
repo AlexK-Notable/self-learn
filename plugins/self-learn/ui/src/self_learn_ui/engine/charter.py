@@ -228,6 +228,14 @@ def build_can_use_tool(
                 return PermissionResultDeny(
                     message=f"Give {tool_name} a plain absolute path without surrounding whitespace, ~ or variables."
                 )
+            # The UI process and the chat can start in different directories.
+            for key in _PATH_KEYS:
+                value = tool_input.get(key)
+                if isinstance(value, str) and value and not Path(value).is_absolute():
+                    return PermissionResultDeny(message=f"Give {tool_name} an absolute path.")
+            if tool_name == "Grep" and isinstance(pattern := tool_input.get("glob"), str):
+                if not Path(pattern).is_absolute() and ".." in Path(pattern).parts:
+                    return PermissionResultDeny(message="Use a file filter inside the absolute search path.")
         if tool_name in allowed_exact:
             return PermissionResultAllow()
         if zero_write and tool_name in ("Write", "Edit", "NotebookEdit"):
