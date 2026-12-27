@@ -1355,15 +1355,18 @@ class PaneManager:
                     if live.resume_stored is not None:
                         ctx = self._resumed_ctx(ctx, live.resume_stored)
                         live.resume_ctx_override = ctx
-                if live.interrupt_requested:
-                    # gate 7 N-1: an Esc that landed while the context was
-                    # read on the worker thread (production) is the same
-                    # pre-connect Esc; `_drain` clears the latch on entry,
-                    # so it must be honoured here, before any engine.
+                engine = None if live.interrupt_requested else self._engine_factory()
+                # The default check does nothing. A real check can wait for
+                # Claude Code and the payer cache lock.
+                refused = None
+                if engine is not None and type(engine).refusal is not PaneEngine.refusal:
+                    refused = await asyncio.to_thread(engine.refusal, ctx)
+                if engine is None or live.interrupt_requested:
+                    # An interrupt during the lesson read or the payer
+                    # check also precedes the first write to the chat.
                     await self._park_unstarted(live)
                 else:
-                    engine = self._engine_factory()
-                    if refused := engine.refusal(ctx):
+                    if refused:
                         # S-290: it never starts, so nothing is saved, put
                         # away or ended: a saved conversation stays as it is.
                         live.refused = True

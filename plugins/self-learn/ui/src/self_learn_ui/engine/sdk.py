@@ -267,7 +267,11 @@ class SdkPaneEngine(PaneEngine):
 
     async def start(self, ctx: PaneContext) -> AsyncIterator[PaneEvent]:
         if self._approved is None or self._approved[0] is not ctx:  # nobody asked for this chat yet
-            if refused := self.refusal(ctx):
+            # Use the web server's thread pool here too, even if the
+            # asyncio executor used by usage recording has shut down.
+            from starlette.concurrency import run_in_threadpool
+
+            if refused := await run_in_threadpool(self.refusal, ctx):
                 raise ChatRefused(refused)
         assert self._approved is not None
         options, self._approved = self._approved[1], None

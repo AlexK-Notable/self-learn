@@ -50,3 +50,30 @@ def test_pane_refuses_saved_key_and_held_input(tmp_path, monkeypatch):
         lambda *a: {"authMethod": "claude.ai", "apiProvider": "firstParty", "apiKeySource": "/login managed key"},
     )
     assert "another account" in engine.refusal(_ctx(tmp_path, "text"))
+
+
+def test_both_chat_entry_points_check_payer_off_loop(tmp_path, monkeypatch):
+    import threading
+    from test_engine_sdk import _ctx
+    from test_pane import _manager, _start_and_join, RECORD_ID
+    from self_learn_ui.engine.base import ChatRefused
+    from self_learn_ui.engine.sdk import SdkPaneEngine
+    import pytest
+
+    async def exercise():
+        loop = threading.get_ident()
+        checks = []
+        engine = SdkPaneEngine(model="sonnet", max_turns=1, max_budget_usd=1, canon_read_roots_fn=lambda: [])
+
+        def refuse(ctx):
+            checks.append(threading.get_ident())
+            return "unable to start"
+
+        monkeypatch.setattr(engine, "refusal", refuse)
+        manager, *_ = _manager(engines={RECORD_ID: engine})
+        await _start_and_join(manager, RECORD_ID)
+        with pytest.raises(ChatRefused):
+            await anext(engine.start(_ctx(tmp_path, "hi")))
+        assert len(checks) == 2 and loop not in checks
+
+    asyncio.run(exercise())
