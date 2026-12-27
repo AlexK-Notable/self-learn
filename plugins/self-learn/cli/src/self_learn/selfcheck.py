@@ -1158,7 +1158,7 @@ def _registered_hook_commands(settings_path: Path) -> tuple[list[str], str | Non
     if not settings_path.is_file():
         return [], None
     try:
-        data = json.loads(settings_path.read_text(encoding="utf-8"))
+        data = json.loads(settings_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         return [], f"unparseable {settings_path}: {exc}"
     commands: list[str] = []
@@ -1749,7 +1749,9 @@ def _check_surface(home: Path, claude_dir: Path) -> tuple[Verdict, str]:
     if unmeasurable:
         msg += f"; {len(unmeasurable)} UNMEASURABLE"
     if unreachable:
-        msg += f"; {len(unreachable)} UNREACHABLE"
+        msg += f"; {len(unreachable)} UNREACHABLE (" + "; ".join(
+            f"{r.record_id}: {r.reason} — {r.detail}" for r in unreachable
+        ) + ")"
     if unmeasurable:
         reasons = sorted({r.reason for r in unmeasurable})
         note = ", ".join(reasons)
