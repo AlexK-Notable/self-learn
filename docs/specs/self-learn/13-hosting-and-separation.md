@@ -775,8 +775,10 @@ The link or rule and the registration must still exist, and
 It skips scripts whose placement failed or remains pending. It names
 each repair (`hooks_rematched`) and each refusal with its reason
 (`hooks_refused`) in the cache and log. A refusal leaves other work free
-to run. The next daily attempt checks again. A current matcher costs no
-write to settings or the ledger.
+to run. The next daily attempt checks again. A matcher that already
+covers every guarded tool under the right event needs no daily warning
+or write, even if someone widened it to `*`. An unreadable or malformed
+settings file gets one report for the whole run under `settings.json`.
 
 **Empty markers in a file git tracks** *(S-275, amending
 S-271)*. A plain host's retirement still takes the lesson out under
@@ -2204,24 +2206,34 @@ the overseer's path — each step produces its own receipt line:
    applies here exactly as it does to the delivery-instrumentation work
    that row names.
 
-**Changing the tools** *(S-NEXT-hook)*. For a hook corrected in place,
-the preview and apply check for a conflicting registration before committing
-the reroute. With registration enabled, activation repeats the check against
-the settings bytes it will back up. It may move just one unchanged handler
-under the same event from the matcher self-learn last wrote for that script.
-Sibling handlers stay under their own matcher. Removing the old entry and
-adding the new one happen in one settings replacement, with the usual replay,
-read-back and undo. The settings file keeps its indentation, line endings
-and any UTF-8 byte-order mark.
+**Changing the tools** *(S-NEXT-hook)*. With registration enabled,
+a correction that changes the matcher or event checks for a conflict
+during preview and again before committing the reroute. An event change
+requires deactivating the old registration first. When only the script
+changes, placement and replay can still succeed with an edited registration
+or unreadable settings. The sheet records the correction as applied and
+reports that it left the registration alone. With registration off, the
+correction places the guard without reading settings.
 
-The proof comes from §2 of 02. Walk history backwards to the most recent
-activation that wrote settings here (a backup path or a newly created
-file). When the activation created the file, the command in the original
-commit receipt must also match this profile. Each displaced routing
-restores the tools in force at that point. An already-present or delegated receipt proves no write. A deactivation
-ends ownership. A missing proof, different matcher, changed handler,
-duplicate or wrong event prevents the move. The Windows matcher includes
-each shell tool's companion as usual.
+Activation checks the bytes it will back up. It may move just one unchanged
+handler under the same event from the matcher self-learn last wrote for
+that script. Sibling handlers stay under their own matcher. Removing the
+old entry and adding the new one happen in one settings replacement, with
+the usual replay, read-back and undo. The settings file keeps its indentation,
+line endings and any UTF-8 byte-order mark. With no indentation to follow,
+use two spaces.
+
+Use the last `hook-activated` write here (02 §2), with its
+`registered_event` and `registered_matcher`. The backup path identifies
+the profile. For a newly created file, the command in the original commit
+receipt must match this profile. For older writes without these fields,
+walk displaced routings back to recover the tools. Stop inferring at a
+`resolution` entry because a fresh route after reopening can replace the
+old block without saving it. Verification, delegation and leaving settings
+alone prove no write. Deactivation ends ownership. A missing proof, different
+matcher, changed handler, duplicate or wrong event prevents a move. On
+Windows the exact handler under the earlier Bash matcher is also recognized
+and receives its PowerShell companion.
 
 **The receipt.** One mechanism for either caller: the verb's own ledger
 write records a `hook-activated`/`hook-deactivated` history entry on the
