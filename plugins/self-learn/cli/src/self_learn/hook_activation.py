@@ -499,7 +499,7 @@ def _other_events_for(data: dict, event: str, command: str) -> list[str]:
 
 
 def _written_matcher(path: Path, record: Record, meta: dict, claude_dir: Path,
-                     handler: dict) -> str | None:
+                     handler: dict, candidate: str) -> str | None:
     """Use the last settings write here. For older activations only, walk
     displaced routes back within the same resolution. A fresh route after
     reopening need not have saved the previous routing block.
@@ -535,7 +535,9 @@ def _written_matcher(path: Path, record: Record, meta: dict, claude_dir: Path,
             if (not isinstance(block, dict) or block.get("script_path") != meta.get("script_path")
                     or hook_event(block) != hook_event(meta) or not block.get("tools")):
                 return None
-            matcher = _matcher(block)
+            # A tool change can also drop Bash. Check the earlier Windows
+            # form of the displaced block before inferring its current form.
+            matcher = candidate if _earlier_windows(block, candidate) else _matcher(block)
         if note == "settings.json created — no prior file to back up":
             # No backup path identifies the profile. The commit that added
             # the creation note also recorded the exact command it inserted.
@@ -565,6 +567,10 @@ def _matcher(meta: dict) -> str:
     return registered_matcher(meta) if os.name == "nt" else "|".join(meta["tools"])
 
 
+def _earlier_windows(meta: dict, matcher: object) -> bool:
+    return os.name == "nt" and isinstance(matcher, str) and matcher == earlier_matcher(meta)
+
+
 def same_registration(previous: dict, meta: dict) -> bool:
     return hook_event(previous) == hook_event(meta) and _matcher(previous) == _matcher(meta)
 
@@ -592,7 +598,7 @@ def needs_rematch(data: dict, meta: dict, claude_dir: Path) -> bool:
             return True
         if matcher == wanted:
             continue
-        if os.name == "nt" and matcher == earlier_matcher(meta):
+        if _earlier_windows(meta, matcher):
             return True
         if not all(_matcher_covers(matcher, tool) for tool in wanted.split("|")):
             return True
@@ -624,8 +630,7 @@ def _activation_settings(claude_dir: Path, record: Record, meta: dict, register:
             event, item, handler = mentions[0]
             if (len(mentions) != 1 or event != hook_event(meta)
                     or (item.get("matcher") != _matcher(meta)
-                        and not (os.name == "nt" and earlier_matcher(meta)
-                                 and item.get("matcher") == earlier_matcher(meta)))
+                        and not _earlier_windows(meta, item.get("matcher")))
                     or handler != _expected_handler(record, meta, claude_dir)):
                 problem = f"check settings.json for an edit or duplicate (expected {hook_event(meta)} {_matcher(meta)!r})"
     return raw, data, problem, bom, crlf
@@ -653,9 +658,9 @@ def _owned_previous(path: Path, record: Record, meta: dict, claude_dir: Path,
         return None
     if handler != _expected_handler(record, meta, claude_dir):
         return None
-    if os.name == "nt" and old == earlier_matcher(meta):
+    if _earlier_windows(meta, old):
         return old
-    return old if old == _written_matcher(path, record, meta, claude_dir, handler) else None
+    return old if old == _written_matcher(path, record, meta, claude_dir, handler, old) else None
 
 
 def check_rematch(path: Path, record: Record, meta: dict, claude_dir: Path) -> None:
@@ -1024,7 +1029,6 @@ def activate(
         claude_dir, record, meta, register, unchanged_registration,
     )
     if register and warning is None:
-
         command = _command_for(name, claude_dir)
         snippet = settings_snippet(
             list(tools), name, claude_dir=claude_dir, event=hook_event(meta)

@@ -507,3 +507,14 @@ def test_windows_bash_only_entry_is_owned_and_keeps_style(earlier_windows, tmp_p
         assert activation._bring_forward_settings(record, meta, settings.parent, rule) is None
     assert _items(settings)[0]["matcher"] == NEW + "|PowerShell"
     assert b'\r\n    "hooks"' in settings.read_bytes() and not settings.read_bytes().endswith(b"\n")
+
+
+def test_windows_legacy_matcher_can_move_when_the_tool_list_also_changes(earlier_windows):
+    home, settings = earlier_windows
+    _legacy(home)
+    assert _items(settings)[0]["matcher"] == NEW
+    verbs.reroute(home, RID, dest="hook", hook_input=_input(OLD),
+                  register_hook=True, no_push=True)
+    verbs.hook_activate(home, RID, no_push=True)
+    assert _items(settings)[0]["matcher"] == OLD
+    assert _record(home, RID).history[-1]["registered_matcher"] == OLD
