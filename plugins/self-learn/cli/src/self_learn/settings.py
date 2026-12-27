@@ -583,6 +583,11 @@ def _try_override(home: Path | str, setting: Setting) -> tuple[SettingValue, str
 ACCOUNT_ORDER = "anthropic-key, openai, plan, gemini"
 
 
+def _opened_ok(value: object) -> bool:
+    from .accounts import approvals
+    return approvals.valid(value)
+
+
 def account_order(value: object) -> tuple[str, ...]:
     if not isinstance(value, str):
         return ()
@@ -1328,8 +1333,8 @@ REGISTRY: tuple[Setting, ...] = (
     Setting(
         "accounts.opened", None, "accounts", "opened", "str", "",
         "short jobs approved for other models after a trial",
-        validate=lambda v: "",
-        accepts=lambda v: v == "", accepts_hint="no routes can open until a successful trial is recorded",
+        validate=lambda v: v if _opened_ok(v) else "",
+        accepts=_opened_ok, accepts_hint="use step:tier=account:model@trial, once per step, tier and account",
         tier="C", override_channel=False,
     ),
     Setting(
@@ -2687,11 +2692,9 @@ def _now_line(home: Path | str, setting: Setting) -> str | None:
         return ask.who_pays(home, by="service" if reads.answering.get() else "command")
     if setting.name != "accounts.order":
         return None
-    from datetime import datetime, timezone
+    from .accounts import display
 
-    from .accounts import money  # deferred: it imports this module
-
-    return money.sentence(home, datetime.now(timezone.utc))
+    return display.now_line(Path(home))
 
 
 def preflight(home: Path | str) -> list[SettingRow]:
@@ -3224,7 +3227,8 @@ def _plain_scalar(value: object) -> object:
 
 
 def config_set(
-    home: Path | str, name: str, raw_value: str, *, note: str | None = None
+    home: Path | str, name: str, raw_value: str, *, note: str | None = None,
+    confirmations: list[str] | None = None,
 ) -> Setting:
     """`self-learn config set <name> <value>`'s backing function:
     validate `raw_value` THROUGH the registry's own parser and
@@ -3351,14 +3355,26 @@ def config_set(
     # otherwise reintroduce for every float-kind setting).
     is_set, current_value = config.present(home, setting.config_section, setting.config_key)
     current_value = _plain_scalar(current_value)
+    from .accounts import approvals
+    proof = None
+    if name == "accounts.opened":
+        proof, lines = approvals.verify(home,final,note)
+        if confirmations is not None:
+            confirmations.extend(lines)
     if is_set and type(current_value) is type(final) and current_value == final:
+        if proof is not None:
+            approvals.publish(home,proof)
         return setting
 
     message = f"self-learn: config set {name}={final!r}"
     with intents.ledger_write(home) as recovered:  # S-62: checks for a pre-existing STOP first
         intents.announce_recovered(recovered)
+        if proof is not None:
+            approvals.publish(home,[])
         path = config.set_leaf(home, setting.config_section, setting.config_key, final)
         _commit_or_half_written(home, [path], message, note)
+        if proof is not None:
+            approvals.publish(home,proof)
     return setting
 
 
@@ -3429,6 +3445,9 @@ def config_unset(home: Path | str, name: str, *, note: str | None = None) -> tup
     message = f"self-learn: config unset {name}"
     with intents.ledger_write(home) as recovered:  # S-62: checks for a pre-existing STOP first
         intents.announce_recovered(recovered)
+        if name=="accounts.opened":
+            from .accounts import approvals
+            approvals.publish(home,[])
         removed = config.unset_leaf(home, setting.config_section, setting.config_key)
         if not removed:
             # Raced away between the pre-flight read and the lock (another

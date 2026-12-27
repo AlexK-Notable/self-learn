@@ -558,35 +558,35 @@ def test_setting_the_limit_again_lets_the_key_be_tried_again(paid, monkeypatch, 
 # ---------------------------------------------------------------- what is shown
 
 
-def doctor_row(home):
-    return next(row for row in provider.preflight(home) if row.name == "reader-billing")
+def doctor_row(home, name="anthropic-key"):
+    from self_learn.accounts import display
+
+    return next(provider.Row(name=n, verdict=v, detail=d) for v, n, d in display.doctor_rows(home) if n == name)
 
 
 def test_doctor_and_the_settings_say_the_route_and_the_estimate(home, monkeypatch, capsys):
-    assert doctor_row(home).verdict == "INFO"
-    assert doctor_row(home).detail == (
-        "In use: the plan login. API key present: no. Spent on the key this month: about $0.00 of $200.00. "
-        "The reader is switched off.")
+    assert "No host key" in doctor_row(home).detail
+    assert doctor_row(home, "occasions.read").detail == "plan"
     configure(home, route="api", reader_enabled=False)
-    assert doctor_row(home).verdict == "INFO"
+    assert doctor_row(home, "occasions.read").detail == "plan"
     configure(home, route="api", reader_enabled=True)
-    missing = doctor_row(home)
-    assert missing.verdict == "PASS" and "the plan login" in missing.detail
+    missing = doctor_row(home, "occasions.read")
+    assert missing.verdict == "OK" and missing.detail == "plan"
     configure(home, route="api", reader_enabled=True, order="anthropic-key")
-    missing = doctor_row(home)
-    assert missing.verdict == "WARN"
-    assert "API key present: no." in missing.detail and keys.ANTHROPIC in missing.detail
+    assert doctor_row(home, "occasions.read").verdict == "WARN"
+    assert "No host key" in doctor_row(home).detail and keys.ANTHROPIC in doctor_row(home).detail
 
     monkeypatch.setenv(keys.ANTHROPIC, OURS)
     now = datetime.now(timezone.utc)
     money.settle(home, money.reserve(home, "reader", "sonnet", 1, now), MEASURED, now)
-    line = "In use: the API key. API key present: yes. Spent on the key this month: about $0.44 of $200.00."
-    assert (doctor_row(home).verdict, doctor_row(home).detail) == ("PASS", line)
+    line = "Anthropic estimate $0.44 of $200.00."
+    assert doctor_row(home).verdict == "OK" and line in doctor_row(home).detail
+    assert doctor_row(home, "occasions.read").detail == "anthropic-key"
     assert line in next(r.detail for r in settings.preflight(home) if r.name == "accounts.order")
     rows = {row["name"]: row["now"] for row in cli.config_rows(home)}
-    assert rows.pop("accounts.order") == line
+    assert line in rows.pop("accounts.order")
     assert "use your Claude plan" in rows.pop("provider.name") and not any(rows.values())
-    for command in (["doctor", "invocation"], ["doctor", "settings"], ["config", "get", "--json"]):
+    for command in (["doctor", "accounts"], ["doctor", "settings"], ["config", "get", "--json"]):
         cli.main(command)
     said = capsys.readouterr()
     assert line in said.out and OURS not in said.out + said.err
@@ -596,9 +596,10 @@ def test_doctor_warns_when_not_even_one_call_fits_under_the_limit(home, monkeypa
     monkeypatch.setenv(keys.ANTHROPIC, OURS)
     configure(home, route="api", reader_enabled=True, api_monthly_usd=0.10, order="anthropic-key")
     row = doctor_row(home)
-    assert row.verdict == "WARN" and "one call could cost $4.16" in row.detail and "Raise it" in row.detail
+    assert row.verdict == "WARN" and "one call could cost $0.72" in row.detail and "Raise the limit" in row.detail
+    assert "one call could cost $4.16" in doctor_row(home, "occasions.read").detail
     configure(home, route="api", reader_enabled=True, api_monthly_usd=4.20)
-    assert doctor_row(home).verdict == "PASS"
+    assert doctor_row(home).verdict == "OK"
 
 
 def test_the_running_host_is_asked_whether_it_has_the_key(home, monkeypatch):
@@ -609,11 +610,13 @@ def test_the_running_host_is_asked_whether_it_has_the_key(home, monkeypatch):
     monkeypatch.setattr(keys, "_held", {keys.ANTHROPIC: OURS})
     serve.write_heartbeat(folder, pid=os.getpid() + 1, next_job=None)
     monkeypatch.setattr(keys, "_held", {})
-    assert money.status(home, NOW)["key_present"] and doctor_row(home).verdict == "PASS"
+    assert money.status(home, NOW)["key_present"] and doctor_row(home).verdict == "WARN"
+    assert "from this shell" in doctor_row(home).detail
     assert OURS not in serve.heartbeat_path(folder).read_text()
     serve.write_heartbeat(folder, pid=os.getpid() + 1, next_job=None)
     monkeypatch.setenv(keys.ANTHROPIC, OURS)  # in this shell only: the reader would not have it
     assert not money.status(home, NOW)["key_present"] and doctor_row(home).verdict == "WARN"
+    assert doctor_row(home, "occasions.read").verdict == "WARN"
 
 
 def test_an_echoed_key_is_written_and_shown_nowhere(paid, launches, tmp_path, capfd, caplog):

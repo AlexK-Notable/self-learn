@@ -277,10 +277,8 @@ def test_uncertain_login(home, monkeypatch, status):
     assert payer.check(home, "claude", {"ANTHROPIC_API_KEY": "x"}, "anthropic-key")
     (note,) = notices.all_notices(home)
     assert "confirm" in note.text and "private address" not in payer.path(home).read_text()
-    from self_learn import provider
-
-    row = provider._reader_billing_row(home)
-    assert row.verdict == "WARN" and "confirm" in row.detail
+    from self_learn.accounts import display
+    assert any(v=="WARN" and "confirm" in detail for v,_,detail in display.doctor_rows(home))
     monkeypatch.setattr(payer, "auth_status", lambda *a: {"authMethod": "claude.ai", "apiProvider": "firstParty"})
     assert payer.check(home, "claude", {}, "plan", force=True) is None
     # Confirming the login cannot resolve the other, paid check.
@@ -548,8 +546,9 @@ def test_paid_timeout_warns_and_recovers(home, monkeypatch):
         with pytest.raises(CallFailed):
             money.reserve(home, "reader", "sonnet", 10, NOW)
     assert probes == [100]
-    row = provider._reader_billing_row(home)
-    assert row.verdict == "WARN" and "TimeoutError" in row.detail and "key" in row.detail
+    # Reading the warning alone must not force another probe as doctor accounts does.
+    detail = payer.warning(home)
+    assert detail and "TimeoutError" in detail and "key" in detail
     assert len(notices.all_notices(home)) == 1
     clock[0] = 401
     assert money.reserve(home, "reader", "sonnet", 10, NOW)
@@ -571,8 +570,8 @@ def test_explicit_bedrock_uncertain_still_runs(home, launches, monkeypatch, answ
 
     monkeypatch.setattr(payer, "auth_status", probe)
     assert session(home).ok and launches.take()
-    row = provider._reader_billing_row(home)
-    assert row.verdict == "WARN" and "Bedrock" in row.detail
+    from self_learn.accounts import display
+    assert any(v=="WARN" and "Bedrock" in detail for v,_,detail in display.doctor_rows(home))
 
 
 def test_explicit_bedrock_other_confirmed_provider_held(home, launches, monkeypatch):

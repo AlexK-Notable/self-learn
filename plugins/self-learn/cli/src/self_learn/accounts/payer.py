@@ -141,8 +141,10 @@ def _notice(home: Path | str, data: Mapping[str, Any]) -> None:
     pending = {
         r["uncertain"]: r
         for r in data.values()
-        if isinstance(r, dict) and r.get("uncertain") in ("anthropic-key", "plan", "bedrock")
-        and type(r.get("at")) in (int, float) and 0 <= _now() - r["at"] < 86400
+        if isinstance(r, dict)
+        and r.get("uncertain") in ("anthropic-key", "plan", "bedrock")
+        and type(r.get("at")) in (int, float)
+        and 0 <= _now() - r["at"] < 86400
     }
     if not pending:
         notices.clear_health(home, project=project, key="claude-payer")
@@ -166,6 +168,7 @@ def check(
     *,
     deadline: float | None = None,
     force: bool = False,
+    notify: bool = True,
 ) -> str | None:
     target = path(home)
     lock = target.with_suffix(".lock")
@@ -200,10 +203,12 @@ def check(
             except OSError:
                 # A failure to cache must not turn a definite answer into permission.
                 pass
-            _notice(home, data)
+            if notify:
+                _notice(home, data)
             return reason
     except (OSError, ValueError, OverflowError, RecursionError) as exc:
-        _notice(home, {slot: {"uncertain": account, "error": type(exc).__name__, "at": _now()}})
+        if notify:
+            _notice(home, {slot: {"uncertain": account, "error": type(exc).__name__, "at": _now()}})
         return _decision({}, env, account)[0]
 
 
@@ -215,8 +220,36 @@ def startup(home: Path | str) -> None:
 
 
 def warning(home: Path | str) -> str | None:
-    """Read-only for the doctor. The health notice outlives a short command."""
-    for notice in notices.all_notices(home):
-        if notice.id == notices.notice_id(notice.project, notices.SOURCE_HEALTH, "claude-payer"):
-            return keys.clean(notice.text)
+    """Read the current warning without sending, storing or clearing a notice."""
+    try:
+        data = json.loads(path(home).read_bytes())
+        if not isinstance(data, dict):
+            return None
+        rows = []
+        for row in data.values():
+            if (
+                not isinstance(row, dict)
+                or type(row.get("at")) not in (float, int)
+                or not 0 <= _now() - row["at"] < 86400
+            ):
+                continue
+            account = row.get("uncertain")
+            if account in ("anthropic-key", "plan", "bedrock"):
+                got = ", ".join(f"{k}={str(row[k])[:40]}" for k in (*_FIELDS, "error") if k in row)
+                rows.append(f"{'Bedrock' if account == 'bedrock' else account} ({got or 'no recognised fields'})")
+        if rows:
+            return keys.clean("Could not confirm who pays for " + ", ".join(rows) + ".")
+    except (OSError, ValueError, RecursionError, OverflowError):
+        pass
     return None
+
+
+def saved(home: Path | str, env: Mapping[str, str]) -> tuple[dict[str, Any], int]:
+    try:
+        row = json.loads(path(home).read_bytes())[_slot(env)]
+        age = _now() - row["at"]
+        if isinstance(row, dict) and age >= 0:
+            return row, int(age)
+    except (ValueError, TypeError, OSError, KeyError, OverflowError, RecursionError):
+        pass
+    return {}, 0

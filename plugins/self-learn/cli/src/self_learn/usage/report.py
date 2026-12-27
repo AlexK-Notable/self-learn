@@ -143,6 +143,9 @@ def render(home: Path, *, as_json: bool) -> int:
     with suppress(Exception):  # the day's upkeep does it too, and says when it cannot
         imports.estimate_again(home)
     found = status(home)
+    from ..accounts import display
+
+    found["accounts"] = display.month(home, datetime.now(timezone.utc), counts=True)
     if as_json:
         print(json.dumps(found, indent=2, sort_keys=True))
         return 0 if found["state"] != "unreadable" else 1
@@ -152,6 +155,11 @@ def render(home: Path, *, as_json: bool) -> int:
             print(f"{job:<14}{row['runs']:>8}{row['calls']:>8}  {row['last'][:16].replace('T', ' ')}")
         print(f"Daily copy: {(found['copied_at'] or 'none yet')[:16].replace('T', ' ')}")
         print(f"File: {found['path']}")
+    print("Accounts this month (UTC)")
+    for account, item in found["accounts"].items():
+        counts = ("Counts unavailable" if item["answered"] is None else
+                  f"{item['answered']} answered, {item['went_on']} went on")
+        print(f"{account} — {counts}. {display.estimate(account, item)}")
     for verdict, _name, detail in doctor_rows(home):
         print(f"{verdict}: {detail}", file=sys.stdout if verdict == "OK" else sys.stderr)
     return 0 if found["state"] != "unreadable" else 1

@@ -57,8 +57,8 @@ GROUPS: tuple[Group, ...] = (
     Group("asked", "Answers and chats you start",
           "Self-learn does this work only when you ask it something.", False),
     Group("accounts", "Who pays for model calls",
-          "These limits are for short jobs such as titles and reading your conversations. No job uses OpenAI or Gemini "
-          "for answers yet. OpenAI keeps what it is sent for up to 30 days to look for abuse, longer if a law requires "
+          "Self-learn sends short jobs such as titles and reading your conversations to these accounts in order, "
+          "each up to its monthly limit. OpenAI keeps what it is sent for up to 30 days to look for abuse, longer if a law requires "
           "it or to prevent harm, and does not train on it unless data sharing was switched on in your OpenAI account. "
           "Google keeps it for 55 days for the same purpose and may hold parts of it for up to a day to answer faster. "
           "It does not train on it when the key belongs to a paid project. From an unpaid one it may use it, and people "
@@ -199,6 +199,7 @@ _TABLE: dict[str, Plain] = {
         "if you enabled them. No limit here covers those credits.", cost="yes"),
     "accounts.opened": _p("accounts", "Jobs tried on other models",
         "A job goes to OpenAI or Google only after you approve its answers in a trial. "
+        "Use accounts trial to compare answers, then config set with --note to record your judgment. "
         "Each entry names the job, model and trial. An API key can then be charged. Empty keeps all jobs on Claude.", cost="yes"),
     "accounts.gemini_paid_project": _p("accounts", "The Gemini key belongs to a paid project",
         "Self-learn can ask Google for answers only after you confirm in Google AI Studio that billing is on "
@@ -217,7 +218,7 @@ _TABLE: dict[str, Plain] = {
         "estimate. At the limit its work goes to the next account. With 0 it never uses the key for answers. "
         "A limit set at Google itself is the safest stop. The weekly search’s embeddings have a limit of their own.",
         cost="yes"),
-    "occasions.route": _p("occasions", "Where the search for lesson use runs",
+    "occasions.route": _p("accounts", "Where the search for lesson use runs",
         "Self-learn reads work and checks where lessons applied. With “auto” it asks the accounts in order. "
         "With “subscription” it stays on your Claude plan. The old value “api” means “auto”. An API key can be charged in auto mode.", cost="yes"),
     "occasions.api_monthly_usd": _p("accounts", "Monthly limit for the Anthropic key",
