@@ -990,6 +990,11 @@ REGISTRY: tuple[Setting, ...] = (
         ),
     ),
     sizing_knob(
+        "miner.read_tokens",
+        default=250_000,
+        description="estimated tokens of the outline and required pages before the miner splits a session",
+    ),
+    sizing_knob(
         "miner.max_sessions_per_run",
         default=30,
         description="sessions the session engine calls in one run; the rest wait behind their cursors for the next run",

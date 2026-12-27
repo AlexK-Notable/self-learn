@@ -1,4 +1,4 @@
-<!-- method-version: 3 -->
+<!-- method-version: 4 -->
 # Session miner method
 
 Read one session. Judge only the lines marked new. Find durable lessons,
@@ -12,11 +12,17 @@ T<k> is the person's kth typed turn. A stretch is the agent's work after
 that turn and before the next one; stretch 0 precedes the first typed turn.
 L<n> is a physical line in the named transcript file. The spine shows every
 typed turn and short work summaries; already-mined lines are context only.
-`open_stretch` pages through the work. `find_similar_lessons` finds existing
+Before answering, use `open_stretch` on every new stretch marked OPEN,
+including T0, through the last page. Use after_turn=k for Tk. If the end of
+the outline lists specific pages, open just those pages. HIDDEN counts
+omissions in older context. Neither the last message nor the facts tell you
+what went wrong earlier in the work. `find_similar_lessons` finds existing
 lessons. `search_subagent` opens a brief, report and matching lines only;
 its L<n> belongs to that subagent file, not the main session.
 
-Only the person's typed turns (`YOU`, role `user`) are their words.
+Only spans shown as `YOU` are the person's words. They include free answers
+in question forms and reasons for refusing tools or plans. Quote just the
+words shown as YOU, never a question, clicked option or refusal template.
 `AGENT` means the assistant. `AGENT-WRITTEN` means another agent's text
 recorded as a typed turn, including a dispatched brief or accepted suggestion;
 it is neither the person nor the assistant's own reply. `RELAY`, `TOOL_RESULT`

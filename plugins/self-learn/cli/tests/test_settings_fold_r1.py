@@ -204,6 +204,7 @@ _LITERAL_CONFIG_FIRST_NAMES = frozenset(
         "miner.engine",  # new miner R2: the runner switch between the two engines
         "miner.parallel",  # new miner R2
         "miner.spine_tokens",  # new miner R2
+        "miner.read_tokens",  # S-NEXT-a1: split long reads
         "miner.max_sessions_per_run",  # new miner R2
         "miner.max_run_usd",  # new miner R2
         "refs.transcript_roots",  # U1 (checked pointer), 2026-09-26

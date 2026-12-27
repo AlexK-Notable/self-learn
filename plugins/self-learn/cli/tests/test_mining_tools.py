@@ -98,8 +98,8 @@ def test_t1_definitions_pin():
 def test_method_pin_and_required_parts():
     path = Path(__file__).resolve().parents[2] / "skills/self-learn/references/miner-method.md"
     method = path.read_text(encoding="utf-8")
-    assert hashlib.sha256(method.encode()).hexdigest() == "c0367bd2d8d357e592c059e947457dc04c2a9328deceda713a0ee2de64f94b37"
-    assert method.startswith("<!-- method-version: 3 -->")
+    assert hashlib.sha256(method.encode()).hexdigest() == "c67d4bd6ee99b34212c9d2f0bf2a4ecb7fc01f20a64811697850b870147e1f06"
+    assert method.startswith("<!-- method-version: 4 -->")
     for text in ("within this session", "verification.how", "incident_cost.text", "## Context",
                  "AGENT-WRITTEN", "bad-brief", "left-brief", "unchecked-report", "FLAG",
                  "suspected-compliance", "suspected-violation", "cannot-tell", "each one line",
