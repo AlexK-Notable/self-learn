@@ -45,7 +45,7 @@ from ..invocation.contract import McpTool, McpToolset, ToolReply
 from ..primitives import fsops, names
 from .. import provenance, refs, usage
 from ..scan import redact
-from . import spine as spine_mod, waiting
+from . import contract, spine as spine_mod, waiting
 from .tracker import WORKER_LABEL, Project, Tracker, TrackerError, TrackerRefused
 
 __all__ = [
@@ -280,7 +280,8 @@ class SenderIncomplete(ValueError):
     read a source): data unavailable, unlike a bad tool argument."""
 
 
-def _entry_texts(entry: Mapping[str, Any], sent: provenance.SentIndex | None = None) -> list[tuple[str, str]]:
+def _entry_texts(entry: Mapping[str, Any], sent: provenance.SentIndex | None = None,
+                 interactive: Sequence[str] = ()) -> list[tuple[str, str]]:
     """``(role label, text)`` pairs a search may match in one transcript
     row: what the person typed, what the assistant wrote, and the gist of
     each tool call (its command, path or description). Tool output is left
@@ -305,6 +306,8 @@ def _entry_texts(entry: Mapping[str, Any], sent: provenance.SentIndex | None = N
         role = refs.role_of(dict(entry), sent=sent)
         if sent is not None and refs.needs_sender_retry(dict(entry), sent):
             raise SenderIncomplete("sender evidence is incomplete")
+        if role == "tool_result":
+            return [("YOU", text) for text in interactive]
         label = {"user": "YOU", "agent": "AGENT-WRITTEN"}.get(role, "RELAY")
         if isinstance(content, str):
             out.append((label, content))
@@ -352,8 +355,21 @@ def _repository(item: Mapping[str, Any]) -> str:
     """The quoted line's directory, never a model-supplied path or command.
     No checkout, filters, lazy fetch, optional locks or external diffs."""
     folder = item.get("cwd")
-    if not isinstance(folder, str) or not Path(folder).is_absolute() or not Path(folder).is_dir():
+    if not isinstance(folder, str) or not Path(folder).is_absolute():
         return "Repository unavailable for this item."
+    path = Path(folder)
+    removed = not path.is_dir()
+    if removed:
+        # Claude worktrees name their parent repository. An arbitrary
+        # missing directory does not, even if it has a Git ancestor.
+        for ancestor in path.parents:
+            if ancestor.name == "worktrees" and ancestor.parent.name == ".claude":
+                parent = ancestor.parent.parent
+                if (parent / ".git").exists():
+                    folder = str(parent)
+                    break
+        else:
+            return "Repository unavailable for this item."
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="")
 
@@ -364,7 +380,7 @@ def _repository(item: Mapping[str, Any]) -> str:
             cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             timeout=5, check=True,
         )
-        return redact(result.stdout.decode("utf-8", "replace"))[0].strip()
+        return redact(result.stdout.decode("utf-8", "replace"))[0].rstrip()
 
     def bounded(text: str, size: int) -> str:
         return text if len(text) <= size else text[:size] + "\n[more omitted]"
@@ -383,11 +399,24 @@ def _repository(item: Mapping[str, Any]) -> str:
             except subprocess.CalledProcessError:
                 lines.append(f"Unknown or ambiguous commit {ref}")
         when = _parse(item.get("entry_ts"))
-        since = ["--since=" + (when - timedelta(days=1)).isoformat()] if when else []
-        history = read("log", "--all", "-40", *since, "--no-ext-diff", "--no-textconv", "--no-renames",
-                       "--format=%h %cI %d %s", "--name-only", "--")
-        lines.extend(["Recent commits and files (up to 40, including the day before the item)",
-                      bounded(history, 6500) or "(none in this view)"])
+
+        def history(*window: str) -> str:
+            return read("log", "--all", "-40", *window, "--no-ext-diff", "--no-textconv", "--no-renames",
+                        "--format=%h %cI %d %s", "--name-only", "--")
+
+        if when:
+            near = history("--since=" + (when - timedelta(days=1)).isoformat(),
+                           "--until=" + (when + timedelta(hours=6)).isoformat())
+            lines.extend(["Around the item (day before to six hours after, up to 40 commits)",
+                          bounded(near, 4000) or "(none in this view)"])
+        lines.extend(["Newest commits and files (up to 40)", bounded(history(), 4000) or "(none in this view)"])
+        if removed:
+            lines.insert(0, "Worktree removed. HEAD and status below belong to the parent checkout.")
+        try:
+            state = read("status", "--porcelain", "--ignore-submodules=all")
+            lines.extend(["Working tree (submodules excluded)", bounded(state, 2000) or "(clean)"])
+        except subprocess.SubprocessError:
+            lines.append("Working tree state unavailable.")
         return "\n".join(lines)
     except (OSError, subprocess.SubprocessError):
         return "Repository unavailable. No conclusion about completion."
@@ -479,7 +508,7 @@ class CheckTools:
         },
         {
             "name": "repository",
-            "description": "Read recent local commits, paths, branches and remote-tracking refs in this item's repository.",
+            "description": "Read working tree status, local commits near the item and now, branches and remote-tracking refs in this item's repository.",
             "input_schema": {"type": "object", "properties": {
                 "item": {"type": "string", "pattern": "^T[0-9]{1,2}$"}},
                 "required": ["item"], "additionalProperties": False},
@@ -603,7 +632,9 @@ class CheckTools:
             if rarest not in raw.lower():
                 continue
             same = own.name == f.name
-            for n, line in enumerate(raw.decode("utf-8", errors="replace").split("\n"), 1):
+            lines = raw.decode("utf-8", errors="replace").split("\n")
+            turns = None
+            for n, line in enumerate(lines, 1):
                 if same and n <= int(item.get("line") or 0):
                     continue
                 low = line.lower()
@@ -619,7 +650,13 @@ class CheckTools:
                 if not same and (ts is None or ts.timestamp() <= after_epoch):
                     continue
                 sent = self.sender_index() if entry.get("type") in ("user", "attachment") and self.sender_index else None
-                for role, text in _entry_texts(entry, sent):
+                # Only parse the form history on a candidate interactive hit.
+                # The question can be before the search boundary. An SDK
+                # marker anywhere in the session rules out interactive results.
+                result = entry.get("toolUseResult")
+                if turns is None and ("userFeedback" in entry or isinstance(result, dict) and "questions" in result):
+                    turns = contract.typed_turns([refs._entry(row) for row in lines], sent)
+                for role, text in _entry_texts(entry, sent, turns.get(n, ()) if turns else ()):
                     if all(t in text.casefold() for t in terms):
                         when = ts.astimezone().strftime("%Y-%m-%d %H:%M") if ts else "?"
                         tag = "same session" if same else f"session {f.stem}"
