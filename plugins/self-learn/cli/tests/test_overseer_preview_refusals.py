@@ -132,6 +132,11 @@ def test_a_maintenance_pair_whose_preview_refuses_its_line_is_not_recorded(env, 
     assert "a catalogue change whose preview refuses a line is not recorded" in refused, refused
     assert "simulated preview refusal" in refused, refused
     assert "case-fine.yaml" not in refused, refused
+    stage = tmp_path / "next-review"
+    overseer_run._full_inputs(env.home, stage, (), [], answers_since=None)
+    previous = "\n".join(overseer_run._yaml_mapping(stage / "previous-refusals.yaml")["refusals"])
+    assert "case-refused.yaml" in previous and a in previous and "simulated preview refusal" in previous
+    assert "case-fine.yaml" not in previous
 
 
 def test_phase_b_reads_every_lesson_record_and_phase_a_none(tmp_path, monkeypatch):

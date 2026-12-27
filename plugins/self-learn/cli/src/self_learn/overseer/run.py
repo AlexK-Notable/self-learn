@@ -918,6 +918,10 @@ made since your last completed run, newest first, each with its kind: question o
 it may be empty, with the user's chosen options and feedback clicks beside them), and
 {OPEN_ASKS_FILE} (the questions still open from earlier runs, and stale approvals);
 projects.yaml lists the projects a notice may name.
+Read previous-refusals.yaml before proposing changes. It names decisions the runner refused in
+your last finished review and explains why. Do not repeat a refused move unchanged. Check the
+current lesson and show what resolves the refusal, or leave the move out. A refused sheet item
+does not undo the other items. If the record is unavailable, say what you could not verify.
 {LESSONS_DIR}/lrn-<id>.md is the current record of every lesson in the ledger: its status, routing,
 history, and loaded text (## Trigger and ## Instruction). Read the record of any lesson you name or
 compare, such as both members of a near-duplicate pair in health.yaml, before you decide on it; a
@@ -1877,6 +1881,66 @@ def _stage_citing(home: Path, stage: Path, answers: list[dict[str, Any]]) -> int
     return staged
 
 
+def _decision_refusals(manifest: dict[str, Any]) -> list[str]:
+    """Only runner evidence. The report mixes the runner's corrections with
+    the model's own claims, and the previous run's journal stays private."""
+    # A pair dropped before apply never enters cases. The runner commits
+    # these lines alongside unrelated notes about questions and findings.
+    lines = [
+        line for line in manifest.get("runner_notes") or []
+        if isinstance(line, str) and re.match(r"^(case|sheet)(-.*)?\.yaml\b", line)
+        and (": dropped" in line or ": not applied" in line)
+    ]
+    for registration in manifest.get("registrations") or []:
+        if registration.get("result") == "refused":
+            lines.append(f"Register {registration['path']}: refused — {registration.get('reason') or 'unknown reason'}")
+    for op in manifest.get("maintenance") or []:
+        if op.get("state") == "refused":
+            payload = op.get("payload") or {}
+            target = payload.get("id") or payload.get("target") or payload.get("title") or op["id"]
+            error = (op.get("result") or {}).get("error") or "unknown reason"
+            lines.append(f"User model {payload.get('action', 'add')} {target}: refused — {error}")
+    for recipe in (manifest.get("cases") or {}).values():
+        lines.extend(recipe.get("case_refusals") or [])
+        skill = recipe.get("skill") or {}
+        if skill.get("state") in ("refused", "retry") and skill.get("line"):
+            lines.append(skill["line"])
+        # A receipt can carry only the reason. Reattach the item that
+        # failed, even if the other lines on the same sheet succeeded.
+        items = {item["n"]: item for item in recipe.get("items") or []}
+        for result in recipe.get("dispositions") or []:
+            if result.get("state") not in ("refused", "unresolved-host", "stopped"):
+                continue
+            n = result["n"]
+            item = items[n]
+            reason = result.get("detail") or result.get("kind") or "no reason recorded"
+            lines.append(
+                f"{recipe['sheet_name']} item {n} ({item['verb']} {item['id']}): "
+                f"{result['state']} — {reason}"
+            )
+    return [scan.redact(line)[0] for line in lines]
+
+
+def _previous_refusals(home: Path) -> dict[str, Any]:
+    """The last terminal review, including same-day reruns. A failed
+    attempt can overwrite latest-report.md without making any decisions."""
+    try:
+        last = max(
+            (m for m in _committed_overseer_manifests(home)
+             if m.get("status") in _TERMINAL_RUN_STATUSES and isinstance(m.get("started"), str)),
+            key=lambda m: _iso_epoch(m["started"]) or 0, default=None,
+        )
+        if last is None:
+            return {"run": None, "refusals": []}
+        # The calendar cache deliberately keeps only terminal headers.
+        manifest = execution_evidence.read_manifest(home, last["run_id"])
+        if manifest.get("actor") != "overseer" or manifest.get("run_id") != last["run_id"]:
+            raise ValueError("wrong review")
+        return {"run": last["run_id"], "refusals": _decision_refusals(manifest)}
+    except (gitops.GitOpsError, ValueError, TypeError, KeyError, AttributeError):
+        return {"state": "unavailable"}
+
+
 def _full_inputs(
     home: Path, stage: Path, selected: tuple[str, ...], parked_rows: list[dict[str, Any]],
     *, answers_since: str | None, notes: list[str] | None = None,
@@ -1895,6 +1959,7 @@ def _full_inputs(
         case_id = row["case"]
         _write_stage(stage, parked_dir / f"{case_id}.md", cases.show(home, case_id, evidence_only=False).to_text() + "\n")
     _stage_lessons(home, stage)
+    _write_stage(stage, stage / "previous-refusals.yaml", _yaml_text(_previous_refusals(home)))
     _write_stage(stage, stage / "user-model.yaml", _yaml_text(user_model.show(home)))
     _write_stage(stage, stage / HOW_THEY_DECIDE, portrait_view.for_agents(home) + "\n")
     # S-122 (§3.8): the person's option clicks, labelled
@@ -5393,8 +5458,8 @@ def _prepare_manifest(
         # withdrew as moot ({id, why}); the finalize applies them under its
         # lock, against the index as it stands then.
         "withdraw": [dict(row) for row in (withdraw or [])],
-        # Runner lines for "Refused / could not do" that refuse no decision
-        # (a dropped question). Carried here so a resume's report has them.
+        # Runner notes include pairs and lines dropped before apply, as
+        # well as other notes such as a dropped question.
         "runner_notes": notes,
         # The run's journal, already secret-scanned (a hit is the stub), so
         # a resume can put it back in the rebuilt stage the way the report
@@ -7176,15 +7241,19 @@ def _execute_manifest(
             )
             receipt = {"state": "case-refused", "reason": rule}
             pair_refused = True
-            refusals.append(
+            case_refusals = [
                 f"{recipe['case_name']} (successor {case_id}): refused by the case "
                 f"writer — {rule}; its sheet {recipe['sheet_name']} was not applied"
-            )
+            ]
             # SK3 fix round 1 (gate r1): the pair's skill was written before
             # its case was refused. The write is not undone; say so.
             skill_line = _skill_written_case_refused(recipe, case_id)
             if skill_line is not None:
-                refusals.append(skill_line)
+                case_refusals.append(skill_line)
+            # The item details alone lose the case writer's reason, and
+            # a sheetless skill pair has no dispositions at all.
+            recipe["case_refusals"] = case_refusals
+            refusals.extend(case_refusals)
         except _SkillRefused as exc:
             # SK3: the skill write was refused, so the pair is dropped:
             # its case is not recorded and no line of its sheet is applied.
