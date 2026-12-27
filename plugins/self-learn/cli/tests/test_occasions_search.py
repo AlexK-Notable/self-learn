@@ -9,7 +9,7 @@ from self_learn import ask, hosts, miner, occasions
 from self_learn.index import gemini, registry
 from self_learn.index.fake import FakeEmbeddingProvider
 from self_learn.invocation.fake import Exits, FakeBackend, Text, TimesOut
-from self_learn.occasions import call, job, presence, search, spend, states, store
+from self_learn.occasions import call, job, presence, reader, search, spend, states, store
 from self_learn.primitives import chrono
 from test_usage_limits import noted  # noqa: F401
 from support import make_home
@@ -79,6 +79,7 @@ def test_empty_then_scoped_month_with_no_key(home, db, monkeypatch):
     assert any("key" in line and "keywords alone" in line and "miss" in line for line in said)
     clues, judge = fake.prompts
     assert clues.startswith(occasions.SEARCH_CLUE_OPENING) and judge.startswith(occasions.SEARCH_JUDGE_OPENING)
+    assert reader.rules() in fake.doctrines[1] and reader.rules() in reader._method() and "PLACED LATER" not in reader.rules()
     assert all(miner._is_self_prompt(text) for text in fake.prompts + fake.doctrines)
     assert all(word + " docker" in judge for word in ("skipped", "failed", "expired", "read"))
     assert all(word + " docker" not in judge for word in ("duplicate", "before", "stale", "outside"))

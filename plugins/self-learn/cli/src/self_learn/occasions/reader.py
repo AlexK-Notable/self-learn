@@ -185,10 +185,20 @@ def rank(home: Path, store: Store, now: datetime) -> dict[str, int]:
 # ------------------------------------------------------------------ the calls
 
 
+def _method() -> str:
+    return (worker.package_skill_refs() / METHOD).read_text(encoding="utf-8")
+
+
+def rules() -> str:
+    """What counts as a moment and how it went: the weekly search's judge goes by the same."""
+    method = _method()
+    return method[method.index("## What counts"):method.index("## What to report")].strip()
+
+
 def doctrine(lessons: Lessons) -> tuple[str, str]:
     """``(text, method version)``: what every call of a night is told, the
     same bytes for all of them, so that one call's cache serves the others."""
-    method = (worker.package_skill_refs() / METHOD).read_text(encoding="utf-8")
+    method = _method()
     found = _VERSION_RE.search(method)
     text = _VERSION_RE.sub("", method).strip()
     rows = "\n".join(map(lessons.row, lessons.shared))

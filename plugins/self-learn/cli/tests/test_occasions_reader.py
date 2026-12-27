@@ -275,7 +275,7 @@ def test_a_call_says_which_lessons_came_after_which_pieces(desk):
 def test_a_reworded_method_gets_a_new_version():
     text = (reader.worker.package_skill_refs() / reader.METHOD).read_text(encoding="utf-8")
     assert (text.splitlines()[0], hashlib.sha256(text.encode()).hexdigest()) == (
-        "<!-- method-version: 3 -->", "28f0cf29bf8487cf1d2b1900937ac9016c470c8890ac3c41e940101d049d30b3")
+        "<!-- method-version: 4 -->", "add38e62941af1c984f39eef30f15f01f1f71b4e2a9cef85750831466fd1d39f")
 
 
 def test_a_run_cut_off_finishes_from_the_saved_answer(desk, monkeypatch):
