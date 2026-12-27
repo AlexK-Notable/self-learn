@@ -13,6 +13,8 @@ EXPORTED = "ANTHROPIC_API_KEY"
 NAMES = (ANTHROPIC, OPENAI, GEMINI, EMBED, EXPORTED)
 ACCOUNT = {"anthropic-key": ANTHROPIC, "openai": OPENAI, "gemini": GEMINI}
 _held: dict[str, str] = {}
+_PUBLIC = ("sk-ant-api03-", "sk-proj-", "sk-svcacct-", "sk-admin-", "AIzaSy")
+HELD = "The text contains a held API key. Nothing was sent."
 
 
 def hold() -> None:
@@ -56,36 +58,38 @@ class Stream:
     characters and their marks so even the end of a long match is hidden."""
 
     def __init__(self) -> None:
-        self._parts: dict[int, set[str]] = {}
-        self._wait = 4
+        self._whole: set[str] = set()
+        self._parts: set[str] = set()
         for name in NAMES:
             if key := get(name):
-                width = min(5, len(key))
-                # A public prefix alone identifies a provider. With even
-                # one following key character, conceal it as a single run.
-                prefix = next(
-                    (p for p in ("sk-ant-", "sk-proj-", "AIza") if key.startswith(p) and len(key) > len(p)), ""
-                )
-                if prefix:
-                    self._wait = max(self._wait, len(prefix))
-                    self._parts.setdefault(len(prefix) + 1, set()).add(key[: len(prefix) + 1])
-                self._parts.setdefault(width, set()).update(
-                    key[i : i + width] for i in range(len(key) - width + 1) if i + width > len(prefix)
-                )
+                self._whole.add(key)
+                prefix = next((p for p in _PUBLIC if key.startswith(p)), "")
+                self._parts.update(key[i : i + 5] for i in range(len(prefix), len(key) - 4))
         self._tail = ""
         self._marks = bytearray()
         self._hidden = False
 
     def feed(self, text: str, *, final: bool = False) -> str:
-        if not self._parts:
+        if not self._whole:
             return text
         raw = self._tail + text
         marks = self._marks + bytearray(len(text))
-        for width, parts in self._parts.items():
-            for i in range(len(raw) - width + 1):
-                if raw[i : i + width] in parts:
-                    marks[i : i + width] = b"\1" * width
-        stop = len(raw) if final else max(0, len(raw) - self._wait)
+        stop = len(raw) if final else max(0, len(raw) - 4)
+        for i in range(len(raw) - 4):
+            if raw[i : i + 5] in self._parts:
+                marks[i : i + 5] = b"\1" * 5
+        for key in self._whole:
+            i = raw.find(key)
+            while i >= 0:
+                marks[i : i + len(key)] = b"\1" * len(key)
+                i = raw.find(key, i + 1)
+            # Keep a possible whole key including its public beginning.
+            # Ordinary deltas still need only four characters of lookbehind.
+            if not final:
+                for n in range(min(len(raw), len(key) - 1), 4, -1):
+                    if raw.endswith(key[:n]):
+                        stop = min(stop, len(raw) - n)
+                        break
         self._tail, self._marks = raw[stop:], marks[stop:]
         out = []
         for ch, mark in zip(raw[:stop], marks[:stop]):

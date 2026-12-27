@@ -100,6 +100,16 @@ print(plan.pop("stderr", ""), file=sys.stderr, flush=True)
 transcript = Path(os.environ["SELF_LEARN_CLAUDE_DIR"], "projects", "p", fake_claude.SESSION_ID + ".jsonl")
 transcript.parent.mkdir(parents=True, exist_ok=True)
 transcript.write_text(json.dumps(plan))
+if plan.pop("synthetic", False):
+    assistant = fake_claude.assistant_message
+    def diagnostic(*args):
+        if plan.pop("earlier_reply", False):
+            fake_claude.emit(assistant("partial answer", "previous"))
+        event = assistant(plan["result"], "diagnostic")
+        event["message"].update(model="<synthetic>", usage=plan["usage"])
+        event["error"] = "rate_limit"
+        return event
+    fake_claude.assistant_message = diagnostic
 plain = fake_claude.result_message
 fake_claude.result_message = lambda **kw: dict(plain(**kw), **plan)
 sys.exit(fake_claude.main())
@@ -654,6 +664,24 @@ def failed(detail, failure="exit", **more):
 NOTHING = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
 
 
+def refused_result(detail):
+    message = ResultMessage(subtype="error", duration_ms=1, duration_api_ms=1, is_error=True, num_turns=1,
+                            session_id="s", result=detail, api_error_status=400, usage=NOTHING)
+    return _map_result_message(_spec("analyst", home=Path(".")), message, "", LOG_TEMPLATES["analyst"], EventLog())
+
+
+@pytest.mark.parametrize("earlier", [False, True])
+def test_synthetic_first_refusal_through_reader(paid, launches, earlier):
+    keys.hold()
+    launches.answers(is_error=True, synthetic=True, earlier_reply=earlier, usage=NOTHING, num_turns=1,
+                     api_error_status=429, total_cost_usd=0, result="API Error: Request rejected (429) rate limit")
+    with pytest.raises(CallFailed) as failure:
+        spawn_once(paid)
+    assert failure.value.sent and launches.take()[-1]["ANTHROPIC_API_KEY"] == "ours"
+    row, = json.loads(money._path(paid).read_text()).values()
+    assert bool(row["open"]) is earlier and row["api"]["usd"] == 0
+
+
 def ask_once(home, job="reader", **more):
     return call.answer(home, job=job, name="n1", doctrine="d" * 100_000, prompt="p" * 100_000, **more)
 
@@ -700,7 +728,7 @@ def test_a_call_that_never_started_costs_nothing_and_a_silent_one_keeps_its_book
     (lambda: failed("API Error: Request rejected (429) · This request would exceed your organization's rate limit.",
                     usage=NOTHING), 7.36),
     (lambda: failed("Prompt is too long", api_status=400), 7.36),
-    (lambda: failed("Prompt is too long", api_status=400, first_refusal=True, usage=NOTHING), 0),
+    (lambda: refused_result("Prompt is too long"), 0),
 ])
 def test_only_a_refusal_gives_a_booking_back(paid, monkeypatch, outcome, usd):
     Sessions(paid, monkeypatch, outcome())
@@ -713,7 +741,7 @@ def test_only_a_refusal_gives_a_booking_back(paid, monkeypatch, outcome, usd):
 
 def test_the_stop_and_the_booking_are_saved_together_or_the_owner_is_told(paid, monkeypatch):
     configure(paid, route="api", api_monthly_usd=20)
-    sessions = Sessions(paid, monkeypatch, *(failed(SPENT[0], usage=NOTHING, api_status=400, first_refusal=True) for _ in range(3)))
+    sessions = Sessions(paid, monkeypatch, *(refused_result(SPENT[0]) for _ in range(3)))
     write, broken, written = money.fsops.private_write, [], []
 
     def writing(path, text):
@@ -749,7 +777,7 @@ def test_a_refusal_after_midnight_stops_the_new_month(paid, monkeypatch):
             return cls.times.pop(0) if cls.times else datetime(2027, 1, 1, 0, 0, 30, tzinfo=timezone.utc)
 
     monkeypatch.setattr(call, "datetime", Clock)
-    Sessions(paid, monkeypatch, failed(SPENT[0], usage=NOTHING, api_status=400, first_refusal=True))
+    Sessions(paid, monkeypatch, refused_result(SPENT[0]))
     with pytest.raises(CallFailed, match="on 2027-01-01"):
         ask_once(paid)
     assert "on 2027-01-01" in money.refusal(paid, "reader", NEXT_MONTH)

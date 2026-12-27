@@ -55,7 +55,7 @@ __all__ = [
 
 FAILURE_CLASSES = ("transient", "safeguard", "environment", "content", "unclassified")
 
-_CONTENT_SUBTYPES = frozenset({"error_max_turns", "error_max_budget_usd"})
+_CONTENT_SUBTYPES = frozenset({"error_max_turns", "error_max_budget_usd", "held-key"})
 
 _SAFEGUARD = re.compile(r"safeguards? flagged|flagged by (?:our|the) safeguards", re.I)
 

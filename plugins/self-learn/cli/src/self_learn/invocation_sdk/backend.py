@@ -896,7 +896,7 @@ def _map_result_message(
             usage=usage,
             api_status=status,
             first_refusal=(status is not None and 400 <= status < 500 and not last_assistant_text
-                           and not events.first_usage and not getattr(events, "heard_reply", False)
+                           and not any((events.first_usage or {}).values()) and not getattr(events, "heard_reply", False)
                            and not cost_usd and type(turns) is int and turns in (0, 1)
                            and _confirmed_zero(usage)),
         )
@@ -1091,12 +1091,18 @@ async def _run_session(
             if isinstance(noted, str) and noted:
                 note_session_id(noted)
         if isinstance(message, AssistantMessage):
-            if getattr(message, "model", None) != "<synthetic>":
+            usage = getattr(message, "usage", None)
+            if getattr(message, "model", None) == "<synthetic>":
+                # Claude Code presents its own API diagnostic as an assistant
+                # message. It neither answers the request nor erases a reply.
+                if usage and not _confirmed_zero(_token_counts(usage)):
+                    setattr(events, "heard_reply", True)
+            else:
                 setattr(events, "heard_reply", True)
-            events.note_first_usage(_cache_usage(getattr(message, "usage", None)))
-            last_assistant_text = "".join(
-                block.text for block in message.content if isinstance(block, TextBlock)
-            )
+                events.note_first_usage(_cache_usage(usage))
+                last_assistant_text = "".join(
+                    block.text for block in message.content if isinstance(block, TextBlock)
+                )
             for block in message.content:
                 if isinstance(block, ToolUseBlock):
                     events.add_tool_use(block.id, block.name, block.input)
@@ -1186,7 +1192,8 @@ async def _drive(spec: SessionSpec, call: usage_record.Call | None = None) -> Sd
 
     try:
         if keys.contains(spec.prompt) or keys.contains(spec.doctrine or ""):
-            raise provider.ProviderRefused("A held API key occurs in the request.")
+            return _outcome(ok=False, rc=None, stdout="", detail=keys.HELD, failure="exit",
+                            result_subtype="held-key", events=events)
         options = _build_options(spec, events)
         _check_launch(spec, options)
     except (CharterPatternUnsupported, brief_file.BriefFileError) as exc:
