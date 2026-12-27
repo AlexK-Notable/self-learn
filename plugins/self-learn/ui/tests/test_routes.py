@@ -5306,5 +5306,5 @@ def test_retired_drafting_is_not_actionable(tmp_path):
     assert "Drafting suggestions is retired" in page.text
     assert "/worker/kick" not in page.text
     refused = client.post("/worker/kick", headers={"HX-Request": "true"})
-    assert "worker.enabled" in refused.text and "retired" in refused.text
+    assert refused.status_code == 409 and refused.headers["HX-Redirect"] == "/"
     assert runner.calls == []

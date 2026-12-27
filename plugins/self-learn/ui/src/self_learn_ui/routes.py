@@ -1499,8 +1499,10 @@ async def worker_kick(request: Request) -> Response:
     posture stands: no claim about that longer-running work's own
     latency)."""
     if not await run_in_threadpool(sl_settings.worker_enabled, _home(request)):
+        # A fragment-only navigation keeps the stale button and hides the refusal.
+        _read_cache(request).clear()
         return Response(sl_settings.DRAFTING_RETIRED, status_code=409, media_type="text/plain",
-                        headers={"HX-Redirect": "/#jobs"})
+                        headers={"HX-Redirect": "/"})
     runner = request.app.state.runner
     await _publish_applying(request, "worker", "kick", "start")
     result = await runner.run(["worker", "kick"])
