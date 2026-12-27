@@ -5507,7 +5507,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   | `misplaced` | the lesson was absent and the trouble happened, checked, once or more |
   | `too-weak` | the lesson was present and was ignored or the trouble happened, checked, in two or more sessions |
   | `hook-gap` | the lesson's hook said nothing, once or more |
-  | `fine-without-it` | five or more in three or more sessions, always absent, no trouble |
+  | `fine-without-it` | five or more in three or more sessions, always absent, no trouble; `unclear` ones do not count towards the five or the three *(S-NEXT-reader)* |
   | `working` | present and followed, once or more |
   | `came-up` | it came up, and nothing above holds |
   | `not-needed` | it did not come up, and we looked: at least 80% of the pieces due were read, a search in the present wording finished in the last 30 days, and the lesson has been in place 30 days |
@@ -8137,8 +8137,12 @@ and `answer`. The whole batch is checked before sending.
   as interrupted, with the earlier answers still available for judgement. The approval confirmation says the
   run was cut short. A trial never changes settings.
 - It makes real calls. An agent needs the standing grant, `--note` and `--max-usd X` within the amount the owner agreed.
-  For a person the cap is optional. Each booking counts, retries included, even after a refund or a cheaper answer.
-  The trial stops and says so before the next booking would put it over X. The monthly limit also applies.
+  For a person the cap is optional. A call starts, a retry too, when the real cost of the calls so far plus the most
+  this one could cost is within X *(S-NEXT-reader)*. The real cost is what the month's record settles the call at. A
+  call whose cost is not known (a failure without usable counts, a cut connection) counts at the most it could have
+  cost, and one that was not sent or not billed counts nothing. One call runs at a time, so the real cost cannot pass
+  X. Otherwise the trial stops and says so. The comparison gives `spent` and `held`, the two parts of that count. The
+  monthly limit also applies.
 
 **Kept exchanges.** Claude Code writes no transcript of a session on a key, and the plan's are not in this form. While
 `sdk.capture_sessions` is on, `answer` keeps the newest 30 exchanges Claude answered for each one-turn step in

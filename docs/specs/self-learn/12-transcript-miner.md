@@ -1704,8 +1704,29 @@ every call of a run, so the prompt cache serves them after the first call, which
 goes alone. The prompt holds the pieces, one project's work together, and the
 lessons of those projects, each list naming the pieces it applies to. Each lesson
 is given by its situation and what it asks for, clipped. A lesson placed after
-the work on a line was done cannot have come up on it. Instructions too long for a
+the work on a line was done cannot have come up on it. The shared list is the same
+for every call, so the prompt names, under PLACED LATER, the lessons that came after
+pieces of this call and which pieces those are *(S-NEXT-reader)*. The check of the
+answer still drops a report of one. Instructions too long for a
 command line go to the session in a private file in the cache.
+
+**What counts, and how it went** *(S-NEXT-reader)*. The reader's method (version 3)
+and the second look's instructions share these rules.
+
+- The log must show the lesson's own situation. An action that agrees with a lesson
+  does not show it, nor does a word in a path, a message or a tool's output, or what
+  stands inside a script or text the agent was told to run or pass on.
+- `followed`: in that situation the agent took the action the lesson asks for, by its
+  own choice, whether or not it knew the lesson. Whether it had the lesson is still
+  worked out by code.
+- `problem`: the trouble itself happened and the log shows it. Trouble that was only
+  possible, or that a guard, a refusal or a review stopped first, is `ignored`.
+- An action that a brief or the person spelled out (the exact command, path or
+  wording) is `unclear`, whether it agrees with the lesson or not: the moment is real
+  and says nothing about the lesson. If the trouble really happened it is a `problem`.
+  A brief that sets a task or gives a rule dictates nothing.
+- A value that the text itself calls made up is not a secret, and a lesson about
+  secrets does not apply to it. A `[redacted:...]` mark is the log's, not the agent's.
 
 **Checks.** `occasions/answers.py` checks every item, for the weekly search too:
 the piece is in the call, the lesson was asked about for that piece, the line is
