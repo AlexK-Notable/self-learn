@@ -15,6 +15,7 @@ precedent): `env`, `sdk_fake_worker`, `seed_pending`, `_defect_script`,
 
 from __future__ import annotations
 
+from drafting_rollback import drafting_enabled  # noqa: F401
 import json
 import os
 import subprocess
@@ -1018,7 +1019,7 @@ def test_worker_notifications_suppressed_reads_config(tmp_path, monkeypatch):
     assert worker._notifications_suppressed() is True
 
 
-def test_worker_run_repair_kill_switch_reads_config(env, sdk_fake_worker, monkeypatch):
+def test_worker_run_repair_kill_switch_reads_config(drafting_enabled, env, sdk_fake_worker, monkeypatch):
     """The ONE inline rewire (`worker.run`'s `repairs_enabled` line) that
     has no standalone public function to call directly — driven through
     a REAL `worker.run()`, mirroring `test_repair.py::test_b9_kill_

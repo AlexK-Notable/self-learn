@@ -56,6 +56,7 @@ sprint tree.
 
 from __future__ import annotations
 
+from drafting_rollback import drafting_suite  # noqa: F401
 import contextlib
 import os
 import time

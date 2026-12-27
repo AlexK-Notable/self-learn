@@ -1168,6 +1168,8 @@ def _next_schedule(home: Path, cache_dir: Path, now: float) -> tuple[str, list[d
     that has not been evaluated for hours. Each leg is guarded
     separately: one broken preview never blanks the other two."""
     holds = _active_holds(cache_dir, now)
+    if not settings.worker_enabled(home):
+        holds.pop("worker", None)
     parts: list[str] = []
     rows: list[dict[str, Any]] = []
     for job in ("mine", "steward", "overseer"):
@@ -2450,11 +2452,16 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
             ran.append(mine_record)
             _log_stopped_refusal("mine", getattr(mine_record.result, "stopped", None) or [])
             landed = getattr(mine_record.result, "landed", None)
-            if landed or (
-                mine_record.ok and not getattr(mine_record.result, "stopped", None)
-                and mine_record.result.status not in ("disabled", "busy")
-                and _due_or_hold("worker", home, cache_dir, now, lambda: worker.retry_due(home))
-            ):
+            mined = (mine_record.ok and not getattr(mine_record.result, "stopped", None)
+                     and mine_record.result.status not in ("disabled", "busy"))
+            if mined:
+                try:
+                    worker.compare_pending_titles(home)
+                except Exception as exc:  # a failed comparison must not skip the review
+                    print(f"serve: could not compare lesson titles — {_short_cause(exc)}", file=sys.stderr)
+            if settings.worker_enabled(home) and (landed or (
+                mined and _due_or_hold("worker", home, cache_dir, now, lambda: worker.retry_due(home))
+            )):
                 try:
                     worker_record = run_one_job(
                         cache_dir, Job("worker", "worker", lambda: _run_worker_job(home)),

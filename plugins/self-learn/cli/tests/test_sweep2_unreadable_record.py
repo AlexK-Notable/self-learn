@@ -13,6 +13,7 @@ where the reader has a channel for it, named.
 
 from __future__ import annotations
 
+from drafting_rollback import drafting_enabled  # noqa: F401
 import pytest
 
 from self_learn import import_common, miner, verbs, worker
@@ -105,7 +106,7 @@ def test_miner_landing_readers_skip_the_file(tmp_path, monkeypatch):
     assert isinstance(import_common.existing_origins(env.ledger), set)
 
 
-def test_worker_run_reaches_its_model_call_and_names_the_file(tmp_path, monkeypatch):
+def test_worker_run_reaches_its_model_call_and_names_the_file(drafting_enabled, tmp_path, monkeypatch):
     env, bad = _ledger_with_one_bad_resolved(tmp_path, monkeypatch)
     calls: list = []
     monkeypatch.setattr(worker, "_invoke_claude", lambda *a, **k: calls.append(1))

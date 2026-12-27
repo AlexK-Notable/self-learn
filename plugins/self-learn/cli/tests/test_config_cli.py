@@ -163,6 +163,7 @@ class TestConfigGet:
         # emergency-rollback lever) join the two pre-existing
         # spawn-containment switches as tier "C".
         assert c_names == {
+            "worker.enabled",
             "worker.autokick",
             "miner.autokick",
             "titles.enabled",  # Owner-controlled automatic title job.

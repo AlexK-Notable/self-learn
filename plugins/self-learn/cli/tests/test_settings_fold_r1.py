@@ -187,6 +187,7 @@ _LITERAL_CONFIG_FIRST_NAMES = frozenset(
         "worker.repair_timeout_secs",
         "worker.batch_cap",
         "worker.repair",
+        "worker.enabled",
         "worker.autokick",
         "worker.no_notify",
         "miner.cap_max",

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import _test_platform as requires
+from drafting_rollback import drafting_enabled
 from self_learn import cli, serve, worker
 
 
@@ -50,7 +51,7 @@ def test_cli_restart_is_cache_only_and_never_starts_loop(host, monkeypatch, caps
 
 
 @requires.supervisor
-def test_request_during_real_tick_waits_for_all_jobs(host, monkeypatch):
+def test_request_during_real_tick_waits_for_all_jobs(host, monkeypatch, drafting_enabled):
     home, cache = host
     events, calls = [], []
     receipt = serve.request_restart(cache)

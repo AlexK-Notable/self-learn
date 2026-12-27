@@ -17,6 +17,7 @@ other shipped test)."""
 
 from __future__ import annotations
 
+from drafting_rollback import drafting_suite  # noqa: F401
 import ast
 import dataclasses
 import inspect

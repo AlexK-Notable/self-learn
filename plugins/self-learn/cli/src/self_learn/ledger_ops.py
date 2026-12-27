@@ -1888,9 +1888,8 @@ def _validate_gates(
                 raise ProposalError(
                     f"proposal is missing the required decision-trace key "
                     f"{key!r} — this proposal predates the decision trace "
-                    "(S-26). The next worker run re-analyzes it; "
-                    "`self-learn worker kick` starts one. To route it as "
-                    "it stands, pass --dest. A trace is never hand-written."
+                    "(S-26). To route the lesson, name a destination with "
+                    "--dest. A trace is never hand-written."
                 )
 
     # ---- flags (Set-F, §3.2) -------------------------------------------
@@ -4131,6 +4130,7 @@ def status_infos(home: Path, *, now: datetime | None = None) -> list[dict]:
     infos = []
     buckets = discover_buckets(home)
     places = bucket_places(buckets)
+    drafting = settings.worker_enabled(home)
     for bucket in buckets:
         entries = queue(bucket, now=now)
         ages = [_age_days(e.record.created_at, now) for e in entries]
@@ -4143,7 +4143,7 @@ def status_infos(home: Path, *, now: datetime | None = None) -> list[dict]:
                 **places[(bucket.scope, bucket.name)],
                 "pending": len(entries),
                 "oldest_days": max(ages) if ages else None,
-                "unanalyzed": sum(1 for e in entries if is_unanalyzed(e, now=now)),
+                "unanalyzed": sum(1 for e in entries if is_unanalyzed(e, now=now)) if drafting else 0,
                 "unreadable": len(unparseable_pending(bucket)),
             }
         )

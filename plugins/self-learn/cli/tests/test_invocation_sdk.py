@@ -19,6 +19,7 @@ bound, not by a function.
 
 from __future__ import annotations
 
+from drafting_rollback import drafting_suite  # noqa: F401
 import ast
 import asyncio
 import importlib.abc

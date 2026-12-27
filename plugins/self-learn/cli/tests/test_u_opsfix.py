@@ -30,6 +30,7 @@ since both live inside pinned files.
 
 from __future__ import annotations
 
+from drafting_rollback import drafting_enabled  # noqa: F401
 from pathlib import Path
 
 from claude_agent_sdk import ClaudeSDKClient
@@ -175,7 +176,7 @@ _FAILED_LINE = (
 )
 
 
-def test_fw107_fully_denied_run_gets_a_charter_denial_line(env, sdk_cli_path, monkeypatch):
+def test_fw107_fully_denied_run_gets_a_charter_denial_line(drafting_enabled, env, sdk_cli_path, monkeypatch):
     """Same drive `test_worker_contract.py::test_ws2_sdk_charter_
     frontier_matches_scope1` case B uses to produce a REAL, end-to-end
     charter denial (replicated here — that test lives in a pinned
@@ -206,7 +207,7 @@ def test_fw107_fully_denied_run_gets_a_charter_denial_line(env, sdk_cli_path, mo
     assert not ledger_target.exists()
 
 
-def test_fw107_wrote_nothing_run_has_no_denial_line(env, sdk_fake_worker, monkeypatch):
+def test_fw107_wrote_nothing_run_has_no_denial_line(drafting_enabled, env, sdk_fake_worker, monkeypatch):
     """Positive control: `test_repair.py::test_h3_...`'s own wrote-
     nothing-but-FAILED shape (an invalid model proposal — no charter
     involvement at all; `shim_script`'s writes are never gated on the
