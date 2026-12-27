@@ -7,11 +7,17 @@ import io
 import json
 import math
 import os
+import queue
+import re
+import socket
+import ssl
+import threading
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import date
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -42,26 +48,91 @@ class DeadlineReader(io.RawIOBase):
         return self.sock.recv_into(b)
 
 
+def _dial(host: str, port: int, deadline: float) -> socket.socket:
+    """getaddrinfo has no timeout. The resolver only sees the host and port,
+    and cannot open a connection after the caller stops waiting."""
+    answers: queue.Queue = queue.Queue(maxsize=1)
+
+    def resolve() -> None:
+        try:
+            answers.put(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        except OSError as exc:
+            answers.put(exc)
+
+    remaining(deadline)
+    threading.Thread(target=resolve, daemon=True, name="account-dns").start()
+    try:
+        addresses = answers.get(timeout=remaining(deadline))
+    except queue.Empty:
+        raise TimeoutError from None
+    if isinstance(addresses, OSError):
+        raise addresses
+    error: OSError = OSError("No address available")
+    for family, kind, proto, _, address in addresses:
+        remaining(deadline)
+        try:
+            sock = socket.socket(family, kind, proto)
+        except OSError as exc:
+            error = exc
+            continue
+        try:
+            sock.settimeout(remaining(deadline))
+            sock.connect(address)
+            return sock
+        except OSError as exc:
+            sock.close()
+            error = exc
+    remaining(deadline)
+    raise error
+
+
+class _Connection(http.client.HTTPSConnection):
+    def __init__(self, host: str, deadline: float) -> None:
+        self.deadline = deadline
+        self.context = ssl.create_default_context()
+        self.context.set_alpn_protocols(["http/1.1"])
+        super().__init__(host, timeout=remaining(deadline), context=self.context)
+
+    def connect(self) -> None:
+        raw = _dial(self.host, self.port, self.deadline)
+        try:
+            raw.settimeout(remaining(self.deadline))
+            self.sock = self.context.wrap_socket(raw, server_hostname=self.host)
+        except BaseException:
+            raw.close()
+            raise
+
+
 @contextmanager
-def open_response(url: str, headers: dict[str, str], body: dict, deadline: float) -> Iterator[http.client.HTTPResponse]:
+def open_response(
+    url: str, headers: dict[str, str], body: dict, deadline: float, reply: Reply
+) -> Iterator[http.client.HTTPResponse]:
     if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
         raise RuntimeError("refusing a real connection under pytest")
     dest = urlsplit(url)
     if dest.scheme != "https" or dest.hostname not in ("api.openai.com", "generativelanguage.googleapis.com"):
         raise ValueError("unknown provider")
-    # Keep ownership of the socket through the last read, including HTTP/1.0
-    # and Connection: close. HTTPResponse normally uses a buffered makefile.
-    conn = http.client.HTTPSConnection(dest.hostname, timeout=remaining(deadline))
+    conn = _Connection(dest.hostname, deadline)
     try:
-        data = json.dumps(body, ensure_ascii=False).encode()
-        conn.connect()
-        assert conn.sock is not None
-        conn.sock.settimeout(remaining(deadline))
-        conn.request("POST", dest.path, body=data, headers=headers)
-        with _response(conn.sock, deadline) as response:
+        with _post(conn, dest.path, headers, body, deadline, reply) as response:
             yield response
     finally:
         conn.close()
+
+
+@contextmanager
+def _post(
+    conn: http.client.HTTPSConnection, path: str, headers: dict[str, str], body: dict, deadline: float, reply: Reply
+) -> Iterator[http.client.HTTPResponse]:
+    data = json.dumps(body, ensure_ascii=False).encode()
+    conn.connect()
+    assert conn.sock is not None
+    conn.sock.settimeout(remaining(deadline))
+    # From this point a lost connection cannot prove the request was unsent.
+    reply.sent = True
+    conn.request("POST", path, body=data, headers=headers)
+    with _response(conn.sock, deadline) as response:
+        yield response
 
 
 @contextmanager
@@ -126,6 +197,23 @@ class Reply:
     delay: float | None = None
 
 
+def _matches(asked: str, answered: Any) -> bool:
+    if asked == answered:
+        return True
+    if not isinstance(answered, str) or not answered.startswith(asked + "-"):
+        return False
+    suffix = answered[len(asked) + 1 :]
+    if re.fullmatch(r"v?[0-9]+(?:\.[0-9]+)*", suffix):
+        return True
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", suffix):
+        return False
+    try:
+        date.fromisoformat(suffix)
+        return True
+    except ValueError:
+        return False
+
+
 class Stream:
     codes: dict[str, str] = {}
 
@@ -155,6 +243,9 @@ class Stream:
             return "busy"
         return {401: "refused-key", 403: "refused-key", 402: "no-money", 413: "bad-request"}.get(status, "unknown")
 
+    def provider_error(self, error: dict) -> str:
+        return self.error(error.get("code"))
+
     def event(self, event: dict) -> str | None:
         raise NotImplementedError
 
@@ -162,7 +253,7 @@ class Stream:
         raise NotImplementedError
 
     def complete(self, result: dict) -> str:
-        if result.get("model") != self.reply.model:
+        if not _matches(self.reply.model, result.get("model")):
             self.reply.problem = "unexpected-model"
         else:
             try:
@@ -179,10 +270,10 @@ class Stream:
         reply.delay = retry_delay(headers)
         if response.status != 200:
             try:
-                code = json.loads(response.read(65536)).get("error", {}).get("code")
+                error = json.loads(response.read(65536)).get("error", {})
+                return self.provider_error(error)
             except (ValueError, AttributeError):
-                code = None
-            return self.error(code)
+                return self.error()
         for event in _events(response, deadline):
             if reason := self.event(event):
                 return reason
@@ -198,9 +289,8 @@ def send(
     money.take(token, account)
     try:
         remaining(deadline)
-        reply.sent = True  # once the transport has it, a lost connection proves nothing
         with open_response(
-            url, {"Content-Type": "application/json", "Accept": "text/event-stream", **headers}, body, deadline
+            url, {"Content-Type": "application/json", "Accept": "text/event-stream", **headers}, body, deadline, reply
         ) as response:
             reason = stream.read(response, deadline)
     except TimeoutError:

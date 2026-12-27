@@ -54,7 +54,8 @@ def wire(home, monkeypatch):
         seen = []
 
         @contextmanager
-        def fake(url, head, body, deadline):
+        def fake(url, head, body, deadline, reply):
+            reply.sent = True
             sent.append((url, head, body))
             data = (
                 "".join("data: " + json.dumps(e) + "\r\n\r\n" for e in events) if status == 200 else json.dumps(events)
@@ -224,7 +225,7 @@ def test_transport_fuse(monkeypatch):
 
     monkeypatch.setattr(https.http.client.HTTPSConnection, "connect", lambda *a: pytest.fail("opened"))
     with pytest.raises(RuntimeError, match="pytest"):
-        with https.open_response("https://example.invalid", {}, {}, time.monotonic() + 10):
+        with https.open_response("https://example.invalid", {}, {}, time.monotonic() + 10, https.Reply(OPEN)):
             pytest.fail("opened")
 
 
@@ -273,3 +274,131 @@ def test_bytes_bound_before_send(home, monkeypatch):
     monkeypatch.setattr(https, "open_response", lambda *a: pytest.fail("unbooked bytes sent"))
     with pytest.raises(CallFailed):
         openai.send(token, "a", "🐙", wants_json=False, deadline=time.monotonic() + 3)
+
+
+@pytest.mark.parametrize("account", ["gemini", "openai"])
+@pytest.mark.parametrize(
+    "suffix, accept",
+    [
+        ("-2026-12-25", True),
+        ("-001", True),
+        ("-v2", True),
+        ("-larger", False),
+        ("-001-more", False),
+        ("-2026-18-01", False),
+    ],
+)
+def test_model_suffix(wire, account, suffix, accept):
+    oa = account == "openai"
+    end = complete(account, OA if oa else GG)
+    end["response" if oa else "interaction"]["model"] += suffix
+    event = {"type": "response.output_text.delta", "delta": "OK"} if oa else start("OK")
+    reply, _, _, row, k = wire(account, [event, end])
+    if accept:
+        assert not reply.problem and k not in row["open"]
+        assert row["api"]["usd"] == pytest.approx(
+            (1000 * 2 + 7000 * 2.5 + 4000 * 0.1 + 1186 * 10 if oa else 12 * 1.5 + 50 * 0.075 + 468 * 7.5) / 1e6
+        )
+    else:
+        assert reply.problem == "unexpected-model" and k in row["open"]
+
+
+@pytest.mark.parametrize(
+    "code,reason", [(None, "bad-request"), ("rate_limit_exceeded", "busy"), ("unknown", "unknown")]
+)
+def test_openai_error_type(wire, code, reason):
+    reply, _, _, row, k = wire(
+        "openai", {"error": {"code": code, "type": "invalid_request_error", "message": KEY}}, 400
+    )
+    assert reply.reason == reason and k in row["open"]
+
+
+@pytest.mark.parametrize("failure", ["dns", "connect", "request"])
+def test_request_start_is_the_commit_point(home, monkeypatch, failure):
+    from self_learn.accounts import money, https, openai
+
+    monkeypatch.setenv("SELF_LEARN_OPENAI_API_KEY", KEY)
+    token = money.reserve(home, "reader", OPEN, 100, DAY, account="openai")
+    calls = []
+
+    class Connection:
+        sock = SimpleNamespace(settimeout=lambda _: None)
+
+        def connect(self):
+            calls.append("connect")
+            if failure == "dns":
+                import socket
+
+                raise socket.gaierror
+            if failure == "connect":
+                raise ConnectionRefusedError
+
+        def request(self, *a, **kw):
+            calls.append("request")
+            raise ConnectionResetError
+
+    @contextmanager
+    def fake(url, head, body, deadline, reply):
+        with https._post(Connection(), "/", head, body, deadline, reply) as response:
+            yield response
+
+    monkeypatch.setattr(https, "open_response", fake)
+    reply = openai.send(token, "answer", "question", wants_json=False, deadline=time.monotonic() + 2)
+    money.finish(home, token, reply, DAY)
+    row = json.loads(money._path(home, "openai").read_text())["2026-12"]
+    assert calls == (["connect", "request"] if failure == "request" else ["connect"])
+    assert reply.reason == "lost" and reply.sent == (failure == "request")
+    assert (token.id in row["open"]) == reply.sent
+
+
+def test_dns_time_is_bounded(monkeypatch):
+    import threading
+    import socket
+    from self_learn.accounts import https
+
+    release = threading.Event()
+    finished = threading.Event()
+
+    def resolve(*args, **kwargs):
+        release.wait(2)
+        finished.set()
+        return []
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    start_time = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            https._dial("example.invalid", 443, start_time + 0.08)
+        assert time.monotonic() - start_time < 1
+    finally:
+        release.set()
+    assert finished.wait(1)
+
+
+def test_addresses_share_one_deadline(monkeypatch):
+    import socket
+    from self_learn.accounts import https
+
+    now = [0]
+    seen = []
+
+    class Socket:
+        def __init__(self, *args):
+            pass
+
+        def settimeout(self, limit):
+            seen.append(limit)
+
+        def connect(self, address):
+            now[0] += 2
+            raise ConnectionRefusedError()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(https, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [(1, 1, 0, "", ("127.0.0.1", 443))] * 4)
+    monkeypatch.setattr(socket, "socket", Socket)
+    with pytest.raises(TimeoutError):
+        https._dial("example.invalid", 443, 4)
+    assert seen == [4, 2]

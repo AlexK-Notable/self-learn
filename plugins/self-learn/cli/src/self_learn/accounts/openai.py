@@ -61,6 +61,11 @@ class Responses(https.Stream):
             output_tokens=out,
         )
 
+    def provider_error(self, error: dict) -> str:
+        if error.get("code") is None and error.get("type") == "invalid_request_error":
+            return self.error("invalid_request_error")
+        return super().provider_error(error)
+
     def event(self, event: dict) -> str | None:
         kind = event.get("type")
         if kind == "response.output_text.delta":
@@ -70,7 +75,7 @@ class Responses(https.Stream):
         elif kind == "error":
             return self.error(event.get("code"))
         elif kind == "response.failed":
-            return self.error(event["response"]["error"].get("code"))
+            return self.provider_error(event["response"]["error"])
         elif kind == "response.incomplete":
             why = event["response"]["incomplete_details"].get("reason")
             return {"content_filter": "blocked", "max_output_tokens": "cut-off"}.get(why, "unknown")
