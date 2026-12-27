@@ -1247,9 +1247,9 @@ only those pages with the earlier findings shown, even for lessons still
 waiting to land. Keep the original part boundaries when the limit changes
 or the file grows. A changed prefix or invalid hint calls for a fresh read.
 
-Allow three incomplete nights per part, counting a local calendar date
-once, starting with the first saved answer. A failed page-only read
-keeps its pages due and counts toward this limit. After the third night,
+Allow three incomplete nights per part, starting with the first saved
+answer and counting each local date once. A page-only read counts only
+if the call answered or failed because of its content. After the third night,
 move the remaining pages from `unopened` to `given_up` in that run's
 journal and allow the cursor past them. Failed initial reads still wait
 for a usable answer. A cursor advances through consecutive saved parts

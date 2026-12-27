@@ -453,7 +453,8 @@ def plan_session(
             last = reviews[-1].through
             continuing = True
     reason = spine_mod.skip_reason(session, first, last, judged_uuids=judged_uuids, sent=sent)
-    if reason is not None and not (continuing and reason == "nothing-new"):
+    # A prefix before the first typed turn can still owe a read or precede one.
+    if reason is not None and not reviews and not (continuing and reason == "nothing-new"):
         plan.skip = reason
         return plan
     flags, plan.flag_mode, plan.flag_note = _flags(session, first, last, home, sent, index, records, provider)
