@@ -8,7 +8,7 @@ Titles are printable, single-line text of at most 160 characters. Single backtic
 
 ## Model calls and ledger writes
 
-For weekly reports (S-NEXT-a3), send the full redacted publication inside the escaped JSON
+For weekly reports (S-295), send the full redacted publication inside the escaped JSON
 source. For both headline and gist the runner's recorded outcomes take precedence over the
 reviewer's earlier description of intended changes. Omit unverified claims of success.
 Only an explicit input-size refusal on the first call spends the one retry on excerpts.

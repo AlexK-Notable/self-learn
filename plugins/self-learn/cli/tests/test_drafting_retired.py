@@ -1,4 +1,4 @@
-"""S-NEXT-a2. Default installations review lessons without a drafting job."""
+"""S-294. Default installations review lessons without a drafting job."""
 import json
 import time
 

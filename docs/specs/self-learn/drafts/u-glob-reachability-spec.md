@@ -349,7 +349,7 @@ one of `"match"`, `"none"`, `"budget"`.
      `$HOME`)* — whose name equals `literal[0]`, form
      `cand = entry.path / *literal[1:]`; if `cand.is_dir()` (or `literal`
      has a single part), return `"match"` on `_first_hit(cand, rem)`.
-     S-NEXT-a2 also admits a regular file for a multi-part literal when
+     S-294 also admits a regular file for a multi-part literal when
      `rem` is empty and no component of that literal is a symlink.
      When `literal` is empty, test `_first_hit(d, rem)` at every visited
      directory `d` instead.

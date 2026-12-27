@@ -367,7 +367,7 @@ rules (§0), same escalation routing (§4). M2 starts only after M1 exits
 
 ### 7.1 M2 pins (extends the §1 table)
 
-**S-NEXT-a2, 2026-12-26. Drafting retired.** The worker mechanics below
+**S-294, 2026-12-26. Drafting retired.** The worker mechanics below
 apply only with `worker.enabled` on (tier C, default off). This switch
 covers suggestion drafting and repair together. Off, a capture opens
 no window, the host skips the worker and its retries, and manual runs

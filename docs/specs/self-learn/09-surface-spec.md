@@ -154,7 +154,7 @@ ignoring costs nothing. This section pins the mechanics.
 
 ## 2. Surfaces
 
-**S-NEXT-a2, 2026-12-26.** With `worker.enabled` off, Home names the
+**S-294, 2026-12-26.** With `worker.enabled` off, Home names the
 retirement and the setting that restores drafting. It omits the run
 button, overdue alert and missing-suggestion column. A direct kick
 request is refused. If someone clicks Run now on a page left open
@@ -1989,7 +1989,7 @@ pattern; no client-side markdown dependency).
   record body, proposal + diff if present, target canon excerpt (the
   same excerpt rule as the worker prompt pin, 08 §7) — rides in the
   first user message, never in the system prompt.
-- **Accounts** (S-NEXT-b, 02 §3a.22). The pane has tools and stays outside the one-turn order.
+- **Accounts** (S-297, 02 §3a.22). The pane has tools and stays outside the one-turn order.
   Web commands receive no answer keys. Only `mine kick` passes the embedding key on to a detached run.
   Settings groups all eight controls under **Who pays for model calls**. The host reports key presence
   without values. The current line compares each month's estimates with the limits and labels the plan

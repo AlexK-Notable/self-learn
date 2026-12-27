@@ -148,7 +148,7 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   search pays for embeddings.
 - Agents set `accounts.order`, `accounts.opened`, `accounts.gemini_paid_project`,
   `accounts.other_sign_in`, `accounts.openai_monthly_usd` and
-  `accounts.gemini_monthly_usd` (S-NEXT-b, 02 §3a.22, all tier C, real money)
+  `accounts.gemini_monthly_usd` (S-297, 02 §3a.22, all tier C, real money)
   only under the user's standing grant, with a reason, and report it.
   `occasions.api_monthly_usd` covers every short job on the Anthropic key.
   Set `accounts.order` to `plan` to keep them on the login. Switch the Google

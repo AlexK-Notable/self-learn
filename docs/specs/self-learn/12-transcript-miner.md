@@ -1041,7 +1041,7 @@ class without echoing the exception's potentially sensitive message.
   0 precedes the first person-typed turn. Pages contain at most 24,000
   characters, retain physical line numbers and include a continuation or
   end footer. Tool inputs, result edges and subagent summaries are bounded.
-  S-NEXT-a1 keeps assistant and agent-written messages whole. Each fragment
+  S-293 keeps assistant and agent-written messages whole. Each fragment
   on a new page repeats its line and speaker. The scanner sees the entire
   message before paging. Only a user result row supplies a result line,
   never a later copy inside a request. Missing results say pending, never success.
@@ -1199,7 +1199,7 @@ the runaway guard never started. There is no give-up: a failing session is
 always judged again when its turn comes (fix round 2 withdrew the round-1
 give-up rule).
 
-**Read size and coverage (S-NEXT-a1).** Each stretch with omitted agent
+**Read size and coverage (S-293).** Each stretch with omitted agent
 messages, calls or results shows the three counts and an approximate
 character count. OPEN marks new work and HIDDEN marks older context.
 A shortened agent message counts as an omission. A stretch with nothing
@@ -1498,7 +1498,7 @@ by reason, `waiting` (the counts below, stuck items counted) and, when a
 reply named a model, `models` (`{asked, answered}`, 02 §3a.5), which each
 called session's `calls/<session>.json` has too.
 
-Under S-NEXT-a1 the journal counts distinct source conversations. A
+Under S-293 the journal counts distinct source conversations. A
 source with a started read counts once toward `sessions_scanned`,
 `sessions_called` and the landing allowance. One saved answer suffices
 for `sessions_saved`. A source counts toward `sessions_failed` if every
@@ -1591,7 +1591,7 @@ later sessions in the same transcript folder and its worktrees' folders, or
 every folder; never the folders of self-learn's own sessions, found by the
 folder name of its cache root, except the item's own), `tracker_items` (the
 project's items, open and closed, newest first), `search_notes` and
-`repository` (S-NEXT-a1). Session search includes queued human messages,
+`repository` (S-293). Session search includes queued human messages,
 free form answers and reasons for refusals, with the same checks on
 senders and question forms as the outline. The matching question may
 precede the item. For commit, merge or push work the method also asks
@@ -1742,7 +1742,7 @@ same payer (the plan login or the key) would pay for is not asked in that run.
 nothing had to be asked, `held` when something outside stopped it before any was,
 and `failed` otherwise.
 
-**The second look** *(S-NEXT-a4)*. For `ignored`, `problem` and `unclear`,
+**The second look** *(S-296)*. For `ignored`, `problem` and `unclear`,
 `occasions/checker.py` gives another agent the lesson in full and the claim.
 Reopen the cited piece from the original transcript. Verify each physical
 row against its stored time, key and digest of the original entry, so a new

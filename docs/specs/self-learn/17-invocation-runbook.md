@@ -410,7 +410,7 @@ files. Its prompt opens `self-learn summary session for <kind>:<ref>.`, a
 `miner.SELF_PROMPT_HEADERS` entry. With a summary saved for the report's exact
 text (02 §3a.13) and no `--again`, it makes no session at all.
 
-### 1d. Who pays for short jobs *(S-263, S-NEXT-b)*
+### 1d. Who pays for short jobs *(S-263, S-297)*
 
 The You page, occasions, titles and summaries try accounts in `accounts.order` (02 §3a.22).
 The default order is `anthropic-key, openai, plan, gemini`. Only Claude can answer until a trial is approved.

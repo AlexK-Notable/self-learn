@@ -1604,7 +1604,7 @@ phase-B prompt (`health.OCCASION_FACTS_DOCTRINE`) asks for one sentence per less
 retired or proposed for retirement because of occasions, and one line on how much was read. The owner
 is never asked about an occasion.
 
-**Previous refusals (S-NEXT-a3).** Only phase B gets `previous-refusals.yaml`. It reads the
+**Previous refusals (S-295).** Only phase B gets `previous-refusals.yaml`. It reads the
 last completed or closed overseer run by start time, including another run on the same day.
 It also reads `earlier`, grouped by run and date, for refusals naming a case still parked
 for the overseer or a lesson still pending, deferred or live at the placement it had at the
@@ -3300,7 +3300,7 @@ Withheld on purpose: lesson bodies (they arrive through the brief, §3a.8,
 not the feed), telemetry event text (counts and ids only), transcript text
 (the brief's evidence packs carry the excerpts).
 
-**The overseer's second look (S-NEXT-a3).** In `health.yaml`, `catalogue_health` comes first
+**The overseer's second look (S-295).** In `health.yaml`, `catalogue_health` comes first
 and starts with `open-followups`, including those opened before this week. `surface-reach`
 keeps the report's counts by destination, unknowns and observation summary. Its `rows` list
 only unreachable and unmeasurable placements and reachable ones with a delivery gap.
@@ -3330,7 +3330,7 @@ containment block already says when the steward last ran) and
 | `report.routed_live` | the same, SLICED to the records in the buckets — `(scope, name)` — of this run's lessons, plus every record a lesson's record names (its `supersedes`, `superseded_by`, `contradicts`; since 2026-09-27, §3a.8, no longer any `lrn-` id in an analyst proposal) |
 | `report.surface_reach` | the same, its `rows` SLICED to the scopes this run's lessons can route to (their own bucket, every project bucket whose host is an ancestor of theirs, the user bucket) plus named records; its counts stay the whole machine's |
 
-**S-NEXT-a2, 2026-12-26.** For a run, the steward instead gets whole-machine
+**S-294, 2026-12-26.** For a run, the steward instead gets whole-machine
 counts for `report.routed_live` and `report.surface_reach`, plus the rows
 for its lessons, records they name (including body mentions) and placements
 whose reach is broken or unknown. In `report.context_budget` it gets the
@@ -3971,7 +3971,7 @@ keeps the fire's as `fire_nonce`), so one decision clears both. Measured
 4 of them already confirmed or dismissed by the user; the rule leaves 5
 events on 4 records.
 
-**S-NEXT-a2, 2026-12-26.** Drafting is retired (08 §7.1). `list`, the
+**S-294, 2026-12-26.** Drafting is retired (08 §7.1). `list`, the
 `/self-learn:review` cards and the web UI can still read old proposals.
 Enabling drafting restores the worker and status freshness checks.
 A route without `--dest` takes a saved proposal's destination, and
@@ -4274,7 +4274,7 @@ judged-uuid store** (`mining/spine.py`, `mining/check.py`, `mining/uuids.py`).
   judged and the judged-uuid store lacks its uuid; a stretch is new when its
   typed turn is new or it holds judged assistant text the store lacks (tool
   rows, relays and agent-written turns alone do not start a new stretch).
-  S-NEXT-a1 keeps a split stretch new through the rest of its work, even
+  S-293 keeps a split stretch new through the rest of its work, even
   when only tool rows remain. See 12 §13.3 for the OPEN and HIDDEN lines.
   Over `miner.spine_tokens` (estimated as `ceil(chars / 2.5)`) the spine
   shortens mined stretches' agent messages to 400 + 400 characters (longest
@@ -4296,7 +4296,7 @@ judged-uuid store** (`mining/spine.py`, `mining/check.py`, `mining/uuids.py`).
   showed for a line break is read back as one before a quote is matched,
   unless the quote matches the entry as written; a `correction` or `standing-preference` with no
   evidence item of role `user` or quote inside an interactive typed span
-  (S-NEXT-a1) is `no-user-evidence`. The span's ref keeps its structural
+  (S-293) is `no-user-evidence`. The span's ref keeps its structural
   `tool_result` role. An agent’s turn never counts as user evidence.
   A Trigger, Instruction or Fact with more than one non-empty line
   is `multi-line-loaded-text`. A subagent pointer must name a log the spine
@@ -4415,7 +4415,7 @@ a night is `ok`, `stopped-ceiling` (the runaway guard stopped calls) or
 `family` and `family_held`, and `families_over_limit`: the contract refuses
 each.
 
-S-NEXT-a1 records one row and one set of files per read. A later part
+S-293 records one row and one set of files per read. A later part
 adds `~L<first_line>` to the key, and a second look adds `~retry`.
 For such keys the row also carries `source_session`, the original id
 used in checked output, refs and waiting answers. Each plan lists its
@@ -4479,7 +4479,7 @@ repair. A later change to `miner-output/1` or to this contract must keep
 reading files written under the earlier version, or migrate them. An item
 with `failures` ≥ 3 is stuck.
 
-**Typed turns (S-NEXT-a1).** `has_typed_turn_marker(entries)` looks for a
+**Typed turns (S-293).** `has_typed_turn_marker(entries)` looks for a
 `user` row with an `origin` object or a `promptSource` key. The spine and
 comparison harness use `typed_turn_lines(entries, sent=…)` for the 1-based
 physical lines of the person's turns. Each line gets a slot, even a bad
@@ -4497,7 +4497,7 @@ Clicked options, SDK answers and ordinary tool errors do not qualify.
 Occasions shows CLICKED labels read from the matched answer with the
 same parser as portrait, or REFUSED beside the free words.
 
-**Page reviews (S-NEXT-a1).** The per-file cursor and a waiting
+**Page reviews (S-293).** The per-file cursor and a waiting
 answer's cursor can also carry `page_reviews`. Each entry records
 `first` and `last` (inclusive physical lines of the incomplete part),
 `through` (including any consecutive completed parts beyond it), `pages`
@@ -5513,7 +5513,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   placement date, so nothing can be counted), `came-up-earlier` (a shorter
   window was asked for, and it came up earlier in the last 30 days),
   `cannot-tell` (a second look could not establish whether the lesson applied
-  within the current placement and the last 30 days, S-NEXT-a4),
+  within the current placement and the last 30 days, S-296),
   `found-not-counted` (the last search found a moment and none is counted, which
   stands until the next search), `nothing-recorded`, `reader-off`,
   `too-little-read`, `files-held` (some transcripts could not be read yet, so
@@ -6760,7 +6760,7 @@ from and the times it did not hold.
   paste and redaction rules. Beyond 4,000 characters keep the beginning and
   end of the reply with a mark giving the number of characters omitted. If unavailable the saved
   excerpt is marked incomplete. No extra copy of the reply goes into the ledger.
-- **Rethink evidence** *(S-NEXT-a4)*. Keep moments cited on either side of
+- **Rethink evidence** *(S-296)*. Keep moments cited on either side of
   current entries whole. To fit 560,000 characters, omit the situation from
   older uncited moments first, marking the gap. If still too long, share the
   remaining room among those rows, shortening the long ones and counting
@@ -7353,7 +7353,7 @@ longer is given up unread; pieces are kept 30 days) and
 defaults to `sonnet`, with `SELF_LEARN_OCCASIONS_MODEL` ahead of config like
 the other model choices.
 
-### 3a.18 What the Anthropic key may spend *(S-263, S-NEXT-b)*
+### 3a.18 What the Anthropic key may spend *(S-263, S-297)*
 
 Every one-turn job shares this key's limit and running total. The order in
 §3a.22 decides which account answers each call. See 17 §1d for how the key travels.
@@ -7760,7 +7760,7 @@ A mined session's own time is not known, so its row has its run's times. `usage 
 token counts of steward, worker and overseer sessions that no journal gives a cost for, from the kept copies of their transcripts.
 None of the four calls a model.
 
-### 3a.22 Accounts and routing *(S-NEXT-b)*
+### 3a.22 Accounts and routing *(S-297)*
 
 **Parts 1–3 built.** Trials and approvals are local to this host. No paid fallback for the agent jobs is enabled.
 
