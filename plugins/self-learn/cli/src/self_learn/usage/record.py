@@ -201,6 +201,7 @@ class Call:
     resumes: str | None = None
     total_before: float | None = None
     sent: bool = False
+    tracks_send: bool = False
     #: What was heard while it ran.
     key_source: str | None = None
     session_id: str | None = None
@@ -494,7 +495,12 @@ class _Nothing:
     """In place of a :class:`Call` that could not be made: takes every word
     and does nothing."""
 
-    result = session_id = None
+    result = session_id = reset = limited_family = None
+    sent = tracks_send = overage = False
+
+    def __init__(self) -> None:
+        self.run = current()
+        self.id = ""
 
     def __getattr__(self, _name: str) -> Callable[..., None]:
         return lambda *_a, **_k: None
@@ -518,7 +524,10 @@ def call(tag: Tag | None, home: Path | str, **more: Any) -> Call:
 def refused(spec: Any, *, model: str | None = None, who: str | None = None) -> None:
     """The session of *spec* was turned down before anything was sent. *who*
     would have paid, where that is not what its environment says."""
-    turned_down(spec.usage, spec.settings_home, model=model or spec.model, who=who or payer_of(spec), chars=len(spec.prompt))
+    # A routed call can continue on another account. The router records
+    # one refusal only after it knows nobody could take the request.
+    if getattr(spec, "routed_call", None) is None:
+        turned_down(spec.usage, spec.settings_home, model=model or spec.model, who=who or payer_of(spec), chars=len(spec.prompt))
 
 
 def turned_down(tag: Tag | None, home: Path | str, *, model: str | None, who: str, chars: int) -> None:

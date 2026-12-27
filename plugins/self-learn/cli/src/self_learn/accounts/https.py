@@ -129,6 +129,9 @@ def _post(
     assert conn.sock is not None
     conn.sock.settimeout(remaining(deadline))
     # From this point a lost connection cannot prove the request was unsent.
+    if reply.on_send:
+        reply.on_send()
+    conn.sock.settimeout(remaining(deadline))
     reply.sent = True
     conn.request("POST", path, body=data, headers=headers)
     with _response(conn.sock, deadline) as response:
@@ -195,6 +198,7 @@ class Reply:
     visible: bool = False
     retry: bool = True
     delay: float | None = None
+    on_send: Callable[[], None] | None = None
 
 
 def _matches(asked: str, answered: Any) -> bool:
@@ -257,6 +261,7 @@ class Stream:
             self.reply.problem = "unexpected-model"
         else:
             try:
+                self.reply.model = result["model"]
                 self.reply.usage = self.counts(result["usage"])
             except (KeyError, AttributeError, TypeError, ValueError):
                 self.reply.problem = self.reply.problem or "incomplete-usage"
@@ -281,9 +286,11 @@ class Stream:
 
 
 def send(
-    stream: Stream, token: money.Token, url: str, headers: dict[str, str], body: dict, deadline: float, account: str
+    stream: Stream, token: money.Token, url: str, headers: dict[str, str], body: dict, deadline: float, account: str,
+    on_send: Callable[[], None] | None = None,
 ) -> Reply:
     reply = stream.reply
+    reply.on_send = on_send
     if not keys.get(keys.ACCOUNT[account]) or not money.booked(token, account):
         raise CallFailed("This call has no booking or API key.", environment=True)
     money.take(token, account)

@@ -61,7 +61,9 @@ _SAFEGUARD = re.compile(r"safeguards? flagged|flagged by (?:our|the) safeguards"
 
 _QUOTA = re.compile(
     r"\busage limit (?:reached|exceeded)|\binsufficient_quota\b"
-    r"|\b(?:hit|reached) your (?:(?:weekly|session|usage) )?limit\b"
+    r"|\b(?:hit|reached) your (?:(?:weekly|session|usage|monthly spend|individual (?:spend|usage)"
+    r"|(?:org|channel)['’]s monthly spend|(?:claude )?(?:opus|sonnet|haiku|fable)(?: [0-9.]+)?) )?limit\b"
+    r"|\bteam['’]s shared budget\b|\bout of usage credits\b"
     r"|\bquota (?:exceeded|exhausted)\b",
     re.I,
 )
@@ -102,7 +104,7 @@ _ENVIRONMENT = re.compile(
 )
 
 _TRANSIENT = re.compile(
-    r"overloaded"
+    r"overloaded|server is temporarily limiting requests"
     r"|\b529\b"
     r"|rate[ _-]?limit"
     r"|too many requests"
