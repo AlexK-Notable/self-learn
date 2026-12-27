@@ -1155,7 +1155,9 @@ ignored.
 **The overseer's workspace for skills.** Phase S's stage holds `catalogue/`,
 `neighbourhoods.md`, `skills-index.yaml`, `history.yaml`, `briefs/` and
 `answers.yaml`, and never `full/` or `parked/`; it writes
-`skill-candidates.yaml`. Phase B's stage adds `owned-skills/<name>/` for owned and registered skills (the
+`skill-candidates.yaml`. For a rule file the catalogue gives the paths the compiler would emit
+for the whole file. Patterns from all its live lessons combine. A lesson without paths makes the
+file load every session in scope. Phase B's stage adds `owned-skills/<name>/` for owned and registered skills (the
 skill's files as they are now, its registry row,
 `changed-since-last-write.diff` and the ids of the lessons routed into it),
 `vetoes.yaml` (the vetoed names, and the open requests, read from the
@@ -1597,6 +1599,16 @@ phase-B prompt (`health.OCCASION_FACTS_DOCTRINE`) asks for one sentence per less
 retired or proposed for retirement because of occasions, and one line on how much was read. The owner
 is never asked about an occasion.
 
+**Previous refusals (S-NEXT-a3).** Only phase B gets `previous-refusals.yaml`. It reads the
+last completed or closed overseer run by start time, including another run on the same day.
+The runner supplies the run id and its reasons for dropping pairs or lines before application
+from the committed `runner_notes`. It joins unsuccessful dispositions to sheet items by number
+and includes refused skill steps, registrations and user-model changes. When the case writer
+refuses a case at application, its recipe keeps `case_refusals`, including any skill write that
+stood. Earlier recipes lack that detail. No report prose or journal passes to the next review.
+An empty list means no recorded refusals, a null run means no previous review, and an unreadable
+selected record gives `state: unavailable`. The reviewer checks what changed before trying again.
+
 *(Added 2026-10-31, S-105.)* **Phase B's premise-check facts and the hand-step
 census.** Phase B's `health.yaml` `catalogue_health` list (`overseer/health.py`
 `gather`) gains four rows (the fourth, `stranded-lessons`, is S-115's, §3a.8), all measured by code from the ledger and its git history,
@@ -1604,8 +1616,12 @@ neither calling a model nor writing anything. **`premise-check`** (premise desig
 D11, `§3a.10.8`): `placed_lessons` and `without_premises` (a lesson whose `premises`
 field is absent; `[]`, a decision that nothing is checkable, counts as having
 premises); `broken_probes` (a written probe `unavailable` on the last three sweeps in
-a row, named by lesson, premise and reason); `failing_placements` (a placement premise,
-`<lesson>@reach`, `@writable` or `@intact`, failing on two sweeps running);
+a row, named by lesson, premise and reason); `failing_placements` (each placement premise
+failing with the same value on at least two successive sweeps, including `@budget`, `@canon`
+and `@disputed`). Each entry gives `placement` (lesson id plus premise id), `where` (the observed
+block path or current route), `failed_check` (the claim being tested), the sweep's `reason`,
+`since` (first matching observation) and `last_observed`. Sensitive readings are withheld.
+The row also includes
 `unmeasurable_placements`; `sweep` (`last_finished_at`, which is empty until a sweep has finished, never the
 time of an unfinished attempt; `last_attempt_at`; its last status; how many
 problems it logged); and `refreshed_this_week` (the `self-learn: premises refresh`
@@ -3265,9 +3281,16 @@ Withheld on purpose: lesson bodies (they arrive through the brief, §3a.8,
 not the feed), telemetry event text (counts and ids only), transcript text
 (the brief's evidence packs carry the excerpts).
 
-**The steward's cut (2026-09-26).** The table above is the whole feed, and
-the overseer still reads all of it (`health.yaml`, and its conditions diff
-filtered to `host.*` and the model/capability settings). The steward's
+**The overseer's second look (S-NEXT-a3).** In `health.yaml`, `catalogue_health` comes first
+and starts with `open-followups`, including those opened before this week. `surface-reach`
+keeps the report's counts by destination, unknowns and observation summary. Its `rows` list
+only unreachable and unmeasurable placements and reachable ones with a delivery gap.
+The remaining `facts` omit `report.open_followups`, `report.surface_reach` and `report.routed_live`.
+Individual placements are available in `lessons/`. Compact rows keep the file within a single
+read at the tested catalogue size. The conditions diff still uses the full feed filtered to
+`host.*` and model and capability settings.
+
+**The steward's cut (2026-09-26).** The table above is the whole feed. The steward's
 brief gets `conditions.steward_feed(home, lessons)`, which leaves out every
 row no real case cited, quoted or opened (the 2026-09-20 forensic count over
 26 cases): `report.destinations`, `report.open_followups`,
