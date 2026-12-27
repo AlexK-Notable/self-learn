@@ -40,6 +40,7 @@ This module reads transcripts only; it writes nothing.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from datetime import datetime
@@ -379,6 +380,7 @@ class Spine:
     #: a subagent's log is cut there. None when no entry carries a time.
     end_ts: float | None = None
 
+    required: tuple[int, ...] = ()  #: stretches with hidden work to open
     typed_spans: dict[int, tuple[str, ...]] = field(default_factory=dict)
 
     @property
@@ -415,6 +417,26 @@ class _Piece:
         marker = f"[shortened from {n} chars — open_stretch(after_turn={self.stretch}) shows it whole]"
         self.text = f"{self.full[:keep]} {marker} {self.full[n - keep:]}"
         return max(0, before - len(self.text))
+
+
+@dataclass
+class _Hidden:
+    turn: int
+    new: bool
+    messages: int = 0
+    calls: int = 0
+    results: int = 0
+    chars: int = 0
+    pieces: list[_Piece] = field(default_factory=list)
+
+    def render(self) -> str:
+        cut = [p for p in self.pieces if p.text != p.full]
+        count = self.messages + len(cut)
+        if not (count or self.calls or self.results):
+            return ""
+        size = self.chars + sum(max(0, len(p.full) - len(p.text)) for p in cut)
+        return (f"{'OPEN' if self.new else 'HIDDEN'} T{self.turn}: {count} messages, "
+                f"{self.calls} calls, {self.results} results, ~{size} chars")
 
 
 class _Facts:
@@ -659,6 +681,7 @@ def build_spine(
     ]
     pieces: list[_Piece] = []
     facts_all: list[_Facts] = []
+    hidden: list[_Hidden] = []
     by_stretch: dict[int, list[SpineFlag]] = {}
     for f in flags:
         by_stretch.setdefault(f.turn, []).append(f)
@@ -672,6 +695,8 @@ def build_spine(
             out.append(f"T{k} · L{line} · {state}")
             out.append("YOU: " + indent_typed(red.raw("\n".join(spans[line]))))
         new = stretch_new[k]
+        omitted = _Hidden(k, new)
+        hidden.append(omitted)
         shown: list[Any] = []
         relays: list[_Piece] = []
         last_agent: tuple[int, str] | None = None
@@ -679,9 +704,20 @@ def build_spine(
             e = session.entries[i - 1]
             if e is None:
                 continue
+            if e.get("type") in ("assistant", "user"):
+                for b in refs._blocks(e):
+                    if e["type"] == "assistant" and b.get("type") == "tool_use":
+                        omitted.calls += 1
+                        omitted.chars += len(json.dumps(b.get("input"), ensure_ascii=False))
+                    elif e["type"] == "user" and b.get("type") == "tool_result":
+                        omitted.results += 1
+                        omitted.chars += len(refs._result_text(b))
             if e.get("type") == "assistant":
                 text = _assistant_text(e)
                 if text:
+                    if last_agent:
+                        omitted.messages += 1
+                        omitted.chars += len(last_agent[1])
                     last_agent = (i, text)
                 continue
             role = refs.role_of(e, sent=sent)
@@ -701,6 +737,8 @@ def build_spine(
         shown.sort(key=lambda p: p.line)
         if k == 0 and shown:
             out.append("BEFORE T1:")
+        omitted.pieces = [p for p in shown if p.label != "RELAY"]
+        out.append(omitted)
         out.extend(shown)
         parts = [flatten(x) for x in _facts(session, stretch_lines[k], cwd, subagents, red.raw)]
         if parts:
@@ -713,7 +751,7 @@ def build_spine(
             )
 
     def render() -> str:
-        return "\n".join(x if isinstance(x, str) else x.render() for x in out) + "\n"
+        return "\n".join(text for x in out if (text := x if isinstance(x, str) else x.render())) + "\n"
 
     budget_chars = math.floor(spine_tokens * CHARS_PER_TOKEN)
     text = render()
@@ -744,6 +782,7 @@ def build_spine(
         first_line=first_line,
         last_line=last_line,
         typed_lines=typed, typed_spans=spans,
+        required=tuple(h.turn for h in hidden if h.new and h.render()),
         new_turns=new_turns,
         stretch_new=stretch_new,
         subagents=subagents,

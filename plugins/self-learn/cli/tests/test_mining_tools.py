@@ -116,15 +116,15 @@ def test_t2_stretch_pages_physical_lines_and_judged_end(tmp_path, home):
     path.write_text(path.read_text().replace("\nnull\n", "\n{malformed JSON\n"))
     first = invoke(ts, "open_stretch", after_turn=1)
     assert not first.is_error and "L3 AGENT: message-0:" in first.text and "tail" in first.text
-    assert "page 1 of 3" in first.text
-    pages = [first] + [invoke(ts, "open_stretch", after_turn=1, page=p) for p in (2, 3)]
+    assert "page 1 of 5" in first.text
+    pages = [first] + [invoke(ts, "open_stretch", after_turn=1, page=p) for p in (2, 3, 4, 5)]
     assert all(len(p.text) <= 24000 and not p.is_error for p in pages)
     assert "end of stretch (T2 at L18)" in pages[-1].text
     assert "L17 AGENT: message-14" in pages[-1].text
     last = invoke(ts, "open_stretch", after_turn=2)
     assert last.text == "end of stretch (end of judged range)"
     assert invoke(ts, "open_stretch", after_turn=3).is_error
-    assert invoke(ts, "open_stretch", after_turn=1, page=4).is_error
+    assert invoke(ts, "open_stretch", after_turn=1, page=6).is_error
 
 
 @pytest.mark.parametrize("name,args", [

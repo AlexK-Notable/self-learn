@@ -18,7 +18,7 @@ import sqlite3
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .. import refs, transcript_lines
 from ..index import fts5, textquery
@@ -178,6 +178,9 @@ class SessionTools:
         # Immutable SQLite images may cross threads; live connections never do.
         self._logs: dict[str, tuple[list[dict | None], bytes]] = {}
         self._lock = threading.Lock()
+        self._pages: dict[int, list[str]] = {}
+        self._entries: Sequence[dict | None] | None = None
+        self.opened: set[tuple[int, int]] = set()
 
     def toolset(self) -> McpToolset:
         # Flags and read commands use this module's transcript helpers without
@@ -209,7 +212,11 @@ class SessionTools:
             return ToolReply(reason, is_error=True)
         try:
             text = getattr(self, name)(**args)
-            return ToolReply(redact(text)[0])
+            reply = ToolReply(redact(text)[0])
+            if name == "open_stretch":
+                with self._lock:
+                    self.opened.add((args["after_turn"], args.get("page", 1)))
+            return reply
         except ValueError as exc:
             return ToolReply(clip(str(exc), 1000), is_error=True)
         except Exception as exc:
@@ -238,10 +245,10 @@ class SessionTools:
                     conn.close()
             return self._logs[sid]
 
-    def _launches(self, entries: list[dict | None]) -> dict[str, str]:
+    def _launches(self, entries: Sequence[dict | None]) -> dict[str, str]:
         links = {}
         for e in entries:
-            if not e:
+            if not e or e.get("type") != "user":
                 continue
             result = e.get("toolUseResult")
             if isinstance(result, dict) and result.get("agentId") in self.subagents:
@@ -249,7 +256,7 @@ class SessionTools:
                     if b.get("type") == "tool_result":
                         links[b.get("tool_use_id")] = result["agentId"]
         for e in entries:
-            if not e:
+            if not e or e.get("type") != "assistant":
                 continue
             for b in blocks(e):
                 if b.get("type") != "tool_use" or b.get("name") not in ("Task", "Agent") or b.get("id") in links:
@@ -267,20 +274,36 @@ class SessionTools:
                     links[b.get("id")] = matches[0]
         return links
 
+    def prepare(self, entries: Sequence[dict | None], turns: Sequence[int]) -> None:
+        """Index the exact snapshot the outline describes, before serving pages."""
+        self._turns = turns
+        self._results = {
+            b["tool_use_id"]: (n, b)
+            for n, e in enumerate(entries, 1) if e and e.get("type") == "user"
+            for b in blocks(e) if b.get("type") == "tool_result" and isinstance(b.get("tool_use_id"), str)
+        }
+        self._links = self._launches(entries)
+        self._entries = entries
+
     def open_stretch(self, after_turn: int, page: int = 1) -> str:
-        entries = read_entries(self.session_file, self.judged_end)
-        turns = typed_turn_lines(entries, sent=self.sent)
+        pages = self.pages(after_turn)
+        if page > len(pages):
+            raise ValueError(f"page must be in range 1..{len(pages)} (got {page})")
+        return pages[page - 1]
+
+    def pages(self, after_turn: int) -> list[str]:
+        if after_turn in self._pages:
+            return self._pages[after_turn]
+        if self._entries is None:
+            rows = read_entries(self.session_file, self.judged_end)
+            self.prepare(rows, typed_turn_lines(rows, sent=self.sent))
+        entries, turns = self._entries, self._turns
+        assert entries is not None
         if after_turn > len(turns):
             raise ValueError(f"after_turn must be in range 0..{len(turns)} (got {after_turn})")
         start = turns[after_turn - 1] if after_turn else 0
         end = turns[after_turn] - 1 if after_turn < len(turns) else len(entries)
-        results = {}
-        for n, e in enumerate(entries, 1):
-            if e:
-                for b in blocks(e):
-                    if b.get("type") == "tool_result":
-                        results[b.get("tool_use_id")] = (n, b)
-        links = self._launches(entries)
+        links, results = self._links, self._results
         lines = []
         for n in range(start + 1, end + 1):
             e = entries[n - 1]
@@ -295,14 +318,15 @@ class SessionTools:
             label = ROLE_LABELS[role]
             if role != "assistant":
                 if raw(e):
-                    detail = clip(raw(e), 300)
+                    detail = display(raw(e)) if role == "agent" else clip(raw(e), 300)
                     lines.append(f"L{n} {label}: {detail}")
                 continue
             for b in blocks(e):
                 if b.get("type") == "text":
-                    lines.append(f"L{n} AGENT: {clip(str(b.get('text', '')), 4000)}")
+                    lines.append(f"L{n} AGENT: {display(str(b.get('text', '')))}")
                 elif b.get("type") == "tool_use":
-                    name, inp = str(b.get("name", "")), b.get("input") or {}
+                    name = clip(str(b.get("name", "")), 200)
+                    inp = b["input"] if isinstance(b.get("input"), dict) else {}
                     result = results.get(b.get("id"))
                     outcome = "pending (no result in judged range)"
                     if result:
@@ -321,25 +345,32 @@ class SessionTools:
                         report = next((raw(x) for x in reversed(logs) if x and x.get("type") == "assistant" and any(z.get("type") == "text" for z in blocks(x))), "")
                         brief = display(str(inp.get('prompt', '')))[:600]
                         lines.append(f"L{n} SUBAGENT {sid}: brief {brief} … report {clip(report, 603)}")
-        # Reserve footer space; never split an entry across pages.
-        pages: list[list[str]] = [[]]
+        # Redact before paging. Repeat the physical line and speaker on
+        # every fragment of a message longer than a page.
+        chunks: list[list[str]] = [[]]
         size = 0
         for line in lines:
-            line = clip(line, 5000)
-            if size + len(line) + 1 > 23700 and pages[-1]:
-                pages.append([])
-                size = 0
-            pages[-1].append(line)
-            size += len(line) + 1
-        if page > len(pages):
-            raise ValueError(f"page must be in range 1..{len(pages)} (got {page})")
-        if page < len(pages):
-            footer = f"page {page} of {len(pages)} — call open_stretch(after_turn={after_turn}, page={page + 1}) for more"
-        elif after_turn < len(turns):
-            footer = f"end of stretch (T{after_turn + 1} at L{turns[after_turn]})"
-        else:
-            footer = "end of stretch (end of judged range)"
-        return "\n".join([*pages[page - 1], footer])
+            label, sep, body = display(line).partition(": ")
+            prefix = label + sep
+            width = 23700 - len(prefix)
+            for offset in range(0, max(1, len(body)), width):
+                part = prefix + body[offset:offset + width]
+                if size + len(part) > 23700 and chunks[-1]:
+                    chunks.append([])
+                    size = 0
+                chunks[-1].append(part)
+                size += len(part) + 1
+        pages = []
+        for page, chunk in enumerate(chunks, 1):
+            if page < len(chunks):
+                footer = f"page {page} of {len(chunks)} — call open_stretch(after_turn={after_turn}, page={page + 1}) for more"
+            elif after_turn < len(turns):
+                footer = f"end of stretch (T{after_turn + 1} at L{turns[after_turn]})"
+            else:
+                footer = "end of stretch (end of judged range)"
+            pages.append("\n".join([*chunk, footer]))
+        self._pages[after_turn] = pages
+        return pages
 
     def find_similar_lessons(self, draft: str) -> str:
         if self.index_file is not None:
