@@ -5507,7 +5507,7 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   | `misplaced` | the lesson was absent and the trouble happened, checked, once or more |
   | `too-weak` | the lesson was present and was ignored or the trouble happened, checked, in two or more sessions |
   | `hook-gap` | the lesson's hook said nothing, once or more |
-  | `fine-without-it` | five or more in three or more sessions, always absent, no trouble; `unclear` ones do not count towards the five or the three *(S-NEXT-reader)* |
+  | `fine-without-it` | five or more in three or more sessions, always absent, no trouble; `unclear` ones do not count towards the five or the three *(S-301)* |
   | `working` | present and followed, once or more |
   | `came-up` | it came up, and nothing above holds |
   | `not-needed` | it did not come up, and we looked: at least 80% of the pieces due were read, a search in the present wording finished in the last 30 days, and the lesson has been in place 30 days |
@@ -7794,7 +7794,7 @@ The code is a new package, `self_learn/accounts/`. It imports neither `portrait`
 | `claude.py` | one tool-free answer through Claude Code, on the login or the key |
 | `https.py`, `openai.py`, `gemini.py` | one tool-free answer over HTTPS |
 | `route.py` | the policy, what closes a route, `answer` |
-| `additions.py` | what a step tells the models of one account on top of its instructions *(S-NEXT-reader)* |
+| `additions.py` | what a step tells the models of one account on top of its instructions *(S-301)* |
 | `exchanges.py`, `trials.py` | private examples, expiry and the trial command |
 | `approvals.py` | the check against a trial and the local approval |
 | `display.py` | monthly figures, settings and `doctor accounts` |
@@ -8122,7 +8122,7 @@ key. No child gets the answer key, so one host with one key is the whole case.
 The search asks two different questions, so it becomes two steps: `occasions.search` words a search, and the new
 `occasions.judge` judges what it found. Each opens by itself. Older rows of `occasions.search` hold both.
 
-**An addition for one account** *(S-NEXT-reader)*. A step makes its instructions before the router knows who will
+**An addition for one account** *(S-301)*. A step makes its instructions before the router knows who will
 answer. `accounts/additions.py` may hold a text for a step and an account. The router puts it after the
 instructions when that account is asked, so what repeats from call to call stays the same, and books it with them.
 A trial sends it too, and text that already ends with it does not get it twice. The comparison keeps the step's own
@@ -8149,7 +8149,7 @@ and `answer`. The whole batch is checked before sending.
   run was cut short. A trial never changes settings.
 - It makes real calls. An agent needs the standing grant, `--note` and `--max-usd X` within the amount the owner agreed.
   For a person the cap is optional. A call starts, a retry too, when the real cost of the calls so far plus the most
-  this one could cost is within X *(S-NEXT-reader)*. The real cost is what the month's record settles the call at. A
+  this one could cost is within X *(S-301)*. The real cost is what the month's record settles the call at. A
   call whose cost is not known (a failure without usable counts, a cut connection) counts at the most it could have
   cost, and one that was not sent or not billed counts nothing. Otherwise the trial stops and says so. One call runs
   at a time, so the real cost stays within X as long as no call costs more than was booked for it. If the provider

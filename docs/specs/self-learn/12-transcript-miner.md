@@ -1706,11 +1706,11 @@ lessons of those projects, each list naming the pieces it applies to. Each lesso
 is given by its situation and what it asks for, clipped. A lesson placed after
 the work on a line was done cannot have come up on it. The shared list is the same
 for every call, so the prompt names, under PLACED LATER, the lessons that came after
-pieces of this call and which pieces those are *(S-NEXT-reader)*. The check of the
+pieces of this call and which pieces those are *(S-301)*. The check of the
 answer still drops a report of one. Instructions too long for a
 command line go to the session in a private file in the cache.
 
-**What counts, and how it went** *(S-NEXT-reader)*. The method (version 4) holds the
+**What counts, and how it went** *(S-301)*. The method (version 4) holds the
 rules in two sections, which the weekly search's judge is given word for word
 (`reader.rules`, §16).
 
@@ -1852,7 +1852,7 @@ with no contribution for a missing match. Take the best
 five. If fewer score, fill the remaining places with the most recent eligible
 work. A piece shared by several lessons need only appear once per call.
 The judge goes by the reader's rules on what counts and how it went (§15,
-*S-NEXT-reader*). Where they leave a moment out its answer is `no`, and `cannot-tell` is
+*S-301*). Where they leave a moment out its answer is `no`, and `cannot-tell` is
 only for a piece cut at the very spot that would decide it.
 
 The agent writes examples for the lessons being searched, up to 100 per call.
