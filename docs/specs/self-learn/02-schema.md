@@ -7942,6 +7942,11 @@ requests Claude Code makes in it.
 | `lesson_title_job.py` | counts calls in `before_send`; the **pass** is given back when the call was held for the environment, and "Subscription required." becomes any such failure |
 | `summarise.py` | exit 4 means that no account may take the call |
 
+The two steps of the weekly search each have their own allowance of `occasions.search_calls` (or the explicit
+`calls`). Each send counts, including a retry or a move to another account. Wording the searches
+(`occasions.search`) cannot use up the calls for judging groups (`occasions.judge`). A run sends at most twice
+the setting. After failures fewer groups may be judged, and the lessons left out come first next week.
+
 **Text for OpenAI and Google.** The callers redact as today. Two texts reach a model unredacted, both typed on the You
 page, so `answer` runs the secret scan over instructions and prompt first. A hit closes those two routes for this call.
 The text itself is not changed: the answer may have to name an id that the scan mistook.
@@ -8203,7 +8208,7 @@ cost cannot be bounded from the documentation, so nothing of it is built until a
   `account`, `tier`, `model`, `result` (`answered`, `failed`, `skipped`), `reason`, `call_id`. `seq` counts on through
   the whole request, skips included. `call_id` is null for a skip. `reason` is a skip reason, or for a failure `lost`,
   `busy`, `no-money`, `out-of-usage`, `refused-key`, `no-login`, `no-claude-code`, `no-model`, `cut-off`, `blocked`,
-  `no-text`, `bad-request`, `held-key`, `timed-out` or `unknown`.
+  `quota` (Google’s `quota_exceeded`, a 12-hour rest), `no-text`, `bad-request`, `held-key`, `timed-out` or `unknown`.
 - **`usable`** is said by whoever checks the answer, through `Answer.used`: `ask_all`, the titles and the summary.
   `portrait/call.py` returns only text, so its steps leave it null: nobody said.
 - **The lists that grow**: `PAYERS`, `LIMITS`, the `gpt-` and `gemini-` names in `_MODEL`, the results and reasons,
