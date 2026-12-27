@@ -426,6 +426,12 @@ class SessionSlice:
     #: ``HALT_*`` reasons), for the run's log; None while it is not halted.
     halt_reason: str | None = None
     continuing: bool = False  # previous read split an exchange at this cursor
+    page_reviews: list[engine_mod.PageReview] = field(default_factory=list)
+
+
+# One initial night and two more chances for pages the reader keeps
+# skipping. A second run on the same local day spends no extra night.
+_PAGE_REVIEW_NIGHTS = 3
 
 
 def _cursors_path() -> Path:
@@ -804,6 +810,13 @@ def walk(since: str | None = None) -> list[SessionSlice]:
             start = _newline_cursor(cursors.get(str(path), {}), lines)["lines"]
         if len(lines) <= start:
             continue
+        hints = [] if since_ts is not None else cursors.get(str(path), {}).get("page_reviews", [])
+        reviews = []
+        if isinstance(hints, list):
+            for row in hints:
+                review = engine_mod.PageReview.restore(row, lines, start + 1, len(lines))
+                if review is not None:
+                    reviews.append(review)
         slices.append(
             SessionSlice(
                 path=path,
@@ -813,6 +826,7 @@ def walk(since: str | None = None) -> list[SessionSlice]:
                 lines=lines[start:],
                 stat_size=size,
                 continuing=start > 0 and cursors.get(str(path), {}).get("size") == 0,
+                page_reviews=reviews,
             )
         )
     return slices
@@ -873,6 +887,8 @@ def _advance_cursors(processed: list[tuple[SessionSlice, bool]]) -> None:
     for s, halt in processed:
         entry: dict = {"lines": s.start_line + len(s.lines), "size": s.stat_size,
                        "line_format": transcript_lines.FORMAT}
+        if s.page_reviews:
+            entry["page_reviews"] = [r.snapshot() for r in s.page_reviews]
         if halt or cursors.get(str(s.path), {}).get("halt"):
             entry["halt"] = True
         cursors[str(s.path)] = entry
@@ -3801,7 +3817,7 @@ def _run_session_engine(
             jbase["corrupt_records"] = result.corrupt_records
             log(f"run {run_id}: skipped {len(result.corrupt_records)} unreadable record(s); paths in the journal")
         known_records = frozenset(records) | {Path(path).stem for path in result.corrupt_records}
-        for s in sorted(slices, key=lambda s: failing.count(str(s.path), s.start_line) > 0):
+        for s in sorted(slices, key=lambda s: bool(s.page_reviews) or failing.count(str(s.path), s.start_line) > 0):
             if s.session_id in seen or len(to_call) >= cfg.max_sessions:
                 # one file per session id a run (the other is judged next
                 # run), and at most `max_sessions_per_run` calls: the rest
@@ -3823,7 +3839,7 @@ def _run_session_engine(
                     s.path, s.start_line, len(s.lines), hp.end, home=home, sent=sent, judged_uuids=judged,
                     spine_tokens=cfg.spine_tokens, index=index, read_tokens=cfg.read_tokens,
                     max_parts=min(max(1, cfg.max_sessions - 1), cfg.max_sessions - len(to_call)),
-                    continuing=s.continuing,
+                    continuing=s.continuing, page_reviews=s.page_reviews,
                     records=mining_flags.for_session(home, s.session_id, records),
                     # a preview's tools read its own copy of the index, never the live file
                     index_file=(index.path if index is not None else folder.path / "copies" / "no-index")
@@ -3839,14 +3855,15 @@ def _run_session_engine(
             else:
                 plans.extend(plan.parts)
                 end = s.start_line + (len(s.lines) if hp.end is None else hp.end)
+                through = s.start_line
                 for part in [plan, *plan.parts]:
                     assert part.spine is not None
-                    to_call.append((s, part, hp.halt and part.spine.last_line == end))
+                    through = part.review.through if part.review else part.spine.last_line
+                    to_call.append((s, part, hp.halt and through == end))
                     plan_judged[part.session_id] = judged
                     claimed |= part.spine.moment_uuids
                     judged = judged | part.spine.moment_uuids
-                final = (plan.parts or [plan])[-1].spine
-                if final and final.last_line < end:
+                if through < end:
                     deferred += 1
                     over += 1
     finally:
@@ -3960,13 +3977,19 @@ def _run_session_engine(
     saved: dict[str, mining_waiting.Answer] = {}
     uuid_info.setdefault("added", 0)
     moved: set[str] = set()
+    given_up: list[dict] = []
     if not preview:
+        night = time.strftime("%Y-%m-%d", time.localtime(time.time()))
         today = datetime.now(timezone.utc).date()
         # A later part may succeed across a gap. Save its lessons, but
         # never move the cursor beyond the first unsaved part. A partial
         # cursor must not carry the full file size (walk skips equal sizes).
         progress: dict[str, int] = {}
-        for original, res, halt in sorted(ok, key=lambda row: row[1].plan.retry_of is None):
+        # A failed page-only read also spends one night. Its initial
+        # answer is already durable. Never save or learn a failed answer.
+        eligible = [(s, results[p.session_id], halt) for s, p, halt in to_call
+                    if p.session_id in results and (p.review or results[p.session_id].status == "ok")]
+        for original, res, halt in sorted(eligible, key=lambda row: row[1].plan.retry_of is None):
             sid = original.session_id
             key = res.plan.session_id
             spine = res.plan.spine
@@ -3975,45 +3998,80 @@ def _run_session_engine(
             retry = followups.get(key)
             if retry and retry.session_id not in saved:
                 gaps[key] = retry.required
-            complete = not res.plan.retry_of and not gaps.get(key)
-            if complete and spine.first_line == upto + 1:
-                upto = spine.last_line
-            else:
-                halt = False
-            s = original
+            prior = res.plan.review
+            through = prior.through if prior else spine.last_line
+            outstanding = gaps.get(key, {})
+            nights = prior.nights + int(prior.night != night) if prior else 1
+            abandon = bool(outstanding) and nights >= _PAGE_REVIEW_NIGHTS
+            complete = not res.plan.retry_of and (not outstanding or abandon)
+            reviews = list(original.page_reviews)
+            if not res.plan.retry_of:
+                # Commit this change to the cursor only after the answer
+                # has been saved. Another successful part may sit beyond
+                # the gap and need no further reading when it closes.
+                reviews = [r for r in reviews if not spine.first_line <= r.first <= through]
+                if not complete:
+                    previous = prior.previous if prior else ""
+                    if res.status == "ok":
+                        previous += engine_mod.findings(res.checked, records)
+                    if retry and retry.session_id in saved:
+                        previous += engine_mod.findings(results[retry.session_id].checked, records)
+                    previous = "\n".join(dict.fromkeys(previous.splitlines())) + "\n"
+                    state = engine_mod.PageReview(spine.first_line, spine.last_line, through,
+                                                  outstanding, previous, nights, night,
+                                                  engine_mod.PageReview.prefix(spine.session.lines, through))
+                    reviews.append(state)
+                elif spine.first_line == upto + 1:
+                    upto = through
+                else:
+                    for i, row in enumerate(reviews):
+                        if row.through == spine.first_line - 1:
+                            reviews[i] = replace(row, through=through,
+                                                 fingerprint=engine_mod.PageReview.prefix(spine.session.lines, through))
+                reviews.sort(key=lambda r: r.first)
+            halt = halt and complete and upto == through
+            s = replace(original, page_reviews=reviews)
             if not halt and upto < s.start_line + len(s.lines):
-                s = replace(original, lines=s.lines[:upto - s.start_line], stat_size=0)
-            # the spine's moments, but not those it showed as judged: a
-            # moment another session of this run claimed reaches the store
-            # only through that claimer's own save (a cited one too)
-            judged = plan_judged.get(key, snapshot)
-            others = judged - snapshot
-            # Don't teach even the cited UUIDs of a partial read: they
-            # might be the only moments that would trigger a fresh read.
-            learn = frozenset()
-            if complete:
-                learn = (spine.moment_uuids - judged) | (check_mod.cited_uuids(res.checked) - others)
-                if retry:
-                    learn |= check_mod.cited_uuids(results[retry.session_id].checked) - others
-            try:
-                saved[key] = mining_waiting.save(
-                    mdir, session=sid, transcript=str(s.path), run_id=run_id, method_version=method_version,
-                    halted=halt, cwd=_slice_cwd(original),
-                    cursor={"lines": s.start_line + len(s.lines), "size": s.stat_size, "halt": bool(halt),
-                            "line_format": transcript_lines.FORMAT},
-                    learn=learn, checked=res.checked, tasks=res.tasks if tasks_on else (),
-                )
-            except OSError as exc:
-                log(f"run {run_id}: the answer of {sid} was not saved ({exc}); it is called again next run")
-                continue
-            try:
-                uuid_info["added"] += store.add(learn, today)
-                saved[key].learned = True
-            except Exception:  # noqa: BLE001 -- sqlite3.Error: the answer is kept and teaches it next run
-                uuid_info["add_failed"] = uuid_info.get("add_failed", 0) + 1
+                s = replace(s, lines=s.lines[:upto - s.start_line], stat_size=0)
+            if res.status == "ok":
+                # the spine's moments, but not those it showed as judged: a
+                # moment another session of this run claimed reaches the store
+                # only through that claimer's own save (a cited one too)
+                judged = plan_judged.get(key, snapshot)
+                others = judged - snapshot
+                # Don't teach even the cited UUIDs of a partial read: they
+                # might be the only moments that would trigger a fresh read.
+                learn = frozenset()
+                if complete:
+                    learn = (spine.moment_uuids - judged) | (check_mod.cited_uuids(res.checked) - others)
+                    if retry:
+                        learn |= check_mod.cited_uuids(results[retry.session_id].checked) - others
+                try:
+                    saved[key] = mining_waiting.save(
+                        mdir, session=sid, transcript=str(s.path), run_id=run_id, method_version=method_version,
+                        halted=halt, cwd=_slice_cwd(original),
+                        cursor={"lines": s.start_line + len(s.lines), "size": s.stat_size, "halt": bool(halt),
+                                "line_format": transcript_lines.FORMAT,
+                                **({"page_reviews": [r.snapshot() for r in reviews]} if reviews else {})},
+                        learn=learn, checked=res.checked, tasks=res.tasks if tasks_on else (),
+                    )
+                except OSError as exc:
+                    log(f"run {run_id}: the answer of {sid} was not saved ({exc}); it is called again next run")
+                    continue
+                try:
+                    uuid_info["added"] += store.add(learn, today)
+                    saved[key].learned = True
+                except Exception:  # noqa: BLE001 -- sqlite3.Error: the answer is kept and teaches it next run
+                    uuid_info["add_failed"] = uuid_info.get("add_failed", 0) + 1
             progress[sid] = upto
+            if abandon:
+                given_up.extend({"session": sid, "turn": turn, "pages": list(pages)}
+                                for turn, pages in outstanding.items())
+                gaps.pop(key)
             if upto > original.start_line:
                 moved.add(sid)
+            if not res.plan.retry_of and (upto > original.start_line or reviews):
+                original.page_reviews = reviews
                 _advance_cursors([(s, halt)])
             for drop in res.checked["drops"]:
                 _outcome(result, f"transcript:{sid}", "dropped-check", reason=drop["reason"], item=drop["item"])
@@ -4027,6 +4085,7 @@ def _run_session_engine(
         report = DrainReport()
 
     if calling:
+        jbase["given_up"] = summary["given_up"] = given_up
         jbase["unopened"] = summary["unopened"] = [
             {"session": sources_by_id[key].session_id, "turn": turn, "pages": list(pages)}
             for key, missing in gaps.items() for turn, pages in missing.items()

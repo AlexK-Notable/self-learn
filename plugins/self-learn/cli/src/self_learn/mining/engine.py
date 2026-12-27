@@ -30,6 +30,7 @@ itself never prunes.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import re
 import shutil
@@ -58,6 +59,8 @@ __all__ = [
     "EngineSettings",
     "Failures",
     "Plan",
+    "PageReview",
+    "findings",
     "RunFolder",
     "SessionResult",
     "call_sessions",
@@ -312,6 +315,46 @@ def spine_flags(result: flags_mod.FlagResult, records: Mapping[str, tuple[Any, R
     return tuple(out)
 
 
+@dataclass(frozen=True)
+class PageReview:
+    """What an incomplete part still owes. A later part already saved
+    across the gap can extend through without changing any page number."""
+
+    first: int
+    last: int
+    through: int
+    pages: dict[int, tuple[int, ...]]
+    previous: str
+    nights: int
+    night: str
+    fingerprint: str
+
+    def snapshot(self) -> dict:
+        return dataclasses.asdict(self)
+
+    @staticmethod
+    def prefix(lines: Sequence[str], end: int) -> str:
+        return hashlib.sha256("\n".join(lines[:end]).encode("utf-8")).hexdigest()
+
+    @classmethod
+    def restore(cls, row: dict, lines: Sequence[str], first: int, last: int) -> PageReview | None:
+        """A changed transcript or damaged hint calls for a fresh read."""
+        try:
+            lo, hi, end = row["first"], row["last"], row["through"]
+            if not all(type(v) is int for v in (lo, hi, end)):
+                return None
+            if not (first <= lo <= hi <= end <= last and row["fingerprint"] == cls.prefix(lines, end)):
+                return None
+            pages = {int(k): tuple(ns) for k, ns in row["pages"].items()}
+            if (not pages or any(k < 0 or not ns or any(type(n) is not int or n < 1 for n in ns)
+                                 for k, ns in pages.items()) or not isinstance(row["previous"], str)
+                    or type(row["nights"]) is not int or row["nights"] < 1 or not isinstance(row["night"], str)):
+                return None
+            return cls(lo, hi, end, pages, row["previous"], row["nights"], row["night"], row["fingerprint"])
+        except (KeyError, ValueError, AttributeError, TypeError):
+            return None
+
+
 @dataclass
 class Plan:
     """One slice, planned. ``skip`` is set for a session that is not
@@ -334,6 +377,7 @@ class Plan:
     request: str = field(default_factory=usage.new_request)
     attempt: int = 1
     retry_of: str | None = None
+    review: PageReview | None = None
     parts: list[Plan] = field(default_factory=list)
 
     @property
@@ -377,6 +421,7 @@ def plan_session(
     read_tokens: int = 250_000,
     max_parts: int = 30,
     continuing: bool = False,
+    page_reviews: Sequence[PageReview] = (),
 ) -> Plan:
     """Plan one ``miner.SessionSlice`` (``start_line``, ``len(lines)``),
     cut at ``end`` = ``miner.halt_point(s).end`` (relative to the slice's
@@ -397,6 +442,16 @@ def plan_session(
     if not sent.complete and any(entry and refs.needs_sender_retry(entry, sent)
                                  for entry in session.entries[:last]):
         raise IncompleteProvenance()
+    reviews = [r for r in page_reviews if r.through <= last
+               and r.fingerprint == PageReview.prefix(session.lines, r.through)]
+    if reviews:
+        # Keep the old end and page boundaries even if new work arrived
+        # or the read size changed. A preceding failed part goes first.
+        if first < reviews[0].first:
+            last = reviews[0].first - 1
+        else:
+            last = reviews[-1].through
+            continuing = True
     reason = spine_mod.skip_reason(session, first, last, judged_uuids=judged_uuids, sent=sent)
     if reason is not None and not (continuing and reason == "nothing-new"):
         plan.skip = reason
@@ -433,6 +488,27 @@ def plan_session(
         return dataclasses.replace(plan, session_id=key, spine=sp, reader=reader, required=required,
                                    read_tokens=size, toolset=reader.toolset(),
                                    request=usage.new_request())
+
+    if reviews and first == reviews[0].first:
+        resumed: list[Plan] = []
+        cursor = first
+        for review in reviews[:max_parts]:
+            if review.first != cursor:
+                break
+            p = part(review.first, review.last)
+            assert p.reader is not None and p.spine is not None
+            if any(turn > len(p.spine.typed_lines) or max(ns) > len(p.reader.pages(turn))
+                   for turn, ns in review.pages.items()):
+                break
+            p.review = review
+            p.required = review.pages
+            p.spine = _instructions(p.spine, p.required, previous=review.previous, resume=True)
+            p.read_tokens = _read_size(p.spine, p.reader, p.required)
+            resumed.append(p)
+            cursor = review.through + 1
+        if resumed:
+            resumed[0].parts = resumed[1:]
+            return resumed[0]
 
     whole = part(first, last)
     usage.limit("miner.read_tokens", whole.read_tokens, item=session.session_id, value=read_tokens,
@@ -489,7 +565,8 @@ def _read_size(sp: Spine, reader: tools_mod.SessionTools, required: Mapping[int,
     )
 
 
-def _instructions(sp: Spine, required: Mapping[int, tuple[int, ...]], *, previous: str | None = None) -> Spine:
+def _instructions(sp: Spine, required: Mapping[int, tuple[int, ...]], *,
+                  previous: str | None = None, resume: bool = False) -> Spine:
     pages = "; ".join(f"T{k} pages " + ",".join(map(str, ns)) for k, ns in required.items())
     text = sp.text
     if previous is not None:
@@ -503,8 +580,9 @@ def _instructions(sp: Spine, required: Mapping[int, tuple[int, ...]], *, previou
                 turn = int(match[1])
             if turn in required and not line.startswith("Open only these pages before answering:"):
                 lines.append(line)
-        text = "\n".join(lines) + "\nFollow-up. Judge only these missed pages. Do not repeat earlier findings.\n"
-        text += previous
+        label = "Resuming an earlier night." if resume else "Follow-up."
+        text = "\n".join(lines) + f"\n{label} Judge only these missed pages. Do not repeat earlier findings.\n"
+        text += "\n".join(tools_mod.display(line) for line in previous.splitlines()) + "\n"
     text += f"Open only these pages before answering: {pages}.\n"
     return dataclasses.replace(sp, text=text, tokens_est=spine_mod.estimate_tokens(text), required=tuple(required),
                                only_turns=tuple(required) if previous is not None else None)
@@ -781,7 +859,7 @@ def call_sessions(
     return out, stopped
 
 
-def _findings(checked: dict, records: Mapping[str, tuple[Any, Record]]) -> str:
+def findings(checked: dict, records: Mapping[str, tuple[Any, Record]]) -> str:
     """Show the second reader what survived checking on the first read."""
     lines = []
     for lesson in checked["lessons"]:
@@ -819,7 +897,8 @@ def read_sessions(
     for plan in plans:
         rec = calls[plan.session_id]
         result = results.get(plan.session_id)
-        if not result or result.status != "ok" or not plan.spine or not (missing := plan.missing()):
+        # A resumed read is already a targeted second look.
+        if plan.review or not result or result.status != "ok" or not plan.spine or not (missing := plan.missing()):
             continue
         if len(plans) + len(retries) >= max_sessions:
             break
@@ -829,7 +908,7 @@ def read_sessions(
             stopped = True
             break
         assert plan.reader is not None
-        sp = _instructions(plan.spine, missing, previous=_findings(result.checked, records))
+        sp = _instructions(plan.spine, missing, previous=findings(result.checked, records))
         retry = dataclasses.replace(
             plan, session_id=plan.session_id + "~retry", retry_of=plan.session_id, parts=[],
             spine=sp, required=missing, read_tokens=_read_size(sp, plan.reader, missing),
