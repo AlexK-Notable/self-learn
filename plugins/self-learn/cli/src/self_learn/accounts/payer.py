@@ -1,0 +1,199 @@
+"""Check Claude's final environment and cache only the public status fields."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from .. import notices, settings
+from ..primitives import fsops, locks, names, procs
+from . import keys
+
+_now = time.time
+_FIELDS = ("authMethod", "apiProvider", "apiKeySource")
+_UNKNOWN = "Self-learn could not confirm who pays for Claude Code"
+_OTHER = "Claude Code would charge another account instead of the plan login."
+
+
+def elsewhere(home: Path | str, env: Mapping[str, str]) -> str | None:
+    from .. import ask, provider
+
+    for name, value in env.items():
+        if value and (name == "CLAUDE_CODE_EXTRA_BODY" or name.startswith("ANTHROPIC_") and name.endswith("_BASE_URL")):
+            return f"The call needs a direct connection to Anthropic, and {name} is set."
+    bare = {k: v for k, v in env.items() if not k.startswith("ANTHROPIC_") or k == "ANTHROPIC_CUSTOM_HEADERS"}
+    found = ask.payer(bare, provider.resolve(home, "ask").provider)
+    return found.reason if found else None
+
+
+def by_name(home: Path | str, env: Mapping[str, str], paid: bool) -> str | None:
+    from .. import ask
+
+    if why := elsewhere(home, env):
+        return why
+    if not paid and (why := ask.billing_route(env)):
+        return f"These calls are set to use the plan login, but {why}."
+    return None
+
+
+def other_sign_in(home: Path | str) -> bool:
+    return settings.resolve_setting(home, settings.by_name("accounts.other_sign_in"))[0] is True
+
+
+def auth_status(cli: str | None, env: Mapping[str, str], timeout: float) -> dict[str, Any]:
+    if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
+        raise RuntimeError("no real auth check under pytest")
+    if not cli:
+        raise FileNotFoundError
+    result = procs.run_bounded([cli, "auth", "status", "--json"], env=env, timeout=timeout, input="")
+    data = json.loads(result.stdout)
+    if not isinstance(data, dict) or (result.returncode and data.get("authMethod") != "none"):
+        raise ValueError
+    return data
+
+
+def path(home: Path | str) -> Path:
+    return names.home_cache_for(names.cache_root(), Path(home)) / "accounts" / "payer.json"
+
+
+def _slot(env: Mapping[str, str]) -> str:
+    return (
+        ",".join(
+            sorted(
+                k
+                for k, v in env.items()
+                if v
+                and (
+                    k.startswith("CLAUDE_CODE_USE_")
+                    or k
+                    in (
+                        "ANTHROPIC_API_KEY",
+                        "ANTHROPIC_AUTH_TOKEN",
+                        "ANTHROPIC_PROFILE",
+                        "ANTHROPIC_ORGANIZATION_ID",
+                        "ANTHROPIC_FEDERATION_RULE_ID",
+                        "CLAUDE_CODE_OAUTH_TOKEN",
+                        "ANTHROPIC_CUSTOM_HEADERS",
+                        "CLAUDE_CODE_EXTRA_BODY",
+                    )
+                    or k.startswith("ANTHROPIC_")
+                    and k.endswith("_BASE_URL")
+                )
+            )
+        )
+        or "login"
+    )
+
+
+def _probe(cli: str | None, env: Mapping[str, str], deadline: float | None) -> dict[str, Any]:
+    try:
+        left = 20 if deadline is None else min(20, deadline - time.monotonic())
+        if left <= 0:
+            raise TimeoutError
+        result = auth_status(cli, env, left)
+        if not isinstance(result, dict):
+            raise ValueError
+        return {
+            k: "".join(c if c.isprintable() else " " for c in keys.clean(result[k])[:40])
+            if isinstance(result[k], str)
+            else "unknown"
+            for k in _FIELDS
+            if k in result
+        }
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, RecursionError) as exc:
+        return {"error": type(exc).__name__}
+
+
+def _status(
+    home: Path | str, cli: str | None, env: Mapping[str, str], force: bool, deadline: float | None
+) -> dict[str, Any]:
+    target = path(home)
+    lock = target.with_suffix(".lock")
+    slot = _slot(env)
+    try:
+        fsops.ensure_private_parent(target.parent)
+        wait = 20 if deadline is None else max(0.0, min(20.0, deadline - time.monotonic()))
+        with locks.open_lock(lock, purpose="private") as fh, locks.acquire(fh.fileno(), path=lock, wait=wait):
+            try:
+                data = json.loads(target.read_bytes())
+                if not isinstance(data, dict):
+                    data = {}
+            except (OSError, ValueError, RecursionError):
+                data = {}
+            row = data.get(slot)
+            if (
+                not force
+                and isinstance(row, dict)
+                and type(row.get("at")) in (float, int)
+                and 0 <= _now() - row["at"] < 14400
+            ):
+                return row
+            row = {"at": _now(), **_probe(cli, env, deadline)}
+            data[slot] = row
+            try:
+                fsops.private_write(target, json.dumps(data))
+            except OSError:
+                # A failure to cache must not turn a definite answer into permission.
+                pass
+            return row
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
+        return {"error": type(exc).__name__}
+
+
+def check(
+    home: Path | str,
+    cli: str | None,
+    env: Mapping[str, str],
+    account: str,
+    *,
+    deadline: float | None = None,
+    force: bool = False,
+) -> str | None:
+    from .. import ask
+
+    row = _status(home, cli, env, force, deadline)
+    method, provider, source = (row.get(k) for k in _FIELDS)
+    if account == "anthropic-key":
+        if (method, provider, source) == ("api_key", "firstParty", "ANTHROPIC_API_KEY"):
+            return None
+        return _UNKNOWN + " on the API key."
+    if account == "bedrock":
+        return None if provider == "bedrock" else "Claude Code did not confirm Amazon Bedrock."
+    other = (
+        "apiKeySource" in row
+        or method in ("api_key", "api_key_helper", "third_party")
+        or method == "oauth_token"
+        and not env.get("CLAUDE_CODE_OAUTH_TOKEN")
+    )
+    clear = other or method == "none" or provider == "firstParty" and method in ("claude.ai", "oauth_token")
+    project = ask.checkout_root() or home
+    if clear:
+        notices.clear_health(home, project=project, key="claude-payer")
+    else:
+        got = ", ".join(f"{k}={keys.clean(str(row[k]))[:40]}" for k in (*_FIELDS, "error") if k in row)
+        text = f"Could not confirm who pays for Claude Code. Jobs continue. Received {got or 'no recognised fields'}."
+        if notices.text_problem(text):
+            text = _UNKNOWN + ". Jobs continue. The status could not be displayed."
+        notices.set_health(home, project=project, key="claude-payer", text=text)
+    return _OTHER if other else None
+
+
+def startup(home: Path | str) -> None:
+    from .. import provider
+
+    env = {**os.environ, "ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": ""}
+    check(home, provider.resolve_cli_choice(home).path, env, "plan", force=True)
+
+
+def warning(home: Path | str) -> str | None:
+    """Read-only for the doctor. The health notice outlives a short command."""
+    for notice in notices.all_notices(home):
+        if notice.id == notices.notice_id(notice.project, notices.SOURCE_HEALTH, "claude-payer"):
+            return keys.clean(notice.text)
+    return None

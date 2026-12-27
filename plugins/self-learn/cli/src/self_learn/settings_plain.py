@@ -56,6 +56,13 @@ GROUPS: tuple[Group, ...] = (
           "week.", False),
     Group("asked", "Answers and chats you start",
           "Self-learn does this work only when you ask it something.", False),
+    Group("accounts", "Who pays for model calls",
+          "These limits are for short jobs such as titles and reading your conversations. No job uses OpenAI or Gemini "
+          "for answers yet. OpenAI keeps what it is sent for up to 30 days to look for abuse, longer if a law requires "
+          "it or to prevent harm, and does not train on it unless data sharing was switched on in your OpenAI account. "
+          "Google keeps it for 55 days for the same purpose and may hold parts of it for up to a day to answer faster. "
+          "It does not train on it when the key belongs to a paid project. From an unpaid one it may use it, and people "
+          "may read it.", False),
     Group("models", "Which model does what",
           "A model name such as sonnet or opus, or a full model id.", False),
     Group("attention", "How it gets your attention", "", False),
@@ -176,6 +183,19 @@ _TABLE: dict[str, Plain] = {
         "can look up what was cut. With a higher number self-learn sees more of a long session at once and uses more "
         "tokens for it."),
     # ----------------------------------------------------------- occasions
+    "accounts.other_sign_in": _p("accounts", "Overnight jobs without a Claude plan",
+        "The overnight jobs run on your Claude plan only and wait when something else would be charged. Switch "
+        "this on if you have no plan and sign in to Claude Code with an API key, a Console account or a cloud. "
+        "That then pays for them, and self-learn sets no limit.", cost="yes"),
+    "accounts.openai_monthly_usd": _p("accounts", "Monthly limit for the OpenAI key",
+        "The most self-learn may charge to your OpenAI key in one calendar month (UTC), by its own estimate. "
+        "At the limit its work goes to the next account. With 0 it never uses the key. A limit set at OpenAI "
+        "itself is the safest stop.", cost="yes"),
+    "accounts.gemini_monthly_usd": _p("accounts", "Monthly limit for the Gemini key",
+        "The most self-learn may charge to your Gemini key for answers in one calendar month (UTC), by its own "
+        "estimate. At the limit its work goes to the next account. With 0 it never uses the key for answers. "
+        "A limit set at Google itself is the safest stop. The weekly search’s embeddings have a limit of their own.",
+        cost="yes"),
     "occasions.route": _p("occasions", "How the nightly reader is paid for",
         "Each night self-learn reads what your agents did, notes where one of your lessons applied, and checks what "
         "went wrong there. With “subscription” this uses your Claude plan. With “api” Anthropic charges your API key, "

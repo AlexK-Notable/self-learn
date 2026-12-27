@@ -581,7 +581,8 @@ def _try_override(home: Path | str, setting: Setting) -> tuple[SettingValue, str
 
 
 #: Limits on real money (`_spending_limit`).
-_SPENDING_LIMITS = frozenset({"occasions.embed_monthly_usd", "occasions.api_monthly_usd"})
+_SPENDING_LIMITS = frozenset({"occasions.embed_monthly_usd", "occasions.api_monthly_usd",
+                              "accounts.openai_monthly_usd", "accounts.gemini_monthly_usd"})
 
 
 def _spending_limit(home: Path | str, setting: Setting) -> tuple[SettingValue, str] | None:
@@ -604,7 +605,8 @@ def _spending_limit(home: Path | str, setting: Setting) -> tuple[SettingValue, s
                 if cap is not None:
                     return cap, f"config:{setting.name}"
     except FileNotFoundError:
-        return None
+        if not config.config_path(home).is_symlink():
+            return None
     except (YAMLError, OSError, ValueError, OverflowError, RecursionError):
         pass
     _warn(f"Cannot read a valid {setting.name} from config.yaml. It counts as 0, so nothing may be spent.")
@@ -1287,6 +1289,22 @@ REGISTRY: tuple[Setting, ...] = (
     Setting(
         "occasions.embed_monthly_usd", None, "occasions", "embed_monthly_usd", "float", 10.0,
         "monthly limit in US dollars for search embeddings (0 turns them off)",
+        validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
+        validate_hint="must be finite and at least zero", tier="C", override_channel=False,
+    ),
+    Setting(
+        "accounts.other_sign_in", None, "accounts", "other_sign_in", "bool", False,
+        "allow background jobs to use another sign-in without a spending limit", tier="C", override_channel=False,
+    ),
+    Setting(
+        "accounts.openai_monthly_usd", None, "accounts", "openai_monthly_usd", "float", 90.0,
+        "monthly limit in US dollars for OpenAI answers (0 allows no calls)",
+        validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
+        validate_hint="must be finite and at least zero", tier="C", override_channel=False,
+    ),
+    Setting(
+        "accounts.gemini_monthly_usd", None, "accounts", "gemini_monthly_usd", "float", 10.0,
+        "monthly limit in US dollars for Gemini answers (0 allows no calls)",
         validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
         validate_hint="must be finite and at least zero", tier="C", override_channel=False,
     ),
@@ -2618,9 +2636,9 @@ def _now_line(home: Path | str, setting: Setting) -> str | None:
         return None
     from datetime import datetime, timezone
 
-    from .occasions import billing  # deferred: it imports this module
+    from .accounts import money  # deferred: it imports this module
 
-    return billing.sentence(home, datetime.now(timezone.utc))
+    return money.sentence(home, datetime.now(timezone.utc))
 
 
 def preflight(home: Path | str) -> list[SettingRow]:
