@@ -194,8 +194,10 @@ _TABLE: dict[str, Plain] = {
         "embeddings off.",
         cost="yes"),
     "occasions.calls_per_night": _p("occasions", "Groups of work read in one night",
-        "At 40 pieces per group, 45 calls read up to 1,800 pieces of work on a busy day. With 12 calls only 480 fit. "
-        "The newest work goes first, so daytime work can wait until it expires, normally after 7 days. "
+        "Each night self-learn reads what your agents did and notes where one of your lessons applied and how that "
+        "went. At 40 pieces per call, 45 calls read up to 1,800 pieces a night and 12 calls read up to 480. "
+        "The newest work goes first. By default self-learn gives up on work it hasn't read within 7 days. "
+        "A busy day may need a higher limit. "
         "Self-learn can make as many calls again to check findings. These calls are charged to your API key when “How "
         "the nightly reader is paid for” is “api”.",
         cost="may"),

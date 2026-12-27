@@ -21,3 +21,6 @@ def test_default_queue_reads_busy_days_and_expires_only_over_a_week(desk):
     for text in (settings.by_name("occasions.calls_per_night").description,
                  settings_plain.plain_for("occasions.calls_per_night").plain):
         assert "1,800" in text and "busy" in text
+        assert "480" in text and "7 days" in text and "higher" in text
+    plain = settings_plain.plain_for("occasions.calls_per_night").plain
+    assert plain.startswith("Each night self-learn reads what your agents did and notes where one of your lessons applied")
