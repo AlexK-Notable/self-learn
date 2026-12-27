@@ -1262,6 +1262,9 @@ class TestEveryCommandSurvivesAHeldLock:
             _project_record("lrn-eeee0003"),
             project_path=env.host,
         )
+        if cmd == "_cmd_worker":
+            # Exercise the rollback, otherwise the retirement notice exits before the lock.
+            (home / "config.yaml").write_text("worker:\n  enabled: true\n", encoding="utf-8")
         if cmd == "_cmd_provenance_warm":
             monkeypatch.setenv("SELF_LEARN_TRANSCRIPT_ROOTS", str(tmp_path / "empty"))
         if cmd == "_cmd_config" and argv[:2] == ["config", "unset"]:
@@ -1364,6 +1367,12 @@ class TestEveryCommandSurvivesAHeldLock:
             f"{out.err}"
         )
         assert isinstance(code, int)
+        if cmd == "_cmd_worker":
+            from self_learn import worker
+
+            assert "worker run: failed" in out.out, out
+            log = (worker.cache_dir(home) / "worker.log").read_text(encoding="utf-8")
+            assert "could not take the ledger lock" in log
         if putting_away:  # it was the lock that stopped it, not the missing finding
             assert code == gitops.EXIT_GIT_FAILED and "lock" in out.err, out.err
         if ties:  # it was the lock that stopped it: the same call goes through without
