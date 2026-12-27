@@ -1040,8 +1040,11 @@ class without echoing the exception's potentially sensitive message.
   end. Turn numbering comes from `contract.typed_turn_lines(entries, sent)`;
   0 precedes the first person-typed turn. Pages contain at most 24,000
   characters, retain physical line numbers and include a continuation or
-  end footer. Tool inputs, result edges, assistant messages and subagent
-  summaries are bounded. Missing results say pending, never success.
+  end footer. Tool inputs, result edges and subagent summaries are bounded.
+  S-NEXT-a1 keeps assistant and agent-written messages whole. Each fragment
+  on a new page repeats its line and speaker. The scanner sees the entire
+  message before paging. Only a user result row supplies a result line,
+  never a later copy inside a request. Missing results say pending, never success.
   A result appears only inside its TOOL line; there is no duplicate result
   row. Token/usage-reminder attachments and hook-success rows are omitted, except hook output from `SessionStart` and `UserPromptSubmit`, which injects context the agent read (a reminder in front of it matters to a rule check) and is shown as `RELAY`.
   One-line results are shown once, without a repeated last edge.
@@ -1195,6 +1198,39 @@ not taken for its waiting answers, counts nothing, and neither does a call
 the runaway guard never started. There is no give-up: a failing session is
 always judged again when its turn comes (fix round 2 withdrew the round-1
 give-up rule).
+
+**Read size and coverage (S-NEXT-a1).** Each stretch with omitted agent
+messages, calls or results shows the three counts and an approximate
+character count. OPEN marks new work and HIDDEN marks older context.
+A shortened agent message counts as an omission. A stretch with nothing
+hidden says so and requires no call. Method 4 asks for every
+page of every OPEN stretch before the answer. Subagent logs still open
+on demand. Each successful tool reply records the turn and page. Repeated
+requests count once and rejected requests count for nothing.
+
+The engine estimates the outline plus the required rendered pages at
+2.5 characters per token. Above `miner.read_tokens` (250,000 by default,
+about two thirds of the context observed at compaction), it divides the
+judged range at a typed turn, or within one exchange at a message boundary,
+and checks the sizes again. The margin leaves room for instructions,
+lesson searches and the answer. This is an estimate. An indivisible
+message or the typed context alone can exceed it. Each part keeps the
+original transcript line and turn numbers and stops its tools at its own
+end. The outline still carries the earlier typed turns in full.
+
+After the initial calls the engine asks once about just the missing pages,
+as another attempt on the same usage request. Each part and second look
+uses a place under `miner.max_sessions_per_run` and a second look starts
+only with room under the same dollar guard. The journal lists remaining
+gaps in `unopened` by session, turn and page number. A missed page does not
+invalidate the findings already returned. Each answer is checked and saved
+separately, preserving the per-answer caps. Only a contiguous prefix of
+saved parts advances the cursor. A partial cursor has size zero, so even
+an unchanged transcript comes back next night. A stretch split within
+one exchange stays new until its last part, even if only tool calls and
+results remain. Earlier pages stay available as context and the outline
+says which pages to open in this part. A halt takes effect only
+when that prefix reaches it.
 
 **Call.** The shared instructions (the method, the lesson-writing passage
 between its markers, the output schema) are written once per run and passed
@@ -1510,12 +1546,19 @@ counted per night in the store before the call goes out, so that a reading that
 failed and is run again the same night takes only what is left of them, and none twice;
 `mine backfill-tasks` counts apart). The call is a `miner-session` surface
 call (own tools only, no writes; its prompt opens with the miner's own
-session openings, so the miner never reads it) with three read-only tools:
+session openings, so the miner never reads it) with four read-only tools:
 `search_later_sessions` (the rest of the item's session after its line, and
 later sessions in the same transcript folder and its worktrees' folders, or
 every folder; never the folders of self-learn's own sessions, found by the
 folder name of its cache root, except the item's own), `tracker_items` (the
-project's items, open and closed, newest first) and `search_notes`. When two
+project's items, open and closed, newest first), `search_notes` and
+`repository` (S-NEXT-a1). Session search includes queued human messages and
+checks their senders. For commit, merge or push work the method also asks
+for the local branches, remote-tracking refs, commit containment and
+recent commit subjects and file names. Only the item id is accepted.
+The directory comes from the stored item. Fixed Git argument lists run
+without a shell or fetching. A remote-tracking ref describes the local
+snapshot and can be stale. When two
 items in one call are the same work, at most one is filed. It decides each
 item: `still-open` (file it, with a project from znote's list, a plain title
 and a one- or two-sentence `why`) or a skip: `done-later`,
