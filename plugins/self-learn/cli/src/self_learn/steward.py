@@ -7987,9 +7987,8 @@ def _drive_run(
                 # per packet: the feed gathers the report, the status
                 # probe and every host's HEAD, and a 29-lesson run
                 # rebuilt it three times for the same night.
-                # 2026-09-26: the steward's cut of the feed, its two
-                # per-lesson sections sliced to EVERY lesson of the run
-                # (not this packet's), so each packet reads the same block.
+                # One snapshot for every packet and its on-demand tables.
+                full_tables: list[conditions.Item] = []
                 feed_items = conditions.steward_feed(
                     home,
                     [
@@ -7997,7 +7996,11 @@ def _drive_run(
                         for packet in manifest["packets"]
                         for row in packet.get("inputs") or []
                     ],
-                    cache_dir(home),
+                    cache_dir(home), full_tables=full_tables,
+                )
+                fsops.atomic_write(
+                    run_dir / conditions.FULL_TABLES,
+                    steward_prompt._render_conditions(full_tables), fsync=True,
                 )
             # U3a: the per-lesson briefs -- the record, its evidence pack,
             # the closest existing lessons, the packet's links -- built

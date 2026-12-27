@@ -241,10 +241,10 @@ def test_the_run_slices_to_every_lesson_of_the_run_not_one_packets(tmp_path, mon
     seen: list[list[str]] = []
     real = conditions.steward_feed
 
-    def spied(home_, lessons, cache_dir=None):
+    def spied(home_, lessons, cache_dir=None, **kwargs):
         lessons = list(lessons)
         seen.append([record_id for record_id, _ in lessons])
-        return real(home_, lessons, cache_dir)
+        return real(home_, lessons, cache_dir, **kwargs)
 
     monkeypatch.setattr(steward.conditions, "steward_feed", spied)
 
@@ -252,3 +252,57 @@ def test_the_run_slices_to_every_lesson_of_the_run_not_one_packets(tmp_path, mon
 
     assert result.calls == 2, "positive control: two packets, two model calls"
     assert seen == [ids]
+
+
+def test_run_puts_full_citable_tables_beside_the_packet(tmp_path, monkeypatch):
+    from self_learn import steward
+    from test_steward import _configure_steward, _seed_fresh_proposals, _write_decision_stage
+
+    home = make_home(tmp_path)
+    ids = _seed_fresh_proposals(home, 2)
+    _configure_steward(home, packet_size=1)
+    record_ids = [*ids, "lrn-aaaa1111", "lrn-aaaa2222", "lrn-aaaa3333"]
+    real = report.gather
+
+    def gathered(home_, **kw):
+        facts = real(home_, **kw)
+        facts["routed_live"] = [
+            {"id": rid, "title": "withheld", "bucket": "user"} for rid in record_ids
+        ]
+        facts["surface_reach"] = {"checked": 5, "rows": [
+            {"record_id": rid, "bucket": "user", "state": state}
+            for rid, state in zip(record_ids, ["reachable"] * 3 + ["unreachable", "unmeasurable"])
+        ]}
+        facts["context_budget"] = {
+            "budget": {"surfaces": [{"surface": "skill-descriptions", "skills_total": 2,
+                "skills": [{"name": "short-one"}, {"name": "long-one", "over_soft_max": True}]}]},
+            "conditional": {"rules_cofire": {"scopes_total": 2, "scopes": [
+                {"key": "normal-scope"}, {"key": "busy-scope", "crowded": True,
+                                          "max_fanin": 99, "pairs": ["pair-detail"]},
+            ]}},
+        }
+        return facts
+
+    seen = []
+
+    def decide(spec):
+        shared = spec.append_system_prompt_file.read_text()
+        tables = spec.cwd / "conditions-full.md"
+        seen.append((shared, tables.read_text() if tables.exists() else ""))
+        return _write_decision_stage(spec)
+
+    monkeypatch.setattr(conditions.report_mod, "gather", gathered)
+    monkeypatch.setattr(steward.invocation, "write_session", decide)
+    result = steward.run(home)
+    assert result.calls == len(seen) == 2
+    for shared, tables in seen:
+        assert "conditions-full.md" in shared
+        for value in [*ids, *record_ids[-2:], "long-one", "busy-scope", "checked: 5"]:
+            assert value in shared and value in tables
+        for value in [record_ids[2], "short-one", "normal-scope", "pair-detail"]:
+            assert value in tables and value not in shared
+        assert "title: withheld" not in tables
+        for key in ("routed_live", "surface_reach", "context_budget"):
+            citation = next(s for s in shared.splitlines() if s.startswith(f"cond:report.{key}@"))
+            assert citation in tables
+    assert seen[0][1] == seen[1][1]
