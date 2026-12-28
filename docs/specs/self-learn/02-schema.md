@@ -7558,7 +7558,8 @@ never sorted under a type, and a missed prediction is told as a single case with
      conclusion it rests on. It is looked up anew, about what its conclusions have become.
   2. *Write* (`models.user_distiller`, 360,000 characters). Only when the model changed since the last writing run and a place
      is free, or held by an unprotected finding at least 14 days old, and at most twice in seven days
-     (`user_model.findings_runs_per_week`), nights and runs by hand together. The session gets every conclusion and principle that no open draft would change, with its moments by id, the moments, the decisions with their
+     (`user_model.findings_runs_per_week`), nights and runs by hand together, but for the one more that an empty page gets
+     (*What it costs*, below). The session gets every conclusion and principle that no open draft would change, with its moments by id, the moments, the decisions with their
      results, the predictions with what came of them, the waiting questions and one line for each earlier finding, and no
      totals. Past the limit the oldest moments are left out and it is told how many. It is told how many places are free, those
      that can be made counted in, and may offer two more than that, the one most worth telling first. When more pass than there
@@ -7656,7 +7657,16 @@ never sorted under a type, and a missed prediction is told as a single case with
   (`user_model.findings_calls_by_hand`). A run never sends more than were left when it began, however long it takes. One that
   writes needs three as a rule: write, judge, check, and does not begin with fewer left. A round of mending takes two more,
   repair and check, or one where code refuses the mended text, so twenty leave room for eight whole rounds. A finding is finished within one run, and one that the
-  ceiling cuts short is refused. Writing happens at most twice in seven days. A night that goes on with offers that waited
+  ceiling cuts short is refused. Writing happens at most twice in seven days, and once more for an empty page
+  *(S-304)*: when those runs are used up and no finding stands, on the page or waiting for a place, and none is
+  unfinished, a night may write all the same, at most once in any seven days. A run by hand may not, and with the setting at 0
+  nothing is written. Everything else is as for any writing run. It is booked under `extra` and never counts as one of the
+  week's; booked before its call, it is used whatever becomes of the run or of what it wrote. Each run leaves one row
+  about this limit in `limit_checks`, on what applied to it. Where the extra run is what is due, the limit is one more than the
+  runs the week has had, with `value_from` `fixed`. With two runs used, that is 3. The night that takes it has 2 before and 3 after,
+  `filled` and not `reached`; one refused because it was taken less than seven days before has 3 and 3, `filled` and `reached`,
+  with one run left undone; one that is due it and has fewer than three calls free has 2 and 2, neither, and the extra run stays free for
+  the next night. In every other case the limit is the setting's own, and the count is the week's runs alone. A night that goes on with offers that waited
   writes nothing new and has the same ceiling. So with one run a night, the offers of one writing run take at most
   4 × 20 = 80 calls before they are kept, refused or let go, and a week of nights at most 140. That week needs findings that
   get a little better in every round, and a last check that fails every night; a night whose findings need no mending takes three, or a few more
@@ -7702,7 +7712,7 @@ never sorted under a type, and a missed prediction is told as a single case with
   ends when that one is folded, also when it counted none, and when the same decisions went by the new one too. One with altered rows that code cannot put together any more, because its last row is more
   than 30 days old, say, ends in the run that finds it out. Lost rows come before altered ones, and those before added ones.
 - **Cache files**, beside the job's others: `findings-calls.json` (what was booked, the calls by kind of run and the week's
-  writing runs under `writes`, all in one record so that a run that dies while booking has booked all or nothing; one that
+  writing runs under `writes`, the one for an empty page under `extra`, all in one record so that a run that dies while booking has booked all or nothing; one that
   cannot be read stops the run and never counts as empty), `findings-pending.json`, and `findings-state.json`,
   `{at, kind, reason, problem, held}`: why the last run did not do all that was due, for the page. The week's limit on writing
   is no failure and stands in `held`. A run notes that it has begun and replaces the note when it ends. And

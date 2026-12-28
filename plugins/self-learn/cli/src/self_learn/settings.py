@@ -1399,7 +1399,7 @@ REGISTRY: tuple[Setting, ...] = (
     sizing_knob("user_model.tries", default=3, between=_TRIES, description="failed tries at one stretch, prediction, sentence or sorting before it is left alone"),
     sizing_knob("user_model.findings_calls_per_night", default=20, between=(3, 200), description="calls in one night that write, check and mend the findings"),
     sizing_knob("user_model.findings_calls_by_hand", default=20, between=(3, 200), description="calls in 20 hours for findings started by hand"),
-    sizing_knob("user_model.findings_runs_per_week", default=2, between=(0, 14), description="times in seven days that new findings are written (0 writes none)"),
+    sizing_knob("user_model.findings_runs_per_week", default=2, between=(0, 14), description="times in seven days that new findings are written, but for one more when the page is empty (0 writes none)"),
     sizing_knob("user_model.findings_tries", default=3, between=_TRIES, description="later nights on which a finding without a usable answer is tried again"),
     Setting(
         name="steward.enabled",

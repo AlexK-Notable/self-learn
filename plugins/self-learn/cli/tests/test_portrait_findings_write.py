@@ -921,7 +921,7 @@ def test_the_same_model_is_not_read_twice(world):
 
 def test_a_run_that_dies_has_used_its_attempt_and_says_so(world):
     world.sessions.does["write"] = Killed()
-    for _ in range(2):
+    for _ in range(3):  # the week's two, and the one that an empty page gets
         with pytest.raises(Killed):
             world.night()
         state = world.cache("findings-state.json")
@@ -932,7 +932,7 @@ def test_a_run_that_dies_has_used_its_attempt_and_says_so(world):
         assert "could not write" not in state["problem"] and "26 December" not in state["problem"]
         world.next_night()
     done = world.night()
-    assert done["problem"] is None and world.sessions.kinds == ["write", "write"]
+    assert done["problem"] is None and world.sessions.kinds == ["write"] * 3
     assert world.cache("findings-state.json")["reason"] is None
 
 
