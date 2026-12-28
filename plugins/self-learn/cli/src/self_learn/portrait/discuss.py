@@ -645,7 +645,7 @@ def _finding_context(home: Path, opened: dict, source: dict) -> tuple[str, set[s
     findings = importlib.import_module(".findings", __package__)
     stock = findings.stock(home)
     rests = source.get("rests_on", {})
-    gone, added = findings.changes(stock, source) if source else (["The original record is unavailable."], [])
+    gone, others = findings.changes(stock, source) if source else (["The original record is unavailable."], [])
 
     def encode(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
@@ -692,11 +692,11 @@ def _finding_context(home: Path, opened: dict, source: dict) -> tuple[str, set[s
         return "\n".join(parts)
 
     finding, own = encode(opened), encode(conclusions)
-    changes = encode({"gone or different": gone, "added": added})
+    changes = encode({"gone": gone, "different or added": others})
     # A single oversized field can exceed the entire budget. Keep complete
     # fields in that case too, and disclose the omission.
     if len(render()) > FINDING_CHARS and len(changes) > 500:
-        changes = f"{len(gone)} changed and {len(added)} added rows left out"
+        changes = f"{len(gone)} rows that are gone and {len(others)} different or added ones left out"
     if len(render()) > FINDING_CHARS:
         # Drop an oversized field as a whole, keeping the other fields.
         details = dict(opened)

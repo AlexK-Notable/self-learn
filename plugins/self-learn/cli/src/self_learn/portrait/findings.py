@@ -133,6 +133,8 @@ class _Snapshot(Stock):
     book: Book
     answered: set[tuple[str, str]]
     lapsed: dict[str, str]
+    joined: set[str]            #: those that were brought together with another then
+    became: dict[str, str]      #: what each conclusion that ended in favour of another is today
 
 
 def _snapshot(home: Path) -> _Snapshot:
@@ -158,6 +160,8 @@ def _snapshot(home: Path) -> _Snapshot:
     snapshot.book = book(home)
     snapshot.lapsed = {e["id"]: str(e["lapsed_at"]) for group in containers.values() for e in group
                        if e["status"] == "LAPSED" and e.get("lapsed_at")}
+    snapshot.joined = {e["id"] for group in containers.values() for e in group if e.get("joined_because")}
+    snapshot.became = user_model.became(containers)
     snapshot.answered = {(misses.name_of(q), q["text"]) for q in doc.get("settled") or []
                          if isinstance(q, dict) and q.get("text")}
     return snapshot
@@ -366,36 +370,56 @@ def _has_new_row(stock: Stock, members: set[tuple[str, str]], old: dict) -> bool
 _STORED = {"reason": "because", "limits": "limits"}
 
 
-def changes(stock: Stock, row: dict) -> tuple[list[str], list[str]]:
-    """Lost or altered facts take precedence over additions. A new winner
-    alone waits for a recheck. Undo may restore content at a higher revision."""
-    gone, added = [], []
+def _today(stock: Stock, i: str) -> str | None:
+    """Conclusion *i*, or the one it was folded into since; None when neither stands."""
+    return i if i in stock.entries else getattr(stock, "became", {}).get(i)
+
+
+def sort_changes(stock: Stock, row: dict) -> tuple[list[str], list[str], list[str]]:
+    """What happened to what *row* rests on: *gone*, no longer where it was
+    shown or counted; *altered*, still there and saying something else; and
+    *added*. What is gone ends the finding. The rest waits for a recheck, which
+    fills in and judges everything anew. Lost facts take precedence over altered
+    ones, and those over additions. Undo may restore content at a higher revision."""
+    gone, altered, added = [], [], []
 
     def compare(before: dict, now: dict) -> None:
-        gone.extend(i for i, mark in before.items() if now.get(i) != mark)
+        gone.extend(i for i in before if i not in now)
+        altered.extend(i for i, mark in before.items() if now.get(i, mark) != mark)
         added.extend(i for i in now if i not in before)
 
     for i, old in row["rests_on"].items():
-        if i not in stock.entries:
+        now = _today(stock, i)
+        if now is None:
             gone.append(i)
             continue
-        fresh = _basis(stock, {i})[i]
-        if any(old.get(k) != fresh[k] for k in ("mark", "acted_on", "acted_against")):
-            gone.append(i)
+        fresh = _basis(stock, {now})[now]
+        if now != i or any(old.get(k) != fresh[k] for k in ("mark", "acted_on", "acted_against")):
+            altered.append(i)
         for side, marks in old.get("sides", {}).items():
             compare(marks, fresh["sides"][side])
-        if "decisions" in old:
+        if "decisions" in old and now == i:
             # The checker sees every result. Only the sets below can make
             # a particular decision essential to the published finding.
             before, after = old["decisions"], fresh["decisions"]
             added.extend(d for d in sorted(before.keys() | after.keys()) if before.get(d) != after.get(d))
     for spec in row["sets"].values():
-        if (of := _base(spec).get("of")) and of not in stock.entries:
+        of = _base(spec).get("of")
+        if of and _today(stock, of) is None:
             continue
+        # A decision keeps the conclusion it went by. The one that took its place has none
+        # of them, so a finding that counts them has lost them.
         rows = getattr(stock, spec["kind"])
-        compare(spec["marks"], {i: _mark(spec["kind"], rows[i]) for i in select(stock, spec)})
+        compare(spec["marks"], {i: _mark(spec["kind"], rows[i]) for i in select(stock, _follow(stock, spec))})
+    for exhibit in row["exhibits"]:
+        if exhibit["kind"] == "cases":  # an outcome that is shown, and was taken back
+            shown = exhibit.get("ids", row["sets"][exhibit["sets"][0]]["ids"])
+            gone.extend(i for i in shown if i in stock.predictions
+                        and (stock.predictions[i].get("outcome") or {}).get("kind") in (None, "waiting"))
     for key, rank in row["ranks"].items():
-        if rank["values"] != _rank(stock, rank)["values"]:
+        if rank["subject"] not in stock.entries:
+            gone.append(rank["subject"])
+        elif rank["values"] != _rank(stock, rank)["values"]:
             added.append(key)
     for slot, words in (row.get("filled") or {}).items():
         kind, _, i = slot[1:-1].partition(":")
@@ -403,7 +427,38 @@ def changes(stock: Stock, row: dict) -> tuple[list[str], list[str]]:
         if kind in _STORED and i in stock.entries and words != f"“{stock.entries[i].get(_STORED[kind])}”":
             added.append(i)
     lost = set(gone)
-    return list(dict.fromkeys(gone)), [i for i in dict.fromkeys(added) if i not in lost]
+    altered = [i for i in dict.fromkeys(altered) if i not in lost]
+    return list(dict.fromkeys(gone)), altered, [i for i in dict.fromkeys(added) if i not in lost.union(altered)]
+
+
+def changes(stock: Stock, row: dict) -> tuple[list[str], list[str]]:
+    """What is gone, and what else there is to check again."""
+    gone, altered, added = sort_changes(stock, row)
+    return gone, altered + added
+
+
+def _follow(stock: Stock, spec: dict) -> dict:
+    """A set, by the name its conclusion has today."""
+    base = _base(spec)
+    if not (of := base.get("of")) or (now := _today(stock, of)) in (None, of):
+        return spec
+    base = dict(base, of=now)
+    return dict(spec, rule=dict(spec["rule"], **{"from": base}) if spec["rule"].get("chosen") is True else base)
+
+
+def followed(stock: Stock, row: dict) -> dict:
+    """The parts of *row* that name conclusions, by the names those have today:
+    a finding goes on about what a conclusion was folded into."""
+    def now(i: str) -> str:
+        return _today(stock, i) or i
+
+    def renamed(text: str | None) -> str | None:
+        return _SLOT.sub(lambda m: f"{{{m[1]}:{now(m[2])}}}" if m[1] == "title" or m[1] in _STORED else m[0], text) if text else text
+
+    return dict(
+        text={k: renamed(v) for k, v in row["text"].items()}, rests_on=list(dict.fromkeys(map(now, row["rests_on"]))),
+        sets={k: _follow(stock, s) for k, s in row["sets"].items()},
+        exhibits=[dict(e, of=now(e["of"])) if e.get("of") else e for e in row["exhibits"]])
 
 
 def _quote(m: dict) -> dict:
@@ -843,7 +898,7 @@ def ended(row: dict, why: str, detail: str | None = None) -> dict:
                 at=chrono.now_iso(), why=why, by="you" if why == "put_away" else "self-learn", detail=detail)
 
 
-def _what_changed(fresh: Stock, row: dict, gone: list[str], added: list[str]) -> str | None:
+def _what_changed(fresh: Stock, row: dict, gone: list[str], altered: list[str], added: list[str]) -> str | None:
     since = moments.day_words(row["at"])
     if gone:
         if any(i in row["rests_on"] for i in gone):
@@ -854,6 +909,18 @@ def _what_changed(fresh: Stock, row: dict, gone: list[str], added: list[str]) ->
             what = "A prediction or its outcome has changed"
         else:
             what = "A moment has changed or come off this conclusion"
+    elif altered:
+        rested = [i for i in altered if i in row["rests_on"]]
+        if any(_today(fresh, i) != i and i in getattr(fresh, "joined", ()) for i in rested):
+            what = "A conclusion or perspective was brought together with another"
+        elif rested:
+            what = "A conclusion or perspective is worded differently"
+        elif any(i in fresh.decisions for i in altered):
+            what = "A decision made from this conclusion has a new result"
+        elif any(i in s["marks"] for i in altered for s in row["sets"].values() if s["kind"] == "predictions"):
+            what = "A prediction has a new outcome"
+        else:
+            what = "A moment is recorded differently"
     elif added:
         if any(k in row["ranks"] for k in added):
             what = "The comparison has changed"
@@ -867,6 +934,19 @@ def _what_changed(fresh: Stock, row: dict, gone: list[str], added: list[str]) ->
     else:
         return None
     return f"{what} since {since}."
+
+
+def renewal(fresh: Stock, old: dict, new: dict) -> dict:
+    """*new*, the version that takes the place of *old*, with a line for the
+    page when it does not read the same: what changed, and that this is not the
+    text they may have read."""
+    def printed(row: dict) -> dict:
+        return {k: v for k, v in row["shown"].items() if k not in ("version", "at")}
+
+    if printed(old) == printed(new):
+        return {**new, "news": old["news"]} if isinstance(old.get("news"), str) else new
+    what = _what_changed(fresh, old, *sort_changes(fresh, old))
+    return {**new, "news": f"{what} This finding was brought up to date on {moments.day_words(new['at'])}."} if what else new
 
 
 @dataclass
@@ -916,8 +996,9 @@ def _place(history: Book, fresh: Stock, row: dict, now: str) -> Place:
     end = history.ends.get(key, {})
     thread = history.threads.get(key)
     talking = protected(thread, now)
-    gone, added = changes(fresh, row)
-    changed = _what_changed(fresh, row, gone, added)
+    gone, altered, added = sort_changes(fresh, row)
+    news = row.get("news")
+    changed = _what_changed(fresh, row, gone, altered, added) or (news if isinstance(news, str) else None)
     when = end.get("at")
     left_day = None
     came = None

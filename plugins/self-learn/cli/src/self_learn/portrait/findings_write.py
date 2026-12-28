@@ -10,7 +10,8 @@ that it says too much. A sentence that held is not judged again as long as all
 that was shown beside it is the same, and the mending goes on only while less is
 found wrong. A finding is finished in the run that takes it up, kept or refused.
 
-A finding whose rows were added to since goes through the same checks, and is
+A finding whose rows were added to since, or say something else by now, goes
+through the same checks. It is mended where a sentence no longer holds, and is
 kept with its facts brought up to date or withdrawn. Nothing is stored before
 everything is checked, and then in one commit, on what is there by then.
 
@@ -549,6 +550,11 @@ class _Offer:
     answer: tuple[dict, list[tuple[str, str]], list[str], frozenset[int]] | None = None
     lost: bool = False                #: it was ended because its evidence is gone, whatever its text says
     unfinished: bool = False          #: the ceiling on calls was reached first
+    altered: bool = False             #: something it says may not be so any more, and it does not only have more rows
+    #: the first "no" of the check, about what it says as it stands: its answer, what that was given on, and why
+    no: tuple[tuple[dict, list[tuple[str, str]], list[str], frozenset[int]], list[tuple[str | None, dict]], str] | None = None
+    unsaid: str | None = None         #: why code could not put it together as it stands
+    looked_on: str | None = None      #: the digest of the model it was looked up in
     first: dict = field(init=False)   #: as it was offered, which is all that another run gets of it
 
     def __post_init__(self) -> None:
@@ -646,8 +652,10 @@ def _taken(given: dict, stock: Stock, run: str, **more: Any) -> dict:
 
 
 def _renewed(row: dict, stock: Stock, run: str) -> dict:
-    """The stored finding *row* as an offer on what is there now. A question
-    that does not wait any more is left out; no other is put in its place."""
+    """The stored finding *row* as an offer on what is there now, about what its
+    conclusions have become. A question that does not wait any more is left out;
+    no other is put in its place."""
+    row = {**row, **findings.followed(stock, row)}
     asked = row.get("question")
     waits = asked and any((q["key"], q["text"]) == (asked["key"], asked["text"]) for q in stock.questions)
     return {
@@ -1266,6 +1274,8 @@ class _Run:
             course.verdict_on = [(course.ground, offer.given)]
             course.held = frozenset(n for n, one in enumerate(sentences) if one not in [sentences[s - 1] for s in bad])
             course.failed.append(len(bad))
+            if offer.no is None and not course.repairs and any(part in NEEDED for part, _why in faults):
+                offer.no = offer.answer, course.verdict_on, _wrong(offer)
             if said["repeats"]:
                 offer.end(f"makes the same point as an earlier finding: {said['repeats']}")
             elif not said["worth_reading"]:
@@ -1416,9 +1426,12 @@ def _through(run_: _Run, stock: Stock, offers: list[_Offer], *, repairing: bool,
         _resolve(stock, offer)
         if offer.over is None:
             _author(offer)
+    for offer in offers:
+        offer.unsaid = offer.why
     run_.judge(stock, offers, all_of_them=check_only)
     for offer in _in_running(offers):
         _compose(stock, offer)
+        offer.unsaid = _wrong(offer) or None
     run_.check(stock, offers, all_of_them=check_only)
     before = None if check_only else -1
     while before is not None and run_.calls > before:
@@ -1435,6 +1448,25 @@ def _through(run_: _Run, stock: Stock, offers: list[_Offer], *, repairing: bool,
             offer.refuse(_wrong(offer))  # it could have been mended or cut once more: no "no" to one that stands
         else:
             _give_up(stock, offer)
+
+
+def _last_word(offers: Iterable[_Offer], *, writing: bool) -> None:
+    """What becomes of a finding that stands when its recheck came to no good
+    end: a repair that did not cure it, or was no use, or was never reached. If
+    the check faulted it as it stands, that "no" still holds, and it ends. So
+    does one that code cannot put together, when what it says was *altered*.
+    A run that is *writing* leaves one that only has more rows to the next night."""
+    for offer in offers:
+        sound = offer.over is None and offer.passed is not None and not (offer.slips or offer.faults)
+        if offer.old is None or offer.over not in (None, "could_not") or sound or writing and not offer.altered:
+            continue
+        if offer.no is not None:
+            offer.answer, offer.course.verdict_on, why = offer.no
+            offer.unfinished = offer.useless = False
+            offer.end(why)
+        elif offer.unsaid is not None and offer.altered:
+            offer.unfinished = False
+            offer.end(offer.unsaid, lost=True)
 
 
 def _give_up(stock: Stock, offer: _Offer) -> None:
@@ -1487,6 +1519,8 @@ def _as_checked(stock: Stock, offer: _Offer) -> bool:
 def _overtaken(stock: Stock, offer: _Offer) -> bool:
     """Whether the reason to take a finding off is not there any more: for lost
     evidence, that it is back; for a verdict, that it was given on something else."""
+    if offer.lost and offer.altered and offer.unsaid is not None and stock.digest == offer.looked_on:
+        return False
     return not (_outdated(stock, offer.first) if offer.lost else _as_checked(stock, offer))
 
 
@@ -1546,7 +1580,8 @@ class _Look:
     """What there is to do about the findings there are, on one look at the ledger."""
     gone: list[dict] = field(default_factory=list)       #: what they rested on changed
     settled: list[dict] = field(default_factory=list)    #: they make room for others now
-    changed: list[dict] = field(default_factory=list)    #: rows were added: due for a check
+    changed: list[dict] = field(default_factory=list)    #: rows were added or altered: due for a check
+    altered: set[str] = field(default_factory=set)       #: the ids of those that may say something that is not so any more
     standing: list[dict] = field(default_factory=list)   #: they keep their place, the changed ones included
     waiting: list[dict] = field(default_factory=list)    #: they stand too, off a full page, and hold no place
     old: list[dict] = field(default_factory=list)        #: standing ones that may make way, the oldest first
@@ -1569,7 +1604,7 @@ def _look(stock: Stock, book: findings.Book, talks: dict[str, str] | None = None
             found.settled.append(row)
         if closed in ("settled", "put_away") or closed and not talking:  # one they talk about stands again
             continue
-        gone, added = findings.changes(stock, row)
+        gone, altered, added = findings.sort_changes(stock, row)
         if gone and not talking:
             found.gone.append(row)
         elif row["id"] not in on_page:
@@ -1578,8 +1613,11 @@ def _look(stock: Stock, book: findings.Book, talks: dict[str, str] | None = None
             found.standing.append(row)
             if talking:
                 continue
-            if added and not stock.held.intersection(row["rests_on"]):  # one the person is changing waits for that
+            # One the person is changing waits for that.
+            if (altered or added) and not stock.held.intersection(findings.followed(stock, row)["rests_on"]):
                 found.changed.append(row)
+                if altered:
+                    found.altered.add(row["id"])
             taken = chrono.to_dt(row["first_at"])
             if taken and now - taken >= KEEPS:
                 found.old.append(row)
@@ -1588,11 +1626,18 @@ def _look(stock: Stock, book: findings.Book, talks: dict[str, str] | None = None
 
 _GONE = "What this finding rested on has changed."
 _FAILED = "Self-learn has more to go by since then, and this no longer holds as it was written."
+_UNCONFIRMED = "Something this finding says has changed, and self-learn could not confirm it on several nights."
 
 
 def _tries(home: Path) -> int:
     """On how many later nights an offer that waits is tried again, before it is let go."""
     return settings.resolve_int(home, "user_model.findings_tries")
+
+
+def _unconfirmed(book: findings.Book, row: dict) -> int:
+    """On how many days a check of this version of *row* came to nothing."""
+    ours = {"version": row["version"], "result": "could_not"}
+    return len({moments.local_day(r["at"]) for r in book.runs if r["checked"].get(row["id"]) == ours})
 
 
 def _let_go(offers: Iterable[_Offer], tries: int) -> list[dict]:
@@ -1641,12 +1686,20 @@ def _rows(home: Path, offers: list[_Offer], talks: dict[str, str], receipt: dict
             offer.useless = False
             continue  # whatever holds of it now was seen to above, or by the person
         if final := _door(offer, stock, [*standing.values(), *look.waiting]):
-            renewed[old["id"]] = standing[old["id"]] = final
+            renewed[old["id"]] = standing[old["id"]] = findings.renewal(stock, old, final)
         elif offer.over == "withdrawn" and _overtaken(stock, offer):
             offer.wait("something changed while it was being checked, and the verdict was on what there was before")
         elif offer.over == "withdrawn":
             out.append(findings.ended(old, "evidence", _FAILED))
             standing.pop(old["id"])
+        elif old["id"] in look.altered:
+            # What it says may be untrue by now, so it does not wait for ever, as one with more rows does.
+            nights, most = _unconfirmed(book, old), _tries(home)
+            usage.limit("user_model.findings_tries", nights, left=int(nights >= most), left_as="dropped", item=old["id"], value=most, home=home)
+            if nights >= most:
+                offer.over, offer.why, offer.useless = "withdrawn", _UNCONFIRMED, False
+                out.append(findings.ended(old, "evidence", _UNCONFIRMED))
+                standing.pop(old["id"])
         checked[old["id"]] = {"version": old["version"] + (offer.over is None), "result": offer.over or "kept"}
     cut_short = {o.given["id"] for o in offers if o.unfinished}  # these stay, and make no way in this run
     old_ones = [r for r in look.old if r["id"] in standing and r["id"] not in cut_short]
@@ -1827,7 +1880,7 @@ def _work(home: Path, run_: _Run, dry: bool, check_only: list[dict] | None, done
         if check_only is not None:
             offers = [_Offer(_taken(f, stock, run_.id), history=[{"offered": f}]) for f in check_only]
         else:
-            offers = [_Offer(_renewed(r, stock, run_.id), old=r) for r in look.changed]
+            offers = [_Offer(_renewed(r, stock, run_.id), old=r, altered=r["id"] in look.altered, looked_on=stock.digest) for r in look.changed]
             waited, again = (None, []) if dry else _waiting(home, stock, run_.id)
             if again and left < 2:  # nothing could come of them now, and they wait as they are
                 _went_wrong(done, "call_limit", run_.no_calls(2).why)
@@ -1849,13 +1902,14 @@ def _work(home: Path, run_: _Run, dry: bool, check_only: list[dict] | None, done
                             _keep(home, marker, [o for o in offers if o.old is None])
                     except (CallFailed, TooLong) as exc:
                         _went_wrong(done, "unusable", str(exc))
-        _through(run_, stock, offers, repairing=marker is not None, check_only=check_only is not None)
+        _through(run_, stock, offers, repairing=check_only is None, check_only=check_only is not None)
     except Stop as exc:
         _went_wrong(done, exc.reason, exc.why)
         for offer in _in_running(offers) if exc.reason == "call_limit" and check_only is None else []:
             if offer.passed is None or offer.slips:
                 offer.unfinished = True
                 offer.refuse(f"it was not finished. {exc}")
+    _last_word(offers, writing=marker is not None)
     done.update(run=run_.id, calls=run_.calls, chars=run_.chars)
     if dry:
         there = {} if check_only is not None else {r["id"]: r for r in (*look.standing, *look.waiting)}

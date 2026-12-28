@@ -106,7 +106,7 @@ def test_check_and_commit(world):
 
     def make(book, fresh):
         assert locks.held_here(gitops.commit_lock_path(home))
-        assert fresh.digest != before.digest and findings.changes(fresh, row)[0]
+        assert fresh.digest != before.digest and findings.sort_changes(fresh, row)[1] == [decisions[0]["case"]]
         return [finished(home)]
 
     stored = findings.commit(home, make, subject="Write a finding")
@@ -167,15 +167,15 @@ def run(at=NOW):
                 stock="a" * 64, calls=1, offered=0, refused=0, kept=0, chars={})
 
 
-@pytest.mark.parametrize("event", ["side", "reversal", "void"])
+@pytest.mark.parametrize("event", ["side", "off", "void"])
 def test_gone_while_the_conclusion_reads_the_same(world, event):
     home, entry, decisions, prediction = world
     write(home, finished(home))
     assert findings.page(home)["open"]["id"] == F
     if event == "side":
         entry["against"].append(entry["moments"].pop())
-    elif event == "reversal":
-        decisions[0]["result"] = "reversed"
+    elif event == "off":
+        decisions[0]["from"] = []
     else:
         del prediction["outcome"]["counted"]  # already learned from, so "kept" is void
     result = findings.page(home, F)
@@ -504,12 +504,12 @@ def test_reopening_a_conversation_waits_for_a_place(world, monkeypatch):
 
 
 def test_earlier_orders_by_known_change(world):
-    home, _, decisions, _ = world
+    home, entry, *_ = world
     old = finished(home, at="2026-12-21T12:00:00Z")
     second = finished(home, **dict(pie_offer(), id="find-aaaaaaaa"))
     write(home, old, second, findings.ended(second, "made_way"))
     changed = "2026-12-27T12:00:00Z"
-    decisions[0].update(result="reversed", answer={"result": "reversed", "at": changed})
+    entry.update(status="LAPSED", lapsed_at=changed)
     rows = findings.earlier(home)["rows"]
     assert [(r["id"], r["ended_at"]) for r in rows] == [(F, changed), (second["id"], NOW)]
 
@@ -552,12 +552,13 @@ def test_compact_days_rank_the_same_decisions(world):
 
 
 @pytest.mark.parametrize("change", [{"status": "LAPSED"}, {"title": "You replace books."}])
-def test_lost_or_reworded_conclusion_withdraws(world, change):
+def test_a_lost_conclusion_withdraws_and_a_reworded_one_waits_for_the_check(world, change):
     home, entry, *_ = world
     write(home, finished(home))
     entry.update(change)
     opened = findings.page(home, F)["open"]
-    assert opened["state"] == "withdrawn" and not opened["on_page"]
+    assert (opened["state"], opened["on_page"]) == (("standing", True) if "title" in change else ("withdrawn", False))
+    assert opened["changed"]
 
 
 def test_joint_rank_then_rival_pulls_ahead(world):
@@ -748,7 +749,7 @@ def test_judge_is_evidence_for_a_counted_decision(world):
     assert checked[d["case"]]["answer"] == {"by": "overseer", "result": "stood"}
     assert checked[decisions[1]["case"]]["answer"] is None
     d["answer"]["by"] = "human"
-    assert findings.changes(findings.stock(home), row)[0] == [d["case"]]
+    assert findings.sort_changes(findings.stock(home), row) == ([], [d["case"]], [])
 
 
 def test_repeated_ruling_leaves_decision_unchanged(world):

@@ -540,18 +540,21 @@ def test_words_that_a_later_check_faulted_are_not_stored(world):
     assert shown["settle"] is None and shown["exhibits"][0]["reading"] is None
 
 
-def test_a_recheck_that_ends_with_something_to_cut_leaves_the_finding_as_it_stands(world, monkeypatch):
-    """On a night that writes nothing there is one more check, and no third."""
+@pytest.mark.parametrize("calls, kinds, result", [(None, ["rows", "text", "text", "text"], "kept"), ("3", ["rows", "text", "text"], "could_not")])
+def test_a_recheck_cuts_until_it_holds_and_never_stores_what_failed(world, monkeypatch, calls, kinds, result):
+    """Also on a night that writes nothing. Out of calls, one with something left to cut stays as it stands."""
     world.write(_settling())
     world.night()
     row = world.one()
     world.more()
     world.next_night()
     monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_RUNS_PER_WEEK", "0")
+    if calls:
+        monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_CALLS_PER_NIGHT", calls)
     _then_the_settle(world)
     done = world.night()
-    assert world.sessions.kinds == ["rows", "text", "text"] and done["checked"][row["id"]]["result"] == "could_not"
-    assert world.one() == row and world.book().closed(row) is None
+    assert world.sessions.kinds == kinds and done["checked"][row["id"]]["result"] == result
+    assert world.book().closed(row) is None and (world.one() == row if calls else world.one()["shown"]["settle"] is None)
 
 
 def test_a_new_finding_waits_when_the_call_that_mends_it_fails(world):
@@ -2049,7 +2052,7 @@ def test_the_stored_reason_and_limits_come_in_by_slot(world):
     world.entry["because"] = "You said so twice."
     world.next_night()
     world.night()
-    assert [e["why"] for e in world.book().ends.values()] == ["evidence"]
+    assert "“You said so twice.”" in world.one()["shown"]["lead"] and not world.book().ends
 
 
 def test_a_reason_of_a_conclusion_named_nowhere_else_is_rested_on(world):

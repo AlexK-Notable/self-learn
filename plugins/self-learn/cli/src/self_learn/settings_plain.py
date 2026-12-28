@@ -325,7 +325,8 @@ _TABLE: dict[str, Plain] = {
         "did, and corrects the sentences that fail. Self-learn makes at most this many calls for that in one night. "
         "How many a night needs varies, but self-learn starts writing only with three calls free, and goes on with a "
         "waiting finding only with two. With more calls self-learn can correct a finding more times before giving up "
-        "on it, so fewer are dropped; the findings already on the page stay either way."),
+        "on it, so fewer are dropped. A finding already on the page is checked again when something behind it changes, "
+        "and leaves the page if a sentence that fails cannot be corrected."),
     "user_model.findings_calls_by_hand": _p("findings", "Calls for findings you ask for",
         "When you start the findings yourself from a terminal, trial runs included, self-learn makes at most this "
         "many calls in 20 hours to write, check and correct them. How many a run needs varies, but self-learn starts "
@@ -334,14 +335,15 @@ _TABLE: dict[str, Plain] = {
         "them more often, and fewer new findings are dropped."),
     "user_model.findings_runs_per_week": _p("findings", "Times new findings are written in a week",
         "Self-learn writes new findings for the You page at most this many times in seven days, on a night or when "
-        "you ask. On the other nights self-learn only checks the findings already on the page, when something behind "
-        "one has changed. A higher number brings you new findings more often; with 0 self-learn begins no new ones, "
+        "you ask. On the other nights self-learn only checks and corrects the findings already on the page, when "
+        "something behind one has changed. A higher number brings you new findings more often; with 0 self-learn begins no new ones, "
         "and still finishes one that it had begun before."),
     "user_model.findings_tries": _p("findings", "Later nights for an unfinished finding",
         "When self-learn gets no usable answer about a new finding, the finding waits, and self-learn tries again on "
         "at most this many later nights. After that self-learn drops the finding, and you never see it. Self-learn "
         "writes no other findings while one waits, so a higher number saves more of them and can hold up new ones "
-        "longer."),
+        "longer. A finding on the page stays for as many nights when a fact in it has changed and self-learn gets no "
+        "usable answer about it, and then leaves the page."),
     # ------------------------------------------------------------ deciding
     "worker.batch_cap": _p("deciding", "Lessons drafted per call",
         "When drafting is enabled, self-learn suggests a kind and a destination for each new lesson. "
