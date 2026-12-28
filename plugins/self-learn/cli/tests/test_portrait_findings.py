@@ -433,15 +433,17 @@ def test_put_away_wins_then_back_reveals_failed_check(world, monkeypatch):
     assert "could no longer confirm" in findings.page(home)["open"]["changed"]
 
 
-def test_unused_decision_waits_for_check(world):
+@pytest.mark.parametrize("change", [dict(result="stood"), dict(answer=dict(at=NOW, by="overseer", result="not known"))], ids=["its result", "only its judge"])
+def test_unused_decision_waits_for_check(world, change):
+    """What is stored of it does not tell which of these it was, so the page does not either."""
     home, _, decisions, _ = world
     row = finished(home, **pie_offer())
     write(home, row)
-    decisions[1]["result"] = "stood"
+    decisions[1].update(change)
     assert findings.changes(findings.stock(home), row) == ([], [decisions[1]["case"]])
     opened = findings.page(home)["open"]
     assert opened["state"] == "standing"
-    assert opened["changed"] == f"A decision made from this conclusion has a new result since {moments.day_words(NOW)}."
+    assert opened["changed"] == f"What is recorded of a decision made from this conclusion has changed since {moments.day_words(NOW)}."
 
 
 def test_old_rows_cannot_revive_a_dismissed_finding(world):

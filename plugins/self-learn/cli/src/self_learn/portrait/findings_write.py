@@ -598,6 +598,8 @@ class _Offer:
     looked_on: str | None = None      #: the digest of the model it was looked up in
     went: dict[str, str | None] = field(default_factory=dict)        #: what its conclusions had become by then
     counted: bool = False             #: this run put the night down for it (`_Rechecks`)
+    too_large: bool = False           #: no call holds it, on this night or on another like it
+    overtaken: bool = False           #: its verdict was not taken, since what it was given on had changed by then
     first: dict = field(init=False)   #: as it was offered, which is all that another run gets of it
 
     def __post_init__(self) -> None:
@@ -618,6 +620,10 @@ class _Offer:
     def refuse(self, why: str) -> None:
         """This text is no good. That says nothing against the version that stands."""
         self.over, self.why = "refused" if self.old is None else "could_not", why
+
+    def outgrown(self, why: str) -> None:
+        self.refuse(why)
+        self.too_large = True
 
     def wait(self, why: str, *, useless: bool = False) -> None:
         """Nothing was found out about it, and it has its turn again: an offer nobody
@@ -1180,9 +1186,7 @@ class _Run:
         def book():
             if self.left() < 1:
                 raise self.no_calls(1)
-            for offer in about:
-                if offer.old is not None and offer.altered and not offer.counted:
-                    offer.counted = self.rechecks.count(offer.old)
+            self.put_down(about)
             writing = stores and self.calls == start
             back = self.spent.book({self.kind: SPAN, **({"writes": WEEK} if writing else {})})
             before = self.calls, dict(self.chars)
@@ -1207,6 +1211,12 @@ class _Run:
                 raise Stop("no_model", str(exc)) from exc
             raise
 
+    def put_down(self, offers: Iterable[_Offer]) -> None:
+        """This night is used for those of *offers* that are altered findings. A dry run uses none."""
+        for offer in offers:
+            if not self.dry and offer.old is not None and offer.altered and not offer.counted:
+                offer.counted = self.rechecks.count(offer.old)
+
     def no_calls(self, needed: int) -> Stop:
         """Why it stops when at least *needed* more would have to be made."""
         usage.limit(CALLS[self.kind], left=needed, home=self.home)
@@ -1222,7 +1232,7 @@ class _Run:
         for offer, block in blocks:
             size = len(block) + 20  # its heading and number
             if size > most:
-                offer.refuse(f"it takes {size:,} characters to {_DOES[which]} it, and no call holds more than {max(most, 0):,}")
+                offer.outgrown(f"it takes {size:,} characters to {_DOES[which]} it, and no call holds more than {max(most, 0):,}")
             elif size <= room:
                 room -= size
                 inside.append((offer, block))
@@ -1263,7 +1273,7 @@ class _Run:
         try:
             found = self.send("rows", JUDGE, "\n\n".join([
                 *(f"SENTENCE {n}: {a.told(stock)}" for n, a in enumerate(asked, 1)), _RECORD, _JUDGED]),
-                about=[] if self.dry else [offer for offer, _some in inside]).get("sentences")
+                about=[offer for offer, _some in inside]).get("sentences")
         except (CallFailed, TooLong) as exc:
             for offer, _some in inside:
                 offer.wait(str(exc), useless=_answered(exc))
@@ -1293,7 +1303,7 @@ class _Run:
                 block = "\n\n".join(["\n".join(_numbered(sentences, course.marked)), *(["\n".join(["NO LONGER THERE", *gone])] if gone else []),
                                      _its_rows(stock, offer.final, offer.denied)])
                 if len(block) > ONE_CHECK:  # a new one can only be offered again, with fewer rows
-                    offer.refuse(f"there are {len(block):,} characters to check, and {ONE_CHECK:,} are allowed for one finding")
+                    offer.outgrown(f"there are {len(block):,} characters to check, and {ONE_CHECK:,} are allowed for one finding")
                     continue
                 blocks.append((offer, block))
         while blocks:
@@ -1309,7 +1319,7 @@ class _Run:
         try:
             found = self.send("text", CHECK, "\n\n".join([
                 *(f"FINDING {n}\n{block}" for n, (_offer, block) in enumerate(inside, 1)), _RECORD, _CHECKED]),
-                about=[] if self.dry else [offer for offer, _block in inside]).get("findings")
+                about=[offer for offer, _block in inside]).get("findings")
         except (CallFailed, TooLong) as exc:
             for offer, _block in inside:
                 offer.wait(str(exc), useless=_answered(exc))
@@ -1361,7 +1371,8 @@ class _Run:
             return
         try:
             found = self.send("repair", REPAIR, "\n\n".join([
-                *(f"FINDING {n}\n{block}" for n, (_offer, block) in enumerate(inside, 1)), _RECORD, _REPAIRED])).get("findings")
+                *(f"FINDING {n}\n{block}" for n, (_offer, block) in enumerate(inside, 1)), _RECORD, _REPAIRED]),
+                about=[offer for offer, _block in inside]).get("findings")
         except (CallFailed, TooLong) as exc:
             for offer, _block in inside:
                 offer.wait(str(exc), useless=_answered(exc))
@@ -1601,8 +1612,10 @@ def _door(offer: _Offer, stock: Stock, there: Iterable[dict]) -> dict | None:
     now, wrong = findings.resolve(stock, offer.given)
     if now is None:
         offer.refuse("; ".join(wrong))
+        offer.overtaken = True  # it could be put together when it was checked
     elif now["inputs"] != final["inputs"] or not _as_checked(stock, offer):
         offer.wait("something it was held against changed while it was being checked")
+        offer.overtaken = True
     elif offer.old is None and final["id"] in book.findings:
         offer.refuse("it was stored before")
     elif any(r["id"] != final["id"] and _headline(r["shown"]["headline"]) == _headline(final["shown"]["headline"]) for r in there):
@@ -1726,6 +1739,14 @@ def _rows(home: Path, offers: list[_Offer], talks: dict[str, str], receipt: dict
     standing = {r["id"]: r for r in look.standing}
     due = {r["id"]: r for r in look.changed}
     renewed: dict[str, dict] = {}
+
+    def not_taken(offer: _Offer) -> None:
+        """What was found out about it counts for nothing, so this run has used no night for it either."""
+        if offer.old is not None and offer.counted:
+            offer.counted = False
+            with contextlib.suppress(Stop):  # then it stays put down
+                _Rechecks(home).give_back(offer.old)
+
     for offer in offers:
         if (old := offer.old) is None:
             continue
@@ -1733,20 +1754,25 @@ def _rows(home: Path, offers: list[_Offer], talks: dict[str, str], receipt: dict
             if offer.over != "could_not":
                 offer.wait("the person did something with it, or it changed, while it was being checked")
             offer.useless = False
+            not_taken(offer)
             continue  # whatever holds of it now was seen to above, or by the person
         if offer.went != findings.destinations(stock, old):
             offer.wait("what it rests on became something else while it was being checked")
+            not_taken(offer)
             checked[old["id"]] = {"version": old["version"], "result": offer.over}
             continue
         final = _door(offer, stock, [*standing.values(), *look.waiting])
         _last_word([offer])
+        if offer.over == "withdrawn" and _overtaken(stock, offer):
+            offer.wait("something changed while it was being checked, and the verdict was on what there was before")
+            offer.overtaken = True
         if final:
             renewed[old["id"]] = standing[old["id"]] = findings.renewal(stock, old, final)
-        elif offer.over == "withdrawn" and _overtaken(stock, offer):
-            offer.wait("something changed while it was being checked, and the verdict was on what there was before")
         elif offer.over == "withdrawn":
             out.append(findings.ended(old, "evidence", _FAILED))
             standing.pop(old["id"])
+        elif offer.overtaken:
+            not_taken(offer)
         elif old["id"] in look.altered:
             # What it says may be untrue by now, so it does not wait for ever, as one with more rows does.
             nights, most = len(_Rechecks(home).nights(old)), _tries(home)
@@ -1971,10 +1997,13 @@ def _work(home: Path, run_: _Run, dry: bool, check_only: list[dict] | None, done
             if offer.passed is None or offer.slips:
                 offer.unfinished = True
                 offer.refuse(f"it was not finished. {exc}")
-    for offer in offers:  # no model, or no call left, before there was any answer about it: the night was not used
-        if offer.old is not None and offer.counted and not (offer.course.seen or offer.useless):
-            with contextlib.suppress(Stop):  # then it stays put down
-                run_.rechecks.give_back(offer.old)
+    for offer in offers:
+        with contextlib.suppress(Stop):  # then it stays as it was put down
+            if offer.too_large:  # no better on another night, so this one is used, though nothing may have been sent
+                run_.put_down([offer])
+            elif offer.old is not None and offer.counted and not (offer.course.seen or offer.useless):
+                run_.rechecks.give_back(offer.old)  # no model, or no call left, before there was any answer about it
+                offer.counted = False
     _last_word(offers)
     done.update(run=run_.id, calls=run_.calls, chars=run_.chars)
     if dry:

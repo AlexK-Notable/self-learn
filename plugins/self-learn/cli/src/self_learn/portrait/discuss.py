@@ -676,12 +676,13 @@ def _finding_context(home: Path, opened: dict, source: dict) -> tuple[str, set[s
         if exhibit.get("kind") == "cases":
             for name in _ids(exhibit, "sets"):
                 cases.update(_ids(exhibit, "ids") if "ids" in exhibit else _ids(sets.get(name, {}), "ids"))
-    decisions = [d for i, d in stock.decisions.items() if i in selected or rests.keys() & _ids(d, "from")]
+    decisions = [d for i, d in stock.decisions.items() if i in selected or not set(ours).isdisjoint(_ids(d, "from"))]
     predictions = [stock.predictions[i] for i in stock.predictions if i in cases]
     for i, p in stock.predictions.items():
-        if i not in cases and (i in selected or rests.keys() & (foresight.went_by(p) or [])):
+        went_by = foresight.went_by(p) or []
+        if i not in cases and (i in selected or not set(ours).isdisjoint(went_by)):
             day = moments.local_day(p.get("at") or p.get("date"))
-            predictions.append({"day": str(day) if day else None, "result": p.get("verdict")})
+            predictions.append({"day": str(day) if day else None, "result": p.get("verdict"), "from": went_by})
 
     # Reserve the headings and the longest possible omission counts before
     # admitting any rows. Each subsequent line costs one newline plus its text.

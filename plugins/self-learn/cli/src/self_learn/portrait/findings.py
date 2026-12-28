@@ -810,6 +810,19 @@ def _marks(value: object) -> bool:
     return isinstance(value, dict) and all(isinstance(mark, str) for mark in value.values())
 
 
+def _judged(row: dict, reading: dict) -> bool:
+    """Whether a stored reading is about a set of moments that the row has, with
+    each vote and each named event on one of them: a renewal goes by these."""
+    spec = row["sets"][reading["set"]]
+    votes = [reading.get(k, []) for k in ("yes", "no", "unclear")]
+    named = reading.get("named", [])
+    if spec["kind"] != "moments" or not isinstance(reading["text"], str) or not all(isinstance(v, list) for v in (*votes, named)):
+        return False
+    cast = [i for v in votes for i in v]
+    return (len(set(cast)) == len(cast) and set(cast) <= spec["marks"].keys()
+            and all(n["id"] in spec["marks"] and isinstance(n["words"], str) and isinstance(n.get("holds", True), bool) for n in named))
+
+
 def _as_defined(row: dict) -> bool:
     """Whether each stored exhibit shows what the row's own frozen sets hold: the
     same kinds in the same order, and for moments the sides and how many there
@@ -883,7 +896,7 @@ def _sound(row: dict) -> bool:
                 and all(isinstance(shown[k], str) for k in ("headline", "consequence", "lead"))
                 and isinstance(shown["exhibits"], list) and isinstance(row["issue"], str)
                 and all(isinstance(e, dict) and e.get("kind") in ("pie", "one_side", "cases") for e in shown["exhibits"])
-                and _as_defined(row)
+                and _as_defined(row) and all(_judged(row, r) for r in row["readings"].values())
                 and row["inputs"] == _digest([row["sets"], row["ranks"], row["rests_on"], row.get("question")]))
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
@@ -945,7 +958,7 @@ def _what_changed(fresh: Stock, row: dict, gone: list[str], altered: list[str], 
             what = "What is stored with a conclusion is worded differently"
         elif any(i in fresh.decisions and i in basis.get("decisions", {})
                  for i in added for basis in row["rests_on"].values()):
-            what = "A decision made from this conclusion has a new result"
+            what = "What is recorded of a decision made from this conclusion has changed"
         else:
             what = "Self-learn has more evidence"
     else:

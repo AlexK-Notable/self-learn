@@ -1,12 +1,15 @@
 """What ends a finding, and what only has it checked again (02 §3a.20). Every
 night here writes nothing new, so a finding that ends leaves the page empty."""
 
+import json
+
 import pytest
 
 from self_learn import user_model
 from self_learn.portrait import discuss, findings, findings_write, foresight, moments, outcomes
 from self_learn.portrait.call import CallFailed
-from test_portrait_findings_write import A, AGAINST, B, FOR, HEADS, LATE, MISS, NOW, Killed, checks, offer, world  # noqa: F401
+from self_learn.portrait.findings_types import Thread
+from test_portrait_findings_write import A, AGAINST, B, FOR, HEADS, LATE, MISS, NOW, Killed, blocks, checks, offer, world  # noqa: F401
 
 NEW = "um-3c4d"
 COUNTED = "The steward went by it in {count:c} decisions."
@@ -456,22 +459,145 @@ def test_a_night_that_sent_no_check_is_not_used(world, stands, monkeypatch, why)
         assert night() == result
 
 
-def test_a_run_that_dies_has_used_its_night(world, stands, monkeypatch):  # noqa: F811
-    """Each dies after the check has faulted the finding. The third night ends it without another call."""
+@pytest.mark.parametrize("first", ["check", "repair"])
+def test_a_run_that_dies_has_used_its_night(world, stands, monkeypatch, first):  # noqa: F811
+    """Each dies in the repair: of what the check has faulted, or of a text that
+    lost its slot, before any other call. The third night ends it without another call."""
     given = by_decisions()
     given["text"]["consequence"] = UNKNOWN
+    if first == "repair":
+        world.entry["limits"] = "Except for shelves."
+        given["text"]["lead"] = "It holds with a limit, {limits:%s}. " % A + COUNTED
     _row, night = failing(world, stands, monkeypatch, 1, given)
-    decision(world)["result"] = "stood"
-    checks(world, ["is not known"])
+    if first == "repair":
+        world.entry.pop("limits")
+    else:
+        decision(world)["result"] = "stood"
+        checks(world, ["is not known"])
     world.sessions.does["repair"] = Killed()
     for n in range(2):
         for _again in range(2 - n):  # started again in the same night
+            world.sessions.sent.clear()
             with pytest.raises(Killed):
                 world.night()
+            assert world.sessions.kinds == (["repair"] if first == "repair" else ["text", "repair"])
         assert not ended(world)
         world.next_night(f"2026-12-{27 + n}T12:00:00Z")
     world.sessions.sent.clear()
     assert night() == "withdrawn" and world.sessions.kinds == [] and ended(world)
+
+
+@pytest.mark.parametrize("meanwhile", ["a conversation", "a draft", "a fold undone", "more rows", "more rows after a no"])
+def test_a_verdict_that_is_not_taken_gives_the_night_back(world, stands, monkeypatch, meanwhile):  # noqa: F811
+    """One night came to nothing and one more is allowed. The next is spent on a check
+    whose verdict is not taken, so there is another, and that one renews the finding."""
+    row, night = failing(world, stands, monkeypatch, 1, offer(lead="You went on without one."))
+    world.entry["because"] = "You said so twice."
+    assert night() == "could_not"
+    world.next_night()
+    if meanwhile == "a fold undone":
+        fold(world, monkeypatch)
+
+    def text(prompt):
+        if meanwhile == "a conversation":
+            world.threads[row["id"]] = Thread("disc-0a0b0c0d", row["id"], 1, None, False, None)
+        elif meanwhile == "a draft":
+            monkeypatch.setattr(discuss, "on_the_table", lambda home: {A})
+        elif meanwhile == "a fold undone":
+            world.entry.update(status="CURRENT", changed_condition=None)
+        else:
+            world.more()
+        return world.sessions.text(prompt, faulty={(1, "lead")} if meanwhile == "more rows after a no" else ())
+    world.sessions.does.update(text=text, repair=CallFailed("Not the JSON."))
+    world.sessions.sent.clear()
+    world.night()
+    assert "text" in world.sessions.kinds and world.one() == row and not ended(world)
+    if meanwhile == "a draft":
+        monkeypatch.setattr(discuss, "on_the_table", lambda home: set())
+    world.sessions.does.clear()
+    world.sessions.sent.clear()
+    world.next_night()
+    assert night() == "kept" and "text" in world.sessions.kinds and world.one()["version"] == 2
+
+
+def test_what_an_earlier_run_used_of_the_night_is_not_given_back(world, stands, monkeypatch):  # noqa: F811
+    row, night = failing(world, stands, monkeypatch, 1)
+    decision(world)["result"] = "stood"
+    unusable = world.sessions.does["text"]
+    assert night() == "could_not"
+
+    def text(prompt):
+        world.threads[row["id"]] = Thread("disc-0a0b0c0d", row["id"], 1, None, False, None)
+        return world.sessions.text(prompt)
+    world.sessions.does["text"] = text
+    world.clock += 3600
+    findings_write.run(world.home, kind="hand")
+    assert row["id"] in world.threads and world.one() == row and not ended(world)
+    world.sessions.does["text"] = unusable
+    world.next_night()
+    assert night() == "withdrawn"
+
+
+def test_a_dry_run_uses_none_of_the_nights(world, stands, monkeypatch):  # noqa: F811
+    _row, night = failing(world, stands, monkeypatch, 1)
+    decision(world)["result"] = "stood"
+    for _ in range(3):
+        findings_write.run(world.home, kind="hand", dry=True)
+        world.next_night()
+    assert "text" in world.sessions.kinds and night() == "could_not"
+
+
+@pytest.mark.parametrize("change", ["other words", "other words and a moment to judge", "more rows"])
+def test_an_altered_finding_that_grew_too_large_to_check_does_not_wait_for_ever(world, monkeypatch, change):  # noqa: F811
+    """It went through the check once, and is over the last limit alone. With no more than added rows it waits on."""
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_TRIES", "1")
+    world.write(offer(lead="You went on without one."))
+    world.night()
+    row = world.one()
+    block = blocks(world.sessions.prompt("text"))[0].split("\n\nAll of the above")[0].strip()
+    monkeypatch.setattr(findings_write, "ONE_CHECK", len(block))
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_RUNS_PER_WEEK", "0")
+    world.sessions.sent.clear()
+    if change != "more rows":
+        world.entry["because"] = "You said so, and you said it again on another day."
+    if change != "other words":
+        world.more()
+    for n in range(4 if change == "more rows" else 2):
+        world.next_night()
+        last = change != "more rows" and n == 1
+        assert world.night()["checked"][row["id"]]["result"] == ("withdrawn" if last else "could_not")
+        assert ended(world) is last
+    assert "text" not in world.sessions.kinds and ("rows" in world.sessions.kinds) is (change != "other words")
+    if change != "more rows":
+        assert world.book().ends[row["id"]]["detail"] == findings_write._UNCONFIRMED
+
+
+@pytest.mark.parametrize("damage", [
+    lambda r: r.update(set="nothing"), lambda r: r.pop("set"), lambda r: r.update(set=["b"]), lambda r: r.update(set="c"),
+    lambda r: r.update(yes=None), lambda r: r.update(no=[{}]), lambda r: r.update(unclear=["mo-ffffffff"]), lambda r: r["yes"].append(r["yes"][0]),
+    lambda r: r.update(named="a small shelf"), lambda r: r["named"][0].pop("id"), lambda r: r["named"][0].update(words=3),
+    lambda r: r["named"][0].update(id="mo-ffffffff"), lambda r: r["named"][0].update(holds="yes"), lambda r: r.update(text=None)],
+    ids=["no such set", "no set", "a list for a set", "a set of decisions", "no votes", "a vote on nothing", "a vote on an unknown moment",
+         "two votes", "words for events", "an event of no moment", "an event without words", "an event of an unknown moment",
+         "no bool", "no text"])
+def test_one_damaged_reading_does_not_stop_the_run(world, monkeypatch, damage):  # noqa: F811
+    """The version before it is the one that counts, and both findings are renewed."""
+    given = by_decisions()
+    given["text"]["lead"] = "One was a small shelf. " + COUNTED
+    given["readings"]["r"]["named"] = [{"id": AGAINST[0], "words": "a small shelf"}]
+    world.write(given, {**by_decisions(), "text": {**offer(HEADS[0])["text"], "lead": COUNTED}})
+    assert world.night()["kept"] == 2
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_RUNS_PER_WEEK", "0")
+    row = next(r for r in world.book().findings.values() if r["readings"]["r"]["named"])
+    bad = json.loads(json.dumps({**row, "version": 2, "shown": {**row["shown"], "version": 2}}))
+    assert findings.readable(bad)
+    damage(bad["readings"]["r"])
+    findings.commit(world.home, lambda _book, _stock: [bad], subject="Damaged")
+    assert world.book().findings[row["id"]] == row
+    decision(world)["result"] = "stood"
+    world.next_night()
+    assert {c["result"] for c in world.night()["checked"].values()} == {"kept"}
+    assert [r["version"] for r in world.book().findings.values()] == [2, 2]
 
 
 def test_a_run_that_dies_once_all_is_stored_ends_a_finding_once(world, stands, monkeypatch):  # noqa: F811
