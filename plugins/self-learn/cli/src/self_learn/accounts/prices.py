@@ -61,6 +61,9 @@ _MODELS = {
     "openai": {"small": "gpt-6-luna", "standard": "gpt-6.2-sol", "strong": "gpt-6.3-astra"},
     "gemini": {"small": "gemini-3.5-flash-lite", "standard": "gemini-helium", "strong": "gemini-4-carbon"},
 }
+# USD per million: ordinary input, default write, cached read, output.
+# OpenAI Standard, 30-minute writes. Effective PRICES_OF, rechecked 2026-12-28
+# against https://developers.openai.com/api/docs/pricing.
 _WEB = {
     "gpt-6-luna": (0.10, 0.125, 0.01, 0.50),
     "gpt-6.1-terra": (1.0, 1.25, 0.05, 5.0),
@@ -123,10 +126,12 @@ def price(model: str, now: datetime | None = None) -> Price:
     if family:
         return Price("anthropic-key", _full_name(model), _PRICES[family], *_LONG_PROMPT.get(family, (math.inf, 1)))
     day = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date().isoformat()
-    if model not in _WEB or day < "2026-12-26":
+    if model not in _WEB or day < PRICES_OF:
         raise ValueError(f"no price is known for the model {model}")
     base, write, read, out = _WEB[model]
     if model.startswith("gpt-"):
+        if not all(type(r) in (int, float) and math.isfinite(r) and r > 0 for r in (base, write, read, out)):
+            raise ValueError(f"no complete price is known for the model {model}")
         return Price("openai", model, (base, write, write, read, out), 272_000, 2)
     if day < "2027-01-12":
         write = 0.0
@@ -144,7 +149,7 @@ def count(source: Mapping[str, Any], name: str, default: object = None) -> int:
     return value
 
 
-def tokens(usage: Mapping[str, Any], *, strict: bool = False) -> tuple[int, ...]:
+def tokens(usage: Mapping[str, Any], *, strict: bool = False, account: str = "anthropic-key") -> tuple[int, ...]:
     """Use strict counts to settle a booking. Historical plan estimates
     can use the dearer rate when only the total written is known."""
     written = count(usage, "cache_creation_input_tokens", None if strict else 0)
@@ -153,6 +158,12 @@ def tokens(usage: Mapping[str, Any], *, strict: bool = False) -> tuple[int, ...]
     if not isinstance(split, Mapping):
         raise ValueError("invalid cache creation")
     check_split = strict and (written > 0 or "cache_creation" in usage)
+    if account == "openai":
+        # OpenAI has one allowed write lifetime. Keep it out of Claude's
+        # 5m/1h breakdown, so the usage database puts it in cache_write_other.
+        if check_split and (set(split) != {"ttl_30m_tokens"} or count(split, "ttl_30m_tokens") != written):
+            raise ValueError("cache writes disagree")
+        return (count(usage, "input_tokens"), written, 0, read, count(usage, "output_tokens"))
     five = count(split, "ephemeral_5m_input_tokens", None if check_split else 0)
     if check_split and five + count(split, "ephemeral_1h_input_tokens") != written:
         raise ValueError("cache writes disagree")
@@ -162,4 +173,4 @@ def tokens(usage: Mapping[str, Any], *, strict: bool = False) -> tuple[int, ...]
 def estimate(model: str, usage: Mapping[str, Any], now: datetime | None = None) -> float:
     old = _EARLIER.get(_bare(model))
     rates = Price("plan", model, old) if old else price(model, now)
-    return rates.cost(tokens(usage))
+    return rates.cost(tokens(usage, account=rates.account))

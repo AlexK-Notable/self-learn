@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import grants, settings, usage
+from ..reader_prompt import PIECE, PLACED, PROJECT, READER_OPENING
 from ..usage.context import ONE_TURN
 from . import additions, exchanges, keys, prices, route
 from .errors import CallFailed
@@ -65,6 +66,33 @@ def _interruptible():
             signal.signal(sig, handler)
 
 
+def _prefixes(step: str, samples: list[dict]) -> list[str | None]:
+    """Trials run serially. Compare exactly what OpenAI would see, including
+    the account's addition and the choice of reply format. Old samples have
+    no separate field for the project list, so stop at the first variable
+    section of a reader prompt we recognise."""
+    groups = []
+    for sample in samples:
+        instructions = additions.told(step, "openai", sample["instructions"])
+        prompt = sample["prompt"]
+        project = ""
+        if step == "occasions.read" and prompt.startswith(READER_OPENING):
+            opening, boundary, _ = prompt.partition("\n\n" + PIECE)
+            opening = opening.partition("\n\n" + PLACED)[0]
+            if boundary and "\n" + PROJECT in opening:
+                project = opening
+        groups.append(((instructions, sample["options"]["wants_json"]), project))
+    common = Counter(key for key, _ in groups)
+    projects = Counter(groups)
+    prefixes = []
+    for key, project in groups:
+        prefix = project if projects[key, project] > 1 else ""
+        # Even one token per byte would fall short of the provider minimum.
+        enough = len(key[0].encode()) + len(prefix.encode()) >= 1024
+        prefixes.append(prefix if common[key] > 1 and enough else None)
+    return prefixes
+
+
 def run(home: Path, args: argparse.Namespace) -> int:
     account, _, model = args.on.partition(":")
     try:
@@ -106,7 +134,8 @@ def run(home: Path, args: argparse.Namespace) -> int:
     report = dict(account=account, model=model, step=args.step, note=note, maximum=args.max_usd, exchanges=results)
     with _interruptible() as stop, usage.run("trials", home=home) as run:
         path = None
-        for sample in samples:
+        prefixes = _prefixes(args.step, samples) if account == "openai" else [None] * len(samples)
+        for sample, prefix in zip(samples, prefixes, strict=True):
             tag = usage.Tag(args.step)
             options = sample["options"]
             req = route.Ask(
@@ -120,6 +149,7 @@ def run(home: Path, args: argparse.Namespace) -> int:
                 tag,
                 wants_json=options["wants_json"],
                 trial=trial,
+                cache_prefix=prefix,
                 by_hand=True,
             )
             own, added = additions.parts(args.step, account, sample["instructions"])

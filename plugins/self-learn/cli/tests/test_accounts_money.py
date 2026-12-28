@@ -210,3 +210,45 @@ def test_locked_booking(home, monkeypatch):
             money.reserve(home, "reader", OPEN, 10, DAY, account="openai", deadline=start + 0.04)
         assert time.monotonic() - start < 1.0
     assert not path.exists()
+
+
+@pytest.mark.parametrize("model,base,write,read,out", [
+    ("gpt-6-luna", .10, .125, .01, .50),
+    ("gpt-6.1-terra", 1, 1.25, .05, 5),
+    (OPEN, 2, 2.50, .10, 10),
+    ("gpt-6.3-astra", 8, 10, .40, 40),
+])
+def test_openai_books_all_writes_and_settles_each_input_once(home, monkeypatch, model, base, write, read, out):
+    from self_learn.accounts import keys, money, prices
+
+    monkeypatch.setenv(keys.OPENAI, "fabricated")
+    path = money._path(home, "openai")
+    token = money.reserve(home, "occasions.read", model, 280_000, DAY, account="openai")
+    ceiling = (281_000 * 2 * write + 60_000 * 1.5 * out) / 1e6
+    assert prices.worst(model, 280_000, DAY) == pytest.approx(ceiling)
+    assert json.loads(path.read_text())["2026-12"]["open"][token.id] == pytest.approx(ceiling)
+    usage = dict(input_tokens=500, cache_creation_input_tokens=2000, cache_read_input_tokens=270_000,
+                 cache_creation={"ttl_30m_tokens": 2000}, output_tokens=100)
+    cost = (2 * (500 * base + 2000 * write + 270_000 * read) + 100 * 1.5 * out) / 1e6
+    assert money.settle(home, token, usage, DAY) == pytest.approx(cost)
+    row = json.loads(path.read_text())["2026-12"]
+    assert not row["open"] and row["api"]["usd"] == pytest.approx(cost)
+    assert row["api"]["cache_write_30m"] == 2000 and row["api"]["cache_read"] == 270_000
+
+
+def test_no_booking_for_an_unpriced_openai_model(home, monkeypatch):
+    from self_learn.accounts import keys, money
+
+    monkeypatch.setenv(keys.OPENAI, "fabricated")
+    with pytest.raises(CallFailed, match="No price"):
+        money.reserve(home, "occasions.read", "gpt-unlisted", 4000, DAY, account="openai")
+
+
+@pytest.mark.parametrize("write,read", [(None, .1), (2.5, None), (0, .1), (2.5, float("nan"))])
+def test_no_openai_booking_without_both_cache_rates(home, monkeypatch, write, read):
+    from self_learn.accounts import keys, money, prices
+
+    monkeypatch.setenv(keys.OPENAI, "fabricated")
+    monkeypatch.setitem(prices._WEB, "gpt-incomplete", (2, write, read, 10))
+    with pytest.raises(CallFailed, match="No price"):
+        money.reserve(home, "occasions.read", "gpt-incomplete", 4000, DAY, account="openai")

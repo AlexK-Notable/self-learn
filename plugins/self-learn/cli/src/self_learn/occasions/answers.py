@@ -187,12 +187,15 @@ class Tally:
 
 
 def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any, Any], bool | None], *,
-            parallel: int, calls: int | None = None) -> Tally:
+            parallel: int, calls: int | None = None, prime: Collection[int] = ()) -> Tally:
     """Ask for every task, the first alone (it fills the prompt cache for the
     others), then *parallel* at once. A task is drawn from *tasks* only when
     its call is about to start. *take* gets each answer as it arrives, on the
     caller's own thread, and returns False for one that was of no use.
 
+    At each zero-based position in *prime*, wait for the OpenAI write
+    before starting more. If the router chooses another account first,
+    resume submissions immediately. Keep taking other answers meanwhile.
     The router owns retries. Reserve each send under one lock across the
     workers and retain the costs of earlier tries if the last place ran out."""
     from ..accounts import route
@@ -219,9 +222,9 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
                     remaining += 1
         return undo
 
-    def tries(task: Any) -> Any:
+    def tries(task: Any, release: Future[None] | None) -> Any:
         try:
-            with route.allowance(take_call, halt):
+            with route.allowance(take_call, halt, release=release):
                 return ask(task)
         except CallFailed as exc:
             if exc.environment:
@@ -236,17 +239,31 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
     drawn = 0
     with ThreadPoolExecutor(max_workers=wide) as pool:
         running: dict[Future, Any] = {}
+        warming = None
+        release: Future[None] | None = None
         while True:
             try:
-                while not halt.is_set() and len(running) < width and (task := next(left, last)) is not last:
-                    running[pool.submit(usage.carry(tries), task)] = task
+                while warming is None and not halt.is_set() and len(running) < width:
+                    if (task := next(left, last)) is last:
+                        break
+                    # The initial call always runs alone, on every account.
+                    release = Future() if drawn and drawn in prime else None
+                    future = pool.submit(usage.carry(tries), task, release)
+                    running[future] = task
+                    if release is not None:
+                        warming = future
                     drawn += 1
             except Exception as exc:  # noqa: BLE001 -- raised below
                 error = error or exc
                 halt.set()
             if not running:
                 break
-            for future in wait(running, return_when=FIRST_COMPLETED).done:
+            pending = [*running, release] if release is not None else list(running)
+            done = wait(pending, return_when=FIRST_COMPLETED).done
+            if release is not None and (release in done or warming in done):
+                done.discard(release)
+                warming = release = None
+            for future in done:
                 task = running.pop(future)
                 try:
                     outcome = future.result()

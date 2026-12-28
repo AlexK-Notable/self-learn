@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from self_learn import ask, cli, user_model
-from self_learn.portrait import discuss, distil, findings, findings_write, moments, page, view
+from self_learn.portrait import discuss, distil, findings, findings_write, foresight, moments, outcomes, page, view
 from self_learn.portrait.call import CallFailed
 from self_learn.primitives import chrono, locks
 from test_portrait import home, model, proposal, seed  # noqa: F401  (home is a fixture)
@@ -1294,3 +1294,45 @@ def test_only_null_empties_a_draft(world, whole, before):
         assert [c["kind"] for c in stood["cards"]] == ["reword", "reword", "settle"]
         discuss.apply(world.home, disc, 1)
         assert world.principle(OTHER) and view.portrait(world.home)["unsure"] == []
+
+
+def test_a_folded_conclusion_is_talked_over_and_settled_as_what_it_became(world, monkeypatch):
+    """The finding still stands as it was written: no night has checked it since the fold."""
+    old = world.principle(TITLES[0])
+    world.write(pie(old))
+    world.json("findings")
+    ref = world.read()["open"]["id"]
+
+    def fold(cs):
+        was = next(e for e in cs["F"] if e["id"] == old)
+        new = user_model.fresh_entry(cs, "F", title="You try every joint dry", because="You said it of shelves and of drawers.",
+                                     moments=[*was["moments"], world.ids[4]], against=list(was["against"]),
+                                     acted_on="asked for a dry fit", acted_against="glued without one")
+        user_model.lapsed(was, f"consolidated-into:{new['id']}")
+        return new["id"]
+    new = user_model.revise(world.home, fold, by="distiller", message="Folded")
+    # What was decided and guessed from it before the fold, and from the new one since.
+    went_by = {old: ("case-0a0a0a0a", "2026-01-10"), new: ("case-0b0b0b0b", "2026-01-20"), world.principle(TITLES[1]): ("case-0c0c0c0c", "2026-01-15")}
+    monkeypatch.setattr(outcomes, "decisions", lambda home: [
+        {"case": case, "actor": "steward", "from": [i], "at": f"{day}T12:00:00Z", "date": day, "result": "stood",
+         "about": "glue", "decided": "waited", "question": "", "because": "", "events": [], "answer": None} for i, (case, day) in went_by.items()])
+    monkeypatch.setattr(foresight, "rows", lambda home: [
+        {"moment": world.ids[n + 10], "from": [i], "at": f"{day}T12:00:00Z", "verdict": "different"} for n, (i, (_case, day)) in enumerate(went_by.items())])
+    disc = discuss.start(world.home, "finding", ref)["discussion"]
+    prompts, session = [], ask.summary_session
+    monkeypatch.setattr(ask, "summary_session", lambda spec: prompts.append(spec.prompt) or session(spec))
+    world.replies = [drafted("Joints.", entries=[line("a", [new], "You try a joint dry when it is new to you")])]
+    discuss.say(world.home, disc, "Only when the joint is new to me.")
+    behind = prompts[0].split("CONCLUSIONS NOW")[1].split("CHANGED SINCE THEN")[0]
+    assert f'"{old}":{{"became":"{new}"}}' in behind and "You said it of shelves and of drawers." in behind
+    assert f"{new} for (0 left out)" in behind and f"{old} for" not in behind and world.ids[4] in behind
+    assert "case-0c0c0c0c" not in behind and "2026-01-15" not in behind
+    for i in (old, new):
+        case, day = went_by[i]
+        assert f'"case":"{case}","actor":"steward","from":["{i}"]' in behind, i
+        assert f'{{"day":"{day}","result":"different","from":["{i}"]}}' in behind, i
+    assert world.read(open=ref)["open"]["state"] == "standing"
+    discuss.apply(world.home, disc, 1)
+    assert world.read(open=ref)["open"]["state"] == "settled"
+    discuss.undo(world.home, disc)
+    assert world.read(open=ref)["open"]["state"] == "standing"

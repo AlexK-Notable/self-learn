@@ -5998,7 +5998,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
       they stay and `notice` says so. In the state `nothing` there is one more key, `has_earlier: true`, when earlier findings
       exist, and it is there in no other case.
     - `open` is the finding as stored, word for word. Worked out at each read are only its `state` (`standing`, `settled`,
-      `put_away`, `withdrawn`, `made_way`), `on_page`, `changed` (what changed since it was written, one sentence), `came_of`,
+      `put_away`, `withdrawn`, `made_way`), `on_page`, `changed` (what changed since it was written; or, on a version that reads
+      differently from the one before it, what had changed and the day it was brought up to date), `came_of`,
       `conversation`, `can` and `settle.question`: `open`, `answered`, `changed`, or null when `settle` is not a stored
       question. A finding that is off the page is given in full too.
     - `exhibits[].reading.side` is there on a pie: `for` or `against`, the `key` of the slice whose moments the reading was
@@ -7212,8 +7213,10 @@ self-learn kept the current order on undo).
   version, finding}` is added first. `user-discussion` and the list of recent conversations give the `version` it holds with
   that version's headline, and leave the stored finding out. While learning is switched off, self-learn refuses to open a
   finding. A message in an existing conversation uses the version already saved there.
-  - *What the session is given:* the finding as shown, the conclusions behind it as they stand now, moments of both sides, the
-    decisions with their results, the cases with their outcomes and what changed since it was written, at most 60,000
+  - *What the session is given:* the finding as shown, the conclusions behind it as they stand now, one that was folded with the
+    id of what it became and that one with its evidence *(S-302)*, moments of both sides, the
+    decisions with their results, the cases with their outcomes, those of both when one was folded and each with the
+    conclusion it went by, and what changed since it was written, at most 60,000
     characters. Rows go in whole, the newest first from each side in turn, and it is told how many of each were left out. It is
     told that the finding is self-learn's own reading and may be wrong, and that a line of the draft comes from what the person
     says and not from the finding's words.
@@ -7223,7 +7226,7 @@ self-learn kept the current order on undo).
     (§3a.16) about a conclusion that came of such a conversation is given what the person wrote there before that draft was
     applied, and nothing they wrote later.
   - *What settles it.* Of the drafts applied in it and not undone, the last one that replaced or dropped a conclusion the
-    finding rests on, or one that came of it in this conversation, or that answered the finding's question. Applying something
+    finding rests on, or one that this was folded into, or one that came of it in this conversation, or that answered the finding's question. Applying something
     else settles nothing.
 - **Questions keep their key** *(S-285)*, in conversations about any subject. The key is the question's id, or its
   text where it has none. The text and key of every waiting question are noted before the session is asked. An answer is kept
@@ -7501,12 +7504,14 @@ never sorted under a type, and a missed prediction is told as a single case with
   8 hex digits. Only `findings.commit` writes it: under the ledger lock, on a fresh look at the model, everything of one run
   in one commit. A finding is sound only with its three template texts and its exhibits, and when each stored exhibit shows
   what the row's own frozen sets hold: the kinds in their order, the sides of a pie of moments and how many there are of each,
-  and how many cases or predictions. An exhibit names its sets in a list, and an offer without one is no offer. All this is
+  and how many cases or predictions; the cases are named by distinct ids of the set. An exhibit names its sets in a list, and an offer without one is no offer. All this is
   held against the row itself and never against the model as it is today.
   - `{op: finding, id, version, at, first_at, run, issue, text, sets, ranks, readings, exhibits, question, rests_on, inputs,
     filled, shown}`. `issue` is the point in one sentence, for the record. `text` has `headline`, `consequence`, `lead` and
     `settle` with their slots, `filled` what each slot became, and `shown` the finished finding. The page prints `shown`;
-    nothing is filled in again when it is read. `at` is the day of this version, `first_at` the day the finding took its place.
+    nothing is filled in again when it is read. A version that takes the place of another and does not read the same also has
+    `news`: what had changed, and that the finding was brought up to date, for the page's line under it. A version that reads
+    the same keeps the line it had. `at` is the day of this version, `first_at` the day the finding took its place.
   - `sets`: `{kind, rule, ids, marks}` by name. A `rule` for `moments` is `{of, side: for | against}`, for `decisions` `{of,
     actor?, result?, window?}` and for `predictions` `{verdict?}`. `{chosen: true, from: <one of these>}` marks rows the writer
     picked: `ids` holds those, `marks` every row the rule fits, and they are shown as examples with how many there are in all.
@@ -7548,8 +7553,9 @@ never sorted under a type, and a missed prediction is told as a single case with
   the last 30 days, more than 40,000 characters of rows, and a finding on exactly the conclusions of one that was settled or put
   away, unless at least one row is new since. A set that nothing uses is refused when the text is put together.
 - **A run**, in order:
-  1. *Look.* Findings whose evidence is gone or different are to be ended, and settled ones leave the page. One with rows added
-     is due for a check, unless the person is talking about it or an open draft holds a conclusion it rests on.
+  1. *Look.* Findings whose evidence is gone are to be ended, and settled ones leave the page. One with rows added or altered
+     (*What ends a finding*, below) is due for a check, unless the person is talking about it or an open draft holds a
+     conclusion it rests on. It is looked up anew, about what its conclusions have become.
   2. *Write* (`models.user_distiller`, 360,000 characters). Only when the model changed since the last writing run and a place
      is free, or held by an unprotected finding at least 14 days old, and at most twice in seven days
      (`user_model.findings_runs_per_week`), nights and runs by hand together. The session gets every conclusion and principle that no open draft would change, with its moments by id, the moments, the decisions with their
@@ -7570,7 +7576,7 @@ never sorted under a type, and a missed prediction is told as a single case with
      headline, 320 for the consequence, 900 for the lead, 320 for `settle`, 200 for a reading), the wording (`voice.faults`) and
      secrets. The 40,000 are measured on all that is sent about the finding. What does not fit into one call goes into the next
      check of the same run; a finding that no call could hold, here, for the judge or for the repair, is refused.
-  5. *Repair* (`models.user_distiller`, 160,000), only in a run that writes or goes on with what waited, then check again. It
+  5. *Repair* (`models.user_distiller`, 160,000), then check again, also in a run that writes nothing *(S-302)*. It
      may drop a reading and may not add or change one. An optional sentence that fails is cut. What the check says of a fault is
      cut to 600 characters before it goes in. A finding is repaired again for as long as the last
      check faulted fewer sentences than the one before it, and until the calls are used up (S-290; before, three times at most).
@@ -7579,9 +7585,11 @@ never sorted under a type, and a missed prediction is told as a single case with
      nothing is counted: such a round has helped unless its slip is of a kind that an earlier text of the finding had in the same
      part. The kind says which field broke and which lookup failed, and holds nothing of the text: the same slot broken under another
      name is the same slip, and a broken quote after a broken count is another. The answers about the whole are reasons to mend, and are not counted.
-     When that is over and its headline, consequence or lead still fails, it is refused or, when it stood, withdrawn; a repair
-     whose text code refuses says nothing against one that stands. One that repeats a closed finding or is not worth reading
-     ends at once.
+     When that is over and its headline, consequence or lead still fails, it is refused or, when it stood, withdrawn. One that
+     repeats a closed finding or is not worth reading ends at once. A repair that code refuses, that is no use or that is never
+     reached says nothing against one that stands, but the first check of the run does, which read it as it stands: if that
+     faulted anything in it, also a part that can be cut, and the run ends without a version that passed every check and was
+     stored, the finding ends in that run, whether or not it also writes. That holds for a mended text that step 6 refuses too.
   6. *Store*, through one function that asks everything again under the ledger lock: code and the check found nothing wrong with
      exactly these sentences, whatever was stopped or refused before; the ledger as it is then gives, to the letter, the ground
      and the sentences of the last check; the id is not in the ledger yet; and the person has not put the finding away or
@@ -7604,10 +7612,13 @@ never sorted under a type, and a missed prediction is told as a single case with
   check or the repair said of it: it is left for another check. What a repair is shown of an offer is all of the offer as it
   is after any cut. When it drops one, the ground of what it was shown has to be the same still, and so has the ground of the
   check whose faults it was given, which may have seen the part that was cut. An ending because its evidence is gone does not
-  depend on a verdict. It asks only whether the evidence is still gone.
+  depend on a verdict. It asks only whether the evidence is still gone, and one because code cannot put the altered finding
+  together, whether the model is still the one it was looked up in. And what each conclusion that a standing finding rests on has
+  become is looked up again: when that is not what the calls were given, as when a fold was undone meanwhile, no verdict of the
+  run counts for it.
 - **A finding is finished in the run that takes it up**, kept or refused. No verdict on its text, no repair and no count of
   repairs is carried to another run. When the ceiling on calls is reached first, it is refused with that reason. One that
-  stands then stays as it is, does not make way in that run either, and the run does not count as having read the model, so
+  stands, and that no check has faulted, then stays as it is, does not make way in that run either, and the run does not count as having read the model, so
   that the writer may offer the matter again. What was carried over before gave the repairs a new start after a crash, lost
   those of standing findings, and let one offer that could never fit hold up all writing.
 - **Answers.** Each session has to answer for everything it was asked, once and in full; code fills in no verdict. An unusable
@@ -7620,8 +7631,26 @@ never sorted under a type, and a missed prediction is told as a single case with
   does not count as having read the model. A run with fewer than two calls left does not try it. A finding that stands is
   ended by the check only on a whole answer with its reason: an answer that cannot be used never counts against it, however
   often, and an unusable answer about one finding touches no other. A login, a quota, an earlier step, a lack of room, a
-  failed repair and the ceilings count against none that stands. A finding that stands off a full page holds no place and is
+  failed repair and the ceilings count against none that stands by themselves. But one with altered rows may say what is not so
+  any more, and does not wait for ever: when its check has come to nothing on one night and on `user_model.findings_tries`
+  later ones, it ends. A night here is what it is for offers that wait: the 20 hours from its first use, whatever the date, so
+  another run within them is the same night and one after them is the next. It is put down in `findings-rechecks.json` before
+  the first call about the finding goes out, a repair included, so a
+  run that dies has used it, and it counts once however many runs it has. A run gives back the night it put down itself, never one an earlier run used:
+  - when it ended before there was any answer about the text of the finding, or one that could not be used, because the model
+    was unavailable or no call was left;
+  - when what it found is not taken: the person opened a conversation or did something with the finding during the check, or
+    what the verdict was given on had changed by the time it would be stored.
+
+  One that is too large for any call has used its night, though nothing was sent about it: another night would find it no
+  smaller. Checks of a finding that only has more rows are not counted, however large it is,
+  and neither is a run row from before there was this record. When a run died on the last of its nights, the finding ends on the next
+  one without a call. A finding that stands off a full page holds no place and is
   checked once it has one.
+- **Known limits of the count and the check.** A `findings-rechecks.json` that cannot be written when a night is given back, or
+  cannot be read, is a failure of the disk under the cache and is not made good: a night may then count that was not used, or
+  the count begin anew. When a mended text is faulted too and that second verdict is overtaken, the first one is not looked
+  at again: the finding waits a night more and is checked anew.
 - **What it costs** *(numbers as of S-290)*. The nights may make at most twenty calls in 20 hours
   (`user_model.findings_calls_per_night`), and runs by hand, dry runs included, at most twenty of their own
   (`user_model.findings_calls_by_hand`). A run never sends more than were left when it began, however long it takes. One that
@@ -7633,8 +7662,10 @@ never sorted under a type, and a missed prediction is told as a single case with
   get a little better in every round, and a last check that fails every night; a night whose findings need no mending takes three, or a few more
   when the texts do not fit into one check, and fewer when no offer has a reading to judge.
   The ceilings are what holds whoever starts how many runs: in any seven days at most 180 calls for the nights and as
-  many by hand. A run that neither writes nor goes on with what waited, and only rechecks findings that stand, makes at most
-  three, and one with nothing changed makes none. `--check-only` takes as many as the findings in its file need, up to the
+  many by hand. A run that only rechecks findings that stand usually makes one call for the text of all of them, one before it
+  when a reading has moments to judge, and two for a round of mending. It makes more when the texts do not fit into one check, and
+  a round is one call when something is only cut or when code refuses the mended text. The same ceiling holds. One with
+  nothing changed makes none. `--check-only` takes as many as the findings in its file need, up to the
   ceiling by hand; what it did not get to has no verdict. All four numbers are the person's, tier A. Each call is booked before it is sent, and a writing run before its first call, so a run cut short has spent
   them. Only a call known not to have started is given back. No call is made while the ledger lock is held. All run on the
   plan login.
@@ -7645,21 +7676,37 @@ never sorted under a type, and a missed prediction is told as a single case with
     stand again. This comes before missing evidence, because applying the draft is what ended the conclusion;
   - *protected*, while its conversation has an open draft or for 14 days after the person's last message there. It stays as it
     was, and a sentence says what changed;
-  - *withdrawn*, at once when something it rests on is gone or different: a conclusion ended or reworded, a moment changed side
-    or came off, a decision or prediction it uses has another result;
+  - *withdrawn*, at once when something it rests on is gone (*What ends a finding*, next), or after a check;
   - *made way*, when the page was full, a new finding had passed and this one was at least 14 days old and unprotected, the
     oldest first;
-  - *standing* otherwise. Added rows, a new result of a decision it does not use, a rival that overtook it in a ranking and a
-    quoted reason or limits that changed in capitals or the full stop only leave it as it is until the next check. Its facts
-    and text then change together, as a new version, or it goes.
+  - *standing* otherwise. Rows that were added or altered leave it as it is until the next check, with a sentence that says
+    what changed. Its facts and text then change together, as a new version, or it goes.
 
   A finding that comes back while four others hold the places does not push one out: it keeps its address, stands among the
   earlier ones and says that the page is full.
+- **What ends a finding, and what has it checked again** *(S-302)*. A finding ends when what it says no longer holds,
+  and not because a fact under it was touched. `findings.sort_changes` sorts what happened since:
+  - *gone*, no longer where the finding showed or counted it. That ends it at once: a conclusion dropped with nothing in its
+    place; a moment that came off its side; a decision or prediction that left a set, as one does that got its result while the
+    set is of those whose result is not known; the outcome of a case it shows, taken back.
+  - *altered*, still there and saying something else. It is checked again: a decision still in its set with a new result or
+    another judge; a prediction still in its set with a new outcome or told in other words; a moment in other words, which is judged
+    again with the events it was named for, while what was said of the others stays; a conclusion in other words, its phrases
+    included; and a conclusion that ended in favour of another. The finding follows that one to where it is today (`user_model.became`): its
+    title, reason, limits and moments come from there, and it rests on that one from then on. The moments it showed or counted
+    have to be there on the same side, or they are gone.
+  - *added*: more rows, a decision it does not use with a new result or another judge, a rival that overtook it in a ranking, and a quoted reason or
+    limits that changed in capitals or the full stop only. It is checked again.
+
+  A decision keeps the conclusion it really went by. So a finding that counts or ranks the decisions made from a conclusion
+  ends when that one is folded, also when it counted none, and when the same decisions went by the new one too. One with altered rows that code cannot put together any more, because its last row is more
+  than 30 days old, say, ends in the run that finds it out. Lost rows come before altered ones, and those before added ones.
 - **Cache files**, beside the job's others: `findings-calls.json` (what was booked, the calls by kind of run and the week's
   writing runs under `writes`, all in one record so that a run that dies while booking has booked all or nothing; one that
   cannot be read stops the run and never counts as empty), `findings-pending.json`, and `findings-state.json`,
   `{at, kind, reason, problem, held}`: why the last run did not do all that was due, for the page. The week's limit on writing
-  is no failure and stands in `held`. A run notes that it has begun and replaces the note when it ends.
+  is no failure and stands in `held`. A run notes that it has begun and replaces the note when it ends. And
+  `findings-rechecks.json`, `{id: {version, nights}}`: the nights on which a finding with altered rows was put to the model.
 - **By hand.** `user-model findings [--dry-run] [--check-only FILE] [--json]` makes real model calls. It takes the lock the
   reading of conversations takes, and refuses (64) while that is held.
   - `--dry-run` stores nothing in the ledger but what its calls used, in the usage database (§3a.21), writes whether or not that is due, uses up no writing run, and leaves every offer
@@ -8002,11 +8049,30 @@ the booking back. From the start of the POST the request counts as sent.
 | Thinking | `reasoning: {effort: "medium"}` | `generation_config.thinking_level: "medium"` |
 | Most output | `max_output_tokens: 60000` | `generation_config.max_output_tokens: 60000` |
 | JSON | `text.format: {type: "json_object"}` when `wants_json` and the instructions contain the word "JSON", which OpenAI demands; decided before sending | plain text; the job's own check decides |
-| Cache | `prompt_cache_options: {mode: "explicit"}` with no breakpoint: nothing is written, every token at the input rate | `cache_control: {mode: "off"}` |
+| Cache | `prompt_cache_options: {mode: "explicit"}`. Mark the end of each shared prefix on its last `input_text` block with `prompt_cache_breakpoint: {mode: "explicit"}`. No breakpoint for a one-off. | `cache_control: {mode: "off"}` |
 | Text of the answer | `response.output_text.delta` | for each step of type `model_output`, by its index: the text in `step.start`, then its `step.delta`s of type `text`; thought steps are left out |
 | A refusal | `response.refusal.delta`, or `response.incomplete` with the reason `content_filter` | an `error` with one of Google's blocked codes, such as `safety` or `spii` |
 | Cut off | `response.incomplete` with the reason `max_output_tokens` | `interaction.completed` with the status `incomplete` |
 | The end | `response.completed`; `response.incomplete`, `response.failed`, `error` | `interaction.completed` with its `status`, which carries no text; `error` |
+
+**Which text OpenAI may cache (S-303).** The reader and the weekly judge mark their developer instructions
+when they have several batches, including the addition for OpenAI. The reader also marks the end of a project lesson
+list when the entire opening of the user message repeats, including which pieces each list applies to. The opening
+stays in that message. The placement exceptions and the pieces follow in a separate unmarked block. No text moves
+between roles. The second look has short instructions and each batch starts with a different finding. It sets no mark.
+
+The first call finishes before the rest start. At a later repeated project list the reader waits for the router
+to choose the first usable account, including the check that the call fits the month's limit. If that account is
+OpenAI, the reader waits for this call to finish, even on failure. Otherwise it starts the next batches as soon
+as the account is chosen. No extra request is made. Trials run in order and mark repeated instructions with
+the same reply format and repeated reader openings within that group. The reader and trials share the opening
+and section headings in `reader_prompt.py`.
+
+A prefix under 1,024 tokens is ineligible. OpenAI decides which prefixes it can reuse. Its default write buys at least
+30 minutes of coverage, refreshed by a read. We never request the 12-hour rate. A hit is not guaranteed.
+See the [prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching) and
+[standard pricing](https://developers.openai.com/api/docs/pricing), checked 2026-12-28. The rates above still hold.
+An incomplete OpenAI price row closes that route.
 
 - **The answering model.** The final `model` may be the requested name alone or that name followed by a dash and a
   calendar date (`YYYY-MM-DD`) or numeric version (possibly dotted or prefixed with `v`). Use the booked rates.
@@ -8017,6 +8083,11 @@ the booking back. From the start of the POST the request counts as sent.
   (`input_tokens_details.cached_tokens`, `total_cached_tokens`), OpenAI's also the written ones
   (`input_tokens_details.cache_write_tokens`). The client takes them out before it fills the five counts. Google reports
   no count of written tokens, and with the cache off there are none.
+- **OpenAI writes.** Charge each input token once, at the ordinary, read or 30-minute write rate. When the reply
+  includes a lifetime split, its 30-minute count must equal all writes and its 12-hour count must be zero.
+  Otherwise keep the booking. The monthly record uses `cache_write_30m`. In §3a.21 the writes go in
+  `call_models.cache_write_other`, outside Claude's five-minute and one-hour columns. For each call,
+  `call_totals.input_tokens`, `cache_write`, `cache_read` and `estimated_usd` show what was charged.
 - **The counts agree** when `total_tokens` is input plus output, at Gemini plus `total_thought_tokens` and
   `total_tool_use_tokens` too. Google may leave a count out: a missing `total_cached_tokens` is taken as none, which
   costs more and never less, and any other gap shows in the sum.

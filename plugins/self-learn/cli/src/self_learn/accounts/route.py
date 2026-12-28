@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import time
 import threading
+from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import ContextVar
 from decimal import Decimal
@@ -49,16 +50,19 @@ _TRANSIENT = ("lost", "busy")
 _TEXT = ("talk.question", "talk.reply", "titles.lesson", "summaries.write")
 Before = Callable[[], Callable[[], None] | None]
 _before: ContextVar[Before | None] = ContextVar("before_send", default=None)
+_release: ContextVar[Future[None] | None] = ContextVar("release_followers", default=None)
 
 
 @contextmanager
-def allowance(take: Before, halt: threading.Event | None = None):
+def allowance(take: Before, halt: threading.Event | None = None, *, release: Future[None] | None = None):
     """Share a caller's remaining sends with every attempt, including corrections."""
     event = _halt.set(halt)
     token = _before.set(take)
+    followers = _release.set(release)
     try:
         yield
     finally:
+        _release.reset(followers)
         _before.reset(token)
         _halt.reset(event)
 
@@ -115,6 +119,9 @@ class Ask:
     spec: invocation.SessionSpec | None = None
     brief_limit: int | None = None
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
+    # Repeated text at the start of the user message, "" for just the
+    # developer instructions, None when no reuse is planned.
+    cache_prefix: str | None = None
 
     @classmethod
     def session(cls, spec: invocation.SessionSpec, **kwargs: Any) -> Ask:
@@ -521,6 +528,11 @@ def _answer(home: Path, req: Ask) -> Answer:
                 undo()
             call.skipped(dict(row, result="skipped", reason="timed-out", call_id=None))
             raise failure("timed-out", _WORDS["timed-out"])
+        # Only the first usable route decides whether an OpenAI cache
+        # write is worth waiting for. This includes the real booking check.
+        release = _release.get()
+        if release is not None and account != "openai" and not totals.sends and not release.done():
+            release.set_result(None)
         totals.account, totals.model = account, token.model
         if req.trial:
             req.trial.start(amount)
@@ -537,8 +549,8 @@ def _answer(home: Path, req: Ask) -> Answer:
             if spec is not None and account in _CLAUDE:
                 reply, last, estimate = claude.send(home, spec, token, call, listen, cutoff, req.now)
             else:
-                client = openai if account == "openai" else gemini
-                reply = client.send(
+                send = functools.partial(openai.send, cache_prefix=req.cache_prefix) if account == "openai" else gemini.send
+                reply = send(
                     token,
                     told,
                     req.prompt,
