@@ -7658,7 +7658,7 @@ never sorted under a type, and a missed prediction is told as a single case with
   writes needs three as a rule: write, judge, check, and does not begin with fewer left. A round of mending takes two more,
   repair and check, or one where code refuses the mended text, so twenty leave room for eight whole rounds. A finding is finished within one run, and one that the
   ceiling cuts short is refused. Writing happens at most twice in seven days, and once more for an empty page
-  *(S-NEXT-empty)*: when those runs are used up and no finding stands, on the page or waiting for a place, and none is
+  *(S-304)*: when those runs are used up and no finding stands, on the page or waiting for a place, and none is
   unfinished, a night may write all the same, at most once in any seven days. A run by hand may not, and with the setting at 0
   nothing is written. Everything else is as for any writing run. It is booked under `extra` and never counts as one of the
   week's; booked before its call, it is used whatever becomes of the run or of what it wrote. Each run leaves one row
