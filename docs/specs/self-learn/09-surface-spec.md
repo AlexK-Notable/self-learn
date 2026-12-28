@@ -1351,8 +1351,8 @@ message below; when learning is switched off nothing was looked up, and the page
 only that.
 
 **The open finding** shows, in this order: the headline; the consequence; the lead;
-what came of it and what has changed since it was written, when there is anything to
-say; the middle; what would settle it; the box; and the button that takes it off the
+what came of it and what has changed since it was written, or that it was brought up to
+date and why, when there is anything to say; the middle; what would settle it; the box; and the button that takes it off the
 page or puts it back.
 
 **The evidence.** A proportion is a pie with its counts beside it, never a pair of
