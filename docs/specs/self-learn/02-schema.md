@@ -8014,10 +8014,14 @@ list when the entire opening of the user message repeats, including which pieces
 stays in that message. The placement exceptions and the pieces follow in a separate unmarked block. No text moves
 between roles. The second look has short instructions and each batch starts with a different finding. It sets no mark.
 
-The first call finishes before the rest start. With an OpenAI reader route open, the first call for each later
-repeated project list also finishes before more calls start. No extra request is made. Trials run in order and
-mark repeated instructions with the same reply format and repeated reader openings within that group. A prefix
-under 1,024 tokens is ineligible. OpenAI decides which prefixes it can reuse. Its default write buys at least
+The first call finishes before the rest start. At a later repeated project list the reader waits for the router
+to choose the first usable account, including the check that the call fits the month's limit. If that account is
+OpenAI, the reader waits for this call to finish, even on failure. Otherwise it starts the next batches as soon
+as the account is chosen. No extra request is made. Trials run in order and mark repeated instructions with
+the same reply format and repeated reader openings within that group. The reader and trials share the opening
+and section headings in `reader_prompt.py`.
+
+A prefix under 1,024 tokens is ineligible. OpenAI decides which prefixes it can reuse. Its default write buys at least
 30 minutes of coverage, refreshed by a read. We never request the 12-hour rate. A hit is not guaranteed.
 See the [prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching) and
 [standard pricing](https://developers.openai.com/api/docs/pricing), checked 2026-12-28. The rates above still hold.

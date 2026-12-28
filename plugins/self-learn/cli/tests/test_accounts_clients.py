@@ -417,3 +417,22 @@ def test_openai_explicit_breakpoints_preserve_roles_and_text(wire):
     ]
     _, _, (_, _, single), _, _ = wire("openai", events, instructions=instructions)
     assert single["input"] == [dict(role="developer", content=instructions), dict(role="user", content="question")]
+
+
+@pytest.mark.parametrize("instructions,prefix", [("", "ques"), ("Shared. " * 600, "question")],
+                         ids=["empty-instructions", "whole-prompt"])
+def test_openai_empty_instructions_or_whole_prompt(wire, instructions, prefix):
+    events = [dict(type="response.output_text.delta", delta="ok"), complete("openai", OA)]
+    reply, _, (_, _, body), _, _ = wire("openai", events, instructions=instructions, cache_prefix=prefix)
+    assert reply.text == "ok"
+    developer = [dict(type="input_text", text=instructions, prompt_cache_breakpoint={"mode": "explicit"})] if instructions else ""
+    assert body["input"] == [dict(role="developer", content=developer), dict(role="user", content="question")]
+
+
+def test_openai_mismatched_short_write_keeps_booking(wire):
+    detail = dict(OA["input_tokens_details"], cache_write_tokens_details=dict(ttl_30m_tokens=6999, ttl_12h_tokens=0))
+    reply, _, _, row, key = wire("openai", [
+        dict(type="response.output_text.delta", delta="ok"), complete("openai", dict(OA, input_tokens_details=detail))
+    ])
+    assert reply.text == "ok" and reply.usage is None
+    assert key in row["open"] and row["kept"][key]["reason"] == "incomplete-usage"

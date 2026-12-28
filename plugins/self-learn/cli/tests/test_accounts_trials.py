@@ -587,3 +587,41 @@ def test_trial_marks_only_the_repeated_project_list(home, web):
         assert prefix == dict(type="input_text", text=opening + "door", prompt_cache_breakpoint={"mode": "explicit"})
         assert "=== PIECE" in rest["text"] and "prompt_cache_breakpoint" not in rest
     assert web[1][-1]["input"][1]["content"] == samples[-1]["prompt"]
+
+
+def test_accounts_has_no_import_from_occasions():
+    import ast
+    from self_learn import accounts
+
+    files = list(Path(accounts.__file__).parent.rglob("*.py"))
+    assert any(p.name == "trials.py" for p in files)
+    for path in files:
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [alias.name for alias in node.names]
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    names.append(node.module)
+                assert all("occasions" not in name.split(".") for name in names), path
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_trial_splits_the_prompt_the_reader_actually_builds(home, web, later):
+    from self_learn.occasions import reader
+
+    lessons = SimpleNamespace(scope=lambda _: {"shop"}, of_project={"shop": ["local"]},
+                              row=lambda _: "Check the till.", placed_after=lambda _: {"late"} if later else set())
+    pieces = [SimpleNamespace(cwd="shop", kind="typed", text=f"work {n}") for n in range(2)]
+    opening = reader._opening([pieces[0]], lessons)
+    samples = [dict(step=STEP, tier="standard", instructions="Shared. " * 1200,
+                    prompt=reader._prompt([piece], lessons), options=dict(wants_json=True, timeout=30),
+                    answer="reference") for piece in pieces]
+    path = home / "batch.json"
+    path.write_text(json.dumps(samples))
+    web[0].extend([OK, OK])
+    assert trial("--file", str(path)) == 0
+    assert len(web[1]) == 2 and "Check the till." in opening
+    for body, sample in zip(web[1], samples, strict=True):
+        prefix, rest = body["input"][1]["content"]
+        assert prefix == dict(type="input_text", text=opening, prompt_cache_breakpoint={"mode": "explicit"})
+        assert prefix["text"] + rest["text"] == sample["prompt"]
+        assert ("late" in rest["text"]) == later

@@ -25,6 +25,7 @@ from ..ledger import Bucket
 from ..mining import flags, tools
 from ..mining.engine import _VERSION_RE
 from ..primitives import chrono
+from ..reader_prompt import PIECE, PLACED, PROJECT
 from ..records import Record
 from ..scan import redact
 from . import READER_OPENING, answers, call
@@ -210,7 +211,7 @@ def _opening(pieces: Sequence[Piece], lessons: Lessons) -> str:
     parts = [READER_OPENING, "Read the pieces below and answer with the JSON object your instructions describe."]
     for name in sorted({name for piece in pieces for name in lessons.scope(piece.cwd)}):
         where = ", ".join(label(n) for n, piece in enumerate(pieces) if name in lessons.scope(piece.cwd))
-        parts += [f"\n=== LESSONS OF ONE PROJECT, only for {where}", *map(lessons.row, lessons.of_project[name])]
+        parts += [f"\n{PROJECT}{where}", *map(lessons.row, lessons.of_project[name])]
     return "\n".join(parts)
 
 
@@ -225,12 +226,12 @@ def _prompt(pieces: Sequence[Piece], lessons: Lessons, opening: str | None = Non
     for rid in sorted(too_late):
         together.setdefault(tuple(too_late[rid]), []).append(rid)
     if together:
-        parts.append("\n=== PLACED LATER, after these pieces were written: report none of them there")
+        parts.append("\n" + PLACED)
         parts += [f"{', '.join(ids)}: not for {', '.join(where)}" for where, ids in together.items()]
     for n, piece in enumerate(pieces):
         who = {"typed": "", "worker": ", an agent working alone", "subagent": ", a subagent"}[piece.kind]
         folder = tools.clip(Path(piece.cwd or "").name, 80) or "an unknown folder"
-        parts.append(f"\n=== PIECE {label(n)} (in {folder}{who})\n{piece.text}")
+        parts.append(f"\n{PIECE}{label(n)} (in {folder}{who})\n{piece.text}")
     return "\n".join(parts) + "\n\n=== END OF THE PIECES\nAnswer with the JSON object now."
 
 
@@ -295,7 +296,7 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
             starts = [_opening(batch, lessons) for batch in batches]
             counts = Counter(starts)
             for n, start in enumerate(starts):
-                if counts[start] > 1 and "\n=== LESSONS OF ONE PROJECT" in start:
+                if counts[start] > 1 and "\n" + PROJECT in start:
                     first.setdefault(start, n)
                     openings[n] = start
 

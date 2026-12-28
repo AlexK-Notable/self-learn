@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import grants, settings, usage
+from ..reader_prompt import PIECE, PLACED, PROJECT, READER_OPENING
 from ..usage.context import ONE_TURN
 from . import additions, exchanges, keys, prices, route
 from .errors import CallFailed
@@ -70,17 +71,15 @@ def _prefixes(step: str, samples: list[dict]) -> list[str | None]:
     the account's addition and the choice of reply format. Old samples have
     no separate field for the project list, so stop at the first variable
     section of a reader prompt we recognise."""
-    from ..occasions import READER_OPENING
-
     groups = []
     for sample in samples:
         instructions = additions.told(step, "openai", sample["instructions"])
         prompt = sample["prompt"]
         project = ""
         if step == "occasions.read" and prompt.startswith(READER_OPENING):
-            opening, boundary, _ = prompt.partition("\n\n=== PIECE ")
-            opening = opening.partition("\n\n=== PLACED LATER,")[0]
-            if boundary and "\n=== LESSONS OF ONE PROJECT" in opening:
+            opening, boundary, _ = prompt.partition("\n\n" + PIECE)
+            opening = opening.partition("\n\n" + PLACED)[0]
+            if boundary and "\n" + PROJECT in opening:
                 project = opening
         groups.append(((instructions, sample["options"]["wants_json"]), project))
     common = Counter(key for key, _ in groups)
