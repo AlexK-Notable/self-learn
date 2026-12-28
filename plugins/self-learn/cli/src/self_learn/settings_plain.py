@@ -337,7 +337,9 @@ _TABLE: dict[str, Plain] = {
     "user_model.findings_runs_per_week": _p("findings", "Times new findings are written in a week",
         "Self-learn writes new findings for the You page at most this many times in seven days, on a night or when "
         "you ask. On the other nights self-learn only checks and corrects the findings already on the page, when "
-        "something behind one has changed. A higher number brings you new findings more often; with 0 self-learn begins no new ones, "
+        "something behind one has changed. When no finding is left on the page and these runs are used up, one night in seven days "
+        "may write once more, so that the page does not stay empty for days: that is at most one more writing run a week, "
+        "and none while a finding stands. A higher number brings you new findings more often; with 0 self-learn begins no new ones, "
         "and still finishes one that it had begun before."),
     "user_model.findings_tries": _p("findings", "Later nights for an unfinished finding",
         "When self-learn gets no usable answer about a new finding, the finding waits, and self-learn tries again on "

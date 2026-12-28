@@ -418,8 +418,18 @@ class _Bookings:
         return most - made
 
     def writes(self) -> int:
-        """The writing runs of the last seven days."""
+        """The writing runs of the last seven days, without the extra one for an empty page."""
         return len(self._within("writes", WEEK))
+
+    def extra(self) -> int:
+        """That one: 1 when there was one in the last seven days."""
+        return len(self._within("extra", WEEK))
+
+    def extra_left(self, **more: Any) -> int:
+        """The one run that an empty page gets beyond the week's. For it the limit is one more than the week has had."""
+        usage.limit("user_model.findings_runs_per_week", self.writes() + self.extra(), value=self.writes() + 1, since=time.time() - WEEK,
+                    home=self.home, **more)
+        return 1 - self.extra()
 
     def writes_left(self) -> int:
         most, made = settings.resolve_int(self.home, "user_model.findings_runs_per_week"), self.writes()
@@ -1156,6 +1166,7 @@ class _Run:
         self.rechecks = _Rechecks(home)
         self.calls = 0
         self.writing = usage.Tag("user-model.findings-write")
+        self.extra = False                #: its writing run is the one for an empty page
         self.had: int | None = None       #: the calls that were left when it first asked
         self.chars: dict[str, int] = {}
 
@@ -1188,12 +1199,12 @@ class _Run:
                 raise self.no_calls(1)
             self.put_down(about)
             writing = stores and self.calls == start
-            back = self.spent.book({self.kind: SPAN, **({"writes": WEEK} if writing else {})})
+            back = self.spent.book({self.kind: SPAN, **({"extra" if self.extra else "writes": WEEK} if writing else {})})
             before = self.calls, dict(self.chars)
             self.calls += 1
             self.spent.calls_left(self.kind)
             if writing:
-                self.spent.writes_left()
+                (self.spent.extra_left if self.extra else self.spent.writes_left)()
             self.chars[which] = self.chars.get(which, 0) + size
 
             def undo():
@@ -1851,7 +1862,7 @@ def _describe(home: Path, done: dict[str, Any]) -> str:
         said = (f"Nothing was stored. {done['kept']} of {done['offered']} offered findings passed every check"
                 + (f", {others[0]}" if len(others) > 1 else "") + (f" and {others[-1]}" if others else "") + ".")
     elif done["reason"] == "write_limit":
-        n = _Bookings(home).writes()
+        n = (spent := _Bookings(home)).writes() + spent.extra()
         said = (f"Findings were written {'once' if n == 1 else f'{n} times'} in the last seven days, and the settings allow no more. Nothing was written now."
                 if settings.resolve_int(home, "user_model.findings_runs_per_week") else "The settings allow no new findings. Nothing was written now.")
     elif not done["calls"] and not done["problem"]:
@@ -1913,17 +1924,27 @@ def _pass(home: Path, kind: str, dry: bool, check_only: list[dict] | None, say: 
 
 def _writing_due(run_: _Run, stock: Stock, book: findings.Book, look: _Look, done: dict[str, Any]) -> bool:
     """Whether there is a place, something new in the model, and a writing run
-    left of the week's. It is the same for a night and for a run by hand."""
+    left of the week's. It is the same for a night and for a run by hand, but for
+    one thing: a night that finds no finding there at all, on the page or off it,
+    may write once more in seven days. (One that is unfinished never gets here.)"""
     left = run_.spent.writes_left()  # first, so that a record nobody can read stops every run
     if len(look.standing) >= PLACES and not look.old:
         return False
     last = next((r for r in reversed(book.runs) if r.get("wrote") is True), None)
     if last is not None and last.get("stock") == stock.digest:
         return False
-    if left < 1:
-        done["reason"] = "write_limit"
+    if left > 0:
+        return True
+    empty = not (look.standing or look.waiting) and settings.resolve_int(run_.home, "user_model.findings_runs_per_week") > 0
+    if run_.kind == "night" and empty:
+        run_.extra = run_.spent.extra_left() > 0
+        if run_.extra:
+            return True
+        run_.spent.extra_left(left=1)
+    else:
         usage.limit("user_model.findings_runs_per_week", left=1, home=run_.home)
-    return left > 0
+    done["reason"] = "write_limit"
+    return False
 
 
 def _went_wrong(done: dict[str, Any], reason: str, why: str | None = None) -> None:
