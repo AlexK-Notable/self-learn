@@ -1,5 +1,7 @@
 """One writing run beyond the week's, for a page with no finding on it (02 §3a.20)."""
 
+import json
+
 import pytest
 
 from self_learn import usage
@@ -162,13 +164,55 @@ def test_a_run_that_dies_has_used_it(used, dies):
     assert writes(used) == (1 if dies else 2)
 
 
-def test_the_record_of_limits_tells_taken_from_refused(used):
-    def night():
+@pytest.mark.parametrize("days", [3, 4])
+def test_it_is_refused_days_later_too(used, days):
+    used.write()
+    used.night()
+    later(used, days)
+    assert refused(used.night()) and writes(used) == 1 and booked(used) == (2, 1)
+
+
+def spend(world, calls):  # noqa: F811
+    """So many of the night's twenty calls are made already."""
+    findings_write._store(world.home, "findings-calls.json", {**world.cache("findings-calls.json"), "night": [world.clock - 60] * calls})
+
+
+def test_a_night_with_too_few_calls_leaves_it_to_the_next(used):
+    spend(used, 18)
+    done = used.night()
+    assert (done["reason"], done["wrote"], writes(used), booked(used)) == ("call_limit", False, 0, (2, 0))
+    used.next_night()
+    assert used.night()["kept"] == 1 and booked(used) == (2, 1)
+
+
+@pytest.mark.parametrize("kind", ["night", "hand"])
+@pytest.mark.parametrize("what", ["dry", "check only"])
+def test_a_run_that_stores_nothing_neither_gets_nor_uses_it(used, tmp_path, what, kind):
+    file = tmp_path / "findings.json"
+    file.write_text(json.dumps([offer()]))
+    done = findings_write.run(used.home, kind=kind, **({"dry": True} if what == "dry" else {"check_only": file}))
+    assert done["dry"] and done["calls"] and booked(used) == (2, 0) and not used.book().findings
+    assert writes(used) == (what == "dry")  # a dry run writes whether or not that is due
+    used.next_night()
+    assert used.night()["kept"] == 1 and booked(used) == (2, 1)
+
+
+def test_the_record_of_limits_says_what_each_night_met(used):
+    """The limit that applied, the count before and after, whether that filled it, and whether it stopped the run."""
+    def night(**kw):
         with usage.run("distiller", home=used.home):
-            used.night()
-        row, = [r for r in checks(used.home, "limit_name, value, value_from, used_before, used_after, reached, left_undone, at") if r[0] == LIMIT][-1:]
-        return row[1:-1]
-    assert night() == (3, "fixed", 2, 3, 0, None)
+            findings_write.run(used.home, **{"kind": "night", **kw})
+        columns = "limit_name, value, value_from, used_before, used_after, filled, reached, left_undone, run_id"
+        rows = [r for r in checks(used.home, columns) if r[0] == LIMIT]
+        assert len({r[-1] for r in rows}) == len(rows)  # one for each run
+        return rows[-1][1:-1]
+    assert night(kind="hand") == (2, "default", 2, 2, 1, 1, 1)
+    spend(used, 18)
+    assert night() == (3, "fixed", 2, 2, 0, 0, None)  # due it, and too few calls
+    used.next_night()
+    assert night() == (3, "fixed", 2, 3, 1, 0, None)  # took it
+    later(used)
+    assert night() == (2, "default", 2, 2, 1, 1, 1)  # a finding stands
     used.put_away(used.one())
     later(used)
-    assert night() == (3, "fixed", 2, 3, 1, 1)
+    assert night() == (3, "fixed", 3, 3, 1, 1, 1)  # refused it
