@@ -650,10 +650,18 @@ def _finding_context(home: Path, opened: dict, source: dict) -> tuple[str, set[s
     def encode(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 
+    # One that was folded into another is named with what it became, which is
+    # shown once, whatever leads there. A decision keeps the one it went by.
+    folded: dict[str, str] = getattr(stock, "became", {})
+    became = {i: folded[i] for i in rests if i not in stock.entries and i in folded}
+    ours: list[str] = list(dict.fromkeys([*rests, *became.values()]))
     # The lists of moment ids belong with the evidence below, not the prose.
     conclusions = {}
     sides = {}
-    for i in rests:
+    for i in ours:
+        if i in became:
+            conclusions[i] = {"became": became[i]}
+            continue
         entry = stock.entries.get(i)
         conclusions[i] = ({k: v for k, v in entry.items() if k not in ("moments", "against")} if entry else None)
         if entry:
@@ -683,7 +691,7 @@ def _finding_context(home: Path, opened: dict, source: dict) -> tuple[str, set[s
     lines: dict[str, list[str]] = {name: [] for name in counts}
 
     def render() -> str:
-        parts = ["THE FINDING AS SHOWN", finding, "CONCLUSIONS NOW (null if gone)", own,
+        parts = ["THE FINDING AS SHOWN", finding, "CONCLUSIONS NOW (null if gone; \"became\" names the one that took its place)", own,
                  "MOMENTS FOR AND AGAINST, BY CONCLUSION"]
         for name, group in lines.items():
             parts.append(f"{name} ({counts[name] - len(group)} left out)")
@@ -708,7 +716,7 @@ def _finding_context(home: Path, opened: dict, source: dict) -> tuple[str, set[s
             details.pop(key, None)
             finding = encode({**details, "fields left out": omitted})
     if len(render()) > FINDING_CHARS:
-        own = encode({i: e.get("title") if e else None for i, e in conclusions.items()}) + "\nOther details left out"
+        own = encode({i: e.get("title", e) if e else None for i, e in conclusions.items()}) + "\nOther details left out"
     left = FINDING_CHARS - len(render())
     if left < 0:
         return "THE FINDING AS SHOWN\nThe finding and its evidence are too large to include.", set(), {}
@@ -731,7 +739,7 @@ def _finding_context(home: Path, opened: dict, source: dict) -> tuple[str, set[s
         include("DECISIONS AND RESULTS", row)
     for row in predictions:
         include("CASES AND OUTCOMES", row)
-    full = {i: _lists(stock.entries[i], stock.moments) for i in rests if i in stock.entries
+    full = {i: _lists(stock.entries[i], stock.moments) for i in ours if i in stock.entries
             and all(len(lines[f"{i} {side}"]) == counts[f"{i} {side}"] for side in ("for", "against"))}
     return render(), shown, full
 
@@ -1298,9 +1306,11 @@ def recent(home: Path, n: int = 12) -> list[dict]:
     return [r for r in ordered if r["state"] == "draft" or r["id"] in recent_other]
 
 
-def settlement(rows: list[dict], source: dict | None = None) -> dict | None:
+def settlement(rows: list[dict], source: dict | None = None, ways: dict[str, list[str]] | None = None) -> dict | None:
     """Latest standing Apply relevant to this finding, or the latest standing
-    Apply of any kind when no finding was supplied."""
+    Apply of any kind when no finding was supplied. *ways* has, for each
+    conclusion the finding rests on, those it was folded into since: changing
+    one of these changes what the finding is about."""
     standing: list[int] = []
     for at, row in enumerate(rows):
         if row.get("op") == "applied":
@@ -1317,6 +1327,7 @@ def settlement(rows: list[dict], source: dict | None = None) -> dict | None:
             continue
         touched = _replaced(draft)
         touched |= {old for i in touched for old in ancestors.get(i, ())}
+        touched |= {i for i, way in (ways or {}).items() if touched.intersection(way)}
         # Keep each replacement's own sources. A new line in the same draft
         # does not descend from any of the lines that draft replaced.
         entries, made = _parts(draft, "entries"), _ids(applied, "made")
@@ -1336,7 +1347,7 @@ def settlement(rows: list[dict], source: dict | None = None) -> dict | None:
 def finding_threads(home: Path) -> dict[str, Thread]:
     """Every finding's conversation, including ones no longer in recent()."""
     found = {}
-    sources = None
+    sources, containers = None, {}
     for path in folder(home).glob("disc-*.jsonl"):
         rows = moments.jsonl(path)
         about = rows[0].get("about") if rows else None
@@ -1348,7 +1359,9 @@ def finding_threads(home: Path) -> dict[str, Thread]:
         last = next((r.get("at") for r in reversed(rows) if r.get("op") == "said" and r.get("who") == "you"), None)
         if sources is None:
             sources = _finding_rows(home)
-        settled = settlement(rows, sources.get((ref, version), {}))
+            containers = user_model.show(home)["containers"]
+        source = sources.get((ref, version), {})
+        settled = settlement(rows, source, {i: user_model.way(containers, i) for i in source.get("rests_on", {})})
         found[ref] = Thread(path.stem, ref, version, last, _live(rows) is not None, settled)
     return found
 

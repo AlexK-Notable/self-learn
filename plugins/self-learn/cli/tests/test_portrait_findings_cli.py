@@ -1294,3 +1294,33 @@ def test_only_null_empties_a_draft(world, whole, before):
         assert [c["kind"] for c in stood["cards"]] == ["reword", "reword", "settle"]
         discuss.apply(world.home, disc, 1)
         assert world.principle(OTHER) and view.portrait(world.home)["unsure"] == []
+
+
+def test_a_folded_conclusion_is_talked_over_and_settled_as_what_it_became(world, monkeypatch):
+    """The finding still stands as it was written: no night has checked it since the fold."""
+    old = world.principle(TITLES[0])
+    world.write(pie(old))
+    world.json("findings")
+    ref = world.read()["open"]["id"]
+
+    def fold(cs):
+        was = next(e for e in cs["F"] if e["id"] == old)
+        new = user_model.fresh_entry(cs, "F", title="You try every joint dry", because="You said it of shelves and of drawers.",
+                                     moments=[*was["moments"], world.ids[4]], against=list(was["against"]),
+                                     acted_on="asked for a dry fit", acted_against="glued without one")
+        user_model.lapsed(was, f"consolidated-into:{new['id']}")
+        return new["id"]
+    new = user_model.revise(world.home, fold, by="distiller", message="Folded")
+    disc = discuss.start(world.home, "finding", ref)["discussion"]
+    prompts, session = [], ask.summary_session
+    monkeypatch.setattr(ask, "summary_session", lambda spec: prompts.append(spec.prompt) or session(spec))
+    world.replies = [drafted("Joints.", entries=[line("a", [new], "You try a joint dry when it is new to you")])]
+    discuss.say(world.home, disc, "Only when the joint is new to me.")
+    behind = prompts[0].split("CONCLUSIONS NOW")[1].split("CHANGED SINCE THEN")[0]
+    assert f'"{old}":{{"became":"{new}"}}' in behind and "You said it of shelves and of drawers." in behind
+    assert f"{new} for (0 left out)" in behind and f"{old} for" not in behind and world.ids[4] in behind
+    assert world.read(open=ref)["open"]["state"] == "standing"
+    discuss.apply(world.home, disc, 1)
+    assert world.read(open=ref)["open"]["state"] == "settled"
+    discuss.undo(world.home, disc)
+    assert world.read(open=ref)["open"]["state"] == "standing"

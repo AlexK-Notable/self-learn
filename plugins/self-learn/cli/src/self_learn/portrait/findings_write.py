@@ -444,6 +444,47 @@ class _Bookings:
         return back
 
 
+class _Rechecks:
+    """On which nights each finding whose facts were altered has been put to the
+    model. A night is put down before the first call about it, so a run that
+    dies has used it, and once, however many runs it has. Checks of one that
+    only has more rows are not counted."""
+
+    def __init__(self, home: Path) -> None:
+        self.home = home
+
+    def _all(self) -> dict[str, dict]:
+        return {k: v for k, v in _stored(self.home, "findings-rechecks.json").items() if isinstance(v, dict) and isinstance(v.get("nights"), list)
+                and all(isinstance(t, (int, float)) for t in v["nights"])}
+
+    def nights(self, row: dict) -> list[float]:
+        found = self._all().get(row["id"], {})
+        return found["nights"] if found.get("version") == row["version"] else []
+
+    def count(self, row: dict) -> bool:
+        """False when this night stood there already."""
+        nights = self.nights(row)
+        if nights and time.time() - nights[-1] < SPAN:
+            return False
+        self._save({**self._all(), row["id"]: {"version": row["version"], "nights": [*nights, time.time()]}})
+        return True
+
+    def give_back(self, row: dict) -> None:
+        self._save({**self._all(), row["id"]: {"version": row["version"], "nights": self.nights(row)[:-1]}})
+
+    def keep(self, altered: dict[str, int]) -> None:
+        """Forget all but these findings, each in this version."""
+        found = self._all()
+        if (left := {k: v for k, v in found.items() if altered.get(k) == v.get("version")}) != found:
+            self._save(left)
+
+    def _save(self, what: dict) -> None:
+        try:
+            _store(self.home, "findings-rechecks.json", what)
+        except OSError as exc:
+            raise Stop("bookings") from exc
+
+
 def _note(home: Path, kind: str, reason: str | None, problem: str | None) -> None:
     """How the last run went, for the page, which tells of a failure when there
     is a ``reason``. The week's limit on writing is none: it is noted as ``held``."""
@@ -555,6 +596,8 @@ class _Offer:
     no: tuple[tuple[dict, list[tuple[str, str]], list[str], frozenset[int]], list[tuple[str | None, dict]], str] | None = None
     unsaid: str | None = None         #: why code could not put it together as it stands
     looked_on: str | None = None      #: the digest of the model it was looked up in
+    went: dict[str, str | None] = field(default_factory=dict)        #: what its conclusions had become by then
+    counted: bool = False             #: this run put the night down for it (`_Rechecks`)
     first: dict = field(init=False)   #: as it was offered, which is all that another run gets of it
 
     def __post_init__(self) -> None:
@@ -655,7 +698,12 @@ def _renewed(row: dict, stock: Stock, run: str) -> dict:
     """The stored finding *row* as an offer on what is there now, about what its
     conclusions have become. A question that does not wait any more is left out;
     no other is put in its place."""
-    row = {**row, **findings.followed(stock, row)}
+    readings = {}
+    for key, r in row["readings"].items():  # what was said of a moment that reads differently now is asked again
+        anew = findings.reread(stock, row["sets"][r["set"]])
+        readings[key] = {**r, **{vote: [i for i in r[vote] if i not in anew] for vote in ("yes", "no", "unclear") if vote in r},
+                         "named": [{k: v for k, v in n.items() if k != "holds" or n["id"] not in anew} for n in r.get("named") or []]}
+    row = {**row, **findings.followed(stock, row), "readings": readings}
     asked = row.get("question")
     waits = asked and any((q["key"], q["text"]) == (asked["key"], asked["text"]) for q in stock.questions)
     return {
@@ -1095,10 +1143,11 @@ def _to_judge(offer: _Offer) -> list[_Judging]:
 
 
 class _Run:
-    def __init__(self, home: Path, kind: str, say: Callable[[str], Any]) -> None:
-        self.home, self.kind, self.say = home, kind, say
+    def __init__(self, home: Path, kind: str, say: Callable[[str], Any], *, dry: bool = False) -> None:
+        self.home, self.kind, self.say, self.dry = home, kind, say, dry
         self.id = "frun-" + uuid.uuid4().hex[:8]
         self.spent = _Bookings(home)
+        self.rechecks = _Rechecks(home)
         self.calls = 0
         self.writing = usage.Tag("user-model.findings-write")
         self.had: int | None = None       #: the calls that were left when it first asked
@@ -1112,8 +1161,9 @@ class _Run:
         self.had = now if self.had is None else self.had
         return max(0, min(now, self.had - self.calls))
 
-    def send(self, which: str, doctrine: str, prompt: str, *, stores: bool = False) -> dict:
+    def send(self, which: str, doctrine: str, prompt: str, *, stores: bool = False, about: Iterable[_Offer] = ()) -> dict:
         """One call, measured as it goes out. *stores* books a writing run too.
+        For the altered findings it is *about*, this night is put down.
 
         D. A booking is a call that may have been sent. It is made before the
         call, so that one that fails or is cut short is spent all the same.
@@ -1130,6 +1180,9 @@ class _Run:
         def book():
             if self.left() < 1:
                 raise self.no_calls(1)
+            for offer in about:
+                if offer.old is not None and offer.altered and not offer.counted:
+                    offer.counted = self.rechecks.count(offer.old)
             writing = stores and self.calls == start
             back = self.spent.book({self.kind: SPAN, **({"writes": WEEK} if writing else {})})
             before = self.calls, dict(self.chars)
@@ -1209,7 +1262,8 @@ class _Run:
         asked = [a for _offer, some in inside for a in some]
         try:
             found = self.send("rows", JUDGE, "\n\n".join([
-                *(f"SENTENCE {n}: {a.told(stock)}" for n, a in enumerate(asked, 1)), _RECORD, _JUDGED])).get("sentences")
+                *(f"SENTENCE {n}: {a.told(stock)}" for n, a in enumerate(asked, 1)), _RECORD, _JUDGED]),
+                about=[] if self.dry else [offer for offer, _some in inside]).get("sentences")
         except (CallFailed, TooLong) as exc:
             for offer, _some in inside:
                 offer.wait(str(exc), useless=_answered(exc))
@@ -1254,7 +1308,8 @@ class _Run:
         """Each finding is judged by its own answers alone."""
         try:
             found = self.send("text", CHECK, "\n\n".join([
-                *(f"FINDING {n}\n{block}" for n, (_offer, block) in enumerate(inside, 1)), _RECORD, _CHECKED])).get("findings")
+                *(f"FINDING {n}\n{block}" for n, (_offer, block) in enumerate(inside, 1)), _RECORD, _CHECKED]),
+                about=[] if self.dry else [offer for offer, _block in inside]).get("findings")
         except (CallFailed, TooLong) as exc:
             for offer, _block in inside:
                 offer.wait(str(exc), useless=_answered(exc))
@@ -1274,7 +1329,7 @@ class _Run:
             course.verdict_on = [(course.ground, offer.given)]
             course.held = frozenset(n for n, one in enumerate(sentences) if one not in [sentences[s - 1] for s in bad])
             course.failed.append(len(bad))
-            if offer.no is None and not course.repairs and any(part in NEEDED for part, _why in faults):
+            if offer.no is None and not course.repairs and faults:
                 offer.no = offer.answer, course.verdict_on, _wrong(offer)
             if said["repeats"]:
                 offer.end(f"makes the same point as an earlier finding: {said['repeats']}")
@@ -1423,11 +1478,12 @@ def _through(run_: _Run, stock: Stock, offers: list[_Offer], *, repairing: bool,
     was heard about, and those the first check had no room for. It is through
     when a round needs no call any more, or the calls are used up (S-290)."""
     for offer in offers:
+        waits = offer.over is not None
         _resolve(stock, offer)
         if offer.over is None:
             _author(offer)
-    for offer in offers:
-        offer.unsaid = offer.why
+        elif not waits:
+            offer.unsaid = offer.why
     run_.judge(stock, offers, all_of_them=check_only)
     for offer in _in_running(offers):
         _compose(stock, offer)
@@ -1450,22 +1506,21 @@ def _through(run_: _Run, stock: Stock, offers: list[_Offer], *, repairing: bool,
             _give_up(stock, offer)
 
 
-def _last_word(offers: Iterable[_Offer], *, writing: bool) -> None:
+def _last_word(offers: Iterable[_Offer]) -> None:
     """What becomes of a finding that stands when its recheck came to no good
-    end: a repair that did not cure it, or was no use, or was never reached. If
-    the check faulted it as it stands, that "no" still holds, and it ends. So
-    does one that code cannot put together, when what it says was *altered*.
-    A run that is *writing* leaves one that only has more rows to the next night."""
+    end: a repair that did not cure it, was no use or was never reached, or a
+    mended text that was not let in. If the check faulted any of it as it
+    stands, that "no" still holds, and it ends. So does one that code cannot
+    put together, when what it says was altered."""
     for offer in offers:
         sound = offer.over is None and offer.passed is not None and not (offer.slips or offer.faults)
-        if offer.old is None or offer.over not in (None, "could_not") or sound or writing and not offer.altered:
+        if offer.old is None or offer.over not in (None, "could_not") or sound:
             continue
         if offer.no is not None:
             offer.answer, offer.course.verdict_on, why = offer.no
-            offer.unfinished = offer.useless = False
+            offer.useless = False
             offer.end(why)
         elif offer.unsaid is not None and offer.altered:
-            offer.unfinished = False
             offer.end(offer.unsaid, lost=True)
 
 
@@ -1581,7 +1636,7 @@ class _Look:
     gone: list[dict] = field(default_factory=list)       #: what they rested on changed
     settled: list[dict] = field(default_factory=list)    #: they make room for others now
     changed: list[dict] = field(default_factory=list)    #: rows were added or altered: due for a check
-    altered: set[str] = field(default_factory=set)       #: the ids of those that may say something that is not so any more
+    altered: dict[str, int] = field(default_factory=dict)            #: which may say something that is not so any more, and in what version
     standing: list[dict] = field(default_factory=list)   #: they keep their place, the changed ones included
     waiting: list[dict] = field(default_factory=list)    #: they stand too, off a full page, and hold no place
     old: list[dict] = field(default_factory=list)        #: standing ones that may make way, the oldest first
@@ -1605,6 +1660,8 @@ def _look(stock: Stock, book: findings.Book, talks: dict[str, str] | None = None
         if closed in ("settled", "put_away") or closed and not talking:  # one they talk about stands again
             continue
         gone, altered, added = findings.sort_changes(stock, row)
+        if altered and not gone:
+            found.altered[row["id"]] = row["version"]
         if gone and not talking:
             found.gone.append(row)
         elif row["id"] not in on_page:
@@ -1616,8 +1673,6 @@ def _look(stock: Stock, book: findings.Book, talks: dict[str, str] | None = None
             # One the person is changing waits for that.
             if (altered or added) and not stock.held.intersection(findings.followed(stock, row)["rests_on"]):
                 found.changed.append(row)
-                if altered:
-                    found.altered.add(row["id"])
             taken = chrono.to_dt(row["first_at"])
             if taken and now - taken >= KEEPS:
                 found.old.append(row)
@@ -1632,12 +1687,6 @@ _UNCONFIRMED = "Something this finding says has changed, and self-learn could no
 def _tries(home: Path) -> int:
     """On how many later nights an offer that waits is tried again, before it is let go."""
     return settings.resolve_int(home, "user_model.findings_tries")
-
-
-def _unconfirmed(book: findings.Book, row: dict) -> int:
-    """On how many days a check of this version of *row* came to nothing."""
-    ours = {"version": row["version"], "result": "could_not"}
-    return len({moments.local_day(r["at"]) for r in book.runs if r["checked"].get(row["id"]) == ours})
 
 
 def _let_go(offers: Iterable[_Offer], tries: int) -> list[dict]:
@@ -1685,7 +1734,13 @@ def _rows(home: Path, offers: list[_Offer], talks: dict[str, str], receipt: dict
                 offer.wait("the person did something with it, or it changed, while it was being checked")
             offer.useless = False
             continue  # whatever holds of it now was seen to above, or by the person
-        if final := _door(offer, stock, [*standing.values(), *look.waiting]):
+        if offer.went != findings.destinations(stock, old):
+            offer.wait("what it rests on became something else while it was being checked")
+            checked[old["id"]] = {"version": old["version"], "result": offer.over}
+            continue
+        final = _door(offer, stock, [*standing.values(), *look.waiting])
+        _last_word([offer])
+        if final:
             renewed[old["id"]] = standing[old["id"]] = findings.renewal(stock, old, final)
         elif offer.over == "withdrawn" and _overtaken(stock, offer):
             offer.wait("something changed while it was being checked, and the verdict was on what there was before")
@@ -1694,9 +1749,9 @@ def _rows(home: Path, offers: list[_Offer], talks: dict[str, str], receipt: dict
             standing.pop(old["id"])
         elif old["id"] in look.altered:
             # What it says may be untrue by now, so it does not wait for ever, as one with more rows does.
-            nights, most = _unconfirmed(book, old), _tries(home)
-            usage.limit("user_model.findings_tries", nights, left=int(nights >= most), left_as="dropped", item=old["id"], value=most, home=home)
-            if nights >= most:
+            nights, most = len(_Rechecks(home).nights(old)), _tries(home)
+            usage.limit("user_model.findings_tries", max(nights - 1, 0), left=int(nights > most), left_as="dropped", item=old["id"], value=most, home=home)
+            if nights > most:
                 offer.over, offer.why, offer.useless = "withdrawn", _UNCONFIRMED, False
                 out.append(findings.ended(old, "evidence", _UNCONFIRMED))
                 standing.pop(old["id"])
@@ -1817,7 +1872,7 @@ def _pass(home: Path, kind: str, dry: bool, check_only: list[dict] | None, say: 
     if not dry:  # what the page says when nothing takes the place of this
         _note(home, kind, "interrupted", REASONS["interrupted"])
     try:
-        _work(home, _Run(home, kind, say), dry, check_only, done)
+        _work(home, _Run(home, kind, say, dry=dry), dry, check_only, done)
     except Exception:
         if not dry:
             _note(home, kind, "error", REASONS["error"])
@@ -1880,7 +1935,14 @@ def _work(home: Path, run_: _Run, dry: bool, check_only: list[dict] | None, done
         if check_only is not None:
             offers = [_Offer(_taken(f, stock, run_.id), history=[{"offered": f}]) for f in check_only]
         else:
-            offers = [_Offer(_renewed(r, stock, run_.id), old=r, altered=r["id"] in look.altered, looked_on=stock.digest) for r in look.changed]
+            offers = [_Offer(_renewed(r, stock, run_.id), old=r, altered=r["id"] in look.altered, looked_on=stock.digest,
+                             went=findings.destinations(stock, r)) for r in look.changed]
+            if not dry:
+                run_.rechecks.keep(look.altered)
+            for offer in offers:
+                nights = run_.rechecks.nights(offer.old) if offer.old and offer.altered else []
+                if len(nights) > _tries(home) and time.time() - nights[-1] >= SPAN:  # a run died on the last of them
+                    offer.wait("it was checked on all the nights it has")
             waited, again = (None, []) if dry else _waiting(home, stock, run_.id)
             if again and left < 2:  # nothing could come of them now, and they wait as they are
                 _went_wrong(done, "call_limit", run_.no_calls(2).why)
@@ -1909,13 +1971,18 @@ def _work(home: Path, run_: _Run, dry: bool, check_only: list[dict] | None, done
             if offer.passed is None or offer.slips:
                 offer.unfinished = True
                 offer.refuse(f"it was not finished. {exc}")
-    _last_word(offers, writing=marker is not None)
+    for offer in offers:  # no model, or no call left, before there was any answer about it: the night was not used
+        if offer.old is not None and offer.counted and not (offer.course.seen or offer.useless):
+            with contextlib.suppress(Stop):  # then it stays put down
+                run_.rechecks.give_back(offer.old)
+    _last_word(offers)
     done.update(run=run_.id, calls=run_.calls, chars=run_.chars)
     if dry:
         there = {} if check_only is not None else {r["id"]: r for r in (*look.standing, *look.waiting)}
         for offer in offers:
             if (final := _door(offer, stock, there.values())) and check_only is None:
                 there[final["id"]] = final
+            _last_word([offer])
         new = [o for o in offers if o.old is None]
         done.update(wrote=marker is not None, offered=len(new), kept=sum(o.over is None for o in new),
                     refused=sum(o.over == "refused" for o in new), no_verdict=sum(o.no_verdict for o in offers),

@@ -457,17 +457,14 @@ def test_an_answer_that_lacks_something_ends_nothing(world, spoil):
     assert done["checked"][row["id"]]["result"] == "could_not" and world.book().closed(row) is None and world.one()["version"] == 1
 
 
-@pytest.mark.parametrize("answer, result", [({"drop": True}, "withdrawn"), ({"drop": "yes"}, "could_not"),
-                                            ({**offer(), "drop": True}, "could_not"), ({"text": {}, "drop": True}, "could_not")])
-def test_a_finding_is_dropped_or_mended_and_not_both(world, answer, result):
-    world.night()
-    row = world.one()
-    world.more()
-    world.write()
+@pytest.mark.parametrize("answer, dropped", [({"drop": True}, True), ({"drop": "yes"}, False),
+                                             ({**offer(), "drop": True}, False), ({"text": {}, "drop": True}, False)])
+def test_a_finding_is_dropped_or_mended_and_not_both(world, answer, dropped):
+    """A new one that was not dropped waits for a whole answer."""
     world.sessions.does["text"] = lambda p: world.sessions.text(p, faulty={(1, "lead")})
     world.sessions.does["repair"] = lambda _p: {"findings": [{"n": 1, **answer}]}
-    world.next_night()
-    assert world.night()["checked"][row["id"]]["result"] == result and "repair" in world.sessions.kinds
+    done = world.night()
+    assert (done["kept"], done["refused"], done["no_verdict"]) == (0, int(dropped), int(not dropped)) and "repair" in world.sessions.kinds
 
 
 def test_only_a_whole_no_gets_through_to_the_end(world):
@@ -540,9 +537,9 @@ def test_words_that_a_later_check_faulted_are_not_stored(world):
     assert shown["settle"] is None and shown["exhibits"][0]["reading"] is None
 
 
-@pytest.mark.parametrize("calls, kinds, result", [(None, ["rows", "text", "text", "text"], "kept"), ("3", ["rows", "text", "text"], "could_not")])
+@pytest.mark.parametrize("calls, kinds, result", [(None, ["rows", "text", "text", "text"], "kept"), ("3", ["rows", "text", "text"], "withdrawn")])
 def test_a_recheck_cuts_until_it_holds_and_never_stores_what_failed(world, monkeypatch, calls, kinds, result):
-    """Also on a night that writes nothing. Out of calls, one with something left to cut stays as it stands."""
+    """Also on a night that writes nothing. Out of calls, one with something left to cut goes: it stands with what was faulted."""
     world.write(_settling())
     world.night()
     row = world.one()
@@ -554,7 +551,9 @@ def test_a_recheck_cuts_until_it_holds_and_never_stores_what_failed(world, monke
     _then_the_settle(world)
     done = world.night()
     assert world.sessions.kinds == kinds and done["checked"][row["id"]]["result"] == result
-    assert world.book().closed(row) is None and (world.one() == row if calls else world.one()["shown"]["settle"] is None)
+    assert world.book().closed(row) == ("evidence" if calls else None)
+    shown = world.one()["shown"]
+    assert world.one() == row if calls else (shown["settle"], shown["exhibits"][0]["reading"]) == (None, None)
 
 
 def test_a_new_finding_waits_when_the_call_that_mends_it_fails(world):
@@ -827,20 +826,18 @@ def test_no_number_of_failures_takes_a_finding_off(world):
     lambda s, p: {"findings": [{**s.repair(p)["findings"][0], "text": {"headline": "You glue it" + " and wait" * 30, "consequence": "No.",
                                                                          "lead": "It was so in {count:c} decisions."}}]},
 ], ids=["a number only", "nothing", "a list for a number", "too long"])
-def test_a_repair_that_is_no_use_ends_nothing(world, answer):
+def test_after_a_repair_that_is_no_use_the_word_of_the_check_holds(world, answer):
+    """Also in a run that writes. The version that stands is the one that was faulted."""
     world.night()
     row = world.one()
     world.sessions.does["text"] = lambda p: world.sessions.text(p, faulty={(1, "lead")})
     world.sessions.does["repair"] = lambda p: answer(world.sessions, p)
-    for n in range(4):
-        world.more(f"mo-0000010{n}")
-        moments.append(world.home, moments.path(world.home), [{"op": "moment", "id": f"mo-0000010{n}", "at": NOW, "quote": "Glue.",
-                                                              "situation": "A shelf."}], subject="More")
-        world.next_night()
-        world.clock += 4 * 86400
-        world.write()
-        by_hand(world)  # with calls enough to give up on it
-    assert "repair" in world.sessions.kinds and world.book().closed(row) is None and world.one()["version"] == 1
+    world.more()
+    world.next_night()
+    world.write()
+    done = by_hand(world)
+    assert done["wrote"] and done["checked"][row["id"]]["result"] == "withdrawn"
+    assert "repair" in world.sessions.kinds and world.book().closed(row) == "evidence" and world.one()["version"] == 1
 
 
 # ------------------------------------------------------------------------------- the spending
@@ -1486,7 +1483,7 @@ def test_a_finding_the_ceiling_cut_short_is_refused_and_may_be_offered_again(wor
     assert world.night()["kept"] == 1 and world.sessions.kinds == ["write", "rows", "text"]
 
 
-def test_the_ceiling_leaves_a_standing_finding_as_it_is(world):
+def test_a_standing_finding_that_was_faulted_goes_when_the_ceiling_is_reached(world):
     world.write(offer(lead=f"One a. Two a. Three a. {LAST}"))
     world.night()
     row = world.one()
@@ -1500,7 +1497,7 @@ def test_the_ceiling_leaves_a_standing_finding_as_it_is(world):
     booked = json.loads((folder / "findings-calls.json").read_text())
     (folder / "findings-calls.json").write_text(json.dumps({**booked, "night": [world.clock - 60] * 15}))
     done = world.night()
-    assert done["checked"][row["id"]]["result"] == "could_not" and world.one() == row and world.book().closed(row) is None
+    assert done["checked"][row["id"]]["result"] == "withdrawn" and world.one() == row and world.book().closed(row) == "evidence"
 
 
 def test_a_standing_finding_is_finished_in_one_night_too(world):
@@ -1810,26 +1807,30 @@ def test_a_ceiling_reached_on_a_standing_finding_is_no_finished_read(world):
     world.next_night()
     world.clock += 7 * 86400
     world.sessions.sent.clear()
-    checks(world, ["One"], [])
-    mends(world, f"One c. Two c. Three c. {LAST}")
-    assert "write" in (world.night(), world.sessions.kinds)[1] and world.one()["version"] == 2 and world.book().closed(row) is None
+    assert "write" in (world.night(), world.sessions.kinds)[1] and world.book().closed(row) == "evidence"
 
 
-def test_a_finding_the_ceiling_cut_short_does_not_make_way_in_that_run(world):
+@pytest.mark.parametrize("heard", [True, False], ids=["it was faulted", "nothing was heard of it"])
+def test_a_finding_the_ceiling_cut_short_does_not_make_way_in_that_run(world, monkeypatch, heard):
+    """One that was faulted ends for that, and one that the check never reached stays."""
     world.write(*(offer(head, lead=f"One {n}. Two {n}. {LAST}") for n, head in enumerate(HEADS[:4])))
     world.night()
+    if not heard:  # not all of them fit into one check, and there is no second
+        monkeypatch.setitem(findings_write.LIMITS, "text", int(len(world.sessions.prompt("text")) * 0.75))
     world.more()
     world.next_night("2027-01-12T12:00:00Z")
     world.clock += 9 * 86400
     world.write(offer(HEADS[4]))
     world.sessions.sent.clear()
-    checks(world, ["One", "Two"], ["Two"])
+    checks(world, *([["One", "Two"], ["Two"]] if heard else [[]]))
     mends(world, f"One b. Two b. {LAST}")
     file = findings_write.cache_dir(world.home) / "findings-calls.json"
-    file.write_text(json.dumps({"night": [world.clock - 60] * 15}))
+    file.write_text(json.dumps({"night": [world.clock - 60] * (15 if heard else 17)}))
     done = world.night()
-    assert {c["result"] for c in done["checked"].values()} == {"could_not"} and world.book().ends == {}
-    assert (done["kept"], done["refused"], done["wrote"]) == (0, 1, False)
+    results = [c["result"] for c in done["checked"].values()]
+    assert set(results) == ({"withdrawn"} if heard else {"kept", "could_not"}) and len(results) == 4
+    assert [e["why"] for e in world.book().ends.values()] == ["evidence"] * (4 if heard else 0)
+    assert (done["kept"], done["refused"], done["wrote"]) == ((1, 0, False) if heard else (0, 1, False))
 
 
 def test_two_stored_texts_that_differ_in_a_mark_are_two(world):
@@ -1916,12 +1917,6 @@ def test_a_check_that_undoes_what_was_not_held_ends_nothing(world, monkeypatch, 
 
 
 def test_a_sentence_undone_twice_is_no_answer(world):
-    world.night()
-    row = world.one()
-    world.more()
-    world.next_night()
-    world.write()
-
     def text(prompt):
         if "HELD (headline)" not in prompt:
             return world.sessions.text(prompt, faulty={(1, "lead")})
@@ -1931,7 +1926,7 @@ def test_a_sentence_undone_twice_is_no_answer(world):
     world.sessions.does["text"] = text
     repairs(world, lambda f: f["text"].update(lead=f["text"]["lead"] + " You waited."))
     done = world.night()
-    assert done["checked"][row["id"]]["result"] == "could_not" and world.book().closed(row) is None
+    assert (done["kept"], done["refused"], done["no_verdict"], done["reason"]) == (0, 0, 1, "unusable")
 
 
 @pytest.mark.parametrize("faults, to_them, count", [((["One"], ["One"]), (False, True), 1), ((["One", "Two"], ["Two"], []), (True, False, True), 2)])

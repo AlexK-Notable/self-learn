@@ -514,6 +514,16 @@ def became(containers: dict[str, list[dict]]) -> dict[str, str]:
     return found
 
 
+def way(containers: dict[str, list[dict]], entry_id: str) -> list[str]:
+    """*entry_id* and every entry it went into since, one after the other,
+    whether or not the last of them still stands."""
+    entries = {e["id"]: e for held in containers.values() for e in held}
+    passed = [entry_id]
+    while (i := went_into(entries.get(passed[-1], {}))) and i not in passed:
+        passed.append(i)
+    return passed
+
+
 def _follow_links(containers: dict[str, list[dict]]) -> None:
     """What an entry gives way to may have ended in favour of another since.
     Whoever ended it, the link means the one it is today, and the next write

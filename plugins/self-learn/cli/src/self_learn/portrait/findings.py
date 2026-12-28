@@ -405,10 +405,13 @@ def sort_changes(stock: Stock, row: dict) -> tuple[list[str], list[str], list[st
             added.extend(d for d in sorted(before.keys() | after.keys()) if before.get(d) != after.get(d))
     for spec in row["sets"].values():
         of = _base(spec).get("of")
+        if spec["kind"] == "decisions" and of not in stock.entries:
+            # A decision keeps the conclusion it went by. The one that took its place
+            # has decisions of its own, and none of them is what was counted here.
+            gone.append(of)
+            continue
         if of and _today(stock, of) is None:
             continue
-        # A decision keeps the conclusion it went by. The one that took its place has none
-        # of them, so a finding that counts them has lost them.
         rows = getattr(stock, spec["kind"])
         compare(spec["marks"], {i: _mark(spec["kind"], rows[i]) for i in select(stock, _follow(stock, spec))})
     for exhibit in row["exhibits"]:
@@ -437,6 +440,16 @@ def changes(stock: Stock, row: dict) -> tuple[list[str], list[str]]:
     return gone, altered + added
 
 
+def destinations(stock: Stock, row: dict) -> dict[str, str | None]:
+    """What each conclusion that *row* rests on is today."""
+    return {i: _today(stock, i) for i in row["rests_on"]}
+
+
+def reread(stock: Stock, spec: dict) -> set[str]:
+    """The moments of a stored set that stand in other words now."""
+    return {i for i, mark in spec["marks"].items() if i in stock.moments and _mark("moments", stock.moments[i]) != mark}
+
+
 def _follow(stock: Stock, spec: dict) -> dict:
     """A set, by the name its conclusion has today."""
     base = _base(spec)
@@ -458,7 +471,7 @@ def followed(stock: Stock, row: dict) -> dict:
     return dict(
         text={k: renamed(v) for k, v in row["text"].items()}, rests_on=list(dict.fromkeys(map(now, row["rests_on"]))),
         sets={k: _follow(stock, s) for k, s in row["sets"].items()},
-        exhibits=[dict(e, of=now(e["of"])) if e.get("of") else e for e in row["exhibits"]])
+        exhibits=[dict(e, of=now(e["of"])) if isinstance(e.get("of"), str) and e["of"] in row["rests_on"] else e for e in row["exhibits"]])
 
 
 def _quote(m: dict) -> dict:
@@ -810,6 +823,10 @@ def _as_defined(row: dict) -> bool:
         specs = [row["sets"][k] for k in given["sets"]]
         if e["kind"] == "cases" or specs[0]["kind"] == "predictions":
             whole = {i for s in specs for i in s["marks"]}
+            if e["kind"] == "cases":
+                ids = given.get("ids", specs[0]["ids"])
+                if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids) or len(set(ids)) < len(ids) or not set(ids) <= set(specs[0]["ids"]):
+                    return False
             if e["kind"] == "cases" and (e["of"] != len(whole) or len(e["cases"]) != len(given.get("ids", specs[0]["ids"]))):
                 return False
             if e["kind"] == "pie" and (sorted(s["key"] for s in e["slices"]) != sorted(_PREDICTIONS) or sum(s["n"] for s in e["slices"]) != len(whole)):
@@ -916,9 +933,9 @@ def _what_changed(fresh: Stock, row: dict, gone: list[str], altered: list[str], 
         elif rested:
             what = "A conclusion or perspective is worded differently"
         elif any(i in fresh.decisions for i in altered):
-            what = "A decision made from this conclusion has a new result"
+            what = "What is recorded of a decision made from this conclusion has changed"
         elif any(i in s["marks"] for i in altered for s in row["sets"].values() if s["kind"] == "predictions"):
-            what = "A prediction has a new outcome"
+            what = "What is recorded of a prediction has changed"
         else:
             what = "A moment is recorded differently"
     elif added:

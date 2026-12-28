@@ -514,6 +514,16 @@ def test_earlier_orders_by_known_change(world):
     assert [(r["id"], r["ended_at"]) for r in rows] == [(F, changed), (second["id"], NOW)]
 
 
+def test_a_decision_that_left_its_set_dates_the_loss(world):
+    home, _, decisions, _ = world
+    spec = offer()
+    spec["sets"]["d"]["rule"]["result"] = "stood"
+    write(home, finished(home, **spec))
+    changed = "2026-12-27T12:00:00Z"
+    decisions[0].update(result="reversed", answer={"result": "reversed", "at": changed})
+    assert [(r["id"], r["ended_at"]) for r in findings.earlier(home)["rows"]] == [(F, changed)]
+
+
 def test_later_reversal_cannot_date_an_earlier_missing_moment(world):
     home, entry, decisions, _ = world
     write(home, finished(home))
@@ -696,7 +706,7 @@ def test_a_version_whose_one_side_is_not_what_its_set_holds_is_passed_over(world
     lambda r: r.pop("exhibits"), lambda r: r.update(exhibits=[]), lambda r: r.update(exhibits=["pie"]), lambda r: r["exhibits"].append(r["exhibits"][0]),
     lambda r: r["exhibits"][0].update(sets=["nothing"]), lambda r: r["exhibits"][0].update(sets=[]), lambda r: r["exhibits"][0].pop("kind"),
     lambda r: r["text"].pop("headline"), lambda r: r["text"].update(lead=None), lambda r: r["text"].update(consequence=" "),
-    lambda r: r["text"].update(settle=3)])
+    lambda r: r["text"].update(settle=3), *(lambda r, ids=ids: r["exhibits"][1].update(ids=ids) for ids in ([{}], ["mo-ffffffff"], [7], IDS[0][:1]))])
 def test_a_version_that_cannot_be_renewed_is_passed_over(world, damage):
     home, *_ = world
     bad = json.loads(json.dumps(finished(home, version=2)))

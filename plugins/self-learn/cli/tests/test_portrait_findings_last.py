@@ -6,11 +6,12 @@ import pytest
 from self_learn import user_model
 from self_learn.portrait import discuss, findings, findings_write, foresight, moments, outcomes
 from self_learn.portrait.call import CallFailed
-from test_portrait_findings_write import A, AGAINST, FOR, LATE, MISS, NOW, checks, offer, world  # noqa: F401
+from test_portrait_findings_write import A, AGAINST, B, FOR, HEADS, LATE, MISS, NOW, Killed, checks, offer, world  # noqa: F401
 
 NEW = "um-3c4d"
 COUNTED = "The steward went by it in {count:c} decisions."
 UNKNOWN = "What came of the last one is not known."
+RECORD = "What is recorded of a decision made from this conclusion has changed"
 
 
 @pytest.fixture
@@ -36,6 +37,13 @@ def decision(world, n=2):  # noqa: F811
     return outcomes.decisions(world.home)[n]
 
 
+def use_up(world, monkeypatch, left):  # noqa: F811
+    """The night has this many calls left."""
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_CALLS_PER_NIGHT", "3")
+    for _ in range(3 - left):
+        findings_write._Bookings(world.home).book({"night": findings_write.SPAN})
+
+
 def ended(world):  # noqa: F811
     return world.book().closed(world.one()) == "evidence"
 
@@ -57,7 +65,7 @@ def test_a_decision_that_got_its_result_has_the_finding_checked(world, stands, f
     stands(by_decisions())
     decision(world)["result"] = "stood"
     opened = findings.page(world.home)["open"]
-    assert opened["on_page"] and "has a new result" in opened["changed"]
+    assert opened["on_page"] and RECORD in opened["changed"]
     if faulted:
         checks(world, ["You skip the test fit"])
     done = world.night()
@@ -66,12 +74,13 @@ def test_a_decision_that_got_its_result_has_the_finding_checked(world, stands, f
     assert bool(findings.page(world.home)["findings"]) is not faulted
 
 
-@pytest.mark.parametrize("result", ["stood", "not known"], ids=["it left the set", "it did not"])
-def test_a_decision_that_left_the_set_ends_it(world, stands, result):  # noqa: F811
-    stands(by_decisions(result="not known"))
-    decision(world)["result"] = result
+@pytest.mark.parametrize("rule, leaves", [({"result": "not known"}, True), ({}, False)], ids=["it left the set", "it is still there"])
+def test_a_result_ends_a_finding_only_when_the_decision_leaves_its_set(world, stands, rule, leaves):  # noqa: F811
+    stands(by_decisions(**rule))
+    decision(world)["result"] = "stood"
+    assert findings.page(world.home, world.one()["id"])["open"]["on_page"] is not leaves
     world.night()
-    assert ended(world) is (result == "stood") and world.sessions.kinds == []
+    assert ended(world) is leaves and world.sessions.kinds == ([] if leaves else ["text"])
 
 
 @pytest.mark.parametrize("cured", ["mended", "as it was", "no answer", "no login", "no calls"])
@@ -80,6 +89,7 @@ def test_a_sentence_that_a_result_made_untrue_is_mended_or_ends_it(world, stands
     given["text"]["consequence"] = UNKNOWN
     row = stands(given)
     decision(world)["result"] = "stood"
+    world.day = "2026-12-28T12:00:00Z"
     checks(world, ["is not known"])
 
     def repair(prompt):
@@ -90,10 +100,7 @@ def test_a_sentence_that_a_result_made_untrue_is_mended_or_ends_it(world, stands
     world.sessions.does["repair"] = {"no answer": CallFailed("Not the JSON."),
                                      "no login": CallFailed("No login.", environment=True)}.get(cured, repair)
     if cured == "no calls":
-        monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_CALLS_PER_NIGHT", "3")
-        bookings = findings_write._Bookings(world.home)
-        for _ in range(2):
-            bookings.book({"night": findings_write.SPAN})
+        use_up(world, monkeypatch, 1)
     done = world.night()
     assert ("repair" in world.sessions.kinds) is (cured != "no calls")
     assert done["checked"][row["id"]]["result"] == ("kept" if cured == "mended" else "withdrawn")
@@ -101,16 +108,71 @@ def test_a_sentence_that_a_result_made_untrue_is_mended_or_ends_it(world, stands
     if cured == "mended":
         opened = findings.page(world.home)["open"]
         assert opened["consequence"] == "The last one stood." and opened["version"] == 2
-        assert opened["changed"] == (f"A decision made from this conclusion has a new result since {moments.day_words(NOW)}. "
-                                     f"This finding was brought up to date on {moments.day_words(NOW)}.")
-        assert findings.path(world.home).read_text().count('"op": "finding"') + findings.path(world.home).read_text().count('"op":"finding"') == 2
+        assert opened["changed"] == (f"{RECORD} since {moments.day_words(NOW)}. "
+                                     f"This finding was brought up to date on {moments.day_words(world.day)}.")
 
 
-def test_a_version_that_reads_the_same_is_not_said_to_be_new(world, stands):  # noqa: F811
-    stands(offer(lead="You went on without one."))
-    decision(world)["result"] = "stood"  # no set of it counts this one
+def test_a_version_that_reads_the_same_keeps_the_line_it_had(world, stands):  # noqa: F811
+    stands(by_decisions())
+    outcomes.decisions(world.home).append({**decision(world), "case": "case-0000000a"})
     world.night()
-    assert world.one()["version"] == 2 and findings.page(world.home)["open"]["changed"] is None
+    line = findings.page(world.home)["open"]["changed"]
+    assert "brought up to date" in line
+    decision(world)["result"] = "stood"  # counted, and nothing that is printed says what came of it
+    assert findings.page(world.home)["open"]["changed"] != line
+    world.next_night("2026-12-28T12:00:00Z")
+    world.night()
+    assert world.one()["version"] == 3 and findings.page(world.home)["open"]["changed"] == line
+
+
+@pytest.mark.parametrize("taken", [True, False], ids=["the mended headline stands already", "it does not"])
+def test_a_faulted_finding_goes_when_its_mended_text_is_not_admitted(world, monkeypatch, taken):  # noqa: F811
+    bad = by_decisions()
+    bad["text"]["consequence"] = UNKNOWN
+    world.write(bad, offer(HEADS[1], lead="You went on without one."))
+    assert world.night()["kept"] == 2
+    first, other = (next(r for r in world.book().findings.values() if (r["text"]["consequence"] == UNKNOWN) is mine) for mine in (True, False))
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_RUNS_PER_WEEK", "0")
+    world.next_night()
+    world.sessions.sent.clear()
+    decision(world)["result"] = "stood"
+    checks(world, ["is not known"], [])
+
+    def repair(prompt):
+        reply = world.sessions.repair(prompt)
+        reply["findings"][0]["text"].update(consequence="The last one stood.", headline=HEADS[1] if taken else HEADS[2])
+        return reply
+    world.sessions.does["repair"] = repair
+    done = world.night()
+    assert done["checked"][first["id"]]["result"] == ("withdrawn" if taken else "kept")
+    assert [f["headline"] for f in findings.page(world.home)["findings"]].count(HEADS[1]) == 1
+    assert world.book().closed(world.book().findings[other["id"]]) is None
+    assert (world.book().closed(world.book().findings[first["id"]]) == "evidence") is taken
+
+
+@pytest.mark.parametrize("part", ["reading r", "settle"])
+@pytest.mark.parametrize("cure", ["no calls", "no answer", "a check"])
+def test_a_faulted_part_that_was_not_put_right_ends_the_finding(world, stands, monkeypatch, part, cure):  # noqa: F811
+    """The lead counts the reading, so that one has to be mended. The last sentence only has to be cut and checked again."""
+    given = by_decisions()
+    given["text"].update(lead="In {share:r} you skipped it. " + COUNTED, settle="Say so if this is different by now.")
+    row = stands(given)
+    decision(world)["result"] = "stood"
+    world.sessions.does["text"] = lambda p: world.sessions.text(p, faulty={(1, part)} if world.sessions.kinds.count("text") == 1 else ())
+    if cure == "no calls":
+        use_up(world, monkeypatch, 1)
+    elif cure == "no answer":
+        plain = world.sessions.does["text"]
+        world.sessions.does["text"] = lambda p: plain(p) if world.sessions.kinds.count("text") == 1 else {"findings": []}
+        world.sessions.does["repair"] = CallFailed("Not the JSON.")
+    else:
+        def repair(prompt):
+            reply = world.sessions.repair(prompt)
+            reply["findings"][0]["text"]["lead"] = COUNTED
+            return reply
+        world.sessions.does["repair"] = repair
+    assert world.night()["checked"][row["id"]]["result"] == ("kept" if cure == "a check" else "withdrawn")
+    assert ended(world) is (cure != "a check")
 
 
 @pytest.mark.parametrize("faulted", [False, True], ids=["it still holds", "it does not"])
@@ -124,7 +186,7 @@ def test_a_prediction_whose_outcome_came_in_has_the_finding_checked(world, stand
     given["exhibits"].append({"kind": "cases", "sets": ["e"]})
     stands(given)
     waits["outcome"] = {"kind": "kept", "at": NOW, "counted": [], "text": "The vice was for that day."}
-    assert "outcome" in findings.page(world.home)["open"]["changed"]
+    assert "What is recorded of a prediction has changed" in findings.page(world.home)["open"]["changed"]
     if faulted:
         checks(world, ["You went on without one"])
     world.night()
@@ -153,6 +215,92 @@ def test_a_finding_follows_a_conclusion_into_the_one_it_became(world, stands, mo
     assert world.sessions.kinds == [] and findings.changes(findings.stock(world.home), row) == ([], [])
 
 
+def test_a_finding_follows_through_two_folds(world, stands, monkeypatch):  # noqa: F811
+    stands(offer(lead="You hold {title:%s}" % A))
+    middle = fold(world, monkeypatch)
+    last = {**middle, "id": "um-4d5e", "title": "You try every joint dry."}
+    middle.update(status="LAPSED", changed_condition="consolidated-into:um-4d5e")
+    held = user_model.show(world.home)["containers"]
+    monkeypatch.setattr(user_model, "show", lambda home: {"containers": {**held, "E": [last]}})
+    world.night()
+    assert list(world.one()["rests_on"]) == ["um-4d5e"] and last["title"] in world.one()["shown"]["lead"]
+
+
+@pytest.mark.parametrize("faulted", [False, True], ids=["it held", "it was faulted"])
+def test_a_fold_that_was_undone_during_the_check_takes_no_verdict_along(world, stands, monkeypatch, faulted):  # noqa: F811
+    """The finding is due all the same, because a moment was added to the conclusion that is back."""
+    row = stands(offer(lead="You went on without one."))
+    world.more()
+    fold(world, monkeypatch)
+
+    def text(prompt):
+        world.entry.update(status="CURRENT", changed_condition=None)
+        return world.sessions.text(prompt, faulty={(1, "lead")} if faulted else ())
+    world.sessions.does["text"] = text
+    world.sessions.does["repair"] = CallFailed("Not the JSON.")
+    assert world.night()["checked"][row["id"]]["result"] == "could_not"
+    assert world.one() == row and not ended(world)
+    del world.sessions.does["text"]
+    world.next_night()
+    world.night()
+    assert world.one()["version"] == 2 and list(world.one()["rests_on"]) == [A]
+
+
+@pytest.mark.parametrize("case", ["it counts none", "each also went by the new one", "it rests on the new one too"])
+def test_a_count_of_decisions_does_not_pass_to_another_conclusion(world, stands, monkeypatch, case):  # noqa: F811
+    given = by_decisions(**({"actor": "overseer"} if case == "it counts none" else {}))
+    into = NEW
+    if case == "it rests on the new one too":
+        into = B
+        user_model.show(world.home)["containers"]["F"][0].update(moments=[*FOR, "mo-000000bb"], against=AGAINST[:])
+        given["rests_on"] = [B]
+    if case != "it counts none":
+        for d in outcomes.decisions(world.home):
+            d["from"] = [A, into]
+    row = stands(given)
+    if into == B:
+        world.entry.update(status="LAPSED", changed_condition=f"consolidated-into:{B}")
+    else:
+        fold(world, monkeypatch)
+    assert not findings.page(world.home, row["id"])["open"]["on_page"]
+    world.night()
+    assert ended(world) and world.sessions.kinds == []
+
+
+def test_a_moment_in_other_words_is_judged_again(world, stands):  # noqa: F811
+    """And so is the event it was named for. What was said of the others stays."""
+    given = offer(lead="In {share:r} you skipped it. One was a small shelf.")
+    given["readings"]["r"]["named"] = [{"id": i, "words": w} for i, w in ((AGAINST[0], "a small shelf"), (AGAINST[1], "one was"))]
+    given["readings"]["r"]["named"].pop()
+    first = stands(given)
+    assert "five of the eight" in first["shown"]["lead"]
+    moments.append(world.home, moments.path(world.home), [{**moments.load(world.home).moments[AGAINST[0]], "op": "moment",
+                                                          "quote": "Wait, try it dry."}], subject="Put right")
+
+    def rows(prompt):
+        reply = world.sessions.rows(prompt)
+        for m in reply["sentences"][0]["moments"]:
+            m["says"] = "no"
+        return reply
+    world.sessions.does["rows"] = rows
+    world.night()
+    asked = world.sessions.prompt("rows")
+    assert AGAINST[0] in asked and "EVENT 1" in asked and not any(i in asked for i in AGAINST[1:])
+    row = world.one()
+    assert row["version"] == 2 and "four of the eight" in row["shown"]["lead"]
+    assert "Wait, try it dry." in [q["text"] for q in row["shown"]["exhibits"][0]["reading"]["exceptions"]]
+
+
+def test_an_exhibit_about_no_conclusion_may_say_anything_of_one(world, stands):  # noqa: F811
+    given = by_decisions()
+    given["sets"]["e"] = {"kind": "predictions", "rule": {"chosen": True, "from": {}}, "ids": [MISS]}
+    given["exhibits"].append({"kind": "cases", "sets": ["e"], "of": ["something"]})
+    stands(given)
+    decision(world)["result"] = "stood"
+    world.night()
+    assert world.one()["version"] == 2
+
+
 @pytest.mark.parametrize("undercut", ["dropped", "a moment left", "its decisions are counted", "they are ranked", "faulted"])
 def test_a_fold_that_undercuts_a_finding_ends_it(world, stands, monkeypatch, undercut):  # noqa: F811
     given = offer(lead="You went on without one.")
@@ -175,10 +323,11 @@ def test_a_fold_that_undercuts_a_finding_ends_it(world, stands, monkeypatch, und
 def test_a_fold_into_one_that_a_draft_holds_waits_for_the_draft(world, stands, monkeypatch):  # noqa: F811
     stands(offer(lead="You went on without one."))
     fold(world, monkeypatch)
+    world.sessions.sent.clear()
     for held in ({NEW}, set()):
         monkeypatch.setattr(discuss, "on_the_table", lambda home, held=held: held)
         world.night()
-        assert not ended(world) and world.one()["version"] == (1 if held else 2)
+        assert not ended(world) and world.one()["version"] == (1 if held else 2) and bool(world.sessions.kinds) is not bool(held)
 
 
 @pytest.mark.parametrize("faulted", [False, True], ids=["it still holds", "it does not"])
@@ -208,9 +357,11 @@ def test_a_case_whose_outcome_was_taken_back_ends_the_finding(world, stands, mon
     row, = foresight.rows(world.home)
     row["outcome"] = {**row["outcome"], "text": "It was for that week."} if known else {}
     monkeypatch.setattr(foresight, "rows", lambda home: [row])
-    world.sessions.does["repair"] = CallFailed("Not the JSON.")
+    assert findings.page(world.home, world.one()["id"])["open"]["on_page"] is known
     world.night()
-    assert ended(world) is not known
+    assert ended(world) is not known and world.sessions.kinds == (["text"] if known else [])
+    if known:
+        assert world.one()["shown"]["exhibits"][0]["cases"][0]["now"] == "It was for that week."
 
 
 @pytest.mark.parametrize("day, ends", [("2026-12-28T12:00:00Z", False), ("2027-02-20T12:00:00Z", True)])
@@ -229,6 +380,7 @@ def test_only_a_changed_fact_ends_a_finding_that_code_would_not_take(world, stan
     decision(world)["result"] = "stood" if altered else "not known"
     world.more()
     world.day = "2027-02-20T12:00:00Z"
+    assert findings.page(world.home)["open"]["on_page"]
     assert world.night()["checked"][row["id"]]["result"] == ("withdrawn" if altered else "could_not")
 
 
@@ -239,18 +391,103 @@ def test_a_changed_fact_nobody_can_confirm_stays_for_so_many_nights(world, stand
     world.sessions.does["text"] = CallFailed("Not the JSON.")
     for night in range(4):
         assert not ended(world) and findings.page(world.home)["open"]["on_page"], night
-        done = world.night()
-        day = f"2026-12-{27 + night}T12:00:00Z"
-        assert done["checked"][row["id"]]["result"] == ("could_not" if night < 3 else "withdrawn")
-        world.next_night(day)
+        assert world.night()["checked"][row["id"]]["result"] == ("could_not" if night < 3 else "withdrawn")
+        world.next_night(f"2026-12-{27 + night}T12:00:00Z")
     assert ended(world)
 
 
-def test_added_rows_wait_for_as_long_as_it_takes(world, stands):  # noqa: F811
-    row = stands(offer(lead="You went on without one."))
-    world.more()
+def failing(world, stands, monkeypatch, tries, given=None):  # noqa: F811
+    """One is on the page, and no answer about its text can be used."""
+    monkeypatch.setenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_TRIES", str(tries))
+    row = stands(given or by_decisions())
     world.sessions.does["text"] = CallFailed("Not the JSON.")
-    for night in range(5):
-        assert world.night()["checked"][row["id"]]["result"] == "could_not"
-        world.next_night(f"2026-12-{27 + night}T12:00:00Z" if night < 5 else None)
-    assert not ended(world)
+    return row, lambda: world.night()["checked"][row["id"]]["result"]
+
+
+@pytest.mark.parametrize("tries", [1, 3])
+def test_one_night_counts_once_however_many_runs_it_has(world, stands, monkeypatch, tries):  # noqa: F811
+    row, night = failing(world, stands, monkeypatch, tries)
+    decision(world)["result"] = "stood"
+    for n in range(tries + 1):
+        assert night() == ("could_not" if n < tries else "withdrawn")
+        if n < tries:
+            world.clock, world.day = world.clock + 3600, f"2026-12-{28 + n}T00:30:00Z"  # past midnight, and the same night
+            assert findings_write.run(world.home, kind="hand")["checked"][row["id"]]["result"] == "could_not"
+        world.next_night()
+    assert ended(world)
+
+
+@pytest.mark.parametrize("tries", [1, 3])
+def test_checks_of_added_rows_use_none_of_the_nights(world, stands, monkeypatch, tries):  # noqa: F811
+    _row, night = failing(world, stands, monkeypatch, tries)
+    world.more()
+    for n in range(5):
+        assert night() == "could_not"
+        world.next_night(f"2026-12-{27 + n}T12:00:00Z")
+    decision(world)["result"] = "stood"
+    for n in range(tries + 1):
+        assert not ended(world) and night() == ("could_not" if n < tries else "withdrawn")
+        world.next_night(f"2027-01-0{n + 1}T12:00:00Z")
+
+
+@pytest.mark.parametrize("why", ["no calls", "no model", "no model for the text"])
+def test_a_night_that_sent_no_check_is_not_used(world, stands, monkeypatch, why):  # noqa: F811
+    given = by_decisions()
+    given["text"]["lead"] = "In {share:r} you skipped it. " + COUNTED
+    _row, night = failing(world, stands, monkeypatch, 1, given)
+    world.more()  # so that a call to the judge comes before the check
+    decision(world)["result"] = "stood"
+    unusable, gone = world.sessions.does["text"], CallFailed("No login.", environment=True)
+    if why == "no calls":
+        use_up(world, monkeypatch, 0)
+    world.sessions.does["rows" if why == "no model" else "text"] = gone
+    for n in range(4):
+        assert night() == "could_not"
+        if why == "no calls":
+            world.clock += 3600
+            assert "text" not in world.sessions.kinds
+        else:
+            world.next_night(f"2026-12-{27 + n}T12:00:00Z")
+    monkeypatch.delenv("SELF_LEARN_OVERRIDE_USER_MODEL_FINDINGS_CALLS_PER_NIGHT", raising=False)
+    world.sessions.does.pop("rows", None)
+    world.sessions.does["text"] = unusable
+    for n, result in enumerate(["could_not", "withdrawn"]):
+        world.next_night(f"2027-01-0{n + 1}T12:00:00Z")
+        assert night() == result
+
+
+def test_a_run_that_dies_has_used_its_night(world, stands, monkeypatch):  # noqa: F811
+    """Each dies after the check has faulted the finding. The third night ends it without another call."""
+    given = by_decisions()
+    given["text"]["consequence"] = UNKNOWN
+    _row, night = failing(world, stands, monkeypatch, 1, given)
+    decision(world)["result"] = "stood"
+    checks(world, ["is not known"])
+    world.sessions.does["repair"] = Killed()
+    for n in range(2):
+        for _again in range(2 - n):  # started again in the same night
+            with pytest.raises(Killed):
+                world.night()
+        assert not ended(world)
+        world.next_night(f"2026-12-{27 + n}T12:00:00Z")
+    world.sessions.sent.clear()
+    assert night() == "withdrawn" and world.sessions.kinds == [] and ended(world)
+
+
+def test_a_run_that_dies_once_all_is_stored_ends_a_finding_once(world, stands, monkeypatch):  # noqa: F811
+    _row, _night = failing(world, stands, monkeypatch, 1)
+    decision(world)["result"] = "stood"
+    checks(world, ["You skip the test fit"])
+    commit = findings.commit
+
+    def dies(*args, **kw):
+        commit(*args, **kw)
+        raise Killed
+    with monkeypatch.context() as patch:
+        patch.setattr(findings, "commit", dies)
+        with pytest.raises(Killed):
+            world.night()
+    before = findings.path(world.home).read_text()
+    world.sessions.sent.clear()
+    world.night()
+    assert ended(world) and world.sessions.kinds == [] and findings.path(world.home).read_text() == before
