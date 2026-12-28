@@ -541,3 +541,49 @@ def test_stop_during_save_finishes_it_and_prevents_the_next_send(home, monkeypat
     assert ending == "interrupted"
     saved = json.loads((folder(home) / "trials" / f"{run}.json").read_text())
     assert saved["interrupted"] and saved["exchanges"][0]["reply"] == "hello"
+
+
+def test_trial_reuses_only_matching_instructions_and_prices_the_returned_counts(home, web):
+    shared = "Report JSON. " * 1800
+    samples = [dict(step=STEP, tier="standard", instructions=instructions, prompt=f"Question {n}",
+                    options=dict(wants_json=True, timeout=30), answer="reference")
+               for n, instructions in enumerate([shared, shared, "Different instructions. " * 1000])]
+    path = home / "batch.json"
+    path.write_text(json.dumps(samples))
+    for read, write in [(0, 6000), (6000, 0), (0, 0)]:
+        reply = copy.deepcopy(OK)
+        reply[1][-1]["response"]["usage"]["input_tokens_details"] = dict(cached_tokens=read, cache_write_tokens=write)
+        web[0].append(reply)
+    assert trial("--file", str(path)) == 0
+    assert len(web[1]) == 3
+    for body in web[1][:2]:
+        assert body["prompt_cache_options"] == {"mode": "explicit"}
+        assert body["input"][0] == dict(role="developer", content=[
+            dict(type="input_text", text=additions.told(STEP, "openai", shared), prompt_cache_breakpoint={"mode": "explicit"})
+        ])
+    assert web[1][2]["input"][0]["content"] == additions.told(STEP, "openai", samples[2]["instructions"])
+    assert [b["input"][1] for b in web[1]] == [dict(role="user", content=s["prompt"]) for s in samples]
+    (saved,) = (folder(home) / "trials").glob("*.json")
+    expected = (24000 * 2 + 6000 * 2.5 + 6000 * .1 + 3 * 1186 * 10) / 1e6
+    assert float(json.loads(saved.read_text())["spent"]) == pytest.approx(expected)
+    (month,) = json.loads((folder(home) / "openai-spend.json").read_text()).values()
+    assert month["api"]["usd"] == pytest.approx(expected)
+
+
+def test_trial_marks_only_the_repeated_project_list(home, web):
+    from self_learn.occasions import READER_OPENING
+
+    opening = READER_OPENING + "\nRead the pieces.\n\n=== LESSONS OF ONE PROJECT, only for P1\n"
+    samples = [dict(step=STEP, tier="standard", instructions="Shared. " * 1200,
+                    prompt=opening + project + f"\n\n=== PIECE P1\nwork {n}",
+                    options=dict(wants_json=True, timeout=30), answer="reference")
+               for n, project in enumerate(["door", "door", "window"])]
+    path = home / "batch.json"
+    path.write_text(json.dumps(samples))
+    web[0].extend([OK] * 3)
+    assert trial("--file", str(path)) == 0
+    for body in web[1][:2]:
+        prefix, rest = body["input"][1]["content"]
+        assert prefix == dict(type="input_text", text=opening + "door", prompt_cache_breakpoint={"mode": "explicit"})
+        assert "=== PIECE" in rest["text"] and "prompt_cache_breakpoint" not in rest
+    assert web[1][-1]["input"][1]["content"] == samples[-1]["prompt"]

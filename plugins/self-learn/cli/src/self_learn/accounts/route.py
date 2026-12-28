@@ -115,6 +115,9 @@ class Ask:
     spec: invocation.SessionSpec | None = None
     brief_limit: int | None = None
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
+    # Repeated text at the start of the user message, "" for just the
+    # developer instructions, None when no reuse is planned.
+    cache_prefix: str | None = None
 
     @classmethod
     def session(cls, spec: invocation.SessionSpec, **kwargs: Any) -> Ask:
@@ -537,8 +540,8 @@ def _answer(home: Path, req: Ask) -> Answer:
             if spec is not None and account in _CLAUDE:
                 reply, last, estimate = claude.send(home, spec, token, call, listen, cutoff, req.now)
             else:
-                client = openai if account == "openai" else gemini
-                reply = client.send(
+                send = functools.partial(openai.send, cache_prefix=req.cache_prefix) if account == "openai" else gemini.send
+                reply = send(
                     token,
                     told,
                     req.prompt,

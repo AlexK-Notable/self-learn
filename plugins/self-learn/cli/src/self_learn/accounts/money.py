@@ -466,7 +466,7 @@ def settle(
     _booked.pop(token.id, None)
     paid = token.route == "api"
     try:
-        counts = prices.tokens(usage or {}, strict=paid)
+        counts = prices.tokens(usage or {}, strict=paid, account=token.account)
         if not any(counts) or (paid and (token.price is None or not counts[-1])):
             raise ValueError
         if token.price:
@@ -498,7 +498,8 @@ def settle(
             total = row[token.route]
             total["usd"] += usd
             total["calls"] = total.get("calls", 0) + 1
-            for name, n in zip(("input", "cache_write_5m", "cache_write_1h", "cache_read", "output"), counts):
+            short_write = "cache_write_30m" if token.account == "openai" else "cache_write_5m"
+            for name, n in zip(("input", short_write, "cache_write_1h", "cache_read", "output"), counts):
                 total[name] = total.get(name, 0) + n
     except _UNREADABLE:
         return None

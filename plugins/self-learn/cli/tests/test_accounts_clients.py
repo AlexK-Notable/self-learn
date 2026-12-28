@@ -47,10 +47,10 @@ def wire(home, monkeypatch):
 
     sent = []
 
-    def run(account, events, status=200, instructions="return JSON", headers=None):
+    def run(account, events, status=200, instructions="return JSON", headers=None, **options):
         monkeypatch.setenv(f"SELF_LEARN_{account.upper()}_API_KEY", KEY)
         client, model = (openai, OPEN) if account == "openai" else (gemini, GOOGLE)
-        token = money.reserve(home, "reader", model, 1000, DAY, account=account)
+        token = money.reserve(home, "reader", model, max(1000, len((instructions + "question").encode())), DAY, account=account)
         seen = []
 
         @contextmanager
@@ -69,7 +69,7 @@ def wire(home, monkeypatch):
 
         monkeypatch.setattr(https, "open_response", fake)
         reply = client.send(
-            token, instructions, "question", wants_json=True, deadline=time.monotonic() + 3, on_event=seen.append
+            token, instructions, "question", wants_json=True, deadline=time.monotonic() + 3, on_event=seen.append, **options
         )
         money.finish(home, token, reply, DAY)
         row = json.loads(money._path(home, account).read_text())["2026-12"]
@@ -402,3 +402,18 @@ def test_addresses_share_one_deadline(monkeypatch):
     with pytest.raises(TimeoutError):
         https._dial("example.invalid", 443, 4)
     assert seen == [4, 2]
+
+
+def test_openai_explicit_breakpoints_preserve_roles_and_text(wire):
+    instructions = "Shared instructions. " * 600
+    events = [dict(type="response.output_text.delta", delta="ok"), complete("openai", OA)]
+    _, _, (_, _, body), _, _ = wire("openai", events, instructions=instructions, cache_prefix="ques")
+    mark = {"mode": "explicit"}
+    assert body["prompt_cache_options"] == mark
+    assert body["input"] == [
+        dict(role="developer", content=[dict(type="input_text", text=instructions, prompt_cache_breakpoint=mark)]),
+        dict(role="user", content=[dict(type="input_text", text="ques", prompt_cache_breakpoint=mark),
+                                   dict(type="input_text", text="tion")]),
+    ]
+    _, _, (_, _, single), _, _ = wire("openai", events, instructions=instructions)
+    assert single["input"] == [dict(role="developer", content=instructions), dict(role="user", content="question")]

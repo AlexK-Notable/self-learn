@@ -57,7 +57,7 @@ class Responses(https.Stream):
             input_tokens=total - read - write,
             cache_read_input_tokens=read,
             cache_creation_input_tokens=write,
-            cache_creation={"ephemeral_5m_input_tokens": write, "ephemeral_1h_input_tokens": 0},
+            cache_creation={"ttl_30m_tokens": write},
             output_tokens=out,
         )
 
@@ -102,6 +102,7 @@ def send(
     prompt: str,
     *,
     wants_json: bool,
+    cache_prefix: str | None = None,
     deadline: float,
     on_event: Callable[[dict], None] | None = None,
     on_send: Callable[[], None] | None = None,
@@ -120,6 +121,17 @@ def send(
         max_output_tokens=prices.OUTPUT,
         prompt_cache_options={"mode": "explicit"},
     )
+    # None leaves one-offs uncached. An empty prefix shares the developer
+    # message alone. Only the provider knows the rendered token count.
+    if cache_prefix is not None and instructions:
+        def marked(text: str) -> dict:
+            return dict(type="input_text", text=text, prompt_cache_breakpoint={"mode": "explicit"})
+
+        body["input"][0]["content"] = [marked(instructions)]
+        if cache_prefix and prompt.startswith(cache_prefix) and len(cache_prefix) < len(prompt):
+            body["input"][1]["content"] = [
+                marked(cache_prefix), dict(type="input_text", text=prompt[len(cache_prefix):])
+            ]
     if wants_json and re.search(r"\bJSON\b", instructions, re.I):
         body["text"] = {"format": {"type": "json_object"}}
     return https.send(
