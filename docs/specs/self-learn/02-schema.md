@@ -7661,9 +7661,12 @@ never sorted under a type, and a missed prediction is told as a single case with
   *(S-NEXT-empty)*: when those runs are used up and no finding stands, on the page or waiting for a place, and none is
   unfinished, a night may write all the same, at most once in any seven days. A run by hand may not, and with the setting at 0
   nothing is written. Everything else is as for any writing run. It is booked under `extra` and never counts as one of the
-  week's; booked before its call, it is used whatever becomes of the run or of what it wrote. In `limit_checks` the limit
-  that held is then one more than the runs the week has had, with `value_from` `fixed`: `reached` is false on the night that
-  took it, and true on one that was refused because it was taken less than seven days before. A night that goes on with offers that waited
+  week's; booked before its call, it is used whatever becomes of the run or of what it wrote. Each run leaves one row
+  about this limit in `limit_checks`, on what applied to it. Where the extra run is what is due, the limit is one more than the
+  runs the week has had, with `value_from` `fixed`. With two runs used, that is 3. The night that takes it has 2 before and 3 after,
+  `filled` and not `reached`; one refused because it was taken less than seven days before has 3 and 3, `filled` and `reached`,
+  with one run left undone; one that is due it and has fewer than three calls free has 2 and 2, neither, and the extra run stays free for
+  the next night. In every other case the limit is the setting's own, and the count is the week's runs alone. A night that goes on with offers that waited
   writes nothing new and has the same ceiling. So with one run a night, the offers of one writing run take at most
   4 × 20 = 80 calls before they are kept, refused or let go, and a week of nights at most 140. That week needs findings that
   get a little better in every round, and a last check that fails every night; a night whose findings need no mending takes three, or a few more
