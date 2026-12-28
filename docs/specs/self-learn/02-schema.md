@@ -8002,11 +8002,26 @@ the booking back. From the start of the POST the request counts as sent.
 | Thinking | `reasoning: {effort: "medium"}` | `generation_config.thinking_level: "medium"` |
 | Most output | `max_output_tokens: 60000` | `generation_config.max_output_tokens: 60000` |
 | JSON | `text.format: {type: "json_object"}` when `wants_json` and the instructions contain the word "JSON", which OpenAI demands; decided before sending | plain text; the job's own check decides |
-| Cache | `prompt_cache_options: {mode: "explicit"}` with no breakpoint: nothing is written, every token at the input rate | `cache_control: {mode: "off"}` |
+| Cache | `prompt_cache_options: {mode: "explicit"}`. Mark the end of each shared prefix on its last `input_text` block with `prompt_cache_breakpoint: {mode: "explicit"}`. No breakpoint for a one-off. | `cache_control: {mode: "off"}` |
 | Text of the answer | `response.output_text.delta` | for each step of type `model_output`, by its index: the text in `step.start`, then its `step.delta`s of type `text`; thought steps are left out |
 | A refusal | `response.refusal.delta`, or `response.incomplete` with the reason `content_filter` | an `error` with one of Google's blocked codes, such as `safety` or `spii` |
 | Cut off | `response.incomplete` with the reason `max_output_tokens` | `interaction.completed` with the status `incomplete` |
 | The end | `response.completed`; `response.incomplete`, `response.failed`, `error` | `interaction.completed` with its `status`, which carries no text; `error` |
+
+**Which text OpenAI may cache (S-NEXT-cache).** The reader and the weekly judge mark their developer instructions
+when they have several batches, including the addition for OpenAI. The reader also marks the end of a project lesson
+list when the entire opening of the user message repeats, including which pieces each list applies to. The opening
+stays in that message. The placement exceptions and the pieces follow in a separate unmarked block. No text moves
+between roles. The second look has short instructions and each batch starts with a different finding. It sets no mark.
+
+The first call finishes before the rest start. With an OpenAI reader route open, the first call for each later
+repeated project list also finishes before more calls start. No extra request is made. Trials run in order and
+mark repeated instructions with the same reply format and repeated reader openings within that group. A prefix
+under 1,024 tokens is ineligible. OpenAI decides which prefixes it can reuse. Its default write buys at least
+30 minutes of coverage, refreshed by a read. We never request the 12-hour rate. A hit is not guaranteed.
+See the [prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching) and
+[standard pricing](https://developers.openai.com/api/docs/pricing), checked 2026-12-28. The rates above still hold.
+An incomplete OpenAI price row closes that route.
 
 - **The answering model.** The final `model` may be the requested name alone or that name followed by a dash and a
   calendar date (`YYYY-MM-DD`) or numeric version (possibly dotted or prefixed with `v`). Use the booked rates.
@@ -8017,6 +8032,11 @@ the booking back. From the start of the POST the request counts as sent.
   (`input_tokens_details.cached_tokens`, `total_cached_tokens`), OpenAI's also the written ones
   (`input_tokens_details.cache_write_tokens`). The client takes them out before it fills the five counts. Google reports
   no count of written tokens, and with the cache off there are none.
+- **OpenAI writes.** Charge each input token once, at the ordinary, read or 30-minute write rate. When the reply
+  includes a lifetime split, its 30-minute count must equal all writes and its 12-hour count must be zero.
+  Otherwise keep the booking. The monthly record uses `cache_write_30m`. In §3a.21 the writes go in
+  `call_models.cache_write_other`, outside Claude's five-minute and one-hour columns. For each call,
+  `call_totals.input_tokens`, `cache_write`, `cache_read` and `estimated_usd` show what was charged.
 - **The counts agree** when `total_tokens` is input plus output, at Gemini plus `total_thought_tokens` and
   `total_tool_use_tokens` too. Google may leave a count out: a missing `total_cached_tokens` is taken as none, which
   costs more and never less, and any other gap shows in the sum.
