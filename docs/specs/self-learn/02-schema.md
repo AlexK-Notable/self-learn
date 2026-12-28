@@ -7215,7 +7215,8 @@ self-learn kept the current order on undo).
   finding. A message in an existing conversation uses the version already saved there.
   - *What the session is given:* the finding as shown, the conclusions behind it as they stand now, one that was folded with the
     id of what it became and that one with its evidence *(S-NEXT-findings)*, moments of both sides, the
-    decisions with their results, the cases with their outcomes and what changed since it was written, at most 60,000
+    decisions with their results, the cases with their outcomes, those of both when one was folded and each with the
+    conclusion it went by, and what changed since it was written, at most 60,000
     characters. Rows go in whole, the newest first from each side in turn, and it is told how many of each were left out. It is
     told that the finding is self-learn's own reading and may be wrong, and that a line of the draft comes from what the person
     says and not from the finding's words.
@@ -7632,12 +7633,24 @@ never sorted under a type, and a missed prediction is told as a single case with
   often, and an unusable answer about one finding touches no other. A login, a quota, an earlier step, a lack of room, a
   failed repair and the ceilings count against none that stands by themselves. But one with altered rows may say what is not so
   any more, and does not wait for ever: when its check has come to nothing on one night and on `user_model.findings_tries`
-  later ones, it ends. A night is put down in `findings-rechecks.json` before the first call about the finding goes out, so a
-  run that dies has used it, and it counts once however many runs it has. It is given back when the run ended before there
-  was any answer about the text of the finding, or one that could not be used, because the model was unavailable or no call was left. Checks of a finding that only has more rows are not counted,
+  later ones, it ends. A night here is what it is for offers that wait: the 20 hours from its first use, whatever the date, so
+  another run within them is the same night and one after them is the next. It is put down in `findings-rechecks.json` before
+  the first call about the finding goes out, a repair included, so a
+  run that dies has used it, and it counts once however many runs it has. A run gives back the night it put down itself, never one an earlier run used:
+  - when it ended before there was any answer about the text of the finding, or one that could not be used, because the model
+    was unavailable or no call was left;
+  - when what it found is not taken: the person opened a conversation or did something with the finding during the check, or
+    what the verdict was given on had changed by the time it would be stored.
+
+  One that is too large for any call has used its night, though nothing was sent about it: another night would find it no
+  smaller. Checks of a finding that only has more rows are not counted, however large it is,
   and neither is a run row from before there was this record. When a run died on the last of its nights, the finding ends on the next
   one without a call. A finding that stands off a full page holds no place and is
   checked once it has one.
+- **Known limits of the count and the check.** A `findings-rechecks.json` that cannot be written when a night is given back, or
+  cannot be read, is a failure of the disk under the cache and is not made good: a night may then count that was not used, or
+  the count begin anew. When a mended text is faulted too and that second verdict is overtaken, the first one is not looked
+  at again: the finding waits a night more and is checked anew.
 - **What it costs** *(numbers as of S-290)*. The nights may make at most twenty calls in 20 hours
   (`user_model.findings_calls_per_night`), and runs by hand, dry runs included, at most twenty of their own
   (`user_model.findings_calls_by_hand`). A run never sends more than were left when it began, however long it takes. One that
@@ -7682,7 +7695,7 @@ never sorted under a type, and a missed prediction is told as a single case with
     included; and a conclusion that ended in favour of another. The finding follows that one to where it is today (`user_model.became`): its
     title, reason, limits and moments come from there, and it rests on that one from then on. The moments it showed or counted
     have to be there on the same side, or they are gone.
-  - *added*: more rows, a new result of a decision it does not use, a rival that overtook it in a ranking, and a quoted reason or
+  - *added*: more rows, a decision it does not use with a new result or another judge, a rival that overtook it in a ranking, and a quoted reason or
     limits that changed in capitals or the full stop only. It is checked again.
 
   A decision keeps the conclusion it really went by. So a finding that counts or ranks the decisions made from a conclusion
