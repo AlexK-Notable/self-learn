@@ -187,12 +187,14 @@ class Tally:
 
 
 def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any, Any], bool | None], *,
-            parallel: int, calls: int | None = None) -> Tally:
+            parallel: int, calls: int | None = None, prime: Collection[int] = ()) -> Tally:
     """Ask for every task, the first alone (it fills the prompt cache for the
     others), then *parallel* at once. A task is drawn from *tasks* only when
     its call is about to start. *take* gets each answer as it arrives, on the
     caller's own thread, and returns False for one that was of no use.
 
+    At each zero-based position in *prime*, let that call finish before
+    starting more. Earlier calls already running can finish alongside it.
     The router owns retries. Reserve each send under one lock across the
     workers and retain the costs of earlier tries if the last place ran out."""
     from ..accounts import route
@@ -236,10 +238,16 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
     drawn = 0
     with ThreadPoolExecutor(max_workers=wide) as pool:
         running: dict[Future, Any] = {}
+        warming = None
         while True:
             try:
-                while not halt.is_set() and len(running) < width and (task := next(left, last)) is not last:
-                    running[pool.submit(usage.carry(tries), task)] = task
+                while warming is None and not halt.is_set() and len(running) < width:
+                    if (task := next(left, last)) is last:
+                        break
+                    future = pool.submit(usage.carry(tries), task)
+                    running[future] = task
+                    if drawn in prime:
+                        warming = future
                     drawn += 1
             except Exception as exc:  # noqa: BLE001 -- raised below
                 error = error or exc
@@ -247,6 +255,8 @@ def ask_all(tasks: Iterable[Any], ask: Callable[[Any], Any], take: Callable[[Any
             if not running:
                 break
             for future in wait(running, return_when=FIRST_COMPLETED).done:
+                if future is warming:
+                    warming = None
                 task = running.pop(future)
                 try:
                     outcome = future.result()

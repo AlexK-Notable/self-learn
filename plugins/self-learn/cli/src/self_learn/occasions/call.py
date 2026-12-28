@@ -30,7 +30,8 @@ def _journal(home, row):
         fh.write((json.dumps(row) + "\n").encode())
 
 
-def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_hand: bool = False) -> Answer:
+def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_hand: bool = False,
+           cache_prefix: str | None = None) -> Answer:
     """*by_hand*: a person started this run, so a key Anthropic refused
     earlier this month may be tried once more."""
     if locks.held_here(gitops.commit_lock_path(home)):
@@ -59,7 +60,8 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
     result = None
     try:
         result = route.answer(home, route.Ask.session(
-            spec, by_hand=by_hand, brief_limit=DOCTRINE_ARG_MAX, now=lambda: datetime.now(timezone.utc)))
+            spec, by_hand=by_hand, cache_prefix=cache_prefix, brief_limit=DOCTRINE_ARG_MAX,
+            now=lambda: datetime.now(timezone.utc)))
         return result
     except Exception as exc:
         result = exc

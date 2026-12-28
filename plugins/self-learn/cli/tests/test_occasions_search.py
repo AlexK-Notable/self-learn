@@ -477,3 +477,16 @@ def test_both_search_steps_spend_their_own_second_send_and_rotate(home, db, monk
     again = search.run(home, db, NOW + WEEK, calls=1)
     assert again["calls"] == 1 and again["searched"] == 20
     assert {k for k, v in db.searches().items() if v.at == chrono.now_iso(NOW + WEEK)} == set(ids[20:])
+
+
+def test_only_repeated_weekly_judge_instructions_are_marked(home, db, monkeypatch):
+    asked = []
+    def answer(home, req):
+        asked.append(req)
+        return call.Answer('{"items":[]}', "test", 0, 0)
+    monkeypatch.setattr(call.route, "answer", answer)
+    for count in (1, 2):
+        result = dict(calls=0, usable=0, failed_calls=0, cost_usd=0, usage={})
+        search._ask_all(home, db, NOW, list(range(count)), search.judge_doctrine(), str,
+                        lambda *_: True, result, False, count)
+    assert [req.cache_prefix for req in asked] == [None, "", ""]
