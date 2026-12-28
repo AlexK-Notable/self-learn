@@ -18,12 +18,14 @@ from pathlib import Path
 from typing import Any
 
 from .. import domain, hosts, settings, usage, worker
+from ..accounts import prices, route
 from ..index import fts5
 from ..index.store import _sections
 from ..ledger import Bucket
 from ..mining import flags, tools
 from ..mining.engine import _VERSION_RE
 from ..primitives import chrono
+from ..reader_prompt import PIECE, PLACED, PROJECT
 from ..records import Record
 from ..scan import redact
 from . import READER_OPENING, answers, call
@@ -205,11 +207,16 @@ def doctrine(lessons: Lessons) -> tuple[str, str]:
     return f"{text}\n\n## The lessons\n\n{rows}\n", found.group(1) if found else "unversioned"
 
 
-def _prompt(pieces: Sequence[Piece], lessons: Lessons) -> str:
+def _opening(pieces: Sequence[Piece], lessons: Lessons) -> str:
     parts = [READER_OPENING, "Read the pieces below and answer with the JSON object your instructions describe."]
     for name in sorted({name for piece in pieces for name in lessons.scope(piece.cwd)}):
         where = ", ".join(label(n) for n, piece in enumerate(pieces) if name in lessons.scope(piece.cwd))
-        parts += [f"\n=== LESSONS OF ONE PROJECT, only for {where}", *map(lessons.row, lessons.of_project[name])]
+        parts += [f"\n{PROJECT}{where}", *map(lessons.row, lessons.of_project[name])]
+    return "\n".join(parts)
+
+
+def _prompt(pieces: Sequence[Piece], lessons: Lessons, opening: str | None = None) -> str:
+    parts = [opening or _opening(pieces, lessons)]
     # The shared list is the same for every call, so what does not hold for these pieces is said here.
     too_late: dict[str, list[str]] = {}
     for n, piece in enumerate(pieces):
@@ -219,12 +226,12 @@ def _prompt(pieces: Sequence[Piece], lessons: Lessons) -> str:
     for rid in sorted(too_late):
         together.setdefault(tuple(too_late[rid]), []).append(rid)
     if together:
-        parts.append("\n=== PLACED LATER, after these pieces were written: report none of them there")
+        parts.append("\n" + PLACED)
         parts += [f"{', '.join(ids)}: not for {', '.join(where)}" for where, ids in together.items()]
     for n, piece in enumerate(pieces):
         who = {"typed": "", "worker": ", an agent working alone", "subagent": ", a subagent"}[piece.kind]
         folder = tools.clip(Path(piece.cwd or "").name, 80) or "an unknown folder"
-        parts.append(f"\n=== PIECE {label(n)} (in {folder}{who})\n{piece.text}")
+        parts.append(f"\n{PIECE}{label(n)} (in {folder}{who})\n{piece.text}")
     return "\n".join(parts) + "\n\n=== END OF THE PIECES\nAnswer with the JSON object now."
 
 
@@ -277,9 +284,26 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
         run_id, dropped = uuid.uuid4().hex[:8], Counter()
         batches = _calls(waiting[:limit * size], lessons, size)
 
+        # The first call already runs alone. Prime later repeated project
+        # lists only where the reader can use OpenAI. The router still
+        # checks the actual account and its approval afresh on every call.
+        openings: dict[int, str] = {}
+        first: dict[str, int] = {}
+        tier = prices.tier(call.model(home, "occasions"))
+        policy = route.policy(home)
+        if (len(batches) > 1 and tier and policy.occasions != "subscription" and "openai" in policy.order
+                and route.approved(home, "occasions.read", tier, "openai")):
+            starts = [_opening(batch, lessons) for batch in batches]
+            counts = Counter(starts)
+            for n, start in enumerate(starts):
+                if counts[start] > 1 and "\n" + PROJECT in start:
+                    first.setdefault(start, n)
+                    openings[n] = start
+
         def ask(n: int) -> call.Answer:
+            prefix = openings.get(n, "") if len(batches) > 1 else None
             return call.answer(home, job="reader", name=f"reader-{run_id}-{n}", doctrine=shared,
-                               prompt=_prompt(batches[n], lessons), by_hand=by_hand)
+                               prompt=_prompt(batches[n], lessons, prefix), by_hand=by_hand, cache_prefix=prefix)
 
         def take(n: int, answer: call.Answer) -> bool:
             pieces = batches[n]
@@ -297,7 +321,8 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
             dropped.update(bad)
             return True
 
-        tally = ask_all(range(len(batches)), ask, take, calls=limit, parallel=settings.resolve_int(home, "occasions.parallel"))
+        tally = ask_all(range(len(batches)), ask, take, calls=limit, prime=set(first.values()),
+                        parallel=settings.resolve_int(home, "occasions.parallel"))
         done.update(tally.report(), dropped=dict(dropped))
     done["waiting"] = len(store.pieces(states=["waiting", "failed"]))
     return done

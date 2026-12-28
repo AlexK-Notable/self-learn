@@ -996,3 +996,117 @@ def test_how_long_work_waits_is_a_setting(desk, days, state):
     with store.Store.open(desk.home) as db:
         cut(desk, db)
         assert [p.session for p in db.pieces(states=[state])] == ["old"]
+
+
+@pytest.mark.parametrize("order", ["openai,plan", "anthropic-key,openai,plan"])
+def test_openai_reader_warms_each_repeated_project_and_leaves_pieces_uncached(desk, monkeypatch, order):
+    from contextlib import contextmanager
+    from io import BytesIO
+    from self_learn.accounts import additions, https, route
+    from test_accounts_clients import complete, OPEN, OA
+
+    monkeypatch.setattr(keys, "_held", {})
+    monkeypatch.setenv(keys.OPENAI, "synthetic-reader-key")
+    monkeypatch.setattr(route, "approved", lambda *_: OPEN)
+    (desk.home / "config.yaml").write_text(f"accounts:\n  order: {order}\noccasions:\n  pieces_per_call: 1\n  parallel: 3\n")
+    desk.log("shop", "paint the door", "sand it", "check the till", cwd=desk.shop)
+    desk.log("other", "one piece outside", at=NOW - timedelta(hours=1))
+    lesson(desk.home, OTHER, "Later lesson.", placed="2026-12-25T11:30:00Z")
+    requests, widths = [], []
+    wait = answers.wait
+    workers = set()
+
+    class Pool(answers.ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            future = super().submit(*args, **kwargs)
+            workers.add(future)
+            return future
+
+    def observe(running, **kwargs):
+        widths.append(len(workers.intersection(running)))
+        return wait(running, **kwargs)
+
+    monkeypatch.setattr(answers, "ThreadPoolExecutor", Pool)
+    monkeypatch.setattr(answers, "wait", observe)
+
+    @contextmanager
+    def fake(url, headers, body, deadline, reply):
+        requests.append(body)
+        reply.on_send()
+        reply.sent = True
+        events = [dict(type="response.output_text.delta", delta='{"occasions": []}'), complete("openai", OA)]
+        stream = BytesIO("".join("data: " + json.dumps(e) + "\n\n" for e in events).encode())
+        yield SimpleNamespace(status=200, headers={}, readline=stream.readline)
+
+    monkeypatch.setattr(https, "open_response", fake)
+    with store.Store.open(desk.home) as db:
+        cut(desk, db)
+        lessons = reader.Lessons(desk.home)
+        original = [reader._prompt([piece], lessons) for piece in db.pieces(states=["waiting"])]
+        done = reader.run(desk.home, db, NOW)
+    assert done["usable"] == len(requests) == 4
+    # One global warm-up, one for the new project, then both remaining
+    # requests submitted together, whatever order their replies arrive in.
+    assert widths[:3] == [1, 1, 2]
+    mark = {"mode": "explicit"}
+    common = additions.told("occasions.read", "openai", reader.doctrine(lessons)[0])
+    for body in requests:
+        assert body["prompt_cache_options"] == mark
+        assert body["input"][0] == dict(role="developer", content=[
+            dict(type="input_text", text=common, prompt_cache_breakpoint=mark)])
+    assert isinstance(requests[0]["input"][1]["content"], str)
+    blocks = [body["input"][1]["content"] for body in requests[1:]]
+    assert len({prefix["text"] for prefix, _ in blocks}) == 1
+    for prefix, rest in blocks:
+        assert prefix == dict(type="input_text", text=prefix["text"], prompt_cache_breakpoint=mark)
+        assert LOCAL in prefix["text"] and "PLACED LATER" not in prefix["text"]
+        assert rest == dict(type="input_text", text=rest["text"])
+        assert "PLACED LATER" in rest["text"] and "=== PIECE" in rest["text"]
+    assert sorted(original) == sorted([requests[0]["input"][1]["content"]] + [a["text"] + b["text"] for a, b in blocks])
+
+
+def test_failed_project_warmup_releases_followers():
+    seen = []
+
+    def ask_one(n):
+        seen.append(n)
+        if n == 1:
+            raise call.CallFailed("Unusable answer.", environment=False)
+        return call.Answer("ok", "m", 0, 0)
+
+    tally = answers.ask_all(range(4), ask_one, lambda *_: True, parallel=3, prime={1})
+    assert seen[:2] == [0, 1] and sorted(seen[2:]) == [2, 3]
+    assert (tally.calls, tally.usable, tally.failed_calls, tally.stopped) == (4, 3, 1, None)
+
+
+@pytest.mark.parametrize("why", ["plan-first", "key-first", "no-key", "resting", "limit"])
+def test_no_project_wait_when_another_account_is_used(desk, monkeypatch, why):
+    from self_learn.accounts import route, rests, https
+    from test_accounts_clients import OPEN
+
+    order = {"plan-first": "plan,openai", "key-first": "anthropic-key,openai,plan"}.get(why, "openai,plan")
+    monkeypatch.setattr(keys, "_held", {})
+    monkeypatch.setenv(keys.OPENAI, "" if why == "no-key" else "made-up-reader-key")
+    if why == "key-first":
+        monkeypatch.setenv(keys.ANTHROPIC, "made-up-claude-key")
+    if why == "resting":
+        rests.leave(desk.home, "openai", "busy", time.time() + 60)
+    monkeypatch.setattr(route, "approved", lambda *_: OPEN)
+    monkeypatch.setattr(https, "open_response", lambda *_: pytest.fail("OpenAI should not be used"))
+    (desk.home / "config.yaml").write_text(json.dumps({
+        "accounts": {"order": order, "openai_monthly_usd": 0 if why == "limit" else 10},
+        "occasions": {"pieces_per_call": 1, "parallel": 3},
+    }))
+    desk.log("shop", "close", "till", "paint", cwd=desk.shop)
+    desk.log("other", "outside", at=NOW - timedelta(hours=1))
+    together = threading.Barrier(3)
+    def reply(spec):
+        if LOCAL in spec.prompt:
+            together.wait(3)
+        return {"occasions": []}
+    model = desk.model(reply)
+    with store.Store.open(desk.home) as db:
+        cut(desk, db)
+        done = reader.run(desk.home, db, NOW)
+    assert done["usable"] == len(model.specs) == 4
+    assert {s.billing_token.account for s in model.specs} == {"anthropic-key" if why == "key-first" else "plan"}

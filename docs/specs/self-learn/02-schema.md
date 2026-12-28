@@ -7214,7 +7214,7 @@ self-learn kept the current order on undo).
   that version's headline, and leave the stored finding out. While learning is switched off, self-learn refuses to open a
   finding. A message in an existing conversation uses the version already saved there.
   - *What the session is given:* the finding as shown, the conclusions behind it as they stand now, one that was folded with the
-    id of what it became and that one with its evidence *(S-NEXT-findings)*, moments of both sides, the
+    id of what it became and that one with its evidence *(S-302)*, moments of both sides, the
     decisions with their results, the cases with their outcomes, those of both when one was folded and each with the
     conclusion it went by, and what changed since it was written, at most 60,000
     characters. Rows go in whole, the newest first from each side in turn, and it is told how many of each were left out. It is
@@ -7576,7 +7576,7 @@ never sorted under a type, and a missed prediction is told as a single case with
      headline, 320 for the consequence, 900 for the lead, 320 for `settle`, 200 for a reading), the wording (`voice.faults`) and
      secrets. The 40,000 are measured on all that is sent about the finding. What does not fit into one call goes into the next
      check of the same run; a finding that no call could hold, here, for the judge or for the repair, is refused.
-  5. *Repair* (`models.user_distiller`, 160,000), then check again, also in a run that writes nothing *(S-NEXT-findings)*. It
+  5. *Repair* (`models.user_distiller`, 160,000), then check again, also in a run that writes nothing *(S-302)*. It
      may drop a reading and may not add or change one. An optional sentence that fails is cut. What the check says of a fault is
      cut to 600 characters before it goes in. A finding is repaired again for as long as the last
      check faulted fewer sentences than the one before it, and until the calls are used up (S-290; before, three times at most).
@@ -7684,7 +7684,7 @@ never sorted under a type, and a missed prediction is told as a single case with
 
   A finding that comes back while four others hold the places does not push one out: it keeps its address, stands among the
   earlier ones and says that the page is full.
-- **What ends a finding, and what has it checked again** *(S-NEXT-findings)*. A finding ends when what it says no longer holds,
+- **What ends a finding, and what has it checked again** *(S-302)*. A finding ends when what it says no longer holds,
   and not because a fact under it was touched. `findings.sort_changes` sorts what happened since:
   - *gone*, no longer where the finding showed or counted it. That ends it at once: a conclusion dropped with nothing in its
     place; a moment that came off its side; a decision or prediction that left a set, as one does that got its result while the
@@ -8049,11 +8049,30 @@ the booking back. From the start of the POST the request counts as sent.
 | Thinking | `reasoning: {effort: "medium"}` | `generation_config.thinking_level: "medium"` |
 | Most output | `max_output_tokens: 60000` | `generation_config.max_output_tokens: 60000` |
 | JSON | `text.format: {type: "json_object"}` when `wants_json` and the instructions contain the word "JSON", which OpenAI demands; decided before sending | plain text; the job's own check decides |
-| Cache | `prompt_cache_options: {mode: "explicit"}` with no breakpoint: nothing is written, every token at the input rate | `cache_control: {mode: "off"}` |
+| Cache | `prompt_cache_options: {mode: "explicit"}`. Mark the end of each shared prefix on its last `input_text` block with `prompt_cache_breakpoint: {mode: "explicit"}`. No breakpoint for a one-off. | `cache_control: {mode: "off"}` |
 | Text of the answer | `response.output_text.delta` | for each step of type `model_output`, by its index: the text in `step.start`, then its `step.delta`s of type `text`; thought steps are left out |
 | A refusal | `response.refusal.delta`, or `response.incomplete` with the reason `content_filter` | an `error` with one of Google's blocked codes, such as `safety` or `spii` |
 | Cut off | `response.incomplete` with the reason `max_output_tokens` | `interaction.completed` with the status `incomplete` |
 | The end | `response.completed`; `response.incomplete`, `response.failed`, `error` | `interaction.completed` with its `status`, which carries no text; `error` |
+
+**Which text OpenAI may cache (S-303).** The reader and the weekly judge mark their developer instructions
+when they have several batches, including the addition for OpenAI. The reader also marks the end of a project lesson
+list when the entire opening of the user message repeats, including which pieces each list applies to. The opening
+stays in that message. The placement exceptions and the pieces follow in a separate unmarked block. No text moves
+between roles. The second look has short instructions and each batch starts with a different finding. It sets no mark.
+
+The first call finishes before the rest start. At a later repeated project list the reader waits for the router
+to choose the first usable account, including the check that the call fits the month's limit. If that account is
+OpenAI, the reader waits for this call to finish, even on failure. Otherwise it starts the next batches as soon
+as the account is chosen. No extra request is made. Trials run in order and mark repeated instructions with
+the same reply format and repeated reader openings within that group. The reader and trials share the opening
+and section headings in `reader_prompt.py`.
+
+A prefix under 1,024 tokens is ineligible. OpenAI decides which prefixes it can reuse. Its default write buys at least
+30 minutes of coverage, refreshed by a read. We never request the 12-hour rate. A hit is not guaranteed.
+See the [prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching) and
+[standard pricing](https://developers.openai.com/api/docs/pricing), checked 2026-12-28. The rates above still hold.
+An incomplete OpenAI price row closes that route.
 
 - **The answering model.** The final `model` may be the requested name alone or that name followed by a dash and a
   calendar date (`YYYY-MM-DD`) or numeric version (possibly dotted or prefixed with `v`). Use the booked rates.
@@ -8064,6 +8083,11 @@ the booking back. From the start of the POST the request counts as sent.
   (`input_tokens_details.cached_tokens`, `total_cached_tokens`), OpenAI's also the written ones
   (`input_tokens_details.cache_write_tokens`). The client takes them out before it fills the five counts. Google reports
   no count of written tokens, and with the cache off there are none.
+- **OpenAI writes.** Charge each input token once, at the ordinary, read or 30-minute write rate. When the reply
+  includes a lifetime split, its 30-minute count must equal all writes and its 12-hour count must be zero.
+  Otherwise keep the booking. The monthly record uses `cache_write_30m`. In §3a.21 the writes go in
+  `call_models.cache_write_other`, outside Claude's five-minute and one-hour columns. For each call,
+  `call_totals.input_tokens`, `cache_write`, `cache_read` and `estimated_usd` show what was charged.
 - **The counts agree** when `total_tokens` is input plus output, at Gemini plus `total_thought_tokens` and
   `total_tool_use_tokens` too. Google may leave a count out: a missing `total_cached_tokens` is taken as none, which
   costs more and never less, and any other gap shows in the sum.

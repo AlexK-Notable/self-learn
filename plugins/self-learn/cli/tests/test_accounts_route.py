@@ -744,3 +744,20 @@ def test_paid_skip_reason_applies_to_all_occasions_steps(home, monkeypatch, mode
         assert spawn_once(home, job).account == "plan"
     assert len(session.specs) == 4
     assert rows(home, "reason FROM call_routes WHERE account='anthropic-key'") == [(reason,)] * 4
+
+
+def test_openai_per_call_cache_counts_and_prices(home, wire):
+    for read, write in [(7000, 0), (0, 7000), (4000, 3000)]:
+        detail = dict(cached_tokens=read, cache_write_tokens=write,
+                      cache_write_tokens_details=dict(ttl_30m_tokens=write, ttl_12h_tokens=0))
+        wire[0].append((200, [OK[1][0], complete("openai", dict(OA, input_tokens_details=detail))], {}))
+        result = ask_one(home, instructions="Common instructions. " * 700, cache_prefix="")
+        expected = (5000 * 2 + write * 2.5 + read * .1 + 1186 * 10) / 1e6
+        assert result.estimated_usd == pytest.approx(expected)
+    assert rows(home, "input_tokens, cache_write_5m, cache_write_1h, cache_write_other, cache_read, "
+                      "output_tokens, estimated_usd, price_list FROM call_models JOIN calls ON id = call_id ORDER BY calls.rowid") == [
+        (5000, None, None, w, r, 1186, pytest.approx((10000 + w * 2.5 + r * .1 + 11860) / 1e6), "2026-12-26")
+        for r, w in [(7000, 0), (0, 7000), (4000, 3000)]
+    ]
+    assert rows(home, "input_tokens, cache_write, cache_read FROM call_totals WHERE payer='openai' "
+                      "ORDER BY cache_read DESC") == [(5000, 0, 7000), (5000, 3000, 4000), (5000, 7000, 0)]

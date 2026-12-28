@@ -186,6 +186,7 @@ def _ask_all(home, store, now, batches, doctrine, prompt, take, result, by_hand,
     def ask(n):
         try:
             return call.answer(home, job="search" if clues else "judge", name=names[n], doctrine=doctrine, by_hand=by_hand,
+                               cache_prefix="" if not clues and min(limit, len(batches)) > 1 else None,
                                prompt=doctrine.splitlines()[0] + "\n" + prompt(batches[n]))
         except call.CallFailed as exc:
             failed[n] = not exc.environment
