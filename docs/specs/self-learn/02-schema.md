@@ -7213,7 +7213,8 @@ self-learn kept the current order on undo).
   version, finding}` is added first. `user-discussion` and the list of recent conversations give the `version` it holds with
   that version's headline, and leave the stored finding out. While learning is switched off, self-learn refuses to open a
   finding. A message in an existing conversation uses the version already saved there.
-  - *What the session is given:* the finding as shown, the conclusions behind it as they stand now, moments of both sides, the
+  - *What the session is given:* the finding as shown, the conclusions behind it as they stand now, one that was folded with the
+    id of what it became and that one with its evidence *(S-NEXT-findings)*, moments of both sides, the
     decisions with their results, the cases with their outcomes and what changed since it was written, at most 60,000
     characters. Rows go in whole, the newest first from each side in turn, and it is told how many of each were left out. It is
     told that the finding is self-learn's own reading and may be wrong, and that a line of the draft comes from what the person
@@ -7224,7 +7225,7 @@ self-learn kept the current order on undo).
     (§3a.16) about a conclusion that came of such a conversation is given what the person wrote there before that draft was
     applied, and nothing they wrote later.
   - *What settles it.* Of the drafts applied in it and not undone, the last one that replaced or dropped a conclusion the
-    finding rests on, or one that came of it in this conversation, or that answered the finding's question. Applying something
+    finding rests on, or one that this was folded into, or one that came of it in this conversation, or that answered the finding's question. Applying something
     else settles nothing.
 - **Questions keep their key** *(S-285)*, in conversations about any subject. The key is the question's id, or its
   text where it has none. The text and key of every waiting question are noted before the session is asked. An answer is kept
@@ -7502,7 +7503,7 @@ never sorted under a type, and a missed prediction is told as a single case with
   8 hex digits. Only `findings.commit` writes it: under the ledger lock, on a fresh look at the model, everything of one run
   in one commit. A finding is sound only with its three template texts and its exhibits, and when each stored exhibit shows
   what the row's own frozen sets hold: the kinds in their order, the sides of a pie of moments and how many there are of each,
-  and how many cases or predictions. An exhibit names its sets in a list, and an offer without one is no offer. All this is
+  and how many cases or predictions; the cases are named by distinct ids of the set. An exhibit names its sets in a list, and an offer without one is no offer. All this is
   held against the row itself and never against the model as it is today.
   - `{op: finding, id, version, at, first_at, run, issue, text, sets, ranks, readings, exhibits, question, rests_on, inputs,
     filled, shown}`. `issue` is the point in one sentence, for the record. `text` has `headline`, `consequence`, `lead` and
@@ -7585,9 +7586,9 @@ never sorted under a type, and a missed prediction is told as a single case with
      name is the same slip, and a broken quote after a broken count is another. The answers about the whole are reasons to mend, and are not counted.
      When that is over and its headline, consequence or lead still fails, it is refused or, when it stood, withdrawn. One that
      repeats a closed finding or is not worth reading ends at once. A repair that code refuses, that is no use or that is never
-     reached says nothing against one that stands, but the check before it does: if that faulted the headline, consequence or
-     lead of the finding as it stands, the finding ends in the same run. Only in a run that also writes is one that merely has
-     more rows left to the next night instead.
+     reached says nothing against one that stands, but the first check of the run does, which read it as it stands: if that
+     faulted anything in it, also a part that can be cut, and the run ends without a version that passed every check and was
+     stored, the finding ends in that run, whether or not it also writes. That holds for a mended text that step 6 refuses too.
   6. *Store*, through one function that asks everything again under the ledger lock: code and the check found nothing wrong with
      exactly these sentences, whatever was stopped or refused before; the ledger as it is then gives, to the letter, the ground
      and the sentences of the last check; the id is not in the ledger yet; and the person has not put the finding away or
@@ -7611,7 +7612,9 @@ never sorted under a type, and a missed prediction is told as a single case with
   is after any cut. When it drops one, the ground of what it was shown has to be the same still, and so has the ground of the
   check whose faults it was given, which may have seen the part that was cut. An ending because its evidence is gone does not
   depend on a verdict. It asks only whether the evidence is still gone, and one because code cannot put the altered finding
-  together, whether the model is still the one it was looked up in.
+  together, whether the model is still the one it was looked up in. And what each conclusion that a standing finding rests on has
+  become is looked up again: when that is not what the calls were given, as when a fold was undone meanwhile, no verdict of the
+  run counts for it.
 - **A finding is finished in the run that takes it up**, kept or refused. No verdict on its text, no repair and no count of
   repairs is carried to another run. When the ceiling on calls is reached first, it is refused with that reason. One that
   stands, and that no check has faulted, then stays as it is, does not make way in that run either, and the run does not count as having read the model, so
@@ -7628,8 +7631,12 @@ never sorted under a type, and a missed prediction is told as a single case with
   ended by the check only on a whole answer with its reason: an answer that cannot be used never counts against it, however
   often, and an unusable answer about one finding touches no other. A login, a quota, an earlier step, a lack of room, a
   failed repair and the ceilings count against none that stands by themselves. But one with altered rows may say what is not so
-  any more, and does not wait for ever: when its check has come to nothing on `user_model.findings_tries` nights and does so
-  once more, it ends. The nights are counted from the run rows. A finding that stands off a full page holds no place and is
+  any more, and does not wait for ever: when its check has come to nothing on one night and on `user_model.findings_tries`
+  later ones, it ends. A night is put down in `findings-rechecks.json` before the first call about the finding goes out, so a
+  run that dies has used it, and it counts once however many runs it has. It is given back when the run ended before there
+  was any answer about the text of the finding, or one that could not be used, because the model was unavailable or no call was left. Checks of a finding that only has more rows are not counted,
+  and neither is a run row from before there was this record. When a run died on the last of its nights, the finding ends on the next
+  one without a call. A finding that stands off a full page holds no place and is
   checked once it has one.
 - **What it costs** *(numbers as of S-290)*. The nights may make at most twenty calls in 20 hours
   (`user_model.findings_calls_per_night`), and runs by hand, dry runs included, at most twenty of their own
@@ -7642,9 +7649,10 @@ never sorted under a type, and a missed prediction is told as a single case with
   get a little better in every round, and a last check that fails every night; a night whose findings need no mending takes three, or a few more
   when the texts do not fit into one check, and fewer when no offer has a reading to judge.
   The ceilings are what holds whoever starts how many runs: in any seven days at most 180 calls for the nights and as
-  many by hand. A run that only rechecks findings that stand makes one call for the text of all of them, one before it when a
-  reading has new moments, and two more for each round of mending, under the same ceiling. One with nothing changed makes
-  none. `--check-only` takes as many as the findings in its file need, up to the
+  many by hand. A run that only rechecks findings that stand usually makes one call for the text of all of them, one before it
+  when a reading has moments to judge, and two for a round of mending. It makes more when the texts do not fit into one check, and
+  a round is one call when something is only cut or when code refuses the mended text. The same ceiling holds. One with
+  nothing changed makes none. `--check-only` takes as many as the findings in its file need, up to the
   ceiling by hand; what it did not get to has no verdict. All four numbers are the person's, tier A. Each call is booked before it is sent, and a writing run before its first call, so a run cut short has spent
   them. Only a call known not to have started is given back. No call is made while the ledger lock is held. All run on the
   plan login.
@@ -7669,21 +7677,23 @@ never sorted under a type, and a missed prediction is told as a single case with
     place; a moment that came off its side; a decision or prediction that left a set, as one does that got its result while the
     set is of those whose result is not known; the outcome of a case it shows, taken back.
   - *altered*, still there and saying something else. It is checked again: a decision still in its set with a new result or
-    another judge; a prediction still in its set with a new outcome; a conclusion in other words, its phrases included; and a
-    conclusion that ended in favour of another. The finding follows that one to where it is today (`user_model.became`): its
-    title, reason, limits and moments come from there, and it rests on that one from then on. What it showed or counted has to
-    be there on the same side, or it is gone.
+    another judge; a prediction still in its set with a new outcome or told in other words; a moment in other words, which is judged
+    again with the events it was named for, while what was said of the others stays; a conclusion in other words, its phrases
+    included; and a conclusion that ended in favour of another. The finding follows that one to where it is today (`user_model.became`): its
+    title, reason, limits and moments come from there, and it rests on that one from then on. The moments it showed or counted
+    have to be there on the same side, or they are gone.
   - *added*: more rows, a new result of a decision it does not use, a rival that overtook it in a ranking, and a quoted reason or
     limits that changed in capitals or the full stop only. It is checked again.
 
   A decision keeps the conclusion it really went by. So a finding that counts or ranks the decisions made from a conclusion
-  that was folded has lost them, and ends. One with altered rows that code cannot put together any more, because its last row is more
+  ends when that one is folded, also when it counted none, and when the same decisions went by the new one too. One with altered rows that code cannot put together any more, because its last row is more
   than 30 days old, say, ends in the run that finds it out. Lost rows come before altered ones, and those before added ones.
 - **Cache files**, beside the job's others: `findings-calls.json` (what was booked, the calls by kind of run and the week's
   writing runs under `writes`, all in one record so that a run that dies while booking has booked all or nothing; one that
   cannot be read stops the run and never counts as empty), `findings-pending.json`, and `findings-state.json`,
   `{at, kind, reason, problem, held}`: why the last run did not do all that was due, for the page. The week's limit on writing
-  is no failure and stands in `held`. A run notes that it has begun and replaces the note when it ends.
+  is no failure and stands in `held`. A run notes that it has begun and replaces the note when it ends. And
+  `findings-rechecks.json`, `{id: {version, nights}}`: the nights on which a finding with altered rows was put to the model.
 - **By hand.** `user-model findings [--dry-run] [--check-only FILE] [--json]` makes real model calls. It takes the lock the
   reading of conversations takes, and refuses (64) while that is held.
   - `--dry-run` stores nothing in the ledger but what its calls used, in the usage database (§3a.21), writes whether or not that is due, uses up no writing run, and leaves every offer
