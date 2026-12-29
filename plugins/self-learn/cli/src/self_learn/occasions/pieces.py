@@ -46,7 +46,7 @@ class Piece:
         return None if found is None else (found[0], found[1])
 
 
-def _text(entry, typed, *, whole=False, tool_limit=2000):
+def _text(entry, typed, *, whole=False, tool_limit=2000, include_settings=True):
     def show(text, limit):
         return tools.display(text) if whole else tools.clip(text, limit)
 
@@ -58,7 +58,14 @@ def _text(entry, typed, *, whole=False, tool_limit=2000):
     for block in tools.blocks(entry):
         kind = block.get("type")
         if kind == "tool_use":
-            text = " ".join(tools.strings(block.get("input")))
+            inputs = block.get("input")
+            values = tools.strings(inputs)
+            if include_settings and isinstance(inputs, dict):
+                settings = [f"{name}={json.dumps(value)}" for name, value in inputs.items()
+                            if isinstance(value, (bool, int, float))]
+                if settings:
+                    values.append("[" + " ".join(settings) + "]")
+            text = " ".join(values)
             parts.append(show(f"TOOL {block.get('name')} {text}", tool_limit))
             row_limit = max(row_limit, tool_limit)
         elif kind == "tool_result":
@@ -78,11 +85,18 @@ def _legacy_match(entry, typed, saved, whole):
         return re.sub(r"\[redacted:[^\]]+\]", "[redacted]", _SURROGATE.sub("�", text))
 
     current = visible(tools.display(saved))
-    if any(visible(_text(entry, typed, tool_limit=cap)) == current for cap in (2000, 700)):
-        return True
-    whole = visible(whole)
     head, cut, tail = current.partition(" ⋯ ")
-    return bool(cut and whole.startswith(head) and whole.endswith(tail))
+    # Recreate the old call before clipping. A suffix changes where the cut falls.
+    for include_settings in (True, False):
+        for cap in (2000, 700):
+            excerpt = _text(entry, typed, tool_limit=cap, include_settings=include_settings)
+            if visible(excerpt) == current:
+                return True
+        if cut:
+            full = visible(whole if include_settings else _text(entry, typed, whole=True, include_settings=False))
+            if full.startswith(head) and full.endswith(tail):
+                return True
+    return False
 
 
 def whole_rows(home, db, piece) -> dict[int, str | None]:

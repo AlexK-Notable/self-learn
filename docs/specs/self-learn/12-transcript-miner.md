@@ -1693,7 +1693,13 @@ in §13.2, with the month's pieces as the corpus. Work that nobody read within
 most `occasions.calls_per_night` calls. At the defaults that is 45 groups of
 40, up to 1,800 pieces a night. Select untried pieces before retries,
 newest first within each group. A tool call keeps up to 2,000 redacted
-characters and a row with a tool call has the same limit. Start a fresh
+characters and a row with a tool call has the same limit. After the tool
+name and the input's text values, append any top-level boolean and numeric
+settings in input order, for example `[run_in_background=true timeout=600000]`.
+Omit the group when empty. Shorten in the middle so a long command keeps
+its final settings. Whole citations show the same settings. When verifying
+older excerpts without a digest, also accept the rendering that omitted
+settings, including its earlier cuts. Start a fresh
 piece after 3,600 characters or before exceeding 5,000. Reserve 1,024
 characters alongside a call for its result. A result can cross the
 3,600-character target. A personal turn or a change between copied and

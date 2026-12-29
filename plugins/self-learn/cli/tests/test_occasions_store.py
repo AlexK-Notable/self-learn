@@ -77,6 +77,45 @@ def test_settled_rows_survive_resume_shrink_fork_and_loss(logs, monkeypatch):
         assert (coverage.due, coverage.read, coverage.waiting) == (3, 1, 2)
 
 
+def _tool_call(inputs):
+    block = dict(type="tool_use", name="Bash", input=inputs)
+    return dict(_row("call"), type="assistant", message={"content": [block]})
+
+
+def test_tool_settings_follow_unchanged_text_values():
+    inputs = dict(command="echo hello", nested=[{"value": "world", "count": 3}, True], empty=None)
+    assert pieces._text(_tool_call(inputs), False) == "TOOL Bash echo hello world"
+    inputs.update(timeout=600000, run_in_background=True, ratio=0.5, retry=False, offset=0)
+    expected = "TOOL Bash echo hello world [timeout=600000 run_in_background=true ratio=0.5 retry=false offset=0]"
+    assert pieces._text(_tool_call(inputs), False) == expected
+    assert pieces._legacy_match(_tool_call(inputs), False, "TOOL Bash echo hello world", expected)
+    assert pieces._text(_tool_call(dict(retry=False)), False) == "TOOL Bash [retry=false]"
+
+
+@pytest.mark.parametrize("cap", [700, 2000])
+def test_tool_settings_survive_clipping_and_expand_from_old_excerpts(logs, cap):
+    home, project = logs
+    path = project / "build.jsonl"
+    command = "echo " + "word " * 600 + "done"
+    _write(path, [_tool_call(dict(command=command, run_in_background=True, timeout=600000))])
+    _quiet(path)
+    old = "TOOL Bash " + command
+    whole = old + " [run_in_background=true timeout=600000]"
+    with store.Store.open(home) as db:
+        assert pieces.refresh(home, db, NOW) == 1
+        piece, = db.pieces()
+        assert piece.text == "L1 " + pieces.tools.clip(whole, 2000)
+        assert " ⋯ " in piece.text and piece.text.endswith("[run_in_background=true timeout=600000]")
+        assert pieces.whole_rows(home, db.db, piece) == {1: whole}
+
+        # Pre-digest caches kept only the time and UUID alongside the old excerpt.
+        moment = json.loads(piece.moments)["1"][:2]
+        legacy = replace(piece, text="L1 " + pieces.tools.clip(old, cap), moments=json.dumps({"1": moment}))
+        assert pieces.whole_rows(home, db.db, legacy) == {1: whole}
+        changed = replace(legacy, text=legacy.text.replace("echo", "print"))
+        assert pieces.whole_rows(home, db.db, changed) == {}
+
+
 def test_sender_and_exclusions_apply_to_the_right_files(logs):
     home, project = logs
     (home / "config.yaml").write_text("miner:\n  skip_sessions: skip\n")
