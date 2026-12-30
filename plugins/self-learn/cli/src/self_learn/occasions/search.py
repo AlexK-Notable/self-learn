@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import operator
 import sqlite3
@@ -75,7 +76,13 @@ class _Lesson:
     eligible: set[str]
     query: str
     row: str
+    clue_key: str
     clue: str | None
+
+
+def _clue_key(row: str) -> str:
+    """Hash the writer's instructions and this lesson exactly as shown."""
+    return hashlib.sha256((_CLUES + "\0" + row).encode()).hexdigest()
 
 
 def _plan(home, store, now, pieces, limit, live):
@@ -125,7 +132,9 @@ def _plan(home, store, now, pieces, limit, live):
             batch, pairs = {}, 0
         sections = _body_sections(record)
         query = sections["Trigger" if record.type == "behavior" else "Fact"]
-        batch[rid] = _Lesson(sha, placed, eligible, redact(query)[0], live.row(rid), store.clue(rid, sha))
+        row = live.row(rid)
+        key = _clue_key(row)
+        batch[rid] = _Lesson(sha, placed, eligible, redact(query)[0], row, key, store.clue(rid, key))
         pairs += size
     if batch:
         batches.append(batch)
@@ -137,8 +146,8 @@ def _apply(home, store, saved, lessons, now):
     """Everything that follows from one saved answer. Safe to do twice, and
     done again while a lesson it speaks of cannot be read."""
     checked = saved["answer"]
-    for rid, sha, clue in checked.get("clues", []):
-        store.save_clue(rid, sha, clue)
+    for rid, key, clue in checked.get("clues", []):
+        store.save_clue(rid, key, clue)
     hits = checked.get("hits", [])
     added = 0
     if hits:
@@ -228,7 +237,7 @@ def _write_clues(home, store, now, lessons, live, result, by_hand, limit):
             value = clues.get(rid)
             if isinstance(value, str) and value.strip() and answers.kept(value):
                 lesson.clue = tools.clip(value.strip(), 400)
-                rows.append((rid, lesson.sha, lesson.clue))
+                rows.append((rid, lesson.clue_key, lesson.clue))
         if not rows:
             return False
         saved = {"call": name, "answer": {"part": "search", "clues": rows}}
@@ -331,8 +340,8 @@ def _semantic(home, store, now, lessons, pieces, result):
         model = provider.model_id
         store.set_meta("search_model", model)
 
-    def vectors(raw, query=False):
-        texts = {key: redact(text)[0] for key, text in raw.items()}
+    def vectors(texts, query=False):
+        """Look up or embed already redacted text."""
         # Keep piece ids intact for session removal and age-based expiry.
         # Only long texts need to bypass pre-splitting cache entries.
         models = defaultdict(list)
@@ -351,12 +360,20 @@ def _semantic(home, store, now, lessons, pieces, result):
     queries = {}
     ids = list(lessons)
     for role in ("trigger", "clue"):
+        wrap = gemini.format_query_text if role == "trigger" else gemini.format_document_text
         for i in range(0, len(ids), gemini.MAX_BATCH):
-            keys = {f"{role}:{rid}:{lessons[rid].sha}": rid for rid in ids[i:i + gemini.MAX_BATCH]
-                    if role == "trigger" or lessons[rid].clue}
-            inputs = {key: lessons[rid].query if role == "trigger" else lessons[rid].clue
-                      for key, rid in keys.items()}
-            for key, vector in vectors(inputs, role == "trigger").items():
+            keys, texts = {}, {}
+            for rid in ids[i:i + gemini.MAX_BATCH]:
+                lesson = lessons[rid]
+                text = lesson.query if role == "trigger" else lesson.clue
+                if not text:
+                    continue
+                # A replacement answer can differ even for the same writer input.
+                text = redact(text)[0]
+                digest = hashlib.sha256(wrap(text).encode()).hexdigest()
+                key = f"{role}:{rid}:{digest}"
+                keys[key], texts[key] = rid, text
+            for key, vector in vectors(texts, role == "trigger").items():
                 queries[keys[key], role] = vector
 
     if not queries:
@@ -364,7 +381,7 @@ def _semantic(home, store, now, lessons, pieces, result):
     # Keep just one number per comparison, in the order of the pieces.
     scores = {pair: array("d") for pair in queries}
     for i in range(0, len(pieces), gemini.MAX_BATCH):
-        block = {p.id: p.text for p in pieces[i:i + gemini.MAX_BATCH]}
+        block = {p.id: redact(p.text)[0] for p in pieces[i:i + gemini.MAX_BATCH]}
         rows = vectors(block)
         for pair, query in queries.items():
             allowed = lessons[pair[0]].eligible

@@ -51,9 +51,9 @@ def is_occasion(event: Mapping[str, Any]) -> bool:
 
 
 def text_sha(record: Record) -> str:
-    """The words a search looks for: a reworded lesson is searched again."""
+    """Both lesson sections judged in a search. A rewording needs another search."""
     sections = _body_sections(record)
-    words = ([sections.get("Trigger", "")] if record.type == "behavior"
+    words = ([sections.get("Trigger", ""), sections.get("Instruction", "")] if record.type == "behavior"
              else [sections.get("Fact", ""), sections.get("Context", "")])
     return hashlib.sha256(json.dumps(words).encode("utf-8")).hexdigest()[:16]
 
