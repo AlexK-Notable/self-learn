@@ -6,9 +6,9 @@ default, or you may have written the same thing by hand somewhere else.
 The premise check is how self-learn notices. It looks again, every day,
 at what each placed lesson rests on.
 
-It uses no model and decides nothing. When it finds that something has
-changed, it hands the lesson to the steward, which decides that night.
-The check never removes or rewrites a lesson.
+It asks no model for a judgement and decides nothing. When it finds that
+something has changed, it hands the lesson to the steward, which decides
+that night. The check never removes or rewrites a lesson.
 
 Code: `plugins/self-learn/cli/src/self_learn/premises.py` (what a lesson
 rests on and the checks that look again), `premise_sweep.py` (the daily
@@ -30,7 +30,10 @@ recorded:
 - May self-learn still write there?
 - Has someone edited self-learn's section of the file by hand?
 - Is the file every session loads over its word budget?
-- Does something you wrote by hand now say the same thing?
+- Does something you wrote by hand now say the same thing? This is a
+  comparison of words. When the lesson index holds embeddings and a
+  Gemini key is present, the text you added is also sent to Google's
+  embedding model, to compare it with the placed lessons by meaning.
 - Does a newer lesson contradict it?
 
 ## What happens to a difference

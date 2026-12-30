@@ -19,7 +19,7 @@ Code: `plugins/self-learn/cli/src/self_learn/serve.py`, with
 | 1 | **Miner**, at about 03:30: reads the day's sessions and writes pending lessons | yes |
 | 2 | Title comparison: notes a new lesson whose title closely matches a placed one | no |
 | 3 | Registered projects: repairs a registration that breaks the rule of one mode per project | no |
-| 4 | **Premise check**: looks at whether the facts placed lessons rest on still hold | no |
+| 4 | **Premise check**: looks at whether the facts placed lessons rest on still hold | embeddings only |
 | 5 | Maintenance: small daily repairs to what self-learn has placed | no |
 | 6 | **User model**: reads what you typed and updates the model of how you decide | yes |
 | 7 | **Occasions**: finds when placed lessons applied and whether they were followed | yes |

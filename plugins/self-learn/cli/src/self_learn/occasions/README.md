@@ -43,12 +43,14 @@ the agent at that moment (`presence.py`).
 send the lesson somewhere:
 
 - Trouble happened while the agent did not have the lesson; or the agent
-  had it and ignored it in two or more sessions; or the lesson's hook
-  stayed silent when its moment came. The lesson goes to the steward
-  that night, to move, reword or turn into a hook.
-- The situation came up five or more times, the agent never had the
-  lesson, and nothing went wrong. The lesson goes to the overseer, to
-  weigh retiring it.
+  had it and, in two or more sessions, ignored it or ran into the
+  trouble anyway; or the lesson's hook stayed silent when its moment
+  came. The lesson goes to the steward that night, to move, reword or
+  turn into a hook.
+- The situation came up five or more times, in three or more sessions,
+  the agent never had the lesson, and no trouble followed. The lesson
+  goes to the overseer, to weigh retiring it. A moment whose result is
+  unclear does not count towards the five times or the three sessions.
 
 A lesson that simply never came up is reported as "not needed" only when
 enough of the work was read to say so, and that is never by itself a
