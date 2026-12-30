@@ -5,7 +5,6 @@ import argparse
 import contextlib
 from collections import Counter
 import glob
-import hashlib
 import json
 import math
 import os
@@ -22,7 +21,7 @@ from .index.protocol import EmbedProvider
 from .index.related import COSINE_THRESHOLDS, LEXICAL_THRESHOLD
 from .index.rrf import rrf_fuse
 from .index.tokenize import tokenize
-from .index.store import FROM_ENV, index_path, lesson_text
+from .index.store import FROM_ENV, index_path, index_text_hash, lesson_text
 from .index.textquery import embed_documents, embedding_failure_note
 from .index.registry import load_provider
 from .index.vectors import cosine, deserialize
@@ -424,7 +423,7 @@ def _semantic(home: Path, texts: dict[str, str], query: str, provider=FROM_ENV, 
         finally:
             conn.close()
         vectors = {rid: deserialize(blob) for rid, digest, blob in rows
-                   if rid in texts and hashlib.sha256(texts[rid].encode()).hexdigest() == digest}
+                   if rid in texts and index_text_hash(texts[rid]) == digest}
         if not vectors:
             return {}, threshold, "no current vectors for eligible lessons"
         if provider is FROM_ENV:

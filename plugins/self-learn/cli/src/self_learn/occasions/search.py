@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from .. import settings, usage
 from ..compilers import _body_sections
-from ..index import fts5, gemini, protocol, registry, rrf
+from ..index import fts5, gemini, inputs, protocol, registry, rrf
 from ..mining import tools
 from ..primitives import chrono
 from ..scan import redact
@@ -245,9 +245,8 @@ _dot = getattr(math, "sumprod", lambda a, b: sum(map(operator.mul, a, b)))  # Py
 _PRICE = spend._USD_PER_MILLION / 1_000_000
 
 
-def _embed(home, store, now, provider, inputs, query, result):
+def _embed_batch(home, now, provider, texts, query, result):
     """Reserve every attempt. Only the answer can reduce its own charge."""
-    texts = [redact(text)[0] for text in inputs.values()]
     wrap = gemini.format_query_text if query else gemini.format_document_text
     bound = sum(len(wrap(text).encode()) for text in texts)
 
@@ -281,7 +280,7 @@ def _embed(home, store, now, provider, inputs, query, result):
     except Exception:
         # A provider exception can include the request text.
         result["note"] = result["note"] or "The embedding provider failed."
-        return {}
+        return []
     finally:
         tokens = stats.get("prompt_tokens", 0) - before
         if tokens > 0:
@@ -291,9 +290,33 @@ def _embed(home, store, now, provider, inputs, query, result):
                 spend.status(home, now)  # it notes the month's sum as it is now
             except Exception:
                 result["note"] = "Could not confirm the cost of embedding this work."
-    new = dict(zip(inputs, vectors))
-    store.save_vectors(provider.model_id, new)
-    return new
+    return vectors
+
+
+def _embed(home, store, now, provider, missing, models, query, result):
+    """Book each physical batch and cache only complete logical inputs."""
+    try:
+        groups = {key: inputs.parts(text) for key, text in missing.items()}
+    except (ValueError, gemini.GeminiEmbedError):
+        result["note"] = "The embedding input could not be sent."
+        return {}
+    flat = [part for group in groups.values() for part in group]
+    received = []
+    for i in range(0, len(flat), gemini.MAX_BATCH):
+        received.extend(_embed_batch(home, now, provider, flat[i:i + gemini.MAX_BATCH], query, result))
+        if result["note"]:
+            break
+    complete = {}
+    start = 0
+    for key, group in groups.items():
+        end = start + len(group)
+        if end > len(received):
+            break
+        complete[key] = inputs.combine(group, received[start:end])
+        start = end
+    for model, keys in models.items():
+        store.save_vectors(model, {key: complete[key] for key in keys if key in complete})
+    return complete
 
 
 def _semantic(home, store, now, lessons, pieces, result):
@@ -308,12 +331,21 @@ def _semantic(home, store, now, lessons, pieces, result):
         model = provider.model_id
         store.set_meta("search_model", model)
 
-    def vectors(inputs, query=False):
-        saved = store.vectors(model, inputs)
+    def vectors(raw, query=False):
+        texts = {key: redact(text)[0] for key, text in raw.items()}
+        # Keep piece ids intact for session removal and age-based expiry.
+        # Only long texts need to bypass pre-splitting cache entries.
+        models = defaultdict(list)
+        for key, text in texts.items():
+            version = "/parts-v1" if len(text.encode()) > gemini.MAX_TEXT_BYTES else ""
+            models[model + version].append(key)
+        saved = {}
+        for name, keys in models.items():
+            saved.update(store.vectors(name, keys))
         if provider and not result["note"]:
-            missing = {k: text for k, text in inputs.items() if k not in saved}
+            missing = {k: text for k, text in texts.items() if k not in saved}
             if missing:
-                saved.update(_embed(home, store, now, provider, missing, query, result))
+                saved.update(_embed(home, store, now, provider, missing, models, query, result))
         return saved
 
     queries = {}
