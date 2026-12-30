@@ -258,10 +258,12 @@ def _cut(db, path, session, agent, source, entries, sent, settled, now):
 
 def _own_work(cwd):
     # Before recognizable openings, these jobs already used private work
-    # folders. Scheduled jobs can have their own cache root.
+    # folders. Scheduled jobs can have their own cache root. One-turn
+    # calls sent through an account run in "accounts", and a trial's
+    # prompt there has no opening to recognize.
     tail = Path(cwd or "").parts[-4:]
     return (len(tail) == 4 and tail[0] == "self-learn" and re.fullmatch(r"home-[0-9a-f]{8}", tail[1])
-            and tail[2] in ("lesson-titles", "portrait", "occasions") and tail[3] == "work")
+            and tail[2] in ("lesson-titles", "portrait", "occasions", "accounts") and tail[3] == "work")
 
 
 def own_sessions(store):

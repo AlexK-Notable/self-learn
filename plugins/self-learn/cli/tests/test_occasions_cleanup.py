@@ -73,3 +73,12 @@ def test_title_jobs_in_another_private_cache_are_not_projects_named_work(desk):
     with store.Store.open(desk.home) as db:
         pieces.refresh(desk.home, db, NOW)
         assert [p.session for p in db.pieces()] == ["project"]
+
+
+def test_one_turn_calls_sent_through_an_account_are_not_read_as_agent_work(desk):
+    root = desk.tmp / "another" / "self-learn" / "home-12345678"
+    desk.log("trial", "Strike the lessons that cannot have come up", cwd=root / "accounts" / "work", typed=False)
+    desk.log("project", "Strike the lessons that cannot have come up", cwd=desk.shop / "accounts" / "work")
+    with store.Store.open(desk.home) as db:
+        pieces.refresh(desk.home, db, NOW)
+        assert [p.session for p in db.pieces()] == ["project"]

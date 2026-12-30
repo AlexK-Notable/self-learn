@@ -1849,7 +1849,8 @@ Search the month's work after placement, including skipped, failed and
 expired pieces. Exclude duplicates. Remove self-learn sessions from
 the cache, including their search candidates, hits and vectors. Use the
 miner's opening test and the private work folders of jobs that predate
-recognizable openings. A saved search lists candidates for the whole call.
+recognizable openings. The folder where one-turn calls sent through an
+account run is such a folder: a trial's prompt has no known opening. A saved search lists candidates for the whole call.
 Repeat eligible lessons from an affected call unless already searched
 again. Preserve genuine hits. This repair makes the search due on the next
 run, ahead of ordinary rotation and within the usual limits. For a project lesson, use only work in
