@@ -59,8 +59,9 @@ removes the link and only that hook's own entry. The overseer may do the
 same when it places a hook, if `overseer.hook_activation` is on. That
 setting ships off, and off is the rollback.
 
-Claude Code reads its settings when a session starts, so a newly
-registered hook applies to sessions started afterwards.
+self-learn cannot observe Claude Code reloading its settings. A session
+started after the hook is registered has it; whether a session that is
+already running picks it up is not checked.
 
 ## Without a shell
 
