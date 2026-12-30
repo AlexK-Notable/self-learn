@@ -197,7 +197,7 @@ NOT_REPO_TRUTH = {
     "canon_watch._write": "XDG cache: <cache>/premises/canon-watch/, snapshots of the user's hand-written text and the changes seen",
     "rule_evidence._discard_broken": "XDG cache: <cache>/skill-loads/rule-evidence.sqlite3, rebuilt from transcripts only on confirmed damage",
     "skill_loads._save_state": "XDG cache: <cache>/skill-loads/state.json, the skill-load sweep's per-transcript byte offsets and observed_since (S-248); never ledger truth",
-    "premise_sweep._canon_semantic": "XDG cache: <cache>/premises/canon-watch/semantic-<sha>.json, one change's embedding neighbours",
+    "premise_sweep._canon_semantic": "XDG cache: <cache>/premises/canon-watch/semantic-<sha>.json, one change's embedding vector (S-306)",
     # U-cleanup-B (§8.1): worker.write_settings_file is DELETED — the batch
     # round no longer writes a settings file at all (settings=None for the
     # real sdk seam; see WS1 in test_worker_contract.py). No exemption
