@@ -1,14 +1,42 @@
 # self-learn
 
-A capture → triage → route system for lessons learned in Claude Code
-sessions. Lessons accumulate inertly in a git-backed ledger
-(`~/.self-learn`), a background analyst proposes routings, and a
-human-gated review compiles approved lessons into the places future
-sessions actually load: SKILL.md managed sections, CLAUDE.md, reference
-files, deterministic PreToolUse guard scripts, and new-skill scaffolds.
+self-learn keeps the lessons from your Claude Code sessions and puts each
+one where later sessions will load it. When you correct an agent, state a
+lasting preference, or hit a trap that will come up again, the lesson is
+written into a git-backed ledger (`~/.self-learn`). A background service
+then decides what to do with it: place it in a `CLAUDE.md`, a path-scoped
+rule file, a skill's `SKILL.md`, or a PreToolUse hook script; or reject,
+defer or retire it. Every decision is recorded with its evidence and
+reasoning, and you can read and overturn any of them.
+
+## How it works
+
+One resident process (`self-learn serve`, the `self-learn-host` service)
+works through these jobs each night, one at a time:
+
+| Job | What it does | Ships |
+|---|---|---|
+| Miner | Reads the day's Claude Code sessions, one model call per session, and writes what it finds as pending lessons. `self-learn teach` captures one by hand at any time. | on |
+| Premise check | Code only, no model. Checks daily whether the facts each placed lesson rests on still hold, and hands the ones that changed to the steward. | on |
+| User model | Reads what you typed and keeps a written model of how you decide. The steward and the overseer read it before deciding. | on |
+| Occasions | Reads agents' work for moments where a placed lesson applied, and whether it was followed. About once a week it searches for lessons that never come up. | nightly reader off, weekly search on |
+| Steward | Decides every waiting lesson: place, reject, defer, retire, reword, merge or move. What it cannot settle it parks for the overseer. | off |
+| Overseer | Weekly. Reviews the steward's decisions, settles the parked ones, maintains the lesson catalogue and its skills, and asks you the few questions only you can answer. | off |
+
+A model proposes and code applies. The miner's answer is checked item by
+item before a lesson is written, and the steward and the overseer write
+each decision as a case (question, evidence, reasoning) with a sheet of
+changes that code validates and applies under the ledger's lock. No agent
+edits a `CLAUDE.md`, a skill or a hook directly.
+
+The steward and the overseer ship switched off (`steward.enabled`,
+`overseer.enabled`). Until you switch them on, lessons stay pending and
+you decide them yourself, in `/self-learn:review` or the web UI. What
+needs you, and what was decided for you, is in the inbox
+(`self-learn attention`, or the web UI's Inbox page).
 
 **This repo is the PRODUCT** — CLI, plugin (skill + commands + hooks),
-spec corpus, and the nightly transcript-miner units. It is a tool unto
+web UI, spec corpus, and the systemd units. It is a tool unto
 itself: nothing is committed here except work specific to its own
 development. Your lessons live in your ledger; compiled output lands in
 your own registered host repos (doc 13 §7.3 D1). A checkout of this repo
@@ -24,17 +52,29 @@ compiler write skills into the product, which is what D1 forbids.
 
 ```
 plugins/self-learn/
-  cli/                  the Python CLI (uv project; `uv run pytest -q`)
-                        cases/statements/user_model — the decision-case store,
-                        the user-statement store, and the model of the user (S-65)
+  cli/                  the Python CLI (uv project; `scripts/suite` runs its tests)
+                        serve.py — the resident host process and its nightly job order
+                        miner.py + mining/ — the transcript miner (doc 12)
                         steward.py + steward_prompt.py — the nightly steward runner (S-29 as amended)
                         overseer/ — the weekly overseer runner, population sampler,
-                        hook-activation path, question conversation, and catalogue-health
-                        checks (S-66)
+                        skill discovery and writing, hook-activation path, question
+                        conversation, and catalogue-health checks (S-66)
+                        occasions/ — finding when placed lessons applied: the nightly
+                        reader, its second look, and the weekly search (S-263)
+                        premises.py + premise_sweep.py — the daily premise check (S-104)
+                        portrait/ + user_model.py — the nightly reading of the user's
+                        conversations and the model of the user (S-253)
+                        cases/statements — the decision-case store and the
+                        user-statement store (S-65)
+                        accounts/ + usage/ — which account answers a one-turn model
+                        call, monthly limits, and the usage database (02 §3a.22)
+                        index/ — the lesson index and embeddings behind `select`
+                        attention*.py — the inbox: what needs you, what was decided for you
                         notices.py — one-line project notices shown at session start,
                         only inside the project they name (S-106)
-  ui/                    the G-3 web adjudication surface (uv project; localhost, systemd service)
-  skills/self-learn/    SKILL.md + references (routing doctrine, card registry, steward method)
+  ui/                    the G-3 web UI (uv project; localhost, systemd service)
+  skills/self-learn/    SKILL.md + references (routing doctrine, card registry, and the
+                        written methods the miner, steward and occasions reader follow)
   commands/             /self-learn:review, /self-learn:teach, /self-learn:overseer
   hooks/                self-learn-pending.sh (SessionStart pending-count line;
                         also names any older overseer questions still waiting, and
@@ -46,14 +86,18 @@ plugins/self-learn/
   scripts/self-learn-notify    ~/.local/bin desktop notifier (swaync action → self-learn-ui-open)
   scripts/self-learn-tray      ~/.local/bin tray icon (StatusNotifierItem; system python + Gio; opens the inbox)
   assets/tray/                 the tray's four icons (idle, new, needs-you, broken)
-docs/specs/self-learn/  the ratified spec corpus (00–13 + fixtures + reviews)
-systemd/                self-learn-host.service (resident host process: nightly mine at
-                        03:30 + steward; weekly overseer)
-                        self-learn-ui.service (G-3 surface, resident web server)
+docs/specs/self-learn/  the ratified spec corpus (docs 00–22 + fixtures + reviews)
+docs/                   windows.md, windows-tester-checklist.md, ui-data-flow.md
+systemd/                self-learn-host.service (resident host process: the nightly jobs
+                        listed under "How it works", starting with the mine at 03:30,
+                        and the weekly overseer)
+                        self-learn-ui.service (G-3 surface; exits by itself after about
+                        ten idle minutes and is started again on demand)
                         self-learn-tray.service (the tray icon; needs only the session bus)
                         self-learn-miner.{service,timer} (legacy timer route, opt-in via --legacy-miner; superseded by the host service)
                         self-learn-overseer.{service,timer} (S-66 timer-topology pair; always
-                        linked, never enabled — the primary path is the host service's fourth job)
+                        linked, never enabled — the primary path is the host service's own
+                        overseer job)
 install.sh              idempotent live-symlink deploy (shims, hooks, skill, commands, units); --dry-run, --legacy-miner, --help
 ```
 
@@ -164,21 +208,40 @@ option and how to undo it, a feature-by-feature comparison with Linux, and
 the known limits. [`docs/windows-tester-checklist.md`](docs/windows-tester-checklist.md)
 is a checklist for a person testing it on a real Windows 11 desktop.
 
-## G-3 surface — web adjudication UI
+## G-3 surface — the web UI
 
-A localhost-only web app for reviewing and routing pending lessons — the
-richer alternative to `/self-learn:review` inside a Claude Code session
-(same underlying CLI verbs; see `plugins/self-learn/skills/self-learn/SKILL.md`
-for how the two venues relate). It runs as a resident `systemd --user`
+A localhost-only web app for seeing what self-learn did and stepping in
+where you want to. Its pages:
+
+| Page | What it shows |
+|---|---|
+| Today (`/`) | Lessons waiting to be decided, placed rules seen again, open follow-ups, and the state of the nightly jobs |
+| Inbox | What needs your answer, and what was decided for you (with undo) |
+| Decisions | The steward's and the overseer's decisions, each with its evidence and reasoning |
+| Lessons | Every lesson: active, waiting, postponed, retired, replaced, rejected |
+| Weekly reports | The overseer's reports and their questions |
+| Health | Counts on the lesson catalogue and its use |
+| You | The model of how you decide, and where it came from |
+| Settings | Every setting with its value, where the value comes from, and an editor |
+
+Deciding a pending lesson by hand works here too, as the richer
+alternative to `/self-learn:review` inside a Claude Code session (same
+underlying CLI verbs; see `plugins/self-learn/skills/self-learn/SKILL.md`
+for how the two venues relate). The server runs as a `systemd --user`
 service (the server is the single instance; multiple browser tabs/windows
 are concurrent readers of one process) bound to `127.0.0.1` only, and
-presents as a dedicated, chromeless browser app window.
+presents as a dedicated, chromeless browser app window. It exits by
+itself after about ten idle minutes; `self-learn-ui-open` or the tray
+icon starts it again, so `inactive (dead)` in `systemctl status` is
+normal. Its pages need a token cookie the launcher sets, so open it with
+the launcher rather than typing the address.
 
 ### Launch
 
 ```bash
 self-learn-ui-open                    # starts the service if needed, opens/focuses the window
 self-learn-ui-open --record <id>      # deep-link straight to one record's Detail page
+self-learn-ui-open --page /inbox      # open the inbox (what the tray's left click does)
 ```
 
 or, to run the service directly without the launcher's window handling:
@@ -196,31 +259,42 @@ configured port) in any browser.
 
 Single keys only, no chords — the browser keeps ownership of Ctrl+W/T/N/L,
 so the keymap is designed to never train your hand toward them. Keys are
-inert while focus is in a text input.
+inert while focus is in a text input. `?` on any page shows that page's
+full list; the table in `plugins/self-learn/ui/src/self_learn_ui/keymap.py`
+is the one source.
+
+On the review pages (Today, a bucket, a lesson's Detail page):
 
 | Key | Action |
 |---|---|
-| `j`/`k`, arrows | move within a list |
-| `Enter`/`l` | drill in |
-| `Esc`/`h` | up a level (`Esc` in an active pane interrupts first) |
-| `a` | route (approve) |
-| `d` | reject (deny) |
+| `w`/`s`, up/down arrows | move within a list |
+| `Enter`/`d`/right arrow | open |
+| `Esc`/`a`/left arrow | back, up a level (`Esc` in an active pane interrupts first) |
+| `e` | approve (route) |
+| `x` | deny (reject) |
 | `f` | defer |
 | `g` | retire |
-| `i` | iterate (open the adjudication pane) |
-| `o` | cycle override destination |
+| `i` | iterate (open the agent pane) |
+| `o` | cycle destination |
 | `n` | attach/edit a note |
-| `t`/`c` | tolerate / confirm, on an "is it holding?" recurrence row |
+| `b` | show or hide the miner's episode brief |
+| `t`/`c`/`k` | tolerate / confirm / dismiss, on a "seen again" row |
+| `m` | still holding, on a decided lesson |
+| `p` | open the bucket's chat pane |
+| `y` | review the agent's proposal |
 | `r` | retry the pane |
 | `q` | (pane focused) close the split — ends the session |
-| `?` | help overlay (full keymap reference) |
+| `?` | help overlay |
 
-*(`g` was labelled "graduate" before the 2026-09-13 rename; the key and
-its shortcut are unchanged, only the display word is.)*
+A key that decides something **arms** the action bar (showing exactly
+what will run); `Enter` executes, any other key disarms — one extra
+keystroke, zero confirmation dialogs.
 
-Resolution keys **arm** the action bar (showing exactly what will run);
-`Enter` executes, any other key disarms — one extra keystroke, zero
-confirmation dialogs.
+The inbox has its own keys: `j`/`k` next and previous item, `Enter`
+open, `1`–`4` pick an option, `r` write your own answer, `a` ask about
+the item, `u` undo a decided item, `s` mark all seen. There a key never
+settles anything: it opens a panel that says what will happen, with
+Cancel focused, and you press Tab to reach Confirm, then Enter.
 
 ### Environment variables
 
@@ -233,6 +307,8 @@ confirmation dialogs.
 | `SELF_LEARN_PANE_BUDGET_USD` | `1.00` | per-session cost cap for the pane; the setting `pane.max_budget_usd` comes first |
 | `SELF_LEARN_PANE_MAX_TURNS` | `15` | per-session turn cap for the pane; the setting `pane.max_turns` comes first |
 | `SELF_LEARN_PANE_ENGINE` | `sdk` | `sdk` is the only built engine; `cli` exits with "engine not built" — it is specced (09 §4.1) but not implemented in this milestone |
+| `SELF_LEARN_UI_IDLE_EXIT_SECONDS` | `600` under the systemd unit | idle time before the server exits by itself; unset in a foreground `serve` means it never does; `0` or less disables |
+| `SELF_LEARN_UI_MONITOR` | *(unset)* | launcher-only — `self-learn-ui-open` puts the app window on the named monitor. Never read by the server. |
 
 ### Pane engine note
 
@@ -245,15 +321,33 @@ subprocess-based engine satisfying the same event protocol; it is not
 built yet, so setting `SELF_LEARN_PANE_ENGINE=cli` is a deliberate,
 documented no-op-with-explanation, not a silent fallback.
 
-### Invocation backend and settings (CLI surfaces)
+### Model calls, accounts and settings (CLI)
 
-The five CLI surfaces that invoke a model — worker, miner, analyst,
-steward, and overseer — run behind one seam as in-process
-`claude_agent_sdk` sessions. `sdk` is the only backend
+Model calls are of two kinds.
+
+**Agent sessions** — the miner, the steward, the overseer, the inbox's
+"ask" agent, the analyst that picks a destination for `teach --route`,
+and the retired drafting worker — run behind one seam as in-process
+`claude_agent_sdk` sessions on your Claude Code login (the surfaces are
+listed in `invocation/contract.py`, `SURFACES`). `sdk` is the only backend
 (`invocation/registry.py`, `KNOWN_BACKENDS`); the former `cli` backend (a
 `claude -p` subprocess) was removed in U-cleanup, and a stale `cli` setting
 is reported and `sdk` used. A second, orthogonal, install-wide switch
-selects the `provider` (`anthropic` or `bedrock`).
+selects the `provider` (`anthropic` or `bedrock`). Each has its own model
+setting (`models.miner`, `models.steward`, `models.overseer`, …).
+
+**One-turn jobs** — the occasions reader and its second look, the reading
+behind the You page, lesson and report titles, and summaries — take no
+tools and go through `accounts/` (02 §3a.22). `accounts.order` names
+which account is tried first: an Anthropic API key
+(`SELF_LEARN_ANTHROPIC_API_KEY`), the Claude Code login, and, only for a
+job you have opened to it after a trial (`accounts trial`,
+`accounts.opened`), an OpenAI or Gemini key. Each key has a monthly
+dollar limit that is a setting, a job falls to the next account when one
+is used up or fails, and every call is recorded in the usage database
+(`self-learn usage status`). `self-learn doctor accounts` shows which
+keys are present, what each account has spent, and which jobs may use
+it. With no keys set, everything runs on the login.
 
 Operator-facing settings live in one registry (U-settings). `self-learn
 doctor settings` lists every setting with its value and source — built-in
@@ -436,10 +530,14 @@ context distribution. Development-set tuning figures are not quality forecasts.
 - Tests: `plugins/self-learn/cli/scripts/suite` (the sanctioned CLI runner:
   one pytest-xdist run; `SUITE_WORKERS=N` caps the workers) or, for one
   file, `cd plugins/self-learn/cli && uv run pytest -q tests/<file>.py`.
-  UI: `cd plugins/self-learn/ui && uv run pytest -q` — the browser tests need
-  Playwright's Chromium and FAIL loudly when it is absent; set
-  `SELF_LEARN_UI_NO_BROWSER=1` to opt out of them explicitly.
-- Self-check: `self-learn --selftest`
+  UI: `plugins/self-learn/ui/scripts/suite` (takes the same `SUITE_WORKERS`)
+  or, for one file, `cd plugins/self-learn/ui && uv run pytest -q tests/<file>.py`
+  — the browser tests need Playwright's Chromium and FAIL loudly when it
+  is absent; set `SELF_LEARN_UI_NO_BROWSER=1` to opt out of them explicitly.
+- Self-check: `self-learn --selftest`; `self-learn doctor settings`,
+  `doctor invocation` and `doctor accounts` are the read-only health views.
+- `CLAUDE.md` holds the working rules for anyone, human or agent, changing
+  this repository; [`CONTRIBUTING.md`](CONTRIBUTING.md) covers contributions.
 - **No autosync on this repo** (13 §7.3 D3) — commit and push manually.
 - The spec corpus in `docs/specs/self-learn/` is the authority; code
   follows it, and substantive changes land with a README revision-log
