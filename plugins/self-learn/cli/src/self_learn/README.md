@@ -192,7 +192,8 @@ What needs your answer, and what was decided for you.
 | `usage/` | The record of what every call used. **Has a README.** |
 | `provider.py` | Settings for running through Amazon Bedrock |
 | `brief_file.py` | A session's standing instructions, as a file |
-| `reader_prompt.py`, `prompt_platform.py` | Shared pieces of the instructions agents are sent |
+| `reader_prompt.py` | The fixed opening and headings of the occasions reader's message, shared with account trials |
+| `prompt_platform.py` | Says whether agents are sent the Windows wording of their instructions |
 
 ## Finding lessons
 
