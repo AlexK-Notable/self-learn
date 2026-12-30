@@ -1,8 +1,32 @@
 name: CI
 
+# A push or pull request that changes documentation only starts no run.
+# Documentation is what people read and nothing loads: the READMEs,
+# every README.md under plugins/self-learn (the plugin's and each module's),
+# CONTRIBUTING.md, CLA.md, CLAUDE.md, LICENSE, and Markdown under docs/ (the
+# spec corpus included). A skill's SKILL.md, its references and the slash
+# commands are Markdown too, but agents and the code load them, so they are
+# product and run everything. One changed file outside this list runs it all.
 on:
   push:
+    paths-ignore:
+      - README.md
+      - CONTRIBUTING.md
+      - CLA.md
+      - CLAUDE.md
+      - LICENSE
+      - plugins/self-learn/**/README.md
+      - docs/**/*.md
+  # The same list as for a push; keep the two alike.
   pull_request:
+    paths-ignore:
+      - README.md
+      - CONTRIBUTING.md
+      - CLA.md
+      - CLAUDE.md
+      - LICENSE
+      - plugins/self-learn/**/README.md
+      - docs/**/*.md
   workflow_dispatch:
     inputs:
       windows_full_suite:

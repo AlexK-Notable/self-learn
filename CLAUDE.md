@@ -236,6 +236,13 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   batch (plus the UI suite when UI files changed). Never `--force` or
   `--force-with-lease` on a published branch, never push a dirty tree, never push
   someone else's branch or a detached HEAD.
+- A push or pull request that changes documentation only starts no CI run (S-308): the
+  `paths-ignore` list at the top of `.github/workflows/ci.yml` says what counts (the READMEs,
+  `CONTRIBUTING.md`, `CLA.md`, `CLAUDE.md`, `LICENSE`, Markdown under `docs/`). `SKILL.md`,
+  the skill's references and the slash commands are product and run everything. No check
+  reports on such a commit, so only someone the branch rule lets bypass can push it to
+  master. Tests that read documentation files run with the next code change, so read a
+  documentation change over before pushing it.
 - Before pushing paths the remote has not seen, scan the outgoing diff's added
   lines for tokens, secrets, and absolute home paths, and test the count rather
   than printing it.
