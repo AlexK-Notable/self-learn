@@ -1121,8 +1121,10 @@ unknown project buckets remain eligible. Skill scope requires a matching
 Skill call or `skills/<name>/` in the session. Superseded rules are excluded.
 
 In-memory FTS5 scores are normalized against the query's own score. If the
-lesson index is hybrid, non-empty work documents are embedded in one batch and
-compared with the rules' stored vectors, then ranks are fused with RRF.
+lesson index is hybrid, embed non-empty work documents in batches (02 §3a.7).
+For each rule use the highest cosine among a stretch's parts. Keep one
+word score for the whole stretch, fuse ranks by stretch with RRF and report
+the original turn and line range even when only the last part matched (S-306).
 No provider or an embedding failure degrades to lexical-only and is
 reported in `FlagResult.mode/note`. A flag needs normalized lexical score
 at least 0.30 or cosine at least 0.75. At most two stretches per rule and
@@ -1828,7 +1830,9 @@ With `occasions.search_enabled` on (the default), try once every seven days,
 even while the nightly reader is off. Look for every lesson in use with no
 occasion in the past 30 days since its current placement. Start with lessons
 never tried in their current wording, then the ones waiting longest since
-the last try. An unsuccessful judgement leaves the search unfinished. It
+the last try. Both sections count for attempts and completed searches.
+Earlier searches keyed only by Trigger therefore need a fresh turn (S-306).
+An unsuccessful judgement leaves the search unfinished. It
 comes after untried lessons and ahead of successes from the same run.
 A judge accepting the same undecided pair again also counts as a try.
 Clear any one-off priority for that lesson and leave the search unfinished.
@@ -1862,8 +1866,11 @@ The judge goes by the reader's rules on what counts and how it went (§15,
 only for a piece cut at the very spot that would decide it.
 
 The agent writes examples for the lessons being searched, up to 100 per call.
-Keep each with the lesson's wording hash and ask again when the wording
-changes. Keep the examples that arrive. For any missing one, search with the
+Keep each clue by lesson id and a hash of the clue instructions and the
+exact lesson row sent to the writer, including both displayed sections
+and any skill name. Ask again if either the instructions or that row changes.
+Save this key with the answer so recovery uses the original inputs. Earlier
+lesson-only keys cannot supply clues. For any missing one, search with the
 trigger and keywords, and ask for the example again on the next search.
 These calls are in addition to `occasions.search_calls` (default 6),
 each judging up to 100 lesson and piece pairs. Which account answers is decided as for every
@@ -1887,7 +1894,12 @@ toward the estimate of missed occasions. Searching never changes read coverage.
 Gemini embeddings cost $0.20 per million tokens, about $1.60 for the measured
 month. The separate `occasions.embed_monthly_usd` limit defaults to $10 per
 UTC month. Zero stops new embeddings. Reuse saved 1,536-dimensional vectors
-and embed missing work newest first, with redacted text only. Use the bulk
+and embed missing work newest first, with redacted text only. Cache each
+lesson vector by model, lesson id, role and hash of the wrapped text for
+that role. A replacement clue gets its own vector even for the same prompt.
+Keep each piece's id and line numbers. Long texts use the combined vector
+from 02 §3a.7 and a separate cache version. Charge each batch of parts,
+including every wrapper, and cache only complete texts (S-306). Use the bulk
 profile for queries and documents. Before each request, including a retry,
 check the remaining allowance and record one token per UTF-8 byte including
 instructions. Replace that attempt's estimate with the reported count even

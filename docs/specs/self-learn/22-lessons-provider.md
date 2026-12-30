@@ -132,11 +132,12 @@ rather than categorically unusable; it is not a semantic applicability oracle.
 
 Read cached embeddings only when their text hash matches the current lesson text.
 Measure the task alone and, when context exists, the task plus bounded context
-in one batch using the provider's **query** template;
-lesson/draft comparisons elsewhere retain their document template. The bounded
-interactive call uses one attempt and at most five seconds of HTTP timeout.
-At most two query vectors are requested, in one Gemini HTTP request; without
-context, only one. The outer provider wait is also bounded. Compare only the same model.
+using the provider's **query** template. Lesson and draft comparisons elsewhere
+retain their document template. Use one vector per query, combining long
+inputs separately for each query as in 02 §3a.7 (S-306). One Gemini HTTP
+request carries both queries unless their parts together exceed 100.
+Each request uses one attempt and at most five seconds of HTTP timeout.
+The outer provider wait is also bounded. Compare only the same model.
 For Gemini task queries use cosine 0.70; its existing 0.75 lesson-pair threshold
 continues unchanged elsewhere. Other registered models retain their existing
 thresholds; an unregistered model cannot qualify semantic results. These are
