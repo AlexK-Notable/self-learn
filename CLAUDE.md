@@ -29,6 +29,11 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
 - `systemd/` — the host, UI, and legacy miner units. `install.sh` deploys everything
   as live symlinks and deliberately never enables a unit; that is a separate step
   (the human's, or an agent's under the user's standing grant, below).
+- Each folder of code has a plain-language `README.md` (what the module is for, what each
+  file does); `plugins/self-learn/cli/src/self_learn/README.md` maps the package by job, and
+  `docs/modules/` has a page for each subject spread over several large files. A
+  scheduled cloud agent corrects them daily by pull request, so a code change need not
+  touch them, but a change that adds or removes a file may update its folder's README.
 - Scratch (audit reports, handoffs, one-off scripts) goes in an untracked `misc/`
   directory rather than a temp directory, and stays out of commits.
 

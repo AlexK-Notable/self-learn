@@ -50,6 +50,13 @@ compiler write skills into the product, which is what D1 forbids.
 
 ## Layout
 
+Each folder of code has a `README.md` of its own that says in plain words
+what the module is for and what each file in it does. Start with
+`plugins/self-learn/cli/src/self_learn/README.md`, which maps the whole
+package by job. Subjects spread over several large files, such as the
+steward, hooks, the inbox and settings, each have a page in
+`docs/modules/`.
+
 ```
 plugins/self-learn/
   cli/                  the Python CLI (uv project; `scripts/suite` runs its tests)

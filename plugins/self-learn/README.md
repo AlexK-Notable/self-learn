@@ -27,7 +27,7 @@ install`):
 | Runtime path | → repo source | Purpose |
 |---|---|---|
 | `~/.claude/skills/self-learn` | `plugins/self-learn/skills/self-learn/` | native skill activation |
-| `~/.claude/commands/self-learn` | `plugins/self-learn/commands/` | `/self-learn:teach`, `/self-learn:review` |
+| `~/.claude/commands/self-learn` | `plugins/self-learn/commands/` | `/self-learn:teach`, `/self-learn:review`, `/self-learn:overseer` |
 | `~/.local/bin/self-learn` | `plugins/self-learn/scripts/self-learn` | the CLI (uv wrapper over `cli/`) |
 
 `install.sh` also runs `uv sync` for `plugins/self-learn/cli/`. `--dry-run`
@@ -147,12 +147,12 @@ renders every read count as ABSENT — never as a false zero.
 | `SELF_LEARN_ANALYST_MODEL` | `sonnet` | model for the one-shot `teach --route` analyst |
 | `SELF_LEARN_ANALYST_TIMEOUT` | `120` | analyst timeout, seconds |
 | `SELF_LEARN_MEMORY_DIR` | (unset — required) | `import --memory` / `prune-memory` target dir; no default, both verbs refuse without it |
-| `SELF_LEARN_WORKER_MODEL` | `sonnet` | model for the background worker's analysis pass |
-| `SELF_LEARN_COALESCE_SECS` | `600` | worker kick coalescing window, seconds |
+| `SELF_LEARN_WORKER_MODEL` | `sonnet` | model for the drafting worker's analysis pass (the worker is retired: it runs only with `worker.enabled` on) |
+| `SELF_LEARN_COALESCE_SECS` | `600` | worker kick coalescing window, seconds (same condition) |
 | `SELF_LEARN_WORKER_AUTOKICK` | (unset) | set `0` to disable teach/import auto-kick (test suites) |
 | `SELF_LEARN_MINER` | (unset) | set `0` to disable the transcript miner entirely (runs + watchdog + staleness alarm) |
 | `SELF_LEARN_MINER_AUTOKICK` | (unset) | set `0` to disable only the >24 h verb watchdog spawn |
-| `SELF_LEARN_MINER_MODEL` | `sonnet` | model for the miner's contained reader pass |
+| `SELF_LEARN_MINER_MODEL` | `sonnet` | model for the miner's calls, one per session read |
 | `SELF_LEARN_MINE_CAP_PER_SESSION` | `2` | landings allowed per scanned session (use-scaled cap) |
 | `SELF_LEARN_MINE_CAP_MAX` | `15` | absolute landing ceiling per run |
 | `SELF_LEARN_MINE_PENDING_GATE` | `25` | miner lands nothing while total pending ≥ this |
@@ -171,11 +171,15 @@ UI's `/settings` page edits the same registry.
 
 ## Transcript miner (doc 12) — nightly scheduling
 
-The miner is the third capture producer: it walks session transcripts,
-digests them structurally, runs one contained SDK reader session (same
-write-restriction posture as the worker, pointed at a cache spool), and
-lands `source: session` records in `pending/` — capped, secret-scanned,
-never routed. Since U-engine (2026-08-27) the nightly run is scheduled by the resident
+The miner is a capture producer alongside `teach` and `import`: it reads
+the Claude Code session transcripts that have new text and makes one
+contained model call per session, four at a time (the session engine,
+S-91; the earlier digest engine was retired on 2026-11-12). Each call is
+given an outline of the session — everything the person typed in full,
+agent messages shortened — and opens the parts it needs. Code then checks
+every item of the answer (the quote is in the session, the moment was not
+judged on an earlier night, the secret scan) and lands `source: session`
+records in `pending/` — capped, never routed. Since U-engine (2026-08-27) the nightly run is scheduled by the resident
 host process, `self-learn-host.service` (`self-learn serve`; 03:30,
 mirroring the legacy timer). `install.sh` always links that unit into
 `~/.config/systemd/user/` (or `$XDG_CONFIG_HOME/systemd/user/` if that
@@ -209,7 +213,7 @@ run older than 36 h as stale, and a mine job with no completed run in
 without waiting for it with `self-learn mine kick`, which is what the web
 UI's "Run now" does: the host process runs it when it is up; inspect runs
 with `self-learn mine status` (the run journal answers what was caught,
-skipped, folded, and clipped — the same data the future web UI reads).
+skipped, folded, and clipped — the same data the web UI reads).
 
 ## Troubleshooting
 
