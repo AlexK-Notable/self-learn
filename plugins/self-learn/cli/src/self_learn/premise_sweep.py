@@ -946,41 +946,48 @@ CANON_COSINE_BAR = 0.80
 
 
 def _canon_semantic(home: Path, cache_dir: Path, change: "Any", wanted: set[str]) -> dict[str, float]:
-    """``lesson id -> cosine`` for the placed lessons the lesson index puts
-    at or above :data:`CANON_COSINE_BAR` to *change*'s text. Asked once per
-    change (one embedding call) and kept in the cache; an index with no
-    embeddings, or a failed call, gives ``{}`` and is asked again next sweep."""
-    from . import canon_watch
+    """Cache the change vector, then score the current placements on every sweep."""
+    import math
+    from contextlib import closing
 
-    kept = canon_watch.watch_dir(cache_dir) / f"semantic-{change.sha}.json"
+    from . import canon_watch, usage
+    from .index import textquery
+    from .index.store import LessonIndex
+    from .index.vectors import cosine
+    from .scan import redact
+
     try:
-        found = json.loads(kept.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        found = None
-    if not isinstance(found, dict):
-        from .index import textquery
-        from .index.store import HYBRID, LessonIndex
-
+        index = LessonIndex.open_existing(home)
+        if index is None:
+            return {}
+        with closing(index):
+            model = index.model_id()
+            vectors = {rid: v for rid, v in index.record_vectors().items() if rid in wanted}
+        if not model or not vectors:
+            return {}
+        text = redact(change.text)[0]
+        digest = hashlib.sha256((model + "\0" + text).encode()).hexdigest()
+        kept = canon_watch.watch_dir(cache_dir) / f"semantic-{digest}.json"
         try:
-            index = LessonIndex.open_existing(home)
-            if index is None:
+            vector = json.loads(kept.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            vector = None
+        if not (isinstance(vector, list) and len(vector) == len(next(iter(vectors.values())))
+                and all(isinstance(x, (int, float)) and math.isfinite(x) for x in vector)):
+            provider, _ = textquery.load_provider()
+            if provider is None or provider.model_id != model:
                 return {}
-            result = textquery.nearest_text(index, change.text, limit=40)
-        except Exception:  # noqa: BLE001 -- no index: the word match stands alone
-            return {}
-        if result.mode != HYBRID:
-            return {}
-        found = {
-            hit.id: round(float(hit.cosine), 3)
-            for hit in result.hits
-            if hit.cosine is not None and hit.cosine >= CANON_COSINE_BAR
-        }
-        try:
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            fsops.atomic_write(kept, json.dumps(found) + "\n", fsync=False, preserve_mode=False)
-        except OSError:
-            pass
-    return {rid: float(score) for rid, score in found.items() if rid in wanted}
+            with usage.step("index.embed-text", home=home):
+                vector = textquery.embed_documents(provider, [text], interactive=True)[0]
+            try:
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                fsops.atomic_write(kept, json.dumps(vector) + "\n", fsync=False, preserve_mode=False)
+            except OSError:
+                pass
+        return {rid: round(score, 3) for rid, v in vectors.items()
+                if (score := cosine(vector, v)) >= CANON_COSINE_BAR}
+    except Exception:  # noqa: BLE001 -- a missing index or failed call leaves the word match
+        return {}
 
 
 def _canon_facts(

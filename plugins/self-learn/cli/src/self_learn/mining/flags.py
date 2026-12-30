@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from .. import hosts, refs, rule_evidence, usage
-from ..index import fts5
+from ..index import fts5, inputs
 from ..index.protocol import EmbedProvider
 from ..index.registry import load_provider
 from ..index.rrf import rrf_fuse
@@ -117,7 +117,7 @@ def flag_rules(index: LessonIndex, stretches: Sequence[Stretch], *, cwd: Path,
     # Keep the Stretch objects so ranked positions still point at their source.
     stretches = [s for s in stretches if s.text.strip()]
     documents = [redact(s.text)[0] for s in stretches]
-    embedded: list[list[float]] = []
+    embedded: list[list[list[float]]] = []
     if mode == HYBRID and candidates and documents:
         if provider is FROM_ENV:
             provider, note = load_provider()
@@ -130,9 +130,12 @@ def flag_rules(index: LessonIndex, stretches: Sequence[Stretch], *, cwd: Path,
         else:
             try:
                 with usage.step("mine.embed-stretches", home=index.home):
-                    embedded = embed_documents(provider, documents, interactive=True)
+                    groups = [inputs.parts(doc) for doc in documents]
+                    flat = [part for group in groups for part in group]
+                    vectors_by_part = iter(embed_documents(provider, flat, interactive=True))
+                    embedded = [[next(vectors_by_part) for _ in group] for group in groups]
                 # Validate against stored dimensions before ranking ANY rule.
-                if any(len(v) != len(embedded[0]) for v in vectors.values()):
+                if any(len(v) != len(embedded[0][0]) for v in vectors.values()):
                     raise ValueError("dimension mismatch")
             except Exception as exc:
                 mode = LEXICAL_ONLY
@@ -154,7 +157,8 @@ def flag_rules(index: LessonIndex, stretches: Sequence[Stretch], *, cwd: Path,
             own = scores.pop("query", 0)
             lexical = {i: min(1.0, s / own) for i, s in scores.items()} if own < 0 else {}
             lex_ids = sorted(lexical, key=lambda i: (-lexical[i], i))
-            cosines = {str(n): cosine(vectors[rid], v) for n, v in enumerate(embedded)}
+            cosines = {str(n): max(cosine(vectors[rid], v) for v in group)
+                       for n, group in enumerate(embedded)}
             sem_ids = sorted(cosines, key=lambda i: (-cosines[i], i))
             ranking = rrf_fuse([lex_ids, sem_ids] if embedded else [lex_ids])
             kept = 0

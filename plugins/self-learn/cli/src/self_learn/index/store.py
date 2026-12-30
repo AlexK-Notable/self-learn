@@ -47,8 +47,8 @@ from ..primitives import chrono
 from ..records import Record
 from ..refs import Ref
 from ..scan import redact
-from . import fts5
-from .gemini import key_present
+from . import fts5, inputs
+from .gemini import MAX_TEXT_BYTES, key_present
 from .protocol import EmbedProvider
 from .registry import load_provider
 from .vectors import VectorStore
@@ -104,6 +104,12 @@ def _sections(body: str) -> dict[str, str]:
         end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
         out.setdefault(m.group(1).strip(), body[m.end():end].strip())
     return out
+
+
+def index_text_hash(text: str) -> str:
+    """Invalidate pre-splitting vectors only for documents that need splitting."""
+    data = text.encode()
+    return hashlib.sha256(data if len(data) <= MAX_TEXT_BYTES else b"parts-v1\0" + data).hexdigest()
 
 
 def lesson_text(record: Record) -> str:
@@ -207,7 +213,7 @@ def collect(home: Path | str) -> tuple[list[LessonDoc], list[str]]:
                     bucket_name=bucket.name,
                     status=record.status,
                     text=text,
-                    text_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                    text_hash=index_text_hash(text),
                     sessions=tuple(sorted(sessions)),
                     uuids=tuple(sorted(uuids)),
                     supersedes=_plain(record.supersedes),
@@ -450,7 +456,7 @@ class LessonIndex:
             need = [d for d in docs if d.id not in have and d.text.strip()]
             try:
                 with usage.step("index.embed-lessons", home=self.home):
-                    vecs = provider.embed([d.text for d in need]) if need else []
+                    vecs = inputs.embed(provider, [d.text for d in need]) if need else []
                 if len(vecs) != len(need):
                     raise RuntimeError(f"provider returned {len(vecs)} vectors for {len(need)} texts")
                 self.vectors.upsert_many(

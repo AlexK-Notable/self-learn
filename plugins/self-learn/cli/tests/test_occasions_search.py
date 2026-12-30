@@ -251,8 +251,8 @@ def test_an_empty_or_held_night_does_not_cost_a_week(home, db, monkeypatch, empt
 
 
 def test_job_distinguishes_a_lost_login_from_a_keyword_search(home, db, monkeypatch):
-    lesson = put(home, status="routed")
-    db.save_clue(RID, states.text_sha(lesson), "review")
+    put(home, status="routed")
+    db.save_clue(RID, search._clue_key(reader.Lessons(home).row(RID)), "review")
     _piece(db, "work")
     fake = FakeBackend([Exits(1, "Not logged in"), _no([RID], 1)])
     monkeypatch.setattr(ask, "_backend", fake)
@@ -435,8 +435,8 @@ def test_a_search_cut_off_is_finished_the_next_night_though_none_is_due(home, mo
 
 
 def test_a_refused_search_is_held_and_still_says_how_it_ranked(home, db, monkeypatch):
-    lesson = put(home, status="routed")
-    db.save_clue(RID, states.text_sha(lesson), "review")
+    put(home, status="routed")
+    db.save_clue(RID, search._clue_key(reader.Lessons(home).row(RID)), "review")
     _piece(db, "work")
     (home / "config.yaml").write_text("occasions:\n  embed_monthly_usd: 0.000001\n")
     monkeypatch.setattr(registry, "load_provider", lambda **kw: (FakeEmbeddingProvider(2), ""))
@@ -490,3 +490,40 @@ def test_only_repeated_weekly_judge_instructions_are_marked(home, db, monkeypatc
         search._ask_all(home, db, NOW, list(range(count)), search.judge_doctrine(), str,
                         lambda *_: True, result, False, count)
     assert [req.cache_prefix for req in asked] == [None, "", ""]
+
+
+@pytest.mark.parametrize("change", ["instruction", "prompt", "context", "replacement"])
+def test_weekly_clue_tracks_writer_input_and_actual_answer(home, db, monkeypatch, change):
+    kwargs = dict(fact="service location", context="lookup") if change == "context" else {}
+    record = put(home, status="routed", **kwargs)
+    _piece(db, "work")
+    provider = FakeEmbeddingProvider(4)
+    monkeypatch.setattr(registry, "load_provider", lambda **kw: (provider, ""))
+    replies = [_clues([RID]), _no([RID], 1), _no([RID], 1)]
+    if change != "replacement":
+        replies.append(Text(json.dumps({"clues": {RID: "read service settings"}})))
+    replies.append(_no([RID], 1))
+    fake = FakeBackend(replies)
+    monkeypatch.setattr(ask, "_backend", fake)
+    assert search.run(home, db, NOW)["searched"] == 1
+    assert "inspect service logs" in provider.calls
+    provider.calls.clear()
+    assert search.run(home, db, NOW + WEEK)["clue_calls"] == 0
+    assert provider.calls == []
+    if change == "instruction":
+        edited = put(home, status="routed", instruction="check the service settings")
+    elif change == "context":
+        edited = put(home, status="routed", fact=kwargs["fact"], context="settings")
+    elif change == "prompt":
+        monkeypatch.setattr(search, "_CLUES", search._CLUES + "\nPrefer short commands.")
+    else:
+        # Recovery may apply a different answer for the exact same input.
+        saved, = [a["answer"]["clues"] for a in db.answers() if "clues" in a["answer"]]
+        db.save_clue(RID, saved[0][1], "read service settings")
+    if change in ("instruction", "context"):
+        assert states.summary(home, now=NOW + WEEK).lesson(edited)["searched_at"] is None
+        assert states.text_sha(edited) != states.text_sha(record)
+    result = search.run(home, db, NOW + WEEK * 2)
+    assert result["clue_calls"] == int(change != "replacement")
+    assert result["searched"] == 1
+    assert provider.calls == ["read service settings"]

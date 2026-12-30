@@ -239,13 +239,14 @@ class Store:
                 (?,?,?,coalesce((SELECT at FROM pieces WHERE id=?),?))""",
                 ((model_id, key, array("f", data).tobytes(), key, chrono.now_iso()) for key, data in vectors.items()))
 
-    def clue(self, lesson, text_sha) -> str | None:
-        row = self.db.execute("SELECT clue FROM clues WHERE lesson=? AND text_sha=?", (lesson, text_sha)).fetchone()
+    def clue(self, lesson, writer_key) -> str | None:
+        """Reuse the text_sha column. Old lesson-only hashes cannot match writer keys."""
+        row = self.db.execute("SELECT clue FROM clues WHERE lesson=? AND text_sha=?", (lesson, writer_key)).fetchone()
         return row[0] if row else None
 
-    def save_clue(self, lesson, text_sha, clue):
+    def save_clue(self, lesson, writer_key, clue):
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO clues VALUES (?,?,?)", (lesson, text_sha, clue))
+            self.db.execute("INSERT OR REPLACE INTO clues VALUES (?,?,?)", (lesson, writer_key, clue))
 
     def searches(self) -> dict[str, Search]:
         return {row[0]: Search(*row) for row in self.db.execute("SELECT * FROM searches")}

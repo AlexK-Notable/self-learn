@@ -372,7 +372,9 @@ def test_a_call_that_waits_before_its_run_is_added_after_it(home):
     assert len(rows(home, "calls")) == 1 and waiting(home) == [] and rows(home, "gaps") == []
 
 
-def test_more_waiting_files_than_one_save_takes_are_all_added(home):
+def test_more_waiting_files_than_one_save_takes_are_all_added(home, monkeypatch):
+    # About the count one save takes, not its deadline: on a slow disk two seconds end first.
+    monkeypatch.setattr(db, "DEADLINE_SECS", 60.0)
     db.save(home, [run_row()])
     run = run_row()
     keep_waiting(home, stamped(0), [run])

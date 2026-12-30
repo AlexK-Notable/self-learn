@@ -3724,6 +3724,23 @@ to an outside embedding API). Beside it: an FTS5 word index over the text
 (porter stemming, OR semantics, BM25) and embedding vectors keyed by
 `(id, model)` with the text hash each was made from.
 
+**Long embedding inputs (S-306).** Gemini Embedding 2 accepts 8,192 tokens.
+The batch total cannot identify an overlong item. Set
+`embedContentConfig.autoTruncate` to false for every request. Count inputs
+whose usage leaves truncation unknown separately from known overruns.
+Account for the response but reject its vectors if a reported count proves
+an overrun. The client refuses raw inputs above 8,000 UTF-8 bytes, leaving
+room for the document or query instruction. No token-count request is needed.
+
+All callers split after redaction, checking for held keys before cutting.
+Prefer newlines, then spaces, then a complete Unicode character. Skip blank
+parts and send each remaining part with its own instruction, up to 100 per
+batch. Where one vector represents the text, weight each part by its UTF-8
+byte length and scale the sum to unit length, leaving a zero sum at zero.
+Rule flags compare parts separately (12 §13.2). For index text over the byte
+bound, prefix the bytes being hashed with `parts-v1` and a zero byte. The next
+build replaces potentially incomplete vectors and retains ordinary ones.
+
 **Incremental.** A build re-embeds only a record whose text hash changed or
 that has no vector from the current model; it drops every row of a record
 that no longer exists. Each vector records its model
@@ -4847,6 +4864,13 @@ lesson's own premises do not.
   offered again until something re-decides the placement. Nothing is written to the
   ledger for them. A lesson that already fails when this lands is offered
   once, like a `contradicts-claim` baseline.
+- **Hand-written changes (S-148, S-306).** For each active change, the
+  daily sweep checks which placed lessons it resembles. Alongside the word
+  comparison, cache the change's document vector by redacted text and model.
+  Ignore old files containing lesson ids and scores, including empty maps.
+  Each sweep scores the current indexed vectors of placed lessons and takes
+  up to six at cosine 0.80 or higher per change. A failed embedding leaves
+  the word comparison available and the sweep tries again next time.
 - **A kept content premise holds (S-241, S-242, 2026-12-07).**
   `@canon` (S-148) and `@budget` (S-147) judge a lesson's content against
   something else, and the steward may keep the lesson where it is. A keep is
@@ -5496,7 +5520,8 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   §4.3), which `judged` leaves out. It holds `state`, the counts `came_up`,
   `sessions`, `present`, `absent`, `unknown`, `hook_silent`, `followed`,
   `ignored`, `problem`, `unclear`, `present_followed` and `checked`, then
-  `last_at`, `searched_at` (the last search in the lesson's present wording),
+  `last_at`, `searched_at` (the last search in the lesson's present wording,
+  covering both Trigger and Instruction or both Fact and Context, S-306),
   `reason` and `sentence`, one plain line for the owner. Only occasions inside
   the window, by `occurred_at`, and since the current placement count, and one
   set aside with `dismiss-suspect` does not. The first state that holds is

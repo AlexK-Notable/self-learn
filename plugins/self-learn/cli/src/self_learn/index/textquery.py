@@ -8,10 +8,10 @@ import threading
 
 from .. import usage
 from ..scan import redact
-from . import fts5
+from . import fts5, inputs
 from .gemini import GeminiEmbedder
 from .hybrid import CANDIDATE_MULTIPLIER, MIN_CANDIDATES, HybridResult, Ranked
-from .protocol import EmbedProvider, embed_query as embed_query_texts
+from .protocol import EmbedProvider
 from .registry import load_provider
 from .rrf import rrf_fuse
 from .store import FROM_ENV, HYBRID, LEXICAL_ONLY, LessonIndex
@@ -42,7 +42,7 @@ def embed_documents(provider: EmbedProvider, texts: list[str], *, interactive: b
 
     def run() -> None:
         try:
-            answers.put((embed_query_texts(provider, texts) if query else provider.embed(texts), None))
+            answers.put((inputs.embed(provider, texts, query=query), None))
         except Exception as exc:
             answers.put((None, exc))
 

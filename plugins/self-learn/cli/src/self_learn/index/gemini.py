@@ -10,9 +10,9 @@ nothing else (self-learn never calls a secrets manager -- the user,
 2026-09-26 19:32: "don't wire bws into the project itself"); and the real
 network seam refuses to run under pytest (below).
 
-Everything asserted here was measured against the live API -- by the
+Historical observations from the
 znote-mcp probe (``scripts/probe_gemini_embed.py``, artifacts in
-``benchmarks/gemini_probe_*.json``, 2026-08-15) or by ``keys``' own:
+``benchmarks/gemini_probe_*.json``, 2026-08-15) or ``keys``' own:
 
 - **``taskType`` is accepted and SILENTLY IGNORED by this model.** Cosine
   measured at exactly 1.000000 between bare / ``RETRIEVAL_QUERY`` /
@@ -25,9 +25,10 @@ znote-mcp probe (``scripts/probe_gemini_embed.py``, artifacts in
 - **Outputs are unit-normalized at 3072 and at MRL 1536/768** (norm 1.0
   measured at each). L2 normalization is kept anyway: cheap, and a
   regression on Google's side would otherwise distort every ranking.
-- **Inputs past 8,192 tokens are silently truncated, but
-  ``usageMetadata.promptTokenCount`` reports the PRE-truncation count** --
-  so truncation is detectable per response, and is logged and counted.
+- **Inputs past 8,192 tokens can be silently truncated.** The batch
+  response may give only the total before truncation. A total cannot
+  tell us which texts fit. Bound each input and explicitly disable
+  automatic truncation in each EmbedContentConfig.
 
 Two retry profiles, because one policy cannot serve both call shapes:
 
@@ -68,6 +69,9 @@ MAX_BATCH = 100
 
 # The model's input window -- 4x the 2,048 of gemini-embedding-001.
 MAX_INPUT_TOKENS = 8192
+# Conservative byte budget before formatting. Both wrappers fit in the
+# remaining space. autoTruncate=false enforces the actual token limit.
+MAX_TEXT_BYTES = 8000
 
 _ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:{action}"
 
@@ -108,6 +112,11 @@ def format_document_text(text: str, title: str | None = None) -> str:
 class GeminiEmbedError(RuntimeError):
     """The API cannot be used at all (missing/bad key, exhausted retries,
     or a real call attempted under pytest)."""
+
+
+def check_input(text: str) -> None:
+    if keys.contains(text):
+        raise GeminiEmbedError("A held API key occurs in the input.")
 
 
 class _RateLimiter:
@@ -177,15 +186,19 @@ def _l2_normalize(vector: list[float]) -> list[float]:
     return [v / norm for v in vector]
 
 
-def _prompt_tokens(payload: dict, n_inputs: int) -> tuple[list[int], bool, bool]:
-    """The token counts of a response, whether there is one for each input
-    (else one for all), and whether every input is counted."""
-    counts = [
+def _item_counts(payload: dict) -> list[int]:
+    return [
         item["usageMetadata"]["promptTokenCount"]
         for item in (payload.get("embeddings") or [])
         if isinstance(item, dict) and isinstance(item.get("usageMetadata"), dict)
         and isinstance(item["usageMetadata"].get("promptTokenCount"), int)
     ]
+
+
+def _prompt_tokens(payload: dict, n_inputs: int) -> tuple[list[int], bool, bool]:
+    """The token counts of a response, whether there is one for each input
+    (else one for all), and whether every input is counted."""
+    counts = _item_counts(payload)
     if len(counts) < n_inputs or not counts:  # partial per-item coverage: prefer the aggregate
         top = payload.get("usageMetadata")
         if isinstance(top, dict) and (isinstance(top.get("promptTokenCount"), int) or counts):
@@ -248,6 +261,7 @@ class GeminiEmbedder:
             "http_429": 0,
             "prompt_tokens": 0,
             "truncated_inputs": 0,
+            "truncation_unknown": 0,
         }
 
     # -- Protocol surface -------------------------------------------------
@@ -298,6 +312,8 @@ class GeminiEmbedder:
     @staticmethod
     def _require_nonempty(texts: Sequence[str]) -> None:
         for i, t in enumerate(texts):
+            if len(t.encode()) > MAX_TEXT_BYTES:
+                raise GeminiEmbedError(f"Embedding input {i} exceeds the byte budget")
             if not t or not t.strip():
                 raise ValueError(
                     f"cannot embed empty/whitespace text (index {i}) -- an "
@@ -340,8 +356,9 @@ class GeminiEmbedder:
 
     def _post(self, action: str, body: dict, profile: _Profile,
               before_attempt: Callable[[], None] | None = None) -> dict:
-        if any(keys.contains(part["text"]) for item in body["requests"] for part in item["content"]["parts"]):
-            raise GeminiEmbedError("A held API key occurs in the input.")
+        for item in body["requests"]:
+            for part in item["content"]["parts"]:
+                check_input(part["text"])
         delay = profile.base_delay
         last: Exception | None = None
         request, sizes = usage.new_request(), [
@@ -406,37 +423,23 @@ class GeminiEmbedder:
         )
 
     def _account_usage(self, payload: dict, n_inputs: int) -> None:
-        """Track promptTokenCount and flag truncation.
+        """Account once, even when a known overrun invalidates the answer.
 
-        PRE-truncation counts are reported (measured), so a count above the
-        cap means that input WAS silently cut. Per-item usageMetadata is per
-        input; the top-level entry is an AGGREGATE, only comparable to the
-        cap for a single-input request and never counted on top of per-item
-        entries. Coverage is judged by usable counts, not by the presence of
-        a usageMetadata dict.
+        Keep partial per-item evidence even when the total supplies billing.
+        Unknown counts are not proof of truncation or of a complete input.
         """
-        counts, each, _whole = _prompt_tokens(payload, n_inputs)
-        if counts and each:
-            truncated = sum(1 for c in counts if c > MAX_INPUT_TOKENS)
-            with self._stats_lock:
-                self.stats["prompt_tokens"] += sum(counts)
-                self.stats["truncated_inputs"] += truncated
-            if truncated:
-                _log.warning(
-                    "gemini SILENTLY TRUNCATED %d of %d inputs (> %d-token cap)",
-                    truncated, n_inputs, MAX_INPUT_TOKENS,
-                )
-        elif counts:
-            count = counts[0]
-            with self._stats_lock:
-                self.stats["prompt_tokens"] += count
-            if count > MAX_INPUT_TOKENS and n_inputs == 1:
-                with self._stats_lock:
-                    self.stats["truncated_inputs"] += 1
-                _log.warning(
-                    "gemini input SILENTLY TRUNCATED: %d tokens > %d cap",
-                    count, MAX_INPUT_TOKENS,
-                )
+        counts, each, whole = _prompt_tokens(payload, n_inputs)
+        known = counts if each or n_inputs == 1 else _item_counts(payload)
+        truncated = sum(c > MAX_INPUT_TOKENS for c in known)
+        unknown = max(0, n_inputs - len(known))
+        if whole and sum(counts) <= MAX_INPUT_TOKENS:
+            unknown = 0
+        with self._stats_lock:
+            self.stats["prompt_tokens"] += sum(counts)
+            self.stats["truncated_inputs"] += truncated
+            self.stats["truncation_unknown"] += unknown
+        if truncated or sum(counts) > n_inputs * MAX_INPUT_TOKENS:
+            raise GeminiEmbedError("Gemini reported input beyond the token limit")
 
     def _embed_requests(self, texts: list[str], *, profile: _Profile,
                         before_attempt: Callable[[], None] | None = None) -> list[list[float]]:
@@ -448,7 +451,7 @@ class GeminiEmbedder:
                 {
                     "model": f"models/{self._model}",
                     "content": {"parts": [{"text": text}]},
-                    "outputDimensionality": self.dim,
+                    "embedContentConfig": {"autoTruncate": False, "outputDimensionality": self.dim},
                 }
                 for text in texts
             ]

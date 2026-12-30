@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import operator
 import sqlite3
@@ -16,7 +17,7 @@ from uuid import uuid4
 
 from .. import settings, usage
 from ..compilers import _body_sections
-from ..index import fts5, gemini, protocol, registry, rrf
+from ..index import fts5, gemini, inputs, protocol, registry, rrf
 from ..mining import tools
 from ..primitives import chrono
 from ..scan import redact
@@ -75,7 +76,13 @@ class _Lesson:
     eligible: set[str]
     query: str
     row: str
+    clue_key: str
     clue: str | None
+
+
+def _clue_key(row: str) -> str:
+    """Hash the writer's instructions and this lesson exactly as shown."""
+    return hashlib.sha256((_CLUES + "\0" + row).encode()).hexdigest()
 
 
 def _plan(home, store, now, pieces, limit, live):
@@ -125,7 +132,9 @@ def _plan(home, store, now, pieces, limit, live):
             batch, pairs = {}, 0
         sections = _body_sections(record)
         query = sections["Trigger" if record.type == "behavior" else "Fact"]
-        batch[rid] = _Lesson(sha, placed, eligible, redact(query)[0], live.row(rid), store.clue(rid, sha))
+        row = live.row(rid)
+        key = _clue_key(row)
+        batch[rid] = _Lesson(sha, placed, eligible, redact(query)[0], row, key, store.clue(rid, key))
         pairs += size
     if batch:
         batches.append(batch)
@@ -137,8 +146,8 @@ def _apply(home, store, saved, lessons, now):
     """Everything that follows from one saved answer. Safe to do twice, and
     done again while a lesson it speaks of cannot be read."""
     checked = saved["answer"]
-    for rid, sha, clue in checked.get("clues", []):
-        store.save_clue(rid, sha, clue)
+    for rid, key, clue in checked.get("clues", []):
+        store.save_clue(rid, key, clue)
     hits = checked.get("hits", [])
     added = 0
     if hits:
@@ -228,7 +237,7 @@ def _write_clues(home, store, now, lessons, live, result, by_hand, limit):
             value = clues.get(rid)
             if isinstance(value, str) and value.strip() and answers.kept(value):
                 lesson.clue = tools.clip(value.strip(), 400)
-                rows.append((rid, lesson.sha, lesson.clue))
+                rows.append((rid, lesson.clue_key, lesson.clue))
         if not rows:
             return False
         saved = {"call": name, "answer": {"part": "search", "clues": rows}}
@@ -245,9 +254,8 @@ _dot = getattr(math, "sumprod", lambda a, b: sum(map(operator.mul, a, b)))  # Py
 _PRICE = spend._USD_PER_MILLION / 1_000_000
 
 
-def _embed(home, store, now, provider, inputs, query, result):
+def _embed_batch(home, now, provider, texts, query, result):
     """Reserve every attempt. Only the answer can reduce its own charge."""
-    texts = [redact(text)[0] for text in inputs.values()]
     wrap = gemini.format_query_text if query else gemini.format_document_text
     bound = sum(len(wrap(text).encode()) for text in texts)
 
@@ -281,7 +289,7 @@ def _embed(home, store, now, provider, inputs, query, result):
     except Exception:
         # A provider exception can include the request text.
         result["note"] = result["note"] or "The embedding provider failed."
-        return {}
+        return []
     finally:
         tokens = stats.get("prompt_tokens", 0) - before
         if tokens > 0:
@@ -291,9 +299,33 @@ def _embed(home, store, now, provider, inputs, query, result):
                 spend.status(home, now)  # it notes the month's sum as it is now
             except Exception:
                 result["note"] = "Could not confirm the cost of embedding this work."
-    new = dict(zip(inputs, vectors))
-    store.save_vectors(provider.model_id, new)
-    return new
+    return vectors
+
+
+def _embed(home, store, now, provider, missing, models, query, result):
+    """Book each physical batch and cache only complete logical inputs."""
+    try:
+        groups = {key: inputs.parts(text) for key, text in missing.items()}
+    except (ValueError, gemini.GeminiEmbedError):
+        result["note"] = "The embedding input could not be sent."
+        return {}
+    flat = [part for group in groups.values() for part in group]
+    received = []
+    for i in range(0, len(flat), gemini.MAX_BATCH):
+        received.extend(_embed_batch(home, now, provider, flat[i:i + gemini.MAX_BATCH], query, result))
+        if result["note"]:
+            break
+    complete = {}
+    start = 0
+    for key, group in groups.items():
+        end = start + len(group)
+        if end > len(received):
+            break
+        complete[key] = inputs.combine(group, received[start:end])
+        start = end
+    for model, keys in models.items():
+        store.save_vectors(model, {key: complete[key] for key in keys if key in complete})
+    return complete
 
 
 def _semantic(home, store, now, lessons, pieces, result):
@@ -308,23 +340,40 @@ def _semantic(home, store, now, lessons, pieces, result):
         model = provider.model_id
         store.set_meta("search_model", model)
 
-    def vectors(inputs, query=False):
-        saved = store.vectors(model, inputs)
+    def vectors(texts, query=False):
+        """Look up or embed already redacted text."""
+        # Keep piece ids intact for session removal and age-based expiry.
+        # Only long texts need to bypass pre-splitting cache entries.
+        models = defaultdict(list)
+        for key, text in texts.items():
+            version = "/parts-v1" if len(text.encode()) > gemini.MAX_TEXT_BYTES else ""
+            models[model + version].append(key)
+        saved = {}
+        for name, keys in models.items():
+            saved.update(store.vectors(name, keys))
         if provider and not result["note"]:
-            missing = {k: text for k, text in inputs.items() if k not in saved}
+            missing = {k: text for k, text in texts.items() if k not in saved}
             if missing:
-                saved.update(_embed(home, store, now, provider, missing, query, result))
+                saved.update(_embed(home, store, now, provider, missing, models, query, result))
         return saved
 
     queries = {}
     ids = list(lessons)
     for role in ("trigger", "clue"):
+        wrap = gemini.format_query_text if role == "trigger" else gemini.format_document_text
         for i in range(0, len(ids), gemini.MAX_BATCH):
-            keys = {f"{role}:{rid}:{lessons[rid].sha}": rid for rid in ids[i:i + gemini.MAX_BATCH]
-                    if role == "trigger" or lessons[rid].clue}
-            inputs = {key: lessons[rid].query if role == "trigger" else lessons[rid].clue
-                      for key, rid in keys.items()}
-            for key, vector in vectors(inputs, role == "trigger").items():
+            keys, texts = {}, {}
+            for rid in ids[i:i + gemini.MAX_BATCH]:
+                lesson = lessons[rid]
+                text = lesson.query if role == "trigger" else lesson.clue
+                if not text:
+                    continue
+                # A replacement answer can differ even for the same writer input.
+                text = redact(text)[0]
+                digest = hashlib.sha256(wrap(text).encode()).hexdigest()
+                key = f"{role}:{rid}:{digest}"
+                keys[key], texts[key] = rid, text
+            for key, vector in vectors(texts, role == "trigger").items():
                 queries[keys[key], role] = vector
 
     if not queries:
@@ -332,7 +381,7 @@ def _semantic(home, store, now, lessons, pieces, result):
     # Keep just one number per comparison, in the order of the pieces.
     scores = {pair: array("d") for pair in queries}
     for i in range(0, len(pieces), gemini.MAX_BATCH):
-        block = {p.id: p.text for p in pieces[i:i + gemini.MAX_BATCH]}
+        block = {p.id: redact(p.text)[0] for p in pieces[i:i + gemini.MAX_BATCH]}
         rows = vectors(block)
         for pair, query in queries.items():
             allowed = lessons[pair[0]].eligible
