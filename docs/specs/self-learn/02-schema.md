@@ -7368,7 +7368,7 @@ existing rule checks until the reader is enabled.
 | Setting | Default | Effect |
 |---|---|---|
 | `occasions.reader_enabled` | `false` | Read new pieces of work each night. |
-| `occasions.shortlist_command` | empty | Optional trusted program that receives private work and ranks lessons before the nightly reading (12 §15). Clear it to leave every lesson open. |
+| `occasions.shortlist_command` | empty | Optional trusted program that receives private work and ranks lessons before the nightly reading (12 §15). Write the path in full. No shell runs. Clear it to leave every lesson open. |
 | `occasions.search_enabled` | `true` | Search weekly for lessons without recent occasions. |
 | `occasions.route` | `auto` | Use the accounts in order (§3a.22). The older `api` means `auto`. `subscription` restricts all one-turn steps to the Claude login. |
 | `occasions.embed_monthly_usd` | `10.00` | Limit embedding charges per UTC month. Zero disables embeddings. An invalid limit or unreadable configuration switches embeddings off. `config set` refuses invalid limits. |
@@ -7398,11 +7398,15 @@ the other model choices.
 The optional ranking step has three tier A settings with the same sizing
 precedence. `occasions.shortlist_keep` (20) counts ranked lessons per piece
 and `occasions.shortlist_secs` (7200) counts seconds per night. Both must
-be positive integers. `occasions.shortlist_hold_back` (10) is the percentage
-of eligible pieces to keep for comparison, an integer from 0 to 100. Zero
-sends them all and 100 holds them all back. Usage records how many lessons
-were left out, how many pieces went without rankings at the deadline and
-how many were deliberately held back.
+be positive integers. `occasions.shortlist_hold_back` (20) is the percentage
+of pieces with valid rankings to read with all lessons open, an integer
+from 0 to 100. The program receives the same work at every setting. Zero
+uses every valid ranking and 100 holds them all back. One nightly usage
+row for `shortlist_keep` totals the ranked lessons kept and cut across valid
+rankings, including those held back. Its total allowance is the per-piece
+setting times the number of valid rankings. The other two limits report
+how many pieces went without rankings at the deadline and how many were
+deliberately held back.
 
 ### 3a.18 What the Anthropic key may spend *(S-263, S-297)*
 

@@ -249,7 +249,8 @@ _TABLE: dict[str, Plain] = {
     "occasions.shortlist_command": _p("occasions", "Program to rank lessons overnight",
         "With this blank the reader considers every lesson. Otherwise self-learn runs this command once before "
         "reading and gives it pieces of your private sessions and questions about your lessons. Use only a program "
-        "you trust. It can take time and may cost money. Work it misses gets the full list.", cost="may"),
+        "you trust. Write the path in full. No shell runs, so ~, variables and pipes do not work. The program "
+        "can take time and may cost money. Work it misses gets the full list.", cost="may"),
     "occasions.shortlist_keep": _p("occasions", "Ranked lessons to consider per piece",
         "The nightly reader focuses on this many of the most likely lessons, plus any without a question yet. "
         "A smaller list gives it less to weigh but may rule out the right lesson. A larger list adds more words "
@@ -260,8 +261,8 @@ _TABLE: dict[str, Plain] = {
         "it missed with the full lesson list."),
     "occasions.shortlist_hold_back": _p("occasions", "Pieces in 100 kept for comparison",
         "The reader considers every lesson for a random share of the work so you can see whether shorter lists help. "
-        "A larger share gives you more work to compare and sends less to the ranking program. A smaller share gives "
-        "more pieces a short list. Zero turns off the comparison."),
+        "The program ranks all eligible pieces. A larger share leaves more of those rankings unused by the reader "
+        "for comparison. A smaller share gives more pieces a short list. Zero turns off the comparison."),
     "occasions.wait_days": _p("occasions", "Days a piece of work waits to be read",
         "Work that self-learn could not read on the night after it was done waits for a later night. Self-learn never "
         "reads work that has waited longer than this many days, so what that work shows about your lessons is lost. A "
@@ -281,8 +282,9 @@ _TABLE: dict[str, Plain] = {
     "occasions.question_calls": _p("occasions", "Calls to write lesson questions each night",
         "When the nightly reader uses a short list, self-learn writes a question for each new or reworded lesson "
         "to help choose which lessons fit each piece of work. Until the question is ready, the reader still considers "
-        "that lesson. Each call covers up to 24 lessons. A higher limit catches up sooner. A lower one spreads the "
-        "work over more nights. Retries count too. Calls on an API key can cost money.",
+        "that lesson. After three unusable replies it waits for the lesson to change. Ranking starts when 90% of "
+        "the other lessons have questions. Each call covers up to 24 lessons. A higher limit catches up sooner. "
+        "A lower one spreads the work over more nights. Retries count too. Calls on an API key can cost money.",
         cost="may"),
     "occasions.parallel": _p("occasions", "Groups of work read at once",
         "Self-learn reads and searches this many groups of your agents' work at the same time, eight at most, when "

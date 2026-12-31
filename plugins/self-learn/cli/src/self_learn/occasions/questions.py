@@ -11,6 +11,7 @@ from . import QUESTION_OPENING, answers, call, reader, states
 from .store import Store
 
 _BATCH = 24
+_REFUSALS = 3
 _AFTER = "questions-after"
 
 _METHOD = f"""{QUESTION_OPENING}
@@ -48,14 +49,22 @@ def current(store: Store, lessons: reader.Lessons) -> dict[str, str]:
     return out
 
 
+def set_aside(store: Store, lessons: reader.Lessons) -> set[str]:
+    """Stop asking only for this wording. A change gets its own attempts."""
+    return {rid for rid, sha in store.db.execute(
+        "SELECT lesson,text_sha FROM question_refusals WHERE attempts>=?", (_REFUSALS,))
+        if rid in lessons.records and sha == states.text_sha(lessons.records[rid])}
+
+
 def _checked(value: object, body: str) -> str | None:
     if not isinstance(value, str):
         return None
     line = value.strip()
     if not (line.endswith("?") and len(line) <= 300 and line.isprintable() and answers.kept(line)):
         return None
-    # A dot inside a command, version or file name need not end a sentence.
-    if re.search(r"[?!。！？]|\.(?=\s|$)|lrn-[0-9a-f]{8}", line[:-1], re.I):
+    # Common abbreviations can precede another word within one question.
+    sentence = re.sub(r"\b(?:(?:[a-z]\.){2,}|(?:vs|etc|approx|no|fig)\.)(?=\s)", "", line[:-1], flags=re.I)
+    if re.search(r"[?!。！？]|\.(?=\s|$)|lrn-[0-9a-f]{8}", sentence, re.I):
         return None
     words = re.findall(r"\w+", line.casefold())
     if not words or " ".join(words) in " ".join(re.findall(r"\w+", body.casefold())):
@@ -64,10 +73,7 @@ def _checked(value: object, body: str) -> str | None:
 
 
 def run(home: Path, store: Store) -> dict | None:
-    try:
-        command = settings.by_name("occasions.shortlist_command")
-    except KeyError:  # No short-list support installed yet.
-        return None
+    command = settings.by_name("occasions.shortlist_command")
     if str(settings.resolve_setting(home, command)[0]).strip():
         return write(home, store)
     return None
@@ -78,7 +84,8 @@ def write(home: Path, store: Store) -> dict:
     limit = settings.resolve_int(home, "occasions.question_calls")
     # Start after the last group tried so bad replies cannot monopolise the allowance.
     after = store.meta(_AFTER) or ""
-    missing = sorted(lessons.records.keys() - current(store, lessons).keys(), key=lambda rid: (rid <= after, rid))
+    waiting = lessons.records.keys() - current(store, lessons).keys() - set_aside(store, lessons)
+    missing = sorted(waiting, key=lambda rid: (rid <= after, rid))
     batches = [missing[i:i + _BATCH] for i in range(0, min(len(missing), limit * _BATCH), _BATCH)]
     sent = [False] * len(batches)
     written = 0
@@ -97,21 +104,21 @@ def write(home: Path, store: Store) -> dict:
     def take(n, answer):
         nonlocal written
         reply = (answers.whole(answer.text) or {}).get("questions")
-        if not isinstance(reply, dict):
-            return False
-        rows = []
+        rows, refused = [], []
         for rid in batches[n]:
             record = lessons.records[rid]
-            if line := _checked(reply.get(rid), record.body):
-                rows.append((rid, states.text_sha(record), line))
-        if not rows:
-            return False
-        # The checked lines are the whole result. Save them together, with no
-        # subsequent work to replay if the job stops between answers.
+            key = (rid, states.text_sha(record))
+            if isinstance(reply, dict) and (line := _checked(reply.get(rid), record.body)):
+                rows.append((*key, line))
+            else:
+                refused.append(key)
+        # Only a returned answer counts. A lost login or timeout never reaches take.
         with store.db:
             store.db.executemany("INSERT OR REPLACE INTO questions VALUES (?,?,?)", rows)
+            store.db.executemany("""INSERT INTO question_refusals VALUES (?,?,1)
+                ON CONFLICT(lesson,text_sha) DO UPDATE SET attempts=attempts+1""", refused)
         written += len(rows)
-        return True
+        return bool(rows)
 
     tally = answers.ask_all(range(len(batches)), ask, take, calls=limit,
                             parallel=settings.resolve_int(home, "occasions.parallel"))
@@ -120,4 +127,5 @@ def write(home: Path, store: Store) -> dict:
         store.set_meta(_AFTER, tried[-1])
     deferred = len(missing) - len(tried) if tally.calls >= limit else 0
     usage.limit("occasions.question_calls", 0, tally.calls, left=deferred, value=limit, home=home)
-    return tally.report() | {"written": written, "left": len(missing) - written}
+    aside = len(waiting & set_aside(store, lessons))
+    return tally.report() | {"written": written, "left": len(missing) - written - aside, "set_aside": aside}

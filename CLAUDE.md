@@ -146,7 +146,8 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   are the person's alone and refuse an agent's shell: never work around that. An agent
   relaying their words uses `statement add` with the transcript line.
 - Agents set `occasions.reader_enabled` (ships off), `occasions.search_enabled` (ships
-  on), `occasions.route`, `occasions.api_monthly_usd` or `occasions.embed_monthly_usd`
+  on), `occasions.shortlist_command` (ships empty and names a program given
+  private session text), `occasions.route`, `occasions.api_monthly_usd` or `occasions.embed_monthly_usd`
   (finding when lessons applied, S-263; all tier C, the last three about real money)
   only under the user's standing grant, with a reason, and report it; off is the
   rollback. `occasions read` and `occasions search` make real model calls, and the

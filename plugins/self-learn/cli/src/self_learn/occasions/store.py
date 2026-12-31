@@ -120,6 +120,8 @@ class Store:
                     # Optional on upgrade. A missing table in _TABLES would erase the old cache.
                     db.execute("""CREATE TABLE IF NOT EXISTS questions (
                         lesson, text_sha, question, PRIMARY KEY(lesson, text_sha))""")
+                    db.execute("""CREATE TABLE IF NOT EXISTS question_refusals (
+                        lesson, text_sha, attempts INTEGER, PRIMARY KEY(lesson, text_sha))""")
                 return cls(db)
             except BaseException:
                 db.close()
@@ -337,12 +339,16 @@ def _compare(db: sqlite3.Connection, now: datetime) -> dict:
     # Both sets of answers already have the required 30-day lifetime. Count
     # zero-hit pieces too, and never attribute a weekly search to the reader.
     choices, original, verdicts = {}, {}, {}
+    setups = set()
     for ids, raw in db.execute("""SELECT piece_ids,answer FROM answers WHERE landed != -1
             AND julianday(at) BETWEEN julianday(?) AND julianday(?)""", (_iso(now - timedelta(days=30)), _iso(now))):
         answer = json.loads(raw)
         if answer.get("part") == "reader":
             for key in json.loads(ids):
-                choices[key] = answer.get("lists", {}).get(key, {"kind": "full", "why": "the reading predates short lists"})
+                choice = answer.get("lists", {}).get(key, {"kind": "full", "why": "the reading predates short lists"})
+                choices[key] = choice
+                if choice["kind"] != "full" and (setup := answer.get("setup")):
+                    setups.add((setup["keep"], setup["command_hash"]))
             for item in answer.get("items", []):
                 original[item["lesson"], item["piece_id"]] = item["result"]
         elif answer.get("part") == "checker":
@@ -367,4 +373,4 @@ def _compare(db: sqlite3.Connection, now: datetime) -> dict:
             group["checked"] += 1
             group["confirmed"] += result == original[lesson, key]
             group["mistaken"] += result is None
-    return {**groups, "full": sum(reasons.values()), "reasons": reasons}
+    return {**groups, "full": sum(reasons.values()), "reasons": reasons, "setups": len(setups)}

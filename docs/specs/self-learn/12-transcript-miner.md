@@ -1699,8 +1699,9 @@ past `occasions.wait_days` are `expired` on the next run.
 
 **Questions for the short list** *(S-NEXT-questions)*. Before a scheduled reading,
 only when the reader is on and `occasions.shortlist_command` is set, write one
-question for each lesson in use that lacks one. This includes quiet nights
-with no pieces. A manual read or search makes no question calls.
+question for each lesson in use that lacks one unless its wording has
+already had three refusals. This includes quiet nights with no pieces.
+A manual read or search makes no question calls.
 
 `occasions/questions.py` gives the model the reader's redacted lesson rows,
 up to 24 per call. Ask about the observable action, decision or event that
@@ -1716,14 +1717,23 @@ Commit the checked lines together as the answer in the private occasions
 cache, table `questions(lesson, text_sha, question)` keyed by the first two
 columns. Add the table in place on upgrade. `questions.current(store, lessons)`
 returns only current lessons with matching `states.text_sha(record)` (both
-sections, as for a search result). After a rewording or an unusable answer
-the lesson stays open wherever eligible until a current question is ready.
+sections, as for a search result). An unanswered lesson stays open wherever
+eligible. Ordinary abbreviations such as “e.g.” and “vs.” can occur
+within a question.
+
+The private cache also holds `question_refusals(lesson, text_sha, attempts)`
+with the same key. A returned reply that omits the requested question or
+supplies an unusable one counts once for that lesson. A call that brings
+no reply, such as a login failure or timeout, costs no attempt. After three
+refusals leave the lesson open and stop asking until its wording changes.
+Report trouble writing questions but never fail the night for that alone.
 
 Each send, including retries and account changes, counts towards
 `occasions.question_calls` (default 4). At 96 lessons per night, 216 lessons
 take three nights if all replies are usable. Resume after the last group
 tried, wrapping around to retry omissions. The usage record counts lessons
-left by the limit. The run also reports how many questions are still missing.
+left by the limit. The run reports how many questions are still to write
+and how many lessons reached three refusals on this run.
 A failure leaves the reader free to continue.
 
 **A call.** Newest work first, `occasions.pieces_per_call` pieces a call and at
@@ -1766,17 +1776,23 @@ project, for one request before the first reading. A reading by hand always
 uses the full list. A stop or retry during reading can still leave some of the
 planned pieces unread. Only usable reader answers count in the comparison.
 
+After the questions step, at least 90% of lessons in use must have current
+questions, excluding lessons set aside after three refusals from both
+counts. Below that threshold skip the program, record how many questions
+are still to write and use full lists for every piece. The questions step
+continues on later nights.
+
 For each piece take the shared and project lessons already placed at the
 time of the piece. Keep open all that lack a current question. When none
-have questions, use the full list. Of the rest, hold back those whose
-SHA-256 of the UTF-8 piece id, interpreted as an unsigned big-endian number
-modulo 100, is below `occasions.shortlist_hold_back` (10 by default).
-Send only the remaining pieces, in reading order. With none to send,
-skip the command.
+have questions, use the full list. Send every other piece in reading order,
+including those that might be held back. With none to send, skip the command.
 
 Split the command with shell quoting and run it directly with the absolute
-request and answer paths appended. The working folder is a fresh private
-directory under `<cache>/occasions/shortlist/`. Both files are UTF-8 JSON.
+request and answer paths appended. Write the program path in full because
+no shell expands `~` or variables or interprets pipes. Agents may set the
+command only under the owner's standing grant. The working folder is a
+fresh private directory under `<cache>/occasions/shortlist/`. Both files
+are UTF-8 JSON.
 
 - The request has `v: 1`, `deadline_secs` from `occasions.shortlist_secs`,
   `lessons` mapping ids to current questions, and `pieces`, an array of
@@ -1787,33 +1803,52 @@ directory under `<cache>/occasions/shortlist/`. Both files are UTF-8 JSON.
   lessons once each as `[id, score]`, best first, scores from 0 to 1),
   and a private `note`. Ignore unknown ids. Use the full list for a
   missing or faulty ranking and for all pieces if the file or version
-  is unusable. Exit 75 declines the night without an error. Report other
-  nonzero exits as failures and use any complete rankings already written.
+  is unusable. Reject files over 64 MiB before parsing. Exit 75 declines
+  the night without an error. Report other nonzero exits as failures and
+  use any complete rankings already written. Name a terminating signal.
+  Report a failure to start without giving a runtime.
 - At the deadline (default two hours) stop the process group and use the
   last answer. Bound combined output at 16 MiB. Discard standard output,
   save standard error privately and keep program text out of the journal.
   Remove the request on return. The next job also removes interrupted
-  requests and clears folders older than 30 days. Only the occasions job
-  lock spans the wait, with no ledger commit lock or database transaction.
+  requests and clears folders older than 30 days. A folder that cannot
+  be cleared gets a warning. Cleanup continues and the night can still
+  succeed. Only the occasions job lock spans the wait, with no ledger
+  commit lock or database transaction.
 
-Leave the first `occasions.shortlist_keep` ranked lessons (default 20) open,
-plus the ones without questions. Keep the shared instructions and project
-cache prefix unchanged. Only in calls with a short list, add the paragraph
+Only pieces with valid rankings enter either comparison group. The
+candidate list contains the first `occasions.shortlist_keep` ranked lessons
+(default 20) plus the ones without questions. Hold back a piece if the
+SHA-256 of its UTF-8 id, interpreted as an unsigned big-endian number modulo
+100, is below `occasions.shortlist_hold_back` (20 by default). Save the ids
+the ranking would have left open for a held piece, but let the reader weigh
+every eligible lesson there. The remaining ranked pieces use their short
+lists. Missing or faulty rankings always give `full` with the reason.
+
+Keep the shared instructions and project cache prefix unchanged. Only in
+calls with a short list, add the paragraph
 `STILL_OPEN` from `reader_prompt.py` before the pieces and a line after
 each piece naming the open ids or saying “every lesson listed for it”.
 Keep and count reports outside a short list that pass the ordinary checks.
 
 Save each piece's `short`, `held` or `full` choice with the reader answer,
-including counts of outside reports and reasons for full lists. If the
-program supplies no usable rankings, the entire request falls back to full
-lists, including the comparison pieces. The summary and status compare
-the last 30 days by reading date. Count recorded reader findings
-(`landed`) per 100 pieces, including pieces with zero findings. Of all
-actual second looks, count an unchanged judgement as confirmed and an
-explicit “no” as mistaken. Changed and uncertain answers remain in the
-denominator. The weekly search contributes to neither count. Show other
-full lists separately with their reasons. A partial night can favour
-earlier pieces, so check those counts before interpreting the difference.
+including reasons for full lists. Count valid reports outside the list on
+short pieces and, separately, reports the unused ranking would have cut
+on held pieces. The reader can see held and short pieces in one call.
+
+The summary and status compare the last 30 days by reading date. Count
+recorded reader findings (`landed`) per 100 pieces, including pieces with
+zero findings. Of all actual second looks, count an unchanged judgement
+as confirmed and an explicit “no” as mistaken. Explain that the remaining
+judgements changed or could not be settled. The weekly search contributes
+to neither count. Show other full lists separately with their reasons.
+
+Keep the per-piece limit and the first 12 hexadecimal digits of the
+command line's SHA-256 with the nightly reading run and its answers.
+The command itself stays out of these records. Say when more than one
+combination contributed to the comparison. With no command set and no
+short or held readings in the last 30 days, keep the data but omit the
+short-list sentences from the nightly summary and status.
 
 **What counts, and how it went** *(S-301)*. The method (version 4) holds the
 rules in two sections, which the weekly search's judge is given word for word

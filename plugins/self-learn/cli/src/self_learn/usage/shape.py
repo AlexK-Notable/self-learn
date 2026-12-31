@@ -78,7 +78,7 @@ LIMITS: dict[str, Limit] = {
     "miner.failed_runs_per_night": Limit("runs", "night", "runs"),
     "occasions.calls_per_night": Limit("calls", "run", "pieces"),
     "occasions.pieces_per_call": Limit("pieces", "call", "pieces"),
-    "occasions.shortlist_keep": Limit("lessons", "item", "lessons"),
+    "occasions.shortlist_keep": Limit("lessons", "night", "lessons"),
     "occasions.shortlist_secs": Limit("seconds", "run", "pieces"),
     "occasions.shortlist_hold_back": Limit("percent", "run", "pieces"),
     "occasions.wait_days": Limit("days", "item", "pieces"),

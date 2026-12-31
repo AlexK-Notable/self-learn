@@ -604,14 +604,8 @@ def test_question_limit_leaves_a_turn_for_later_lessons(home, db, monkeypatch, n
 
 
 def test_questions_only_before_a_scheduled_reader_with_a_command(home, monkeypatch):
-    from self_learn import settings
     from self_learn.occasions import questions
 
-    # The short-list builder supplies this setting in a separate branch.
-    name = "occasions.shortlist_command"
-    if name not in settings._BY_NAME:
-        monkeypatch.setitem(settings._BY_NAME, name, settings.Setting(
-            name, None, "occasions", "shortlist_command", "str", "", "test command", tier="C", override_channel=False))
     put(home, status="routed")
     fake = FakeBackend([Text(json.dumps({"questions": {RID: "Is the agent restarting a container?"}}))])
     monkeypatch.setattr(ask, "_backend", fake)

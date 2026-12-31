@@ -336,7 +336,7 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
             evidence = lists.evidence(ids, good)
             saved = {"call": f"reader-{run_id}-{n}", "piece_ids": ids,
                      "answer": {"part": "reader", "method": done["method"], "items": good, "dropped": bad,
-                                "lists": evidence}}
+                                "lists": evidence, "setup": lists.setup}}
             store.save_answer(saved["call"], ids, saved["answer"], now=now)
             done["found"] += _land(home, store, saved, lessons, now)
             done["read"] += len(ids)

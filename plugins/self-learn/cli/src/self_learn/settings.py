@@ -1375,7 +1375,7 @@ REGISTRY: tuple[Setting, ...] = (
     ),
     sizing_knob("occasions.shortlist_keep", default=20, description="ranked lessons to consider per piece"),
     sizing_knob("occasions.shortlist_secs", default=7200, description="seconds to wait for lesson rankings each night"),
-    sizing_knob("occasions.shortlist_hold_back", default=10, between=(0, 100),
+    sizing_knob("occasions.shortlist_hold_back", default=20, between=(0, 100),
                 description="percentage of pieces to read with all lessons for comparison"),
     sizing_knob("occasions.wait_days", default=7, between=(1, 30), description="days a piece of work may wait for the nightly reader before it is left unread"),
     sizing_knob("occasions.checks_per_call", default=20, between=(1, 50), description="reported problems per call of the second look"),
