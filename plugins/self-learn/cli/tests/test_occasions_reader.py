@@ -204,7 +204,7 @@ def test_the_method_shows_an_item_that_would_pass(desk):
 # ------------------------------------------------------------- what is due
 
 
-def test_typed_work_is_due_and_the_better_half_of_the_rest(desk, noted):  # noqa: F811
+def test_all_new_work_is_due_whoever_did_it(desk, noted):  # noqa: F811
     desk.log("typed", "nothing like it", "nor this")
     for n, text in enumerate(("paint the shed door", "boil rice", "sanding the shed door", "feed cats")):
         desk.log(f"worker{n}", text, typed=False)
@@ -212,12 +212,53 @@ def test_typed_work_is_due_and_the_better_half_of_the_rest(desk, noted):  # noqa
     with store.Store.open(desk.home) as db:
         cut(desk, db)
         where = {(p.session, p.start): state for state in ("waiting", "skipped", "expired") for p in db.pieces(states=[state])}
-        assert where == {("typed", 1): "waiting", ("typed", 2): "waiting", ("worker0", 1): "waiting",
-                         ("worker2", 1): "waiting", ("worker1", 1): "skipped", ("worker3", 1): "skipped", ("old", 1): "expired"}
+        assert where == {("typed", 1): "waiting", ("typed", 2): "waiting", **{(f"worker{n}", 1): "waiting" for n in range(4)},
+                         ("old", 1): "expired"}
         assert not db.pieces(states=["new"])
-        reader.rank(desk.home, db, NOW)
-        assert len(db.pieces(states=["waiting"])) == 4  # what is settled is not halved again
     assert (True, 1, "pieces", "dropped") in [n[3:] for n in noted["occasions.wait_days"]]
+
+
+def test_work_the_earlier_rule_skipped_is_due_while_it_can_still_be_read_in_time(desk):
+    """Until S-309 half of agents' own work was marked skipped for good."""
+    desk.log("lately", "boil rice", typed=False)
+    desk.log("before", "feed cats", typed=False, at=NOW - timedelta(days=8))
+    with store.Store.open(desk.home) as db:
+        pieces.refresh(desk.home, db, NOW)
+        with db.db:
+            db.db.execute("UPDATE pieces SET state='skipped'")
+        assert {p.session for p in db.pieces(states=["skipped"])} == {"lately", "before"}
+        assert reader.rank(desk.home, db, NOW) == {"due": 0, "back": 1, "expired": 0}
+        assert {p.session for p in db.pieces(states=["waiting"])} == {"lately"}
+        assert {p.session for p in db.pieces(states=["skipped"])} == {"before"}
+
+
+def test_a_crowded_night_reads_typed_work_then_what_sounds_most_like_a_lesson(desk):
+    (desk.home / "config.yaml").write_text("occasions:\n  pieces_per_call: 1\n  calls_per_night: 3\n")
+    desk.log("typed", "nothing like it", at=NOW - timedelta(days=2))
+    desk.log("shed", "sanding the shed", typed=False, at=NOW - timedelta(hours=6))
+    desk.log("door", "paint the shed door before sanding", typed=False, at=NOW - timedelta(hours=5))
+    desk.log("cats", "feed cats", typed=False, at=NOW - timedelta(hours=2))
+    desk.log("rice", "boil rice", typed=False, at=NOW - timedelta(hours=1))
+    desk.model(lambda spec: {"occasions": []})
+    with store.Store.open(desk.home) as db:
+        cut(desk, db)
+        done = reader.run(desk.home, db, NOW)
+        # Newest first alone would have read rice, cats and door.
+        assert (done["read"], done["waiting"]) == (3, 2)
+        assert {p.session for p in db.pieces(states=["read"])} == {"typed", "door", "shed"}
+        assert {p.session for p in db.pieces(states=["waiting"])} == {"cats", "rice"}
+
+
+def test_a_night_with_room_reads_all_of_it(desk):
+    desk.log("typed", "nothing like it")
+    for name, text in (("door", "paint the shed door"), ("rice", "boil rice"), ("cats", "feed cats")):
+        desk.log(name, text, typed=False)
+    desk.model(lambda spec: {"occasions": []})
+    with store.Store.open(desk.home) as db:
+        cut(desk, db)
+        done = reader.run(desk.home, db, NOW)
+        assert (done["read"], done["waiting"]) == (4, 0)
+        assert {p.session for p in db.pieces(states=["read"])} == {"typed", "door", "rice", "cats"}
 
 
 # ------------------------------------------------------------------ the reading

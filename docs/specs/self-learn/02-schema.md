@@ -5556,7 +5556,9 @@ request. `reads` is the listener, `reads_wire` the wire and the client.
   `waiting`, `failed`, `expired`, `skipped`, `held`, `share`, `since`,
   `reader_checked`, `reader_missed`), `reader_enabled`, `search_enabled`,
   `embedding` (this month's embedding spend) and a `sentence`. It covers at
-  most 30 days, because older work is not kept. It is null when
+  most 30 days, because older work is not kept. `skipped` counts only work
+  from before S-309, when half of the agents' own work was never due (12 §15);
+  it is not part of `due`, and the sentence mentions it while it is above zero. It is null when
   nothing was ever recorded or the cache cannot be read.
   Only judgements follow replacements. `still_holding.last_at` gives the
   latest manual mark regardless of window (only its date survives).

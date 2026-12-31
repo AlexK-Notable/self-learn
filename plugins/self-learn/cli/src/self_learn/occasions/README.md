@@ -17,16 +17,19 @@ The job runs once a night, after the miner (`job.py`).
 1. **Cut.** Finished sessions from the last 30 days are cut into pieces
    of about 3,600 characters, with secrets blanked (`pieces.py`). No
    model is involved.
-2. **Choose.** Every piece from a session you typed in is due to be
-   read. Pieces from workers and subagents are scored by keyword match
-   against the placed lessons, and the better-scoring half is due; the
-   rest is skipped (`reader.py`).
-3. **Read.** A model reads the due pieces, 40 to a call, and reports
-   each moment a lesson applied, with the line it is quoting
-   (`reader.py`). The nightly reader ships switched off.
+2. **Choose.** Every new piece is due to be read, whether it comes from
+   a session you typed in, a worker or a subagent. A piece nobody read
+   within seven days is given up (`reader.py`).
+3. **Read.** A model reads the due pieces, 40 to a call and at most 45
+   calls a night, and reports each moment a lesson applied, with the
+   line it is quoting (`reader.py`). On a night with more pieces than
+   those calls can read, pieces from sessions you typed in go first,
+   then the others in order of how well their words match the placed
+   lessons, and the rest waits for the next night. The nightly reader
+   ships switched off.
 4. **Search.** About once a week, for each lesson with no recorded
    moment in 30 days, code picks the five likeliest pieces, including
-   skipped ones, and a model judges them (`search.py`).
+   ones the reader never got to, and a model judges them (`search.py`).
 5. **Look again.** A report that a lesson was ignored, that trouble
    happened, or that the result is unclear goes to a second model call,
    which sees the cited line taken fresh from the session and is not
@@ -62,7 +65,7 @@ reason to act.
 |---|---|
 | `job.py` | The nightly run, step by step |
 | `pieces.py` | Cuts sessions into pieces and leaves out self-learn's own sessions |
-| `reader.py` | Chooses which pieces are due, and runs the nightly reader |
+| `reader.py` | Marks new pieces as due, gives up the ones that waited too long, and runs the nightly reader |
 | `search.py` | The weekly search for lessons that went quiet |
 | `checker.py` | The second look at reports of trouble or an unclear result |
 | `answers.py` | Holds a model's answer against the work it was shown, and drops what does not match |

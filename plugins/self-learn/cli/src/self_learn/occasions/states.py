@@ -43,6 +43,9 @@ IN_PLACE_DAYS = 30
 RESULTS = ("followed", "ignored", "problem", "unclear")
 #: The states that ask for the lesson to be changed: the steward's.
 TO_CHANGE = ("misplaced", "too-weak", "hook-gap")
+#: What became of work in state ``skipped``. No piece is put in that state since S-309;
+#: the ones from before it are counted until they are thirty days old.
+EARLIER_RULE = "left unread under the earlier rule, which read only half of what agents did on their own"
 
 
 def is_occasion(event: Mapping[str, Any]) -> bool:
@@ -301,7 +304,7 @@ def _coverage_sentence(read: Mapping[str, Any], days: int) -> str:
         # Rounded down: 79.6% must not read as the 80% that would have been enough.
         text += f" ({int(read['share'] * 100)}%)"
     if read["skipped"]:
-        text += f", and passed over {read['skipped']} more as unlikely to matter"
+        text += f", and {read['skipped']} more were {EARLIER_RULE}"
     text += "." if read["reader_enabled"] else "; the nightly reader is off."
     if held:
         text += f" {unread[0].upper()}{unread[1:]}, so the real share is not known."
