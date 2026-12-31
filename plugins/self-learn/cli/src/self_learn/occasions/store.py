@@ -122,6 +122,9 @@ class Store:
                         lesson, text_sha, question, PRIMARY KEY(lesson, text_sha))""")
                     db.execute("""CREATE TABLE IF NOT EXISTS question_refusals (
                         lesson, text_sha, attempts INTEGER, PRIMARY KEY(lesson, text_sha))""")
+                    # Zero refusals marks a checked question written with this method.
+                    db.execute("""CREATE TABLE IF NOT EXISTS question_methods (
+                        lesson, text_sha, method, refusals INTEGER, PRIMARY KEY(lesson, text_sha))""")
                 return cls(db)
             except BaseException:
                 db.close()

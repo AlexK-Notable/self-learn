@@ -86,6 +86,7 @@ passes the same compile+commit path this sentence's own paragraph names.
 
 ## Revision log
 
+- **2026-12-31 — S-312. Refresh short-list questions without interrupting rankings.** (12 §15, 02 §3a.17.) When the writing instructions change, replace questions in nightly batches. Keep using each checked question until its replacement passes. Give the ranking program the project name, agent role and intended recipient with each piece.
 - **2026-12-30 — S-311. Optional lesson rankings for the nightly reader (W-673).** (12 §15, 02 §3a.17.) A program the owner chooses can narrow the lessons considered for each piece. Missing rankings leave the full list open. Once 90% of lessons still eligible for questions have one, the program ranks the work. The reader deliberately ignores valid rankings for a random 20% of ranked pieces and reports 30 days of recorded moments, second looks and reports the ranking would have excluded.
 - **2026-12-30 — S-310. Questions for the reader's short list (W-674).** (12 §15, 02 §§3a.17 and 3a.22.) With the nightly reader and a short-list command on, write one question per placed lesson and refresh it when either section changes. Four calls a night by default cover up to 96 lessons. A missing question leaves its lesson open.
 

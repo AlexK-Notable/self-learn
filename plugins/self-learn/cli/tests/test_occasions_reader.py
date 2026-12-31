@@ -1175,11 +1175,14 @@ def ranking(desk, body, *, seed=True, **options):
 
     lesson(desk.home, OTHER, "Choosing a paint.")
     if seed:
-        from self_learn.occasions import states
+        from self_learn.occasions import questions, states
 
         with store.Store.open(desk.home) as db, db.db:
-            db.db.executemany("INSERT INTO questions VALUES (?,?,?)", [
-                (rid, states.text_sha(rec), "Is the agent painting?") for rid, rec in reader.Lessons(desk.home).records.items()])
+            keys = [(rid, states.text_sha(rec)) for rid, rec in reader.Lessons(desk.home).records.items()]
+            db.db.executemany("INSERT INTO questions VALUES (?,?,?)",
+                              [(*key, "Is the agent painting?") for key in keys])
+            db.db.executemany("INSERT INTO question_methods VALUES (?,?,?,0)",
+                              [(*key, questions._method_id()) for key in keys])
     script = desk.tmp / "rank lessons.py"
     script.write_text("""import json, os, sys
 from pathlib import Path
@@ -1216,7 +1219,8 @@ with sqlite3.connect(Path.cwd().parents[1] / 'occasions.sqlite3', timeout=0) as 
     db.execute("BEGIN IMMEDIATE")
 assert request["deadline_secs"] == 7200 and request["v"] == 1
 assert request["lessons"]["lrn-abc00002"] == "Choosing a colour?"
-assert [p["text"] for p in pieces] == ["L1 USER new", "L1 USER old", "L1 USER paint the shed door", "L1 USER till"]
+assert [p["text"].split("\\n\\n", 1)[1] for p in pieces] == [
+    "L1 USER new", "L1 USER old", "L1 USER paint the shed door", "L1 USER till"]
 assert [p["lessons"] for p in pieces] == [sorted(request["lessons"])[:2]] * 3 + [sorted(request["lessons"])[:3]]
 del rows[pieces[1]["id"]]
 rows[pieces[2]["id"]]["ranked"].pop()
@@ -1462,3 +1466,23 @@ def test_shortlist_waits_for_questions_and_stops_after_three_refusals(desk):
     assert len(model.of(occasions.QUESTION_OPENING)) == 3
     lesson(desk.home, RULE, "Reworded condition.")
     assert job.run(desk.home, NOW.timestamp())["questions"]["calls"] == 1
+
+
+def test_ranking_header_uses_only_the_project_leaf_and_role(desk, monkeypatch):
+    ranking(desk, "save()")
+    desk.log("sample", "paint", cwd=desk.shop)
+    sent = []
+    monkeypatch.setattr(job.shortlist, "_exchange", lambda home, cmd, req, report: sent.append(req) or {})
+    with store.Store.open(desk.home) as db:
+        cut(desk, db)
+        piece, = db.pieces()
+        group = [piece, replace(piece, id="worker", kind="worker", cwd=None),
+                 replace(piece, id="child", kind="subagent", cwd=str(desk.shop))]
+        job.shortlist.prepare(desk.home, db, reader.Lessons(desk.home), [group], {}, "rank", 20)
+    request, = sent
+    assert [row["text"] for row in request["pieces"]] == [
+        "Project shop. Main agent. Replies go to the human user.\n\nL1 USER paint",
+        "Delegated worker. Replies go to the assigning agent.\n\nL1 USER paint",
+        "Project shop. Subagent. Replies go to its parent agent.\n\nL1 USER paint",
+    ]
+    assert all(p.text == "L1 USER paint" for p in group)

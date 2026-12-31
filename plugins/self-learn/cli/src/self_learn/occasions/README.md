@@ -65,9 +65,9 @@ reason to act.
 |---|---|
 | `job.py` | The nightly run, step by step |
 | `pieces.py` | Cuts sessions into pieces and leaves out self-learn's own sessions |
-| `questions.py` | Writes and keeps a short question for each placed lesson when the nightly reader uses a short list |
+| `questions.py` | Writes short-list questions and refreshes them in batches while keeping the last usable wording |
 | `reader.py` | Marks new pieces as due, gives up the ones that waited too long, and runs the nightly reader |
-| `shortlist.py` | Asks an optional program to rank lessons per piece and compares short lists with reading every lesson |
+| `shortlist.py` | Adds project and role context for the ranking program and compares short lists with reading every lesson |
 | `search.py` | The weekly search for lessons that went quiet |
 | `checker.py` | The second look at reports of trouble or an unclear result |
 | `answers.py` | Holds a model's answer against the work it was shown, and drops what does not match |

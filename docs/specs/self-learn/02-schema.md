@@ -7385,7 +7385,7 @@ embedding stops.
 The positive tier A settings are `occasions.calls_per_night` (45, for the
 reader, and at most as many again for the second look),
 `occasions.pieces_per_call` (40), `occasions.question_calls` (4 sends a night
-including retries for missing short-list questions, up to 24 lessons each,
+including retries and replacements of short-list questions, up to 24 lessons each,
 only with the reader on and a short-list command set, 12 §15),
 `occasions.search_calls` (6 sends for judging and up to 6 for wording searches per week, retries included),
 `occasions.parallel` (4, used within 1–8), `occasions.timeout_secs` (900
@@ -7394,6 +7394,14 @@ longer is given up unread; pieces are kept 30 days) and
 `occasions.checks_per_call` (20 findings in one call of the second look). They follow the usual sizing precedence. `models.occasions`
 defaults to `sonnet`, with `SELF_LEARN_OCCASIONS_MODEL` ahead of config like
 the other model choices.
+
+Since S-312, changes to the writing instructions refresh questions under
+that same allowance. The private `question_methods` table records the
+method hash and rewrite refusals per lesson and wording (12 §15). Keep
+a valid prior question in the coverage count and in ranking requests
+until its replacement passes. The ranking program also receives the
+working directory's last name, when available, and the agent role and
+recipient inferred from the stored kind. The reader's text stays unchanged.
 
 The optional ranking step has three tier A settings with the same sizing
 precedence. `occasions.shortlist_keep` (20) counts ranked lessons per piece
