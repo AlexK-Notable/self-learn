@@ -19,7 +19,7 @@ works through these jobs each night, one at a time:
 | Miner | Reads the day's Claude Code sessions, one model call per session, and writes what it finds as pending lessons. `self-learn teach` captures one by hand at any time. | on |
 | Premise check | Code only, except that text you added by hand may be sent to an embedding model to compare it with the placed lessons. Checks daily whether the facts each placed lesson rests on still hold, and hands the ones that changed to the steward. | on |
 | User model | Reads what you typed and keeps a written model of how you decide. The steward and the overseer read it before deciding. | on |
-| Occasions | Reads agents' work for moments where a placed lesson applied, and whether it was followed. About once a week it searches for lessons that never come up. | nightly reader off, weekly search on |
+| Occasions | Reads agents' work for moments where a placed lesson applied, and whether it was followed. About once a week it searches for lessons that never come up. A program you name in `occasions.shortlist_command` can narrow the lessons the nightly reader weighs for each piece of work. | nightly reader off, weekly search on |
 | Steward | Decides every waiting lesson: place, reject, defer, retire, reword, merge or move. What it cannot settle it parks for the overseer. | off |
 | Overseer | Weekly. Reviews the steward's decisions, settles the parked ones, maintains the lesson catalogue and its skills, and asks you the few questions only you can answer. | off |
 

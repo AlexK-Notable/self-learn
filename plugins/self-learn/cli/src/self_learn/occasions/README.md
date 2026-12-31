@@ -40,6 +40,46 @@ The job runs once a night, after the miner (`job.py`).
 Code, not the model, works out whether the lesson had been in front of
 the agent at that moment (`presence.py`).
 
+## The short list of lessons
+
+By default the reader weighs every lesson that could apply to a piece.
+You can give self-learn a program that ranks those lessons first, so
+that the reader weighs only the likeliest ones for each piece. No such
+program comes with self-learn. The setting `occasions.shortlist_command`
+names yours, and it ships empty, which leaves this step off.
+
+With a command set, the nightly run does two things before it reads:
+
+- **Questions.** The program compares a piece with a short yes/no
+  question about each lesson, such as "Is the agent preparing to delete
+  a shared calendar?". A model writes one for each placed lesson, and a
+  new one when the lesson is reworded (`questions.py`). A lesson whose
+  question came back unusable three times is not asked about again until
+  its wording changes. Nothing is ranked until 90% of the other lessons
+  have a question.
+- **Ranking.** self-learn runs the program once, without a shell, and
+  adds the paths of two JSON files to the command: the request, and the
+  file to write the answer to (`shortlist.py`). The request holds the
+  night's pieces and the questions, so the program sees text from your
+  private sessions. Name only a program you trust, by its full path. The
+  design document named at the end of this page describes both files.
+
+The reader is then told, for each piece, to weigh the 20 lessons ranked
+highest and any lesson that has no question yet. A piece without a
+complete ranking is read with every lesson, so a program that fails or
+runs out of time never stops the reading. A program that cannot run that
+night can say so by ending with exit status 75.
+
+To show whether short lists help, about 20 of every 100 ranked pieces
+are still read with every lesson. `self-learn occasions status` compares
+the two groups over the last 30 days: how many moments were recorded per
+100 pieces, how many findings the second look confirmed or called
+mistaken, and how many reports were about a lesson outside the short
+list.
+
+A reading you start by hand (`self-learn occasions read`) always uses
+every lesson.
+
 ## What the occasions add up to
 
 `states.py` sums a lesson's occasions into one state. Two kinds of state
@@ -88,10 +128,19 @@ settings decide which account pays for the calls, and
 `occasions.embed_monthly_usd` limits what the weekly search spends on
 embeddings.
 
+For the short list, `occasions.shortlist_command` is the program to run
+(empty by default). `occasions.shortlist_keep` is how many ranked
+lessons to keep for a piece (20), `occasions.shortlist_secs` how long to
+wait for the program in a night (7,200 seconds),
+`occasions.shortlist_hold_back` how many pieces in 100 to read with
+every lesson for comparison (20, and 0 turns the comparison off), and
+`occasions.question_calls` how many calls a night may write questions
+(4, each for up to 24 lessons).
+
 ## Where the design is written down
 
-`docs/specs/self-learn/12-transcript-miner.md` §15 (the reader and the
-second look) and §16 (the weekly search);
+`docs/specs/self-learn/12-transcript-miner.md` §15 (the reader, its
+short list and the second look) and §16 (the weekly search);
 `docs/specs/self-learn/02-schema.md` §3a.10b for the states. The method
 the reader follows is
 `plugins/self-learn/skills/self-learn/references/occasions-method.md`.
