@@ -281,6 +281,7 @@ _LITERAL_CONFIG_FIRST_NAMES = frozenset(
         "occasions.shortlist_command", "occasions.shortlist_keep",
         "occasions.shortlist_secs", "occasions.shortlist_hold_back",
         "occasions.checks_per_call",
+        "occasions.question_calls",
         "occasions.wait_days",
         "pane.max_budget_usd",
         "pane.max_turns",

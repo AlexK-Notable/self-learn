@@ -21,7 +21,7 @@ from typing import Any
 from .. import intents, miner, settings, skill_loads, usage
 from ..primitives import chrono, fsops, locks
 from ..accounts import money
-from . import checker, land, pieces, reader, search, shortlist, spend, states, store as storing
+from . import checker, land, pieces, questions, reader, search, shortlist, spend, states, store as storing
 from .store import Store, cache_dir
 
 RUNS_KEPT = 60
@@ -173,6 +173,8 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 part("shown", lambda: _sweep(home))
                 part("ranked", lambda: reader.rank(home, store, at))
                 if only == "read" or not by_hand and _on(home, "occasions.reader_enabled"):
+                    if not by_hand:
+                        part("questions", lambda: questions.run(home, store))
                     part("reader", lambda: reader.run(home, store, at, calls, by_hand, None if by_hand else before_read))
                 if only != "read":
                     part("search", lambda: weekly(store))
@@ -195,7 +197,8 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
 _PARTS = {"cleared": "Clearing old lesson rankings", "cut": "Splitting up the new work", "shown": "Noting what each agent was shown",
           "left_reading": "Finishing an earlier reading", "left_search": "Finishing an earlier search",
           "left_checks": "Finishing an earlier check", "store": "The run", "ranked": "Choosing what to read",
-          "reader": "The reading", "search": "The weekly search", "checker": "Checking what went wrong",
+          "questions": "Writing lesson questions", "reader": "The reading",
+          "search": "The weekly search", "checker": "Checking what went wrong",
           "landed": "Recording what was found", "pruned": "Clearing out old work", "waiting": "Counting what is left"}
 
 
@@ -211,6 +214,10 @@ def _say(done: dict[str, Any]) -> list[str]:
         out.append(f"Finished what an earlier run had left: {_n(found, 'possible moment')}.")
     if aside := sum(row["set_aside"] for row in left):
         out.append(f"{_n(aside, 'saved answer')} could not be used and {'was' if aside == 1 else 'were'} set aside.")
+    if (asked := done.get("questions")) and (asked["written"] or asked["left"]):
+        out.append(f"Wrote {_n(asked['written'], 'lesson question')} for the short list. {asked['left']} still to write.")
+        if asked["stopped"]:
+            out.append(f"Writing questions stopped early. {asked['stopped']}")
     if (read := done.get("reader")) is not None:
         out.append(f"Read {_n(read['read'], 'piece')} of work in {_n(read['calls'], 'call')} "
                    f"and reported {_n(read['found'], 'possible moment')}.")
@@ -241,7 +248,7 @@ def _say(done: dict[str, Any]) -> list[str]:
             out.append(f"Checking findings stopped early. {check['stopped']}")
         if check["left"]:
             out.append(f"{_n(check['left'], 'finding')} still to be looked at again.")
-    if failed := sum(row["failed_calls"] for row in (read, search, check) if row):
+    if failed := sum(row["failed_calls"] for row in (asked, read, search, check) if row):
         out.append(f"{_n(failed, 'call')} brought no usable answer. What they left open is taken up again another night.")
     if done.get("landed") is not None:
         out.append(f"Recorded {_n(done['landed'], 'moment')}.")
@@ -257,6 +264,8 @@ def _ending(done: dict[str, Any]) -> dict[str, str]:
     an answer was of use or nothing had to be asked, ``held`` when something
     outside kept every call from being answered."""
     ran = [row for row in (done.get("reader"), done.get("search"), done.get("checker")) if row]
+    if done.get("questions") and not any(row["calls"] or row["stopped"] for row in ran):
+        ran.append(done["questions"])
     if done["errors"]:
         return {"status": "failed", "reason": done["errors"][0]}
     if any(row["usable"] for row in ran):

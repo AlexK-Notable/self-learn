@@ -7370,10 +7370,11 @@ existing rule checks until the reader is enabled.
 | `occasions.reader_enabled` | `false` | Read new pieces of work each night. |
 | `occasions.shortlist_command` | empty | Optional trusted program that receives private work and ranks lessons before the nightly reading (12 §15). Clear it to leave every lesson open. |
 | `occasions.search_enabled` | `true` | Search weekly for lessons without recent occasions. |
-| `occasions.route` | `auto` | Use the accounts in order (§3a.22). The older `api` means `auto`. `subscription` restricts all four steps to the Claude login. |
+| `occasions.route` | `auto` | Use the accounts in order (§3a.22). The older `api` means `auto`. `subscription` restricts all one-turn steps to the Claude login. |
 | `occasions.embed_monthly_usd` | `10.00` | Limit embedding charges per UTC month. Zero disables embeddings. An invalid limit or unreadable configuration switches embeddings off. `config set` refuses invalid limits. |
 
-Reading, checking, wording a search and judging the groups each use the one-turn router.
+Writing lesson questions, reading, checking, wording a search and judging
+the groups each use the one-turn router.
 Only a booked Claude session on the dedicated key gets that key. A hold on one step
 does not cancel the next. No one-turn Claude session uses Bedrock. Embeddings
 have their own limit at $0.20 per million tokens. The monthly tally survives
@@ -7383,7 +7384,10 @@ embedding stops.
 
 The positive tier A settings are `occasions.calls_per_night` (45, for the
 reader, and at most as many again for the second look),
-`occasions.pieces_per_call` (40), `occasions.search_calls` (6 sends for judging and up to 6 for wording searches per week, retries included),
+`occasions.pieces_per_call` (40), `occasions.question_calls` (4 sends a night
+including retries for missing short-list questions, up to 24 lessons each,
+only with the reader on and a short-list command set, 12 §15),
+`occasions.search_calls` (6 sends for judging and up to 6 for wording searches per week, retries included),
 `occasions.parallel` (4, used within 1–8), `occasions.timeout_secs` (900
 seconds per call) and, since S-290, `occasions.wait_days` (7: work that waited
 longer is given up unread; pieces are kept 30 days) and
@@ -8239,6 +8243,8 @@ key. No child gets the answer key, so one host with one key is the whole case.
 
 The search asks two different questions, so it becomes two steps: `occasions.search` words a search, and the new
 `occasions.judge` judges what it found. Each opens by itself. Older rows of `occasions.search` hold both.
+Writing questions for the nightly short list (`occasions.questions`) also opens
+separately and uses the same `models.occasions` tier.
 
 **An addition for one account** *(S-301)*. A step makes its instructions before the router knows who will
 answer. `accounts/additions.py` may hold a text for a step and an account. The router puts it after the

@@ -278,6 +278,12 @@ _TABLE: dict[str, Plain] = {
         "useful lesson is not taken for a useless one. Self-learn checks at most this many groups of possible places, "
         "and lessons left out come first the next week. This number limits calls for judging (each retry "
         "or move to another account counts as one), and wording the searches may take as many calls again."),
+    "occasions.question_calls": _p("occasions", "Calls to write lesson questions each night",
+        "When the nightly reader uses a short list, self-learn writes a question for each new or reworded lesson "
+        "to help choose which lessons fit each piece of work. Until the question is ready, the reader still considers "
+        "that lesson. Each call covers up to 24 lessons. A higher limit catches up sooner. A lower one spreads the "
+        "work over more nights. Retries count too. Calls on an API key can cost money.",
+        cost="may"),
     "occasions.parallel": _p("occasions", "Groups of work read at once",
         "Self-learn reads and searches this many groups of your agents' work at the same time, eight at most, when "
         "looking for places where a lesson applied. With a lower number this takes longer and leaves nothing out. "

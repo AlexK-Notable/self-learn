@@ -1380,6 +1380,7 @@ REGISTRY: tuple[Setting, ...] = (
     sizing_knob("occasions.wait_days", default=7, between=(1, 30), description="days a piece of work may wait for the nightly reader before it is left unread"),
     sizing_knob("occasions.checks_per_call", default=20, between=(1, 50), description="reported problems per call of the second look"),
     sizing_knob("occasions.search_calls", default=6, description="calls per weekly lesson search"),
+    sizing_knob("occasions.question_calls", default=4, description="calls per night to write questions for the short list"),
     sizing_knob("occasions.parallel", default=4, description="simultaneous calls to find occasions (up to 8)"),
     sizing_knob("occasions.timeout_secs", default=900.0, description="seconds to wait for each answer"),
     Setting(

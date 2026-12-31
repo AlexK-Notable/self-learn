@@ -84,6 +84,7 @@ LIMITS: dict[str, Limit] = {
     "occasions.wait_days": Limit("days", "item", "pieces"),
     "occasions.checks_per_call": Limit("findings", "call", "findings"),
     "occasions.search_calls": Limit("calls", "run", "lessons"),
+    "occasions.question_calls": Limit("calls", "night", "lessons"),
     "occasions.parallel": Limit("calls", "moment", "calls"),
     "accounts.openai_monthly_usd": Limit("usd", "month", "calls"),
     "accounts.gemini_monthly_usd": Limit("usd", "month", "calls"),
