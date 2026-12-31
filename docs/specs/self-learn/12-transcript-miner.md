@@ -1697,18 +1697,24 @@ dropped at 30 days. One exception is older than S-309: when a person types
 into a worker's session, its skipped pieces become new again, and those
 past `occasions.wait_days` are `expired` on the next run.
 
-**Questions for the short list** *(S-310)*. Before a scheduled reading,
+**Questions for the short list** *(S-310, S-312)*. Before a scheduled reading,
 only when the reader is on and `occasions.shortlist_command` is set, write one
 question for each lesson in use that lacks one unless its wording has
 already had three refusals. This includes quiet nights with no pieces.
-A manual read or search makes no question calls.
+A manual read or search makes no question calls. A change to the writing
+instructions also queues existing questions for replacement within the
+same nightly allowance. Keep the old question in use and count it towards
+90% coverage until a checked replacement arrives. An edit to the lesson
+itself still invalidates the old question immediately.
 
 `occasions/questions.py` gives the model the reader's redacted lesson rows,
 up to 24 per call. Ask about the observable action, decision or event that
 makes the lesson relevant, including when the agent handles it correctly.
 Keep the conditions that distinguish similar work. For a fact ask when it
-would matter. A small model should be able to answer yes or no from the
-piece alone.
+would matter. Check that both taking and skipping the precaution fit the
+question. Describe what the examples have in common and include work
+already underway when appropriate. A small model should be able to
+answer yes or no from the piece alone.
 
 Take only the requested ids from the reply's JSON `questions` object. Keep
 each usable line independently, one question ending in a question mark,
@@ -1721,7 +1727,18 @@ sections, as for a search result). An unanswered lesson stays open wherever
 eligible. Ordinary abbreviations such as “e.g.” and “vs.” can occur
 within a question.
 
-The private cache also holds `question_refusals(lesson, text_sha, attempts)`
+Track replacements separately in the optional private cache table
+`question_methods(lesson, text_sha, method, refusals)`, keyed by the first
+two columns. Add it in place. A missing row or a different SHA-256 of
+the writing instructions means a replacement is due. Save the checked
+question and its method together with zero refusals. A rejected rewrite
+records the attempted method and increments its count, starting at one
+for a new method. After three, keep ranking with the old question and
+stop trying this method for this wording. A call without a reply uses
+no attempt.
+
+For lessons without a usable question the private cache holds
+`question_refusals(lesson, text_sha, attempts)`
 with the same key. A returned reply that omits the requested question or
 supplies an unusable one counts once for that lesson. A call that brings
 no reply, such as a login failure or timeout, costs no attempt. After three
@@ -1796,8 +1813,14 @@ are UTF-8 JSON.
 
 - The request has `v: 1`, `deadline_secs` from `occasions.shortlist_secs`,
   `lessons` mapping ids to current questions, and `pieces`, an array of
-  objects with `id`, the exact reader `text`, and `lessons` listing the
-  eligible ids with questions.
+  objects with `id`, `text`, and `lessons` listing the eligible ids with
+  questions. For this request only (S-312), prefix the piece text with
+  a header and a blank line. Use the redacted last directory name from
+  the stored working directory, clipped to 80 characters, if present.
+  The stored kind identifies a main agent replying to the user, a worker
+  replying to the assigning agent or a subagent replying to its parent.
+  Leave text with an unknown kind unchanged. The reader still gets the
+  original piece.
 - The program replaces the answer atomically as it goes. It has `v: 1`,
   `pieces` mapping piece ids to objects with `ranked` (all requested
   lessons once each as `[id, score]`, best first, scores from 0 to 1),

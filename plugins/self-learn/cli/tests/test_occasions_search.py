@@ -628,3 +628,55 @@ def test_questions_only_before_a_scheduled_reader_with_a_command(home, monkeypat
     result = job.run(home)
     assert result["status"] == "ok" and result["questions"]["calls"] == 1
     assert seen[-1] == {RID: "Is the agent restarting a container?"}
+
+
+def test_question_rewrite_keeps_old_rows_until_each_replacement_is_valid(home, monkeypatch):
+    from self_learn.occasions import questions, shortlist
+
+    ids = [put(home, f"lrn-{i:08x}", status="routed").id for i in range(1, 26)]
+    lessons = reader.Lessons(home)
+    old = {rid: "Is the agent painting a wall?" for rid in ids}
+    with store.Store.open(home) as db, db.db:
+        db.db.executemany("INSERT INTO questions VALUES (?,?,?)",
+                          [(rid, states.text_sha(rec), old[rid]) for rid, rec in lessons.records.items()])
+        db.db.execute("DROP TABLE question_methods")  # pre-upgrade cache
+        _piece(db, "wall")
+    (home / "config.yaml").write_text("occasions:\n  question_calls: 1\n")
+    fresh = {rid: "Is the agent choosing a paint?" for rid in ids}
+    fake = FakeBackend([Text(json.dumps({"questions": fresh | {RID: "Invalid"}})),
+                        Text(json.dumps({"questions": fresh}))])
+    monkeypatch.setattr(ask, "_backend", fake)
+    sent = []
+    monkeypatch.setattr(shortlist, "_exchange", lambda home, cmd, req, report: sent.append(req) or {})
+    with store.Store.open(home) as db:
+        assert questions.write(home, db)["left"] == 2
+        shortlist.prepare(home, db, lessons, [db.pieces()], {}, "rank", 20)
+        request, = sent
+        assert request["lessons"] == fresh | {rid: old[rid] for rid in (RID, ids[-1])}
+    with store.Store.open(home) as db:
+        assert questions.write(home, db)["written"] == 2
+        assert questions.current(db, lessons) == fresh
+        assert questions.write(home, db)["calls"] == 0
+    assert len(fake.specs) == 2 and fake.doctrines == [questions._METHOD] * 2
+
+
+def test_question_method_change_retries_failed_rewrites_without_losing_coverage(home, db, monkeypatch):
+    from self_learn.occasions import questions
+
+    put(home, status="routed")
+    lessons = reader.Lessons(home)
+    old = {RID: "Is the agent painting a wall?"}
+    new = {RID: "Is the agent repainting the door?"}
+    fake = FakeBackend([Text(json.dumps({"questions": old})), *[Text("{}") for _ in range(3)],
+                        Text(json.dumps({"questions": new}))])
+    monkeypatch.setattr(ask, "_backend", fake)
+    assert questions.write(home, db)["written"] == 1
+    monkeypatch.setattr(questions, "_METHOD", questions._METHOD + " First revision.")
+    for _ in range(3):
+        assert questions.write(home, db)["calls"] == 1
+        assert questions.current(db, lessons) == old
+    assert questions.write(home, db)["calls"] == 0
+    assert not questions.set_aside(db, lessons)
+    monkeypatch.setattr(questions, "_METHOD", questions._METHOD + " Next revision.")
+    assert questions.write(home, db)["written"] == 1
+    assert questions.current(db, lessons) == new

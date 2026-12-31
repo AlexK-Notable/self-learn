@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import settings, usage
+from ..mining import tools
 from ..primitives import fsops, procs
 from .pieces import Piece
 from .store import Store, cache_dir
@@ -127,6 +128,19 @@ def _ranking(row: Any, sent: set[str]) -> list[str] | None:
     return ranked if len(ranked) == len(sent) and set(ranked) == sent else None
 
 
+def _ranking_text(piece: Piece) -> str:
+    role = {
+        "typed": "Main agent. Replies go to the human user.",
+        "worker": "Delegated worker. Replies go to the assigning agent.",
+        "subagent": "Subagent. Replies go to its parent agent.",
+    }.get(piece.kind)
+    if not role:
+        return piece.text
+    project = tools.clip(Path(piece.cwd or "").name, 80)
+    prefix = f"Project {project}. " if project else ""
+    return f"{prefix}{role}\n\n{piece.text}"
+
+
 def prepare(home: Path, store: Store, lessons: Lessons, batches: list[list[Piece]], report: dict,
             command: str, keep: int) -> Lists:
     if not command:
@@ -155,7 +169,7 @@ def prepare(home: Path, store: Store, lessons: Lessons, batches: list[list[Piece
                 lists.full[piece.id] = "no applicable lesson had a question"
             else:
                 always[piece.id] = sorted(possible.difference(current))
-                pieces.append({"id": piece.id, "text": piece.text, "lessons": sent})
+                pieces.append({"id": piece.id, "text": _ranking_text(piece), "lessons": sent})
     if not pieces:
         report["skipped"] = "no applicable lesson had a question"
         return lists

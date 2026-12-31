@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 from uuid import uuid4
@@ -24,18 +25,29 @@ that just happened. Use concrete words likely in the work itself: who acts, what
 doing or deciding, and the condition that distinguishes it from similar work. A mention,
 quotation or someone else's action alone should not be enough to answer yes.
 
-Read the instruction to understand the choice. Ask about facing it, not compliance, a
-mistake or its remedy. Check that yes still fits if the agent takes the precaution quietly.
-Cover the lesson's alternatives without adding restrictions on timing, tool or audience.
+Name the action or decision a short log can show. Imagine one agent taking the precaution and another \
+skipping it. Could both answer yes while doing the work? If the question requires one outcome, rewrite it \
+around the choice they share.
+Keep the actor, recipient and condition that make this the right lesson. When a trigger lists examples, name \
+the activity they illustrate. Require a specific tool, method or time only when the lesson depends on it. \
+Check that a log showing the action already in progress can count when appropriate.
 For a fact, ask about the work where the fact matters, not whether the fact is true.
 
 Examples:
-Before deleting a shared calendar, export its entries -> Is the agent preparing to delete a shared calendar?
+Before waiting on another job, for example by polling a marker file, set a deadline -> Is the agent setting \
+up or starting a wait for another job to finish or signal completion?
+Before relying on a pipeline result, check the original command's status -> Is the agent deciding whether a \
+command succeeded when its output passes through another command?
 The label printer clips wide barcodes -> Is the agent sizing or troubleshooting barcodes for the label printer?
 
-Aim for about 100 characters. One sentence ending in ?, at most 300 characters.
+Use one short question ending in ?, at most 300 characters. Keep a second way the same decision can arise if \
+omitting it would change the answer.
 No lesson id in the question, copied lesson, explanation or descriptions of yes and no.
 Return only JSON: {{"questions": {{"<lesson id>": "<question>", ...}}}}"""
+
+
+def _method_id() -> str:
+    return hashlib.sha256(_METHOD.encode()).hexdigest()
 
 
 def current(store: Store, lessons: reader.Lessons) -> dict[str, str]:
@@ -84,11 +96,20 @@ def write(home: Path, store: Store) -> dict:
     limit = settings.resolve_int(home, "occasions.question_calls")
     # Start after the last group tried so bad replies cannot monopolise the allowance.
     after = store.meta(_AFTER) or ""
-    waiting = lessons.records.keys() - current(store, lessons).keys() - set_aside(store, lessons)
+    available = current(store, lessons)
+    method = _method_id()
+    # Keep ranking with the last good line. Only the writer cares which method made it.
+    attempts = {(rid, sha): count for rid, sha, count in store.db.execute(
+        "SELECT lesson,text_sha,refusals FROM question_methods WHERE method=?", (method,))}
+    waiting = lessons.records.keys() - set_aside(store, lessons)
+    for rid in available:
+        count = attempts.get((rid, states.text_sha(lessons.records[rid])))
+        if count == 0 or (count is not None and count >= _REFUSALS):
+            waiting.discard(rid)
     missing = sorted(waiting, key=lambda rid: (rid <= after, rid))
     batches = [missing[i:i + _BATCH] for i in range(0, min(len(missing), limit * _BATCH), _BATCH)]
     sent = [False] * len(batches)
-    written = 0
+    written = stopped_rewrites = 0
 
     def ask(n):
         prompt = "\n".join([QUESTION_OPENING, *map(lessons.row, batches[n])])
@@ -102,19 +123,27 @@ def write(home: Path, store: Store) -> dict:
         return answer
 
     def take(n, answer):
-        nonlocal written
+        nonlocal written, stopped_rewrites
         reply = (answers.whole(answer.text) or {}).get("questions")
-        rows, refused = [], []
+        rows, refused, methods = [], [], []
         for rid in batches[n]:
             record = lessons.records[rid]
             key = (rid, states.text_sha(record))
             if isinstance(reply, dict) and (line := _checked(reply.get(rid), record.body)):
                 rows.append((*key, line))
+                methods.append((*key, method, 0))
+            elif rid in available:
+                # A failed rewrite must never exempt a rankable lesson from coverage.
+                count = attempts.get(key, 0) + 1
+                methods.append((*key, method, count))
+                if count >= _REFUSALS:
+                    stopped_rewrites += 1
             else:
                 refused.append(key)
         # Only a returned answer counts. A lost login or timeout never reaches take.
         with store.db:
             store.db.executemany("INSERT OR REPLACE INTO questions VALUES (?,?,?)", rows)
+            store.db.executemany("INSERT OR REPLACE INTO question_methods VALUES (?,?,?,?)", methods)
             store.db.executemany("""INSERT INTO question_refusals VALUES (?,?,1)
                 ON CONFLICT(lesson,text_sha) DO UPDATE SET attempts=attempts+1""", refused)
         written += len(rows)
@@ -128,4 +157,5 @@ def write(home: Path, store: Store) -> dict:
     deferred = len(missing) - len(tried) if tally.calls >= limit else 0
     usage.limit("occasions.question_calls", 0, tally.calls, left=deferred, value=limit, home=home)
     aside = len(waiting & set_aside(store, lessons))
-    return tally.report() | {"written": written, "left": len(missing) - written - aside, "set_aside": aside}
+    left = len(missing) - written - aside - stopped_rewrites
+    return tally.report() | {"written": written, "left": left, "set_aside": aside}
