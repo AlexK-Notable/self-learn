@@ -1697,7 +1697,7 @@ dropped at 30 days. One exception is older than S-309: when a person types
 into a worker's session, its skipped pieces become new again, and those
 past `occasions.wait_days` are `expired` on the next run.
 
-**Questions for the short list** *(S-NEXT-questions)*. Before a scheduled reading,
+**Questions for the short list** *(S-310)*. Before a scheduled reading,
 only when the reader is on and `occasions.shortlist_command` is set, write one
 question for each lesson in use that lacks one unless its wording has
 already had three refusals. This includes quiet nights with no pieces.
@@ -1770,7 +1770,7 @@ pieces of this call and which pieces those are *(S-301)*. The check of the
 answer still drops a report of one. Instructions too long for a
 command line go to the session in a private file in the cache.
 
-**An optional short list (S-NEXT-shortlist).** With `occasions.shortlist_command`
+**An optional short list (S-311).** With `occasions.shortlist_command`
 set, the nightly job uses the reader's actual batches, after grouping by
 project, for one request before the first reading. A reading by hand always
 uses the full list. A stop or retry during reading can still leave some of the
