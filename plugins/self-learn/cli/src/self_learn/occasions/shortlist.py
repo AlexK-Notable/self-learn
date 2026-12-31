@@ -51,13 +51,13 @@ def prune(home: Path) -> None:
 
 def _exchange(home: Path, command: str, request: dict, report: dict) -> dict:
     """Keep program text (including the answer's note) out of the run journal."""
+    argv = shlex.split(command)
+    if not argv:
+        raise ValueError
     root = cache_dir(home) / "shortlist"
     fsops.ensure_private_parent(root)
     folder = Path(tempfile.mkdtemp(dir=root, prefix="run-"))
     source, answer = folder / "request.json", folder / "answer.json"
-    argv = shlex.split(command)
-    if not argv:
-        raise ValueError
     try:
         fsops.private_write(source, json.dumps(request, ensure_ascii=False))
         start = time.monotonic()
@@ -219,7 +219,7 @@ def describe(comparison: dict) -> list[str]:
     for kind, label in (("short", "with short lists"), ("held", "held back for comparison with all lessons open")):
         row = comparison[kind]
         n, checks = row["pieces"], row["checked"]
-        line = f"In the last 30 days the reader read {_pieces(n)} {label}."
+        line = f"In the last 30 days self-learn read {_pieces(n)} {label}."
         if n:
             line += f" It recorded {100 * row['recorded'] / n:.1f} moments per 100 pieces."
             if checks:

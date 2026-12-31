@@ -1169,13 +1169,17 @@ def test_no_project_wait_when_another_account_is_used(desk, monkeypatch, why):
 # ----------------------------------------------------- optional lesson rankings
 
 
-def ranking(desk, monkeypatch, body, **options):
+def ranking(desk, body, *, seed=True, **options):
     import shlex
     import sys
 
     lesson(desk.home, OTHER, "Choosing a paint.")
-    questions = {RULE: "Is the door ready?", LOCAL: "Is the shop closing?", OTHER: "Choosing a colour?"}
-    monkeypatch.setattr(occasions, "questions", SimpleNamespace(current=lambda *_: questions), raising=False)
+    if seed:
+        from self_learn.occasions import states
+
+        with store.Store.open(desk.home) as db, db.db:
+            db.db.executemany("INSERT INTO questions VALUES (?,?,?)", [
+                (rid, states.text_sha(rec), "Is the agent painting?") for rid, rec in reader.Lessons(desk.home).records.items()])
     script = desk.tmp / "rank lessons.py"
     script.write_text("""import json, os, sys
 from pathlib import Path
@@ -1198,8 +1202,12 @@ def save():
     return store.cache_dir(desk.home) / "shortlist"
 
 
-def test_shortlist_uses_final_batches_and_keeps_unasked_lessons(desk, monkeypatch, noted, capsys):
-    folder = ranking(desk, monkeypatch, """
+def test_shortlist_uses_final_batches_and_keeps_unasked_lessons(desk, noted, capsys):
+    from self_learn import settings
+
+    assert settings.resolve_int(desk.home, "occasions.shortlist_hold_back") == 10
+    assert settings.resolve_int(desk.home, "occasions.shortlist_keep") == 20
+    folder = ranking(desk, """
 from self_learn import gitops
 with gitops.commit_lock(Path(os.environ['SELF_LEARN_HOME']), timeout=0):
     pass
@@ -1209,24 +1217,29 @@ with sqlite3.connect(Path.cwd().parents[1] / 'occasions.sqlite3', timeout=0) as 
 assert request["deadline_secs"] == 7200 and request["v"] == 1
 assert request["lessons"]["lrn-abc00002"] == "Choosing a colour?"
 assert [p["text"] for p in pieces] == ["L1 USER new", "L1 USER old", "L1 USER paint the shed door", "L1 USER till"]
-assert [p["lessons"] for p in pieces] == [sorted(request["lessons"])[:2]]*3 + [sorted(request["lessons"])]
+assert [p["lessons"] for p in pieces] == [sorted(request["lessons"])[:2]] * 3 + [sorted(request["lessons"])[:3]]
 del rows[pieces[1]["id"]]
 rows[pieces[2]["id"]]["ranked"].pop()
 rows[pieces[3]["id"]]["ranked"][1][1] = 2
 rows["unknown"] = {}
 save()
-""", pieces_per_call=2, calls_per_night=2)
-    extra = "lrn-abc00004"
+""", seed=False, pieces_per_call=2, calls_per_night=2)
+    extra, later = "lrn-abc00004", "lrn-abc00005"
     lesson(desk.home, extra, "Choosing a brush.")
+    lesson(desk.home, later, "Closing a window.", placed="2026-12-25T11:45:00Z")
     desk.log("latest", "unrelated", typed=False, at=NOW - timedelta(minutes=40))
     desk.log("new", "new", at=NOW - timedelta(hours=1))
     desk.log("shop", "till", cwd=desk.shop, at=NOW - timedelta(hours=2))
     desk.log("old", "old")
     desk.log("agent", "paint the shed door", typed=False, at=NOW - timedelta(hours=5))
-    model = desk.model(lambda _: {"occasions": []})
+    questions = {RULE: "Is the door ready?", LOCAL: "Is the shop closing?", OTHER: "Choosing a colour?",
+                 later: "Is the agent about to close a window?"}
+    model = desk.model(lambda spec: {"questions": questions} if spec.prompt.startswith(occasions.QUESTION_OPENING)
+                       else {"occasions": []})
     done = job.run(desk.home, NOW.timestamp())
+    assert done["questions"]["written"] == 4
     assert done["reader"]["lists"] == {"short": 1, "full": 3} and done["waiting"] == 1
-    first, second = model.specs
+    first, second = model.of(occasions.READER_OPENING)
     assert first.doctrine == second.doctrine == reader.doctrine(reader.Lessons(desk.home))[0]
     assert "=== LESSONS STILL OPEN." in first.prompt
     assert f"L1 USER new\n--- STILL OPEN for P1: {OTHER}, {extra}\n" in first.prompt
@@ -1251,8 +1264,8 @@ save()
     ("Path(answer).write_text('{')", "missing or invalid"),
     ("Path(answer).write_text(json.dumps(dict(v=2, pieces=rows)))", "missing or invalid"),
 ])
-def test_shortlist_failure_still_reads_the_whole_piece(desk, monkeypatch, body, reason):
-    folder = ranking(desk, monkeypatch, body)
+def test_shortlist_failure_still_reads_the_whole_piece(desk, body, reason):
+    folder = ranking(desk, body)
     desk.log("one", "paint")
     model = desk.model(lambda spec: {"occasions": report(spec.prompt, "paint", "followed")})
     done = job.run(desk.home, NOW.timestamp())
@@ -1264,8 +1277,8 @@ def test_shortlist_failure_still_reads_the_whole_piece(desk, monkeypatch, body, 
     assert (run / "stderr.log").exists() and not (run / "request.json").exists()
 
 
-def test_shortlist_timeout_preserves_progress_and_stops_the_child(desk, monkeypatch, noted):
-    folder = ranking(desk, monkeypatch, """
+def test_shortlist_timeout_preserves_progress_and_stops_the_child(desk, noted):
+    folder = ranking(desk, """
 import subprocess, time
 child = subprocess.Popen([sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(15)"],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -1299,8 +1312,9 @@ time.sleep(60)
 
 def test_shortlist_comparison_counts_only_reader_moments_and_real_checks(desk, monkeypatch, noted):
     monkeypatch.setattr(pieces.rule_evidence, "source_key", lambda path: path.stem)
-    ranking(desk, monkeypatch, """
-assert all(int(__import__('hashlib').sha256(p['id'].encode()).hexdigest(), 16) % 100 >= 50 for p in pieces)
+    ranking(desk, """
+import hashlib
+assert all(int(hashlib.sha256(p['id'].encode()).hexdigest(), 16) % 100 >= 50 for p in pieces)
 save()
 """, shortlist_hold_back=50)
     desk.log("sample", *(f"paint {n} now" for n in range(12)))
@@ -1341,14 +1355,13 @@ save()
     assert expired["short"]["pieces"] == expired["held"]["pieces"] == 0
 
 
-def test_shortlist_never_sends_work_without_a_current_question_or_by_hand(desk, monkeypatch):
-    folder = ranking(desk, monkeypatch, "save()")
+def test_shortlist_never_sends_work_without_a_current_question_or_by_hand(desk):
+    folder = ranking(desk, "save()", seed=False)
     desk.log("one", "first", "second")
     desk.model(lambda _: {"occasions": []})
     manual = job.run(desk.home, NOW.timestamp(), only="read", calls=1)
     assert manual["reader"]["read"] == 2 and not folder.exists()
     desk.log("two", "third")
-    monkeypatch.setattr(occasions.questions, "current", lambda *_: {})
     done = job.run(desk.home, NOW.timestamp())
     assert done["reader"]["reasons"] == {"no applicable lesson had a question": 1}
     assert not folder.exists() and done["comparison"]["full"] == 3

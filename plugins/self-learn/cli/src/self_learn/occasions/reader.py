@@ -230,14 +230,15 @@ def _prompt(pieces: Sequence[Piece], lessons: Lessons, opening: str | None = Non
     if together:
         parts.append("\n" + PLACED)
         parts += [f"{', '.join(ids)}: not for {', '.join(where)}" for where, ids in together.items()]
-    mixed = opened and any(p.id in opened for p in pieces)
-    if mixed:
+    opened = opened or {}
+    has_lists = bool(opened) and any(p.id in opened for p in pieces)
+    if has_lists:
         parts.append("\n" + STILL_OPEN)
     for n, piece in enumerate(pieces):
         who = {"typed": "", "worker": ", an agent working alone", "subagent": ", a subagent"}[piece.kind]
         folder = tools.clip(Path(piece.cwd or "").name, 80) or "an unknown folder"
         parts.append(f"\n{PIECE}{label(n)} (in {folder}{who})\n{piece.text}")
-        if mixed and opened:
+        if has_lists:
             which = ", ".join(opened[piece.id]) if piece.id in opened else "every lesson listed for it"
             parts.append(f"--- STILL OPEN for {label(n)}: {which}")
     return "\n".join(parts) + "\n\n=== END OF THE PIECES\nAnswer with the JSON object now."
