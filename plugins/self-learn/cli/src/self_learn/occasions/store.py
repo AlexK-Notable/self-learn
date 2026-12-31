@@ -337,7 +337,7 @@ def comparison(home, now: datetime) -> dict | None:
 
 def _compare(db: sqlite3.Connection, now: datetime) -> dict:
     groups = {kind: dict(pieces=0, recorded=0, checked=0, confirmed=0, mistaken=0, outside=0)
-              for kind in ("short", "held")}
+              for kind in ("short", "held", "trial")}
     reasons: dict[str, int] = {}
     # Both sets of answers already have the required 30-day lifetime. Count
     # zero-hit pieces too, and never attribute a weekly search to the reader.
@@ -349,9 +349,15 @@ def _compare(db: sqlite3.Connection, now: datetime) -> dict:
         if answer.get("part") == "reader":
             for key in json.loads(ids):
                 choice = answer.get("lists", {}).get(key, {"kind": "full", "why": "the reading predates short lists"})
+                setup = answer.get("setup") or {}
+                # A night that held every ranked piece back has no short-list pieces to set
+                # them against, and its work can differ from other nights' (a backlog, say).
+                # Readings saved before the share was recorded were all such nights.
+                if choice["kind"] == "held" and setup.get("hold_back", 100) >= 100:
+                    choice = {**choice, "kind": "trial"}
                 choices[key] = choice
-                if choice["kind"] != "full" and (setup := answer.get("setup")):
-                    setups.add((setup["keep"], setup["command_hash"]))
+                if choice["kind"] in ("short", "held") and setup:
+                    setups.add((setup["keep"], setup["command_hash"], setup.get("hold_back")))
             for item in answer.get("items", []):
                 original[item["lesson"], item["piece_id"]] = item["result"]
         elif answer.get("part") == "checker":

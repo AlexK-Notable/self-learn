@@ -262,7 +262,8 @@ _TABLE: dict[str, Plain] = {
     "occasions.shortlist_hold_back": _p("occasions", "Pieces in 100 kept for comparison",
         "The reader considers every lesson for a random share of the work so you can see whether shorter lists help. "
         "The program ranks all eligible pieces. A larger share leaves more of those rankings unused by the reader "
-        "for comparison. A smaller share gives more pieces a short list. Zero turns off the comparison."),
+        "for comparison. A smaller share gives more pieces a short list. Zero turns off the comparison. "
+        "At 100 no lesson is hidden from the reader, and those nights are reported apart from the comparison."),
     "occasions.wait_days": _p("occasions", "Days a piece of work waits to be read",
         "Work that self-learn could not read on the night after it was done waits for a later night. Self-learn never "
         "reads work that has waited longer than this many days, so what that work shows about your lessons is lost. A "

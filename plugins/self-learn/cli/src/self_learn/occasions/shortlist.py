@@ -32,8 +32,8 @@ def command(home: Path) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def setup(command: str, keep: int) -> dict:
-    return {"keep": keep, "command_hash": hashlib.sha256(command.encode()).hexdigest()[:12] if command else None}
+def setup(command: str, keep: int, hold_back: int) -> dict:
+    return {"keep": keep, "hold_back": hold_back, "command_hash": hashlib.sha256(command.encode()).hexdigest()[:12] if command else None}
 
 
 @dataclass
@@ -267,13 +267,14 @@ def tonight(read: dict) -> list[str]:
 
 
 def visible(configured: bool, comparison: dict | None) -> bool:
-    return configured or bool(comparison and (comparison["short"]["pieces"] or comparison["held"]["pieces"]))
+    return configured or bool(comparison and any(comparison[kind]["pieces"] for kind in ("short", "held", "trial")))
 
 
 def describe(comparison: dict) -> list[str]:
     lines = []
     if comparison.get("setups", 0) > 1:
-        lines.append("The last 30 days combine different ranking setups because the command or the number of lessons kept changed.")
+        lines.append("The last 30 days combine different ranking setups because the command, the number of lessons kept "
+                     "or the share held back changed.")
     for kind, label in (("short", "with short lists"), ("held", "held back for comparison with all lessons open")):
         row = comparison[kind]
         n, checks = row["pieces"], row["checked"]
@@ -294,5 +295,12 @@ def describe(comparison: dict) -> list[str]:
                 reports = "1 report about a lesson" if row["outside"] == 1 else f"{row['outside']} reports about lessons"
                 line += f" The reader made {reports} the short list would have ruled out."
         lines.append(line)
+    trial = comparison["trial"]
+    if n := trial["pieces"]:
+        reports = "1 report about a lesson" if trial["outside"] == 1 else f"{trial['outside']} reports about lessons"
+        lines.append(f"On nights set to hide no lessons self-learn ranked and read {_pieces(n)} with all lessons open. "
+                     "They are left out of the comparison, because no piece read on those nights had a short list. "
+                     f"It recorded {100 * trial['recorded'] / n:.1f} moments per 100 pieces, and the reader made "
+                     f"{reports} the short list would have ruled out.")
     lines.append(_full(comparison["full"], comparison["reasons"], month=True))
     return lines
