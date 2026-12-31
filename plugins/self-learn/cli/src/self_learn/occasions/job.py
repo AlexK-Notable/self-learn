@@ -21,7 +21,7 @@ from typing import Any
 from .. import intents, miner, settings, skill_loads, usage
 from ..primitives import chrono, fsops, locks
 from ..accounts import money
-from . import checker, land, pieces, reader, search, spend, states, store as storing
+from . import checker, land, pieces, reader, search, shortlist, spend, states, store as storing
 from .store import Store, cache_dir
 
 RUNS_KEPT = 60
@@ -154,6 +154,18 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
 
         def parts() -> None:
             with Store.open(home) as store:
+                def before_read(lessons, batches):
+                    report = {}
+                    try:
+                        return shortlist.prepare(home, store, lessons, batches, report)
+                    except Exception:  # The optional program must never prevent a reading.
+                        report["error"] = "the rankings could not be prepared"
+                        return shortlist.Lists(default=report["error"])
+                    finally:
+                        if report:
+                            done["shortlist"] = report
+
+                part("cleared", lambda: shortlist.prune(home))
                 left = {"left_reading": reader, "left_search": search, "left_checks": checker}
                 for name, module in left.items():
                     part(name, lambda module=module: module.finish(home, store, at))
@@ -161,7 +173,7 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 part("shown", lambda: _sweep(home))
                 part("ranked", lambda: reader.rank(home, store, at))
                 if only == "read" or not by_hand and _on(home, "occasions.reader_enabled"):
-                    part("reader", lambda: reader.run(home, store, at, calls, by_hand))
+                    part("reader", lambda: reader.run(home, store, at, calls, by_hand, None if by_hand else before_read))
                 if only != "read":
                     part("search", lambda: weekly(store))
                 part("checker", lambda: checker.run(home, store, at, calls, by_hand))
@@ -170,6 +182,8 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 part("waiting", lambda: len(store.pieces(states=["new", "waiting", "failed"])))
 
         part("store", parts)
+        if not by_hand and "reader" in done:
+            done["comparison"] = storing.comparison(home, at)
         done["said"] = _say(done)
         done.update(_ending(done))
         done["finished_at"] = chrono.now_iso()
@@ -178,7 +192,7 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
 
 
 #: Each part as a sentence about its failure names it.
-_PARTS = {"cut": "Splitting up the new work", "shown": "Noting what each agent was shown",
+_PARTS = {"cleared": "Clearing old lesson rankings", "cut": "Splitting up the new work", "shown": "Noting what each agent was shown",
           "left_reading": "Finishing an earlier reading", "left_search": "Finishing an earlier search",
           "left_checks": "Finishing an earlier check", "store": "The run", "ranked": "Choosing what to read",
           "reader": "The reading", "search": "The weekly search", "checker": "Checking what went wrong",
@@ -202,6 +216,10 @@ def _say(done: dict[str, Any]) -> list[str]:
                    f"and reported {_n(read['found'], 'possible moment')}.")
         if read["stopped"]:
             out.append(f"The reading stopped early. {read['stopped']}")
+        if "lists" in read:
+            out.extend(shortlist.tonight(read))
+    if done.get("shortlist"):
+        out.append(shortlist.program(done["shortlist"]))
     if (search := done.get("search")) is not None:
         out.append(f"Searched for {_n(search['searched'], 'lesson')} not seen to come up lately and reported "
                    f"{_n(search['found'], 'possible moment')}.")
@@ -229,6 +247,8 @@ def _say(done: dict[str, Any]) -> list[str]:
         out.append(f"Recorded {_n(done['landed'], 'moment')}.")
     if done.get("waiting") is not None:
         out.append(f"{_n(done['waiting'], 'piece')} of work left waiting to be read.")
+    if done.get("comparison"):
+        out.extend(shortlist.describe(done["comparison"]))
     return out + done["errors"]
 
 
@@ -268,7 +288,7 @@ def status(home: Path, now: float | None = None) -> dict[str, Any]:
     billing = money.status(home, at)
     return {
         "reader_enabled": _on(home, "occasions.reader_enabled"), "search_enabled": _on(home, "occasions.search_enabled"),
-        "route": billing["route"],
+        "route": billing["route"], "comparison": storing.comparison(home, at),
         "coverage": None if counts is None else vars(counts), "embedding": spend.status(home, at),
         "runs": runs(home, 5)[::-1], "api": billing,
     }
@@ -297,9 +317,14 @@ def describe(status: dict[str, Any]) -> str:
         if seen["reader_checked"]:
             out.append(f"The search looked where the reader had been and found {_n(seen['reader_checked'], 'moment')}; "
                        f"the reader had missed {seen['reader_missed']} of them.")
+    if status.get("comparison"):
+        out.extend(shortlist.describe(status["comparison"]))
     out.append(money(status["embedding"], "Search embeddings"))
     if status["route"] == "api" or status["api"]["usd"]:
         out.append(money(status["api"], "The API key"))
     for row in status["runs"]:
-        out.append(f"\n{row.get('at')}{' (by hand)' if row.get('by_hand') else ''}: {' '.join(row.get('said') or [])}")
+        # Show the current month once, not five overlapping snapshots.
+        month = shortlist.describe(row["comparison"]) if row.get("comparison") else []
+        said = [line for line in row.get("said") or [] if line not in month]
+        out.append(f"\n{row.get('at')}{' (by hand)' if row.get('by_hand') else ''}: {' '.join(said)}")
     return "\n".join(out)

@@ -1730,6 +1730,61 @@ pieces of this call and which pieces those are *(S-301)*. The check of the
 answer still drops a report of one. Instructions too long for a
 command line go to the session in a private file in the cache.
 
+**An optional short list (S-NEXT-shortlist).** With `occasions.shortlist_command`
+set, the nightly job uses the reader's actual batches, after grouping by
+project, for one request before the first reading. A reading by hand always
+uses the full list. A stop or retry during reading can still leave some of the
+planned pieces unread. Only usable reader answers count in the comparison.
+
+For each piece take the shared and project lessons already placed at the
+time of the piece. Keep open all that lack a current question. When none
+have questions, use the full list. Of the rest, hold back those whose
+SHA-256 of the UTF-8 piece id, interpreted as an unsigned big-endian number
+modulo 100, is below `occasions.shortlist_hold_back` (10 by default).
+Send only the remaining pieces, in reading order. With none to send,
+skip the command.
+
+Split the command with shell quoting and run it directly with the absolute
+request and answer paths appended. The working folder is a fresh private
+directory under `<cache>/occasions/shortlist/`. Both files are UTF-8 JSON.
+
+- The request has `v: 1`, `deadline_secs` from `occasions.shortlist_secs`,
+  `lessons` mapping ids to current questions, and `pieces`, an array of
+  objects with `id`, the exact reader `text`, and `lessons` listing the
+  eligible ids with questions.
+- The program replaces the answer atomically as it goes. It has `v: 1`,
+  `pieces` mapping piece ids to objects with `ranked` (all requested
+  lessons once each as `[id, score]`, best first, scores from 0 to 1),
+  and a private `note`. Ignore unknown ids. Use the full list for a
+  missing or faulty ranking and for all pieces if the file or version
+  is unusable. Exit 75 declines the night without an error. Report other
+  nonzero exits as failures and use any complete rankings already written.
+- At the deadline (default two hours) stop the process group and use the
+  last answer. Bound combined output at 16 MiB. Discard standard output,
+  save standard error privately and keep program text out of the journal.
+  Remove the request on return. The next job also removes interrupted
+  requests and clears folders older than 30 days. Only the occasions job
+  lock spans the wait, with no ledger commit lock or database transaction.
+
+Leave the first `occasions.shortlist_keep` ranked lessons (default 20) open,
+plus the ones without questions. Keep the shared instructions and project
+cache prefix unchanged. Only in calls with a short list, add the paragraph
+`STILL_OPEN` from `reader_prompt.py` before the pieces and a line after
+each piece naming the open ids or saying “every lesson listed for it”.
+Keep and count reports outside a short list that pass the ordinary checks.
+
+Save each piece's `short`, `held` or `full` choice with the reader answer,
+including counts of outside reports and reasons for full lists. If the
+program supplies no usable rankings, the entire request falls back to full
+lists, including the comparison pieces. The summary and status compare
+the last 30 days by reading date. Count recorded reader findings
+(`landed`) per 100 pieces, including pieces with zero findings. Of all
+actual second looks, count an unchanged judgement as confirmed and an
+explicit “no” as mistaken. Changed and uncertain answers remain in the
+denominator. The weekly search contributes to neither count. Show other
+full lists separately with their reasons. A partial night can favour
+earlier pieces, so check those counts before interpreting the difference.
+
 **What counts, and how it went** *(S-301)*. The method (version 4) holds the
 rules in two sections, which the weekly search's judge is given word for word
 (`reader.rules`, §16).

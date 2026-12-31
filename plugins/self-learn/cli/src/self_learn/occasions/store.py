@@ -313,3 +313,55 @@ def undecided(home, *, since, now) -> dict[str, datetime]:
                     if (at := chrono.to_dt(stamp)) is not None}
     except (OSError, sqlite3.Error):
         return {}
+
+
+def comparison(home, now: datetime) -> dict | None:
+    """Use the time of the reading, even after its older source text expires.
+    The second look may change the result, and a later retirement or failure
+    to record can set 'refuted' without the checker ever saying 'no'."""
+    try:
+        with closing(_reader(home)) as db:
+            db.execute("BEGIN")
+            return _compare(db, now)
+    except (OSError, sqlite3.Error, ValueError, TypeError, LookupError, AttributeError):
+        return None
+
+
+def _compare(db: sqlite3.Connection, now: datetime) -> dict:
+    groups = {kind: dict(pieces=0, recorded=0, checked=0, confirmed=0, mistaken=0, outside=0)
+              for kind in ("short", "held")}
+    reasons: dict[str, int] = {}
+    # Both sets of answers already have the required 30-day lifetime. Count
+    # zero-hit pieces too, and never attribute a weekly search to the reader.
+    choices, original, verdicts = {}, {}, {}
+    for ids, raw in db.execute("""SELECT piece_ids,answer FROM answers WHERE landed != -1
+            AND julianday(at) BETWEEN julianday(?) AND julianday(?)""", (_iso(now - timedelta(days=30)), _iso(now))):
+        answer = json.loads(raw)
+        if answer.get("part") == "reader":
+            for key in json.loads(ids):
+                choices[key] = answer.get("lists", {}).get(key, {"kind": "full", "why": "the reading predates short lists"})
+            for item in answer.get("items", []):
+                original[item["lesson"], item["piece_id"]] = item["result"]
+        elif answer.get("part") == "checker":
+            for lesson, key, result in answer["verdicts"]:
+                verdicts[lesson, key] = result
+    for key, choice in choices.items():
+        kind = choice["kind"]
+        if kind == "full":
+            why = choice["why"]
+            reasons[why] = reasons.get(why, 0) + 1
+        else:
+            groups[kind]["pieces"] += 1
+            groups[kind]["outside"] += choice.get("outside", 0)
+    for lesson, key, status, checked in db.execute(
+            "SELECT lesson,piece_id,status,checked FROM occasions WHERE found_by='reader'"):
+        if key not in choices or (lesson, key) not in original or choices[key]["kind"] == "full":
+            continue
+        group = groups[choices[key]["kind"]]
+        group["recorded"] += status == "landed"
+        if checked and (lesson, key) in verdicts:
+            result = verdicts[lesson, key]
+            group["checked"] += 1
+            group["confirmed"] += result == original[lesson, key]
+            group["mistaken"] += result is None
+    return {**groups, "full": sum(reasons.values()), "reasons": reasons}

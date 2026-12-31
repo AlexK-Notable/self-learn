@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import grants, settings, usage
-from ..reader_prompt import PIECE, PLACED, PROJECT, READER_OPENING
+from ..reader_prompt import PIECE, PLACED, PROJECT, READER_OPENING, STILL_OPEN
 from ..usage.context import ONE_TURN
 from . import additions, exchanges, keys, prices, route
 from .errors import CallFailed
@@ -78,7 +78,7 @@ def _prefixes(step: str, samples: list[dict]) -> list[str | None]:
         project = ""
         if step == "occasions.read" and prompt.startswith(READER_OPENING):
             opening, boundary, _ = prompt.partition("\n\n" + PIECE)
-            opening = opening.partition("\n\n" + PLACED)[0]
+            opening = opening.partition("\n\n" + PLACED)[0].partition("\n\n" + STILL_OPEN)[0]
             if boundary and "\n" + PROJECT in opening:
                 project = opening
         groups.append(((instructions, sample["options"]["wants_json"]), project))

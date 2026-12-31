@@ -1164,3 +1164,191 @@ def test_no_project_wait_when_another_account_is_used(desk, monkeypatch, why):
         done = reader.run(desk.home, db, NOW)
     assert done["usable"] == len(model.specs) == 4
     assert {s.billing_token.account for s in model.specs} == {"anthropic-key" if why == "key-first" else "plan"}
+
+
+# ----------------------------------------------------- optional lesson rankings
+
+
+def ranking(desk, monkeypatch, body, **options):
+    import shlex
+    import sys
+
+    lesson(desk.home, OTHER, "Choosing a paint.")
+    questions = {RULE: "Is the door ready?", LOCAL: "Is the shop closing?", OTHER: "Choosing a colour?"}
+    monkeypatch.setattr(occasions, "questions", SimpleNamespace(current=lambda *_: questions), raising=False)
+    script = desk.tmp / "rank lessons.py"
+    script.write_text("""import json, os, sys
+from pathlib import Path
+arg, source, answer = sys.argv[1:]
+assert arg == '$private'
+assert Path(source).parent == Path(answer).parent == Path.cwd()
+if os.name == 'posix':
+    assert not (Path.cwd().stat().st_mode & 0o077 or Path(source).stat().st_mode & 0o077)
+print("private words")
+print("private diagnostic", file=sys.stderr, flush=True)
+request = json.loads(Path(source).read_text(encoding="utf-8"))
+pieces = request["pieces"]
+rows = {p["id"]: {"ranked": [["unknown", 1], *[[rid, .5] for rid in reversed(p["lessons"])]]} for p in pieces}
+def save():
+    Path(answer).write_text(json.dumps({"v": 1, "pieces": rows, "note": "private note"}), encoding="utf-8")
+""" + body, encoding="utf-8")
+    command = shlex.join([sys.executable, str(script), "$private"])
+    settle(desk, reader_enabled="true", search_enabled="false", shortlist_command=json.dumps(command),
+           **{"shortlist_hold_back": 0, "shortlist_keep": 1, **options})
+    return store.cache_dir(desk.home) / "shortlist"
+
+
+def test_shortlist_uses_final_batches_and_keeps_unasked_lessons(desk, monkeypatch, noted, capsys):
+    folder = ranking(desk, monkeypatch, """
+from self_learn import gitops
+with gitops.commit_lock(Path(os.environ['SELF_LEARN_HOME']), timeout=0):
+    pass
+import sqlite3
+with sqlite3.connect(Path.cwd().parents[1] / 'occasions.sqlite3', timeout=0) as db:
+    db.execute("BEGIN IMMEDIATE")
+assert request["deadline_secs"] == 7200 and request["v"] == 1
+assert request["lessons"]["lrn-abc00002"] == "Choosing a colour?"
+assert [p["text"] for p in pieces] == ["L1 USER new", "L1 USER old", "L1 USER paint the shed door", "L1 USER till"]
+assert [p["lessons"] for p in pieces] == [sorted(request["lessons"])[:2]]*3 + [sorted(request["lessons"])]
+del rows[pieces[1]["id"]]
+rows[pieces[2]["id"]]["ranked"].pop()
+rows[pieces[3]["id"]]["ranked"][1][1] = 2
+rows["unknown"] = {}
+save()
+""", pieces_per_call=2, calls_per_night=2)
+    extra = "lrn-abc00004"
+    lesson(desk.home, extra, "Choosing a brush.")
+    desk.log("latest", "unrelated", typed=False, at=NOW - timedelta(minutes=40))
+    desk.log("new", "new", at=NOW - timedelta(hours=1))
+    desk.log("shop", "till", cwd=desk.shop, at=NOW - timedelta(hours=2))
+    desk.log("old", "old")
+    desk.log("agent", "paint the shed door", typed=False, at=NOW - timedelta(hours=5))
+    model = desk.model(lambda _: {"occasions": []})
+    done = job.run(desk.home, NOW.timestamp())
+    assert done["reader"]["lists"] == {"short": 1, "full": 3} and done["waiting"] == 1
+    first, second = model.specs
+    assert first.doctrine == second.doctrine == reader.doctrine(reader.Lessons(desk.home))[0]
+    assert "=== LESSONS STILL OPEN." in first.prompt
+    assert f"L1 USER new\n--- STILL OPEN for P1: {OTHER}, {extra}\n" in first.prompt
+    assert "L1 USER old\n--- STILL OPEN for P2: every lesson listed for it\n" in first.prompt
+    with store.Store.open(desk.home) as db:
+        by_session = {p.session: p for p in db.pieces()}
+        assert second.prompt == reader._prompt([by_session["agent"], by_session["shop"]], reader.Lessons(desk.home))
+    assert (1, 0, 1, True, 1, "lessons", "dropped") in noted["occasions.shortlist_keep"]
+    run, = folder.glob("run-*")
+    assert (run / "stderr.log").read_bytes().strip() == b"private diagnostic"
+    assert (run / "answer.json").exists() and not (run / "request.json").exists()
+    assert "private" not in json.dumps(job.status(desk.home, NOW.timestamp())) + str(capsys.readouterr())
+    old = time.time() - 31 * 86400
+    os.utime(run, (old, old))
+    job.run(desk.home, NOW.timestamp(), calls=0)
+    assert not run.exists() and not list(folder.glob("run-*"))
+
+
+@pytest.mark.parametrize("body,reason", [
+    ("sys.exit(9)", "failed with exit code 9"),
+    ("save(); sys.exit(75)", "declined to run"),
+    ("Path(answer).write_text('{')", "missing or invalid"),
+    ("Path(answer).write_text(json.dumps(dict(v=2, pieces=rows)))", "missing or invalid"),
+])
+def test_shortlist_failure_still_reads_the_whole_piece(desk, monkeypatch, body, reason):
+    folder = ranking(desk, monkeypatch, body)
+    desk.log("one", "paint")
+    model = desk.model(lambda spec: {"occasions": report(spec.prompt, "paint", "followed")})
+    done = job.run(desk.home, NOW.timestamp())
+    assert done["landed"] == 1 and done["comparison"]["full"] == 1
+    line, = [text for text in done["said"] if text.startswith("The ranking program")]
+    assert reason in line and "second" in line and line in job.describe(job.status(desk.home, NOW.timestamp()))
+    assert "paint" in model.specs[0].prompt and "STILL OPEN" not in model.specs[0].prompt
+    run, = folder.glob("run-*")
+    assert (run / "stderr.log").exists() and not (run / "request.json").exists()
+
+
+def test_shortlist_timeout_preserves_progress_and_stops_the_child(desk, monkeypatch, noted):
+    folder = ranking(desk, monkeypatch, """
+import subprocess, time
+child = subprocess.Popen([sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(15)"],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+assert child.stdout.readline().strip() == b'ready'
+Path('child').write_text(str(child.pid))
+del rows[pieces[1]["id"]]
+save()
+time.sleep(60)
+""", shortlist_secs=1)
+    desk.log("one", "first", "second")
+    desk.model(lambda spec: {"occasions": []})
+    done = job.run(desk.home, NOW.timestamp())
+    assert done["reader"]["lists"] == {"short": 1, "full": 1}
+    assert "time limit" in " ".join(done["said"])
+    assert noted["occasions.shortlist_secs"][0][3:] == (True, 1, "pieces", "dropped")
+    run, = folder.glob("run-*")
+    assert (run / "answer.json").exists() and not (run / "request.json").exists()
+    if os.path.isdir("/proc/self"):
+        from pathlib import Path
+        state = Path("/proc") / (run / "child").read_text() / "stat"
+        end = time.monotonic() + 2
+        while state.exists():
+            try:
+                if state.read_text().split(") ")[1].startswith("Z"):
+                    break
+            except FileNotFoundError:
+                break
+            assert time.monotonic() < end, "child survived"
+            time.sleep(.02)
+
+
+def test_shortlist_comparison_counts_only_reader_moments_and_real_checks(desk, monkeypatch, noted):
+    monkeypatch.setattr(pieces.rule_evidence, "source_key", lambda path: path.stem)
+    ranking(desk, monkeypatch, """
+assert all(int(__import__('hashlib').sha256(p['id'].encode()).hexdigest(), 16) % 100 >= 50 for p in pieces)
+save()
+""", shortlist_hold_back=50)
+    desk.log("sample", *(f"paint {n} now" for n in range(12)))
+    with store.Store.open(desk.home) as db:
+        cut(desk, db)
+        held, short = [], []
+        for p in sorted(db.pieces(), key=lambda p: p.start):
+            (held if int(hashlib.sha256(p.id.encode()).hexdigest(), 16) % 100 < 50 else short).append(p)
+        assert len(short) >= 3 and len(held) >= 1
+
+    def reply(spec):
+        if spec.prompt.startswith(occasions.CHECKER_OPENING):
+            return said((1, "yes", "ignored"), (2, "no", None), (3, "yes", "followed"))
+        items = []
+        for p in short[:3]:
+            items.extend(report(spec.prompt, p.text.split("USER ")[1], "ignored"))
+        items.extend(report(spec.prompt, held[0].text.split("USER ")[1], "followed"))
+        return {"occasions": items}
+
+    desk.model(reply)
+    done = job.run(desk.home, NOW.timestamp())
+    assert done["reader"]["lists"] == {"short": len(short), "held": len(held)}
+    assert noted["occasions.shortlist_hold_back"][0][4] == len(held)
+    assert done["landed"] == 3
+    assert done["comparison"]["short"] == dict(pieces=len(short), recorded=2, checked=3, confirmed=1, mistaken=1, outside=3)
+    assert done["comparison"]["held"] == dict(pieces=len(held), recorded=1, checked=0, confirmed=0, mistaken=0, outside=0)
+    with store.Store.open(desk.home) as db:
+        db.add_occasions([store.Occasion(OTHER, short[0].id, 1, None, short[0].at, "", "ignored",
+                                         "search", "present", False, True, "landed")], now=NOW)
+        db.prune(NOW + timedelta(days=30))
+        assert not db.pieces()
+    status = job.status(desk.home, (NOW + timedelta(days=30)).timestamp())
+    assert status["comparison"] == done["comparison"]
+    for text in (" ".join(done["said"]), job.describe(status)):
+        assert f"{200 / len(short):.1f} moments per 100 pieces" in text
+        assert "confirmed 33.3% and called 33.3% mistaken" in text and "3 reports about lessons outside" in text
+    expired = store.comparison(desk.home, NOW + timedelta(days=30, seconds=1))
+    assert expired["short"]["pieces"] == expired["held"]["pieces"] == 0
+
+
+def test_shortlist_never_sends_work_without_a_current_question_or_by_hand(desk, monkeypatch):
+    folder = ranking(desk, monkeypatch, "save()")
+    desk.log("one", "first", "second")
+    desk.model(lambda _: {"occasions": []})
+    manual = job.run(desk.home, NOW.timestamp(), only="read", calls=1)
+    assert manual["reader"]["read"] == 2 and not folder.exists()
+    desk.log("two", "third")
+    monkeypatch.setattr(occasions.questions, "current", lambda *_: {})
+    done = job.run(desk.home, NOW.timestamp())
+    assert done["reader"]["reasons"] == {"no applicable lesson had a question": 1}
+    assert not folder.exists() and done["comparison"]["full"] == 3

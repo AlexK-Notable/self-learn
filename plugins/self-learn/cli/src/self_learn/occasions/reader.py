@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 import uuid
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from functools import cache, cached_property
 from pathlib import Path
@@ -25,12 +25,13 @@ from ..ledger import Bucket
 from ..mining import flags, tools
 from ..mining.engine import _VERSION_RE
 from ..primitives import chrono
-from ..reader_prompt import PIECE, PLACED, PROJECT
+from ..reader_prompt import PIECE, PLACED, PROJECT, STILL_OPEN
 from ..records import Record
 from ..scan import redact
 from . import READER_OPENING, answers, call
 from .answers import Tally, ask_all, check_items, label, occasion
 from .pieces import Piece
+from .shortlist import Lists
 from .store import Store
 
 #: A piece's keyword score is the mean of its best few lessons'.
@@ -215,7 +216,8 @@ def _opening(pieces: Sequence[Piece], lessons: Lessons) -> str:
     return "\n".join(parts)
 
 
-def _prompt(pieces: Sequence[Piece], lessons: Lessons, opening: str | None = None) -> str:
+def _prompt(pieces: Sequence[Piece], lessons: Lessons, opening: str | None = None,
+            opened: dict[str, list[str]] | None = None) -> str:
     parts = [opening or _opening(pieces, lessons)]
     # The shared list is the same for every call, so what does not hold for these pieces is said here.
     too_late: dict[str, list[str]] = {}
@@ -228,10 +230,16 @@ def _prompt(pieces: Sequence[Piece], lessons: Lessons, opening: str | None = Non
     if together:
         parts.append("\n" + PLACED)
         parts += [f"{', '.join(ids)}: not for {', '.join(where)}" for where, ids in together.items()]
+    mixed = opened and any(p.id in opened for p in pieces)
+    if mixed:
+        parts.append("\n" + STILL_OPEN)
     for n, piece in enumerate(pieces):
         who = {"typed": "", "worker": ", an agent working alone", "subagent": ", a subagent"}[piece.kind]
         folder = tools.clip(Path(piece.cwd or "").name, 80) or "an unknown folder"
         parts.append(f"\n{PIECE}{label(n)} (in {folder}{who})\n{piece.text}")
+        if mixed and opened:
+            which = ", ".join(opened[piece.id]) if piece.id in opened else "every lesson listed for it"
+            parts.append(f"--- STILL OPEN for {label(n)}: {which}")
     return "\n".join(parts) + "\n\n=== END OF THE PIECES\nAnswer with the JSON object now."
 
 
@@ -265,7 +273,8 @@ def finish(home: Path, store: Store, now: datetime) -> dict[str, int]:
     return answers.finish(store, "reader", lambda saved: _land(home, store, saved, lessons(), now))
 
 
-def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_hand: bool = False) -> dict[str, Any]:
+def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_hand: bool = False,
+        before_read: Callable[[Lessons, list[list[Piece]]], Lists] | None = None) -> dict[str, Any]:
     """Read what waits, newest first, in at most *calls* calls (default
     ``occasions.calls_per_night``). When more waits than those calls can
     read, the likeliest work goes first (:func:`_likeliest_first`) and the
@@ -289,6 +298,11 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
         run_id, dropped = uuid.uuid4().hex[:8], Counter()
         batches = _calls(waiting[:limit * size], lessons, size)
 
+        lists = before_read(lessons, batches) if before_read else Lists(
+            default="the reading was requested by hand" if by_hand else "no program was set")
+        list_counts: Counter[str] = Counter()
+        reasons: Counter[str] = Counter()
+
         # The first call already runs alone. Prime later repeated project
         # lists only where the reader can use OpenAI. The router still
         # checks the actual account and its approval afresh on every call.
@@ -308,7 +322,7 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
         def ask(n: int) -> call.Answer:
             prefix = openings.get(n, "") if len(batches) > 1 else None
             return call.answer(home, job="reader", name=f"reader-{run_id}-{n}", doctrine=shared,
-                               prompt=_prompt(batches[n], lessons, prefix), by_hand=by_hand, cache_prefix=prefix)
+                               prompt=_prompt(batches[n], lessons, prefix, lists.opened), by_hand=by_hand, cache_prefix=prefix)
 
         def take(n: int, answer: call.Answer) -> bool:
             pieces = batches[n]
@@ -318,16 +332,22 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
                 store.set_state(ids, "failed", now=now)
                 return False
             good, bad = check_items(items, pieces, {p.id: lessons.for_piece(p) for p in pieces}, lessons.placed)
+            evidence = lists.evidence(ids, good)
             saved = {"call": f"reader-{run_id}-{n}", "piece_ids": ids,
-                     "answer": {"part": "reader", "method": done["method"], "items": good, "dropped": bad}}
+                     "answer": {"part": "reader", "method": done["method"], "items": good, "dropped": bad,
+                                "lists": evidence}}
             store.save_answer(saved["call"], ids, saved["answer"], now=now)
             done["found"] += _land(home, store, saved, lessons, now)
             done["read"] += len(ids)
+            for choice in evidence.values():
+                list_counts[choice["kind"]] += 1
+                if choice["kind"] == "full":
+                    reasons[choice["why"]] += 1
             dropped.update(bad)
             return True
 
         tally = ask_all(range(len(batches)), ask, take, calls=limit, prime=set(first.values()),
                         parallel=settings.resolve_int(home, "occasions.parallel"))
-        done.update(tally.report(), dropped=dict(dropped))
+        done.update(tally.report(), dropped=dict(dropped), lists=dict(list_counts), reasons=dict(reasons))
     done["waiting"] = len(store.pieces(states=["waiting", "failed"]))
     return done

@@ -7361,13 +7361,14 @@ the paragraphs it would change for the 14 days of its hold (§3a.15).
 ### 3a.17 Finding occasions when a lesson applied *(S-263)*
 
 The nightly reader and the weekly search have separate switches. The following
-four settings are tier C, with no environment or process override. Change them
+five settings are tier C, with no environment or process override. Change them
 in the ledger configuration. The reader ships off, so the miner keeps its
 existing rule checks until the reader is enabled.
 
 | Setting | Default | Effect |
 |---|---|---|
 | `occasions.reader_enabled` | `false` | Read new pieces of work each night. |
+| `occasions.shortlist_command` | empty | Optional trusted program that receives private work and ranks lessons before the nightly reading (12 §15). Clear it to leave every lesson open. |
 | `occasions.search_enabled` | `true` | Search weekly for lessons without recent occasions. |
 | `occasions.route` | `auto` | Use the accounts in order (§3a.22). The older `api` means `auto`. `subscription` restricts all four steps to the Claude login. |
 | `occasions.embed_monthly_usd` | `10.00` | Limit embedding charges per UTC month. Zero disables embeddings. An invalid limit or unreadable configuration switches embeddings off. `config set` refuses invalid limits. |
@@ -7389,6 +7390,15 @@ longer is given up unread; pieces are kept 30 days) and
 `occasions.checks_per_call` (20 findings in one call of the second look). They follow the usual sizing precedence. `models.occasions`
 defaults to `sonnet`, with `SELF_LEARN_OCCASIONS_MODEL` ahead of config like
 the other model choices.
+
+The optional ranking step has three tier A settings with the same sizing
+precedence. `occasions.shortlist_keep` (20) counts ranked lessons per piece
+and `occasions.shortlist_secs` (7200) counts seconds per night. Both must
+be positive integers. `occasions.shortlist_hold_back` (10) is the percentage
+of eligible pieces to keep for comparison, an integer from 0 to 100. Zero
+sends them all and 100 holds them all back. Usage records how many lessons
+were left out, how many pieces went without rankings at the deadline and
+how many were deliberately held back.
 
 ### 3a.18 What the Anthropic key may spend *(S-263, S-297)*
 

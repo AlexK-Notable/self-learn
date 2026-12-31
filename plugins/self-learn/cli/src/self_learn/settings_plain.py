@@ -246,6 +246,22 @@ _TABLE: dict[str, Plain] = {
         "together. With a higher number self-learn gets through more work each night, and has more to keep in view at "
         "once. These calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),
+    "occasions.shortlist_command": _p("occasions", "Program to rank lessons overnight",
+        "With this blank the reader considers every lesson. Otherwise self-learn runs this command once before "
+        "reading and gives it pieces of your private sessions and questions about your lessons. Use only a program "
+        "you trust. It can take time and may cost money. Work it misses gets the full list.", cost="may"),
+    "occasions.shortlist_keep": _p("occasions", "Ranked lessons to consider per piece",
+        "The nightly reader focuses on this many of the most likely lessons, plus any without a question yet. "
+        "A smaller list gives it less to weigh but may rule out the right lesson. A larger list adds more words "
+        "to each request, which can cost money on an API key.", cost="may"),
+    "occasions.shortlist_secs": _p("occasions", "Seconds to wait for lesson rankings",
+        "A longer wait lets the program rank lessons for more pieces, delaying the reading and the jobs after it. "
+        "A shorter wait frees the machine sooner. At the limit self-learn stops the program and reads everything "
+        "it missed with the full lesson list."),
+    "occasions.shortlist_hold_back": _p("occasions", "Pieces in 100 kept for comparison",
+        "The reader considers every lesson for a random share of the work so you can see whether shorter lists help. "
+        "A larger share gives you more work to compare and sends less to the ranking program. A smaller share gives "
+        "more pieces a short list. Zero turns off the comparison."),
     "occasions.wait_days": _p("occasions", "Days a piece of work waits to be read",
         "Work that self-learn could not read on the night after it was done waits for a later night. Self-learn never "
         "reads work that has waited longer than this many days, so what that work shows about your lessons is lost. A "

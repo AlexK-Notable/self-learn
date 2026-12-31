@@ -605,15 +605,17 @@ def test_accounts_has_no_import_from_occasions():
 
 
 @pytest.mark.parametrize("later", [False, True])
-def test_trial_splits_the_prompt_the_reader_actually_builds(home, web, later):
+@pytest.mark.parametrize("short", [False, True])
+def test_trial_splits_the_prompt_the_reader_actually_builds(home, web, later, short):
     from self_learn.occasions import reader
 
     lessons = SimpleNamespace(scope=lambda _: {"shop"}, of_project={"shop": ["local"]},
                               row=lambda _: "Check the till.", placed_after=lambda _: {"late"} if later else set())
-    pieces = [SimpleNamespace(cwd="shop", kind="typed", text=f"work {n}") for n in range(2)]
+    pieces = [SimpleNamespace(id=str(n), cwd="shop", kind="typed", text=f"work {n}") for n in range(2)]
     opening = reader._opening([pieces[0]], lessons)
     samples = [dict(step=STEP, tier="standard", instructions="Shared. " * 1200,
-                    prompt=reader._prompt([piece], lessons), options=dict(wants_json=True, timeout=30),
+                    prompt=reader._prompt([piece], lessons, opened={piece.id: ["local"]} if short else None),
+                    options=dict(wants_json=True, timeout=30),
                     answer="reference") for piece in pieces]
     path = home / "batch.json"
     path.write_text(json.dumps(samples))
@@ -625,3 +627,4 @@ def test_trial_splits_the_prompt_the_reader_actually_builds(home, web, later):
         assert prefix == dict(type="input_text", text=opening, prompt_cache_breakpoint={"mode": "explicit"})
         assert prefix["text"] + rest["text"] == sample["prompt"]
         assert ("late" in rest["text"]) == later
+        assert ("STILL OPEN" in rest["text"]) == short
