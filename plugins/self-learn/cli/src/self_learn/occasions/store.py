@@ -117,6 +117,9 @@ class Store:
                     db.execute("BEGIN IMMEDIATE")
                     for name, columns in _TABLES.items():
                         db.execute(f"CREATE TABLE IF NOT EXISTS {name} ({columns})")
+                    # Optional on upgrade. A missing table in _TABLES would erase the old cache.
+                    db.execute("""CREATE TABLE IF NOT EXISTS questions (
+                        lesson, text_sha, question, PRIMARY KEY(lesson, text_sha))""")
                 return cls(db)
             except BaseException:
                 db.close()

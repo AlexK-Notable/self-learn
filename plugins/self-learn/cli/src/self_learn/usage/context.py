@@ -76,6 +76,7 @@ STEPS: dict[str, Step] = {
     "scripts.review": Step("scripts", "Review one helper script."),
     "occasions.read": Step("occasions", "Look in pieces of work for moments when a lesson applied."),
     "occasions.check": Step("occasions", "Look again at moments that seemed to go wrong."),
+    "occasions.questions": Step("occasions", "Write questions to choose lessons for each piece of work."),
     "occasions.search": Step("occasions", "Word a search for lessons."),
     "occasions.judge": Step("occasions", "Judge the places the search found."),
     "occasions.embed": Step("occasions", "Compare pieces of work with lessons by meaning."),

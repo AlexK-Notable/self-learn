@@ -1670,7 +1670,8 @@ One run first applies the answers that an earlier run of the reader, the search
 or the second look saved and did not get to, whatever is switched on and
 whether or not a call may be made. Then it cuts the new work into pieces
 (`pieces.refresh`), brings the record of what each agent was shown up to date, settles what is due to be read
-(`reader.rank`), reads it (while `occasions.reader_enabled` is on), searches for
+(`reader.rank`), fills in missing short-list questions when needed, reads the work
+(while `occasions.reader_enabled` is on), searches for
 the quiet lessons (weekly, while `occasions.search_enabled` is on), looks again
 at trouble and unclear results (`checker.run`), records the rest as `fire` events
 (`land.run`, 11) and clears out old work, except what a saved answer or an
@@ -1695,6 +1696,35 @@ stay `skipped` and are counted apart from what was due, until they are
 dropped at 30 days. One exception is older than S-309: when a person types
 into a worker's session, its skipped pieces become new again, and those
 past `occasions.wait_days` are `expired` on the next run.
+
+**Questions for the short list** *(S-NEXT-questions)*. Before a scheduled reading,
+only when the reader is on and `occasions.shortlist_command` is set, write one
+question for each lesson in use that lacks one. This includes quiet nights
+with no pieces. A manual read or search makes no question calls.
+
+`occasions/questions.py` gives the model the reader's redacted lesson rows,
+up to 24 per call. Ask about the observable action, decision or event that
+makes the lesson relevant, including when the agent handles it correctly.
+Keep the conditions that distinguish similar work. For a fact ask when it
+would matter. A small model should be able to answer yes or no from the
+piece alone.
+
+Take only the requested ids from the reply's JSON `questions` object. Keep
+each usable line independently, one question ending in a question mark,
+at most 300 characters, with no lesson id or copy of the lesson text.
+Commit the checked lines together as the answer in the private occasions
+cache, table `questions(lesson, text_sha, question)` keyed by the first two
+columns. Add the table in place on upgrade. `questions.current(store, lessons)`
+returns only current lessons with matching `states.text_sha(record)` (both
+sections, as for a search result). After a rewording or an unusable answer
+the lesson stays open wherever eligible until a current question is ready.
+
+Each send, including retries and account changes, counts towards
+`occasions.question_calls` (default 4). At 96 lessons per night, 216 lessons
+take three nights if all replies are usable. Resume after the last group
+tried, wrapping around to retry omissions. The usage record counts lessons
+left by the limit. The run also reports how many questions are still missing.
+A failure leaves the reader free to continue.
 
 **A call.** Newest work first, `occasions.pieces_per_call` pieces a call and at
 most `occasions.calls_per_night` calls. At the defaults that is 45 groups of

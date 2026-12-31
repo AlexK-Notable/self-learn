@@ -279,6 +279,7 @@ _LITERAL_CONFIG_FIRST_NAMES = frozenset(
         "miner.tasks_checked_per_night",
         "miner.tasks_tries",
         "occasions.checks_per_call",
+        "occasions.question_calls",
         "occasions.wait_days",
         "pane.max_budget_usd",
         "pane.max_turns",
