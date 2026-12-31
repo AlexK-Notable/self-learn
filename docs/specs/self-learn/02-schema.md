@@ -7361,18 +7361,20 @@ the paragraphs it would change for the 14 days of its hold (§3a.15).
 ### 3a.17 Finding occasions when a lesson applied *(S-263)*
 
 The nightly reader and the weekly search have separate switches. The following
-four settings are tier C, with no environment or process override. Change them
+five settings are tier C, with no environment or process override. Change them
 in the ledger configuration. The reader ships off, so the miner keeps its
 existing rule checks until the reader is enabled.
 
 | Setting | Default | Effect |
 |---|---|---|
 | `occasions.reader_enabled` | `false` | Read new pieces of work each night. |
+| `occasions.shortlist_command` | empty | Optional trusted program that receives private work and ranks lessons before the nightly reading (12 §15). Write the path in full. No shell runs. Clear it to leave every lesson open. |
 | `occasions.search_enabled` | `true` | Search weekly for lessons without recent occasions. |
-| `occasions.route` | `auto` | Use the accounts in order (§3a.22). The older `api` means `auto`. `subscription` restricts all four steps to the Claude login. |
+| `occasions.route` | `auto` | Use the accounts in order (§3a.22). The older `api` means `auto`. `subscription` restricts all one-turn steps to the Claude login. |
 | `occasions.embed_monthly_usd` | `10.00` | Limit embedding charges per UTC month. Zero disables embeddings. An invalid limit or unreadable configuration switches embeddings off. `config set` refuses invalid limits. |
 
-Reading, checking, wording a search and judging the groups each use the one-turn router.
+Writing lesson questions, reading, checking, wording a search and judging
+the groups each use the one-turn router.
 Only a booked Claude session on the dedicated key gets that key. A hold on one step
 does not cancel the next. No one-turn Claude session uses Bedrock. Embeddings
 have their own limit at $0.20 per million tokens. The monthly tally survives
@@ -7382,13 +7384,29 @@ embedding stops.
 
 The positive tier A settings are `occasions.calls_per_night` (45, for the
 reader, and at most as many again for the second look),
-`occasions.pieces_per_call` (40), `occasions.search_calls` (6 sends for judging and up to 6 for wording searches per week, retries included),
+`occasions.pieces_per_call` (40), `occasions.question_calls` (4 sends a night
+including retries for missing short-list questions, up to 24 lessons each,
+only with the reader on and a short-list command set, 12 §15),
+`occasions.search_calls` (6 sends for judging and up to 6 for wording searches per week, retries included),
 `occasions.parallel` (4, used within 1–8), `occasions.timeout_secs` (900
 seconds per call) and, since S-290, `occasions.wait_days` (7: work that waited
 longer is given up unread; pieces are kept 30 days) and
 `occasions.checks_per_call` (20 findings in one call of the second look). They follow the usual sizing precedence. `models.occasions`
 defaults to `sonnet`, with `SELF_LEARN_OCCASIONS_MODEL` ahead of config like
 the other model choices.
+
+The optional ranking step has three tier A settings with the same sizing
+precedence. `occasions.shortlist_keep` (20) counts ranked lessons per piece
+and `occasions.shortlist_secs` (7200) counts seconds per night. Both must
+be positive integers. `occasions.shortlist_hold_back` (20) is the percentage
+of pieces with valid rankings to read with all lessons open, an integer
+from 0 to 100. The program receives the same work at every setting. Zero
+uses every valid ranking and 100 holds them all back. One nightly usage
+row for `shortlist_keep` totals the ranked lessons kept and cut across valid
+rankings, including those held back. Its total allowance is the per-piece
+setting times the number of valid rankings. The other two limits report
+how many pieces went without rankings at the deadline and how many were
+deliberately held back.
 
 ### 3a.18 What the Anthropic key may spend *(S-263, S-297)*
 
@@ -8229,6 +8247,8 @@ key. No child gets the answer key, so one host with one key is the whole case.
 
 The search asks two different questions, so it becomes two steps: `occasions.search` words a search, and the new
 `occasions.judge` judges what it found. Each opens by itself. Older rows of `occasions.search` hold both.
+Writing questions for the nightly short list (`occasions.questions`) also opens
+separately and uses the same `models.occasions` tier.
 
 **An addition for one account** *(S-301)*. A step makes its instructions before the router knows who will
 answer. `accounts/additions.py` may hold a text for a step and an account. The router puts it after the

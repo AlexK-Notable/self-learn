@@ -1368,9 +1368,19 @@ REGISTRY: tuple[Setting, ...] = (
                 "At 40 pieces per call, 45 calls read up to 1,800 pieces a night and 12 read up to 480. "
                 "By default the reader gives up on work still unread after 7 days. A busy day may need a higher limit"),
     sizing_knob("occasions.pieces_per_call", default=40, description="pieces of work per reader call"),
+    Setting(
+        "occasions.shortlist_command", None, "occasions", "shortlist_command", "str", "",
+        "program that ranks lessons for the nightly reader (empty leaves all lessons open)",
+        tier="C", override_channel=False,
+    ),
+    sizing_knob("occasions.shortlist_keep", default=20, description="ranked lessons to consider per piece"),
+    sizing_knob("occasions.shortlist_secs", default=7200, description="seconds to wait for lesson rankings each night"),
+    sizing_knob("occasions.shortlist_hold_back", default=20, between=(0, 100),
+                description="percentage of pieces to read with all lessons for comparison"),
     sizing_knob("occasions.wait_days", default=7, between=(1, 30), description="days a piece of work may wait for the nightly reader before it is left unread"),
     sizing_knob("occasions.checks_per_call", default=20, between=(1, 50), description="reported problems per call of the second look"),
     sizing_knob("occasions.search_calls", default=6, description="calls per weekly lesson search"),
+    sizing_knob("occasions.question_calls", default=4, description="calls per night to write questions for the short list"),
     sizing_knob("occasions.parallel", default=4, description="simultaneous calls to find occasions (up to 8)"),
     sizing_knob("occasions.timeout_secs", default=900.0, description="seconds to wait for each answer"),
     Setting(

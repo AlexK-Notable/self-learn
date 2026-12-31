@@ -167,6 +167,7 @@ class TestConfigGet:
             "worker.autokick",
             "miner.autokick",
             "titles.enabled",  # Owner-controlled automatic title job.
+            "occasions.shortlist_command",
             "occasions.reader_enabled", "occasions.search_enabled",
             "occasions.route", "occasions.embed_monthly_usd", "occasions.api_monthly_usd",
             "accounts.openai_monthly_usd", "accounts.gemini_monthly_usd", "accounts.other_sign_in",

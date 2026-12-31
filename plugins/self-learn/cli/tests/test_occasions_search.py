@@ -527,3 +527,104 @@ def test_weekly_clue_tracks_writer_input_and_actual_answer(home, db, monkeypatch
     assert result["clue_calls"] == int(change != "replacement")
     assert result["searched"] == 1
     assert provider.calls == ["read service settings"]
+
+
+# Like clues, questions are written in groups. Their lifetime and allowance are independent.
+def test_questions_survive_an_upgrade_and_follow_both_sections(home, monkeypatch):
+    from self_learn.occasions import questions
+
+    with store.Store.open(home) as old:
+        old.save_clue(RID, "old", "keep this clue")
+        old.db.execute("DROP TABLE questions")  # cache from before question writing
+    fact = "lrn-00000002"
+    put(home, status="routed")
+    put(home, fact, status="routed", fact="The kiln needs cooling", context="After glazing")
+    put(home, "lrn-00000003", status="pending")
+    first = {RID: "Is the agent restarting a container?", fact: "Is the agent using the kiln after glazing?"}
+    second = {RID: "Is the agent preparing a restart?", fact: "Is the agent firing clay?"}
+    fake = FakeBackend([Text(json.dumps({"questions": q})) for q in (first, second)])
+    monkeypatch.setattr(ask, "_backend", fake)
+    with store.Store.open(home) as db:
+        assert db.clue(RID, "old") == "keep this clue"
+        questions.write(home, db)
+        before = reader.Lessons(home)
+        assert questions.current(db, before) == first
+        assert questions.write(home, db)["calls"] == 0
+        put(home, status="routed", instruction="Check the image first")
+        put(home, fact, status="routed", fact="The kiln needs cooling", context="After firing")
+        after = reader.Lessons(home)
+        assert questions.current(db, after) == {}
+        questions.write(home, db)
+        assert questions.current(db, after) == second
+        assert questions.current(db, before) == first
+        del after.records[RID]
+        assert questions.current(db, after) == {fact: second[fact]}
+    assert len(fake.specs) == 2 and all(s.usage.step == "occasions.questions" for s in fake.specs)
+    assert all(miner._is_self_prompt(t) for t in fake.prompts + fake.doctrines)
+    assert all(s in fake.prompts[0] for s in ("inspect docker logs", "The kiln needs cooling", "After glazing"))
+    assert "lrn-00000003" not in fake.prompts[0] and "original observation" not in fake.prompts[0]
+
+
+def test_questions_keep_only_good_lines_and_retry_the_rest(home, db, monkeypatch):
+    from self_learn.occasions import questions
+
+    good = "Is the agent updating " + "a" * 273 + ".ini?"
+    assert len(good) == 300
+    bad = ["", "   ", None, "?", "What. Is this?", "One? Two?", "Check! Ready?", "One\ntwo?",
+           "No ending", "Is LRN-abcdef12 in use?", good.replace(".ini", ".conf"),
+           "DOCKER restart container?", "Inspect docker logs?", "Bad \ud800?"]
+    ids = [put(home, f"lrn-{i:08x}", status="routed").id for i in range(1, len(bad) + 2)]
+    reply = dict(zip(ids, [good, *bad]))
+    reply["lrn-eeeeeeee"] = good
+    fake = FakeBackend([Text(json.dumps({"questions": reply})), Text("unusable"), Exits(1, "Not logged in")])
+    monkeypatch.setattr(ask, "_backend", fake)
+    result = questions.write(home, db)
+    assert result["usable"] == 1 and result["left"] == len(bad)
+    assert db.db.execute("SELECT lesson, question FROM questions").fetchall() == [(RID, good)]
+    assert questions.write(home, db)["failed_calls"] == 1
+    assert all(rid in fake.prompts[1] for rid in ids[1:]) and RID not in fake.prompts[1]
+    assert questions.write(home, db)["stopped"]
+    assert questions.current(db, reader.Lessons(home)) == {RID: good}
+
+
+def test_question_limit_leaves_a_turn_for_later_lessons(home, db, monkeypatch, noted):  # noqa: F811
+    from self_learn import settings
+    from self_learn.occasions import questions
+
+    assert settings.resolve_int(home, "occasions.question_calls") == 4
+    (home / "config.yaml").write_text("occasions:\n  question_calls: 1\n")
+    ids = [put(home, f"lrn-{i:08x}", status="routed").id for i in range(1, 26)]
+    fake = FakeBackend([Text("{}"), Text(json.dumps({"questions": {ids[-1]: "Is the agent opening the kiln?"}}))])
+    monkeypatch.setattr(ask, "_backend", fake)
+    assert questions.write(home, db)["calls"] == 1
+    assert len(fake.specs) == 1 and ids[-2] in fake.prompts[0] and ids[-1] not in fake.prompts[0]
+    assert (1, 0, 1, True, 1, "lessons", "waits") in noted["occasions.question_calls"]
+    assert questions.write(home, db)["usable"] == 1
+    assert ids[-1] in fake.prompts[1]
+
+
+def test_questions_only_before_a_scheduled_reader_with_a_command(home, monkeypatch):
+    from self_learn.occasions import questions
+
+    put(home, status="routed")
+    fake = FakeBackend([Text(json.dumps({"questions": {RID: "Is the agent restarting a container?"}}))])
+    monkeypatch.setattr(ask, "_backend", fake)
+    monkeypatch.setattr(job, "_sweep", lambda home: None)
+    seen = []
+
+    def read(home, store, *args):
+        seen.append(questions.current(store, reader.Lessons(home)))
+        return None
+
+    monkeypatch.setattr(reader, "run", read)
+    config = home / "config.yaml"
+    config.write_text("occasions:\n  reader_enabled: true\n  search_enabled: false\n")
+    assert job.run(home)["status"] == "ok"
+    config.write_text("occasions:\n  shortlist_command: sample\n  search_enabled: false\n")
+    assert job.run(home)["status"] == "ok"
+    config.write_text("occasions:\n  reader_enabled: true\n  shortlist_command: sample\n  search_enabled: false\n")
+    assert job.run(home, only="read")["status"] == "ok"
+    assert seen == [{}, {}] and not fake.specs
+    result = job.run(home)
+    assert result["status"] == "ok" and result["questions"]["calls"] == 1
+    assert seen[-1] == {RID: "Is the agent restarting a container?"}

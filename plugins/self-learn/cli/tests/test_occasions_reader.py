@@ -1164,3 +1164,301 @@ def test_no_project_wait_when_another_account_is_used(desk, monkeypatch, why):
         done = reader.run(desk.home, db, NOW)
     assert done["usable"] == len(model.specs) == 4
     assert {s.billing_token.account for s in model.specs} == {"anthropic-key" if why == "key-first" else "plan"}
+
+
+# ----------------------------------------------------- optional lesson rankings
+
+
+def ranking(desk, body, *, seed=True, **options):
+    import shlex
+    import sys
+
+    lesson(desk.home, OTHER, "Choosing a paint.")
+    if seed:
+        from self_learn.occasions import states
+
+        with store.Store.open(desk.home) as db, db.db:
+            db.db.executemany("INSERT INTO questions VALUES (?,?,?)", [
+                (rid, states.text_sha(rec), "Is the agent painting?") for rid, rec in reader.Lessons(desk.home).records.items()])
+    script = desk.tmp / "rank lessons.py"
+    script.write_text("""import json, os, sys
+from pathlib import Path
+arg, source, answer = sys.argv[1:]
+assert arg == '$private'
+assert Path(source).parent == Path(answer).parent == Path.cwd()
+if os.name == 'posix':
+    assert not (Path.cwd().stat().st_mode & 0o077 or Path(source).stat().st_mode & 0o077)
+print("private words")
+print("private diagnostic", file=sys.stderr, flush=True)
+request = json.loads(Path(source).read_text(encoding="utf-8"))
+pieces = request["pieces"]
+rows = {p["id"]: {"ranked": [["unknown", 1], *[[rid, .5] for rid in reversed(p["lessons"])]]} for p in pieces}
+def save():
+    Path(answer).write_text(json.dumps({"v": 1, "pieces": rows, "note": "private note"}), encoding="utf-8")
+""" + body, encoding="utf-8")
+    command = shlex.join([sys.executable, str(script), "$private"])
+    settle(desk, reader_enabled="true", search_enabled="false", shortlist_command=json.dumps(command),
+           **{"shortlist_hold_back": 0, "shortlist_keep": 1, **options})
+    return store.cache_dir(desk.home) / "shortlist"
+
+
+def test_shortlist_uses_final_batches_and_keeps_unasked_lessons(desk, noted, capsys):
+    from self_learn import settings
+
+    assert settings.resolve_int(desk.home, "occasions.shortlist_hold_back") == 20
+    assert settings.resolve_int(desk.home, "occasions.shortlist_keep") == 20
+    folder = ranking(desk, """
+from self_learn import gitops
+with gitops.commit_lock(Path(os.environ['SELF_LEARN_HOME']), timeout=0):
+    pass
+import sqlite3
+with sqlite3.connect(Path.cwd().parents[1] / 'occasions.sqlite3', timeout=0) as db:
+    db.execute("BEGIN IMMEDIATE")
+assert request["deadline_secs"] == 7200 and request["v"] == 1
+assert request["lessons"]["lrn-abc00002"] == "Choosing a colour?"
+assert [p["text"] for p in pieces] == ["L1 USER new", "L1 USER old", "L1 USER paint the shed door", "L1 USER till"]
+assert [p["lessons"] for p in pieces] == [sorted(request["lessons"])[:2]] * 3 + [sorted(request["lessons"])[:3]]
+del rows[pieces[1]["id"]]
+rows[pieces[2]["id"]]["ranked"].pop()
+rows[pieces[3]["id"]]["ranked"][1][1] = 2
+rows["unknown"] = {}
+save()
+""", seed=False, pieces_per_call=2, calls_per_night=2)
+    extra, later = "lrn-abc00004", "lrn-abc00005"
+    lesson(desk.home, extra, "Choosing a brush.")
+    lesson(desk.home, later, "Closing a window.", placed="2026-12-25T11:45:00Z")
+    desk.log("latest", "unrelated", typed=False, at=NOW - timedelta(minutes=40))
+    desk.log("new", "new", at=NOW - timedelta(hours=1))
+    desk.log("shop", "till", cwd=desk.shop, at=NOW - timedelta(hours=2))
+    desk.log("old", "old")
+    desk.log("agent", "paint the shed door", typed=False, at=NOW - timedelta(hours=5))
+    questions = {RULE: "Is the door ready?", LOCAL: "Is the shop closing?", OTHER: "Choosing a colour?",
+                 later: "Is the agent about to close a window?"}
+    for n in range(6, 11):
+        rid = f"lrn-abc{n:05d}"
+        lesson(desk.home, rid, "About to open a can.", placed="2026-12-25T11:45:00Z")
+        questions[rid] = "Is the agent opening a tin?"
+    model = desk.model(lambda spec: {"questions": questions} if spec.prompt.startswith(occasions.QUESTION_OPENING)
+                       else {"occasions": []})
+    done = job.run(desk.home, NOW.timestamp())
+    assert done["questions"]["written"] == 9
+    assert done["reader"]["lists"] == {"short": 1, "full": 3} and done["waiting"] == 1
+    first, second = model.of(occasions.READER_OPENING)
+    assert first.doctrine == second.doctrine == reader.doctrine(reader.Lessons(desk.home))[0]
+    assert "=== LESSONS STILL OPEN." in first.prompt
+    assert f"L1 USER new\n--- STILL OPEN for P1: {OTHER}, {extra}\n" in first.prompt
+    assert "L1 USER old\n--- STILL OPEN for P2: every lesson listed for it\n" in first.prompt
+    with store.Store.open(desk.home) as db:
+        by_session = {p.session: p for p in db.pieces()}
+        assert second.prompt == reader._prompt([by_session["agent"], by_session["shop"]], reader.Lessons(desk.home))
+    assert (1, 0, 1, True, 1, "lessons", "dropped") in noted["occasions.shortlist_keep"]
+    run, = folder.glob("run-*")
+    assert (run / "stderr.log").read_bytes().strip() == b"private diagnostic"
+    assert (run / "answer.json").exists() and not (run / "request.json").exists()
+    assert "private" not in json.dumps(job.status(desk.home, NOW.timestamp())) + str(capsys.readouterr())
+    old = time.time() - 31 * 86400
+    os.utime(run, (old, old))
+    blocked = folder / "run-blocked"
+    (blocked / "request.json").mkdir(parents=True)
+    leftover = folder / "run-interrupted" / "request.json"
+    leftover.parent.mkdir()
+    leftover.touch()
+    cleaned = job.run(desk.home, NOW.timestamp(), calls=0)
+    assert cleaned["status"] == "ok" and "Could not clear 1 ranking folder." in cleaned["said"]
+    assert not run.exists() and not leftover.exists()
+
+
+@pytest.mark.parametrize("body,reason", [
+    ("sys.exit(9)", "failed with exit code 9"),
+    ("save()", "missing or invalid"),
+    ("save(); sys.exit(75)", "declined to run"),
+    ("Path(answer).write_text('{')", "missing or invalid"),
+    ("Path(answer).write_text(json.dumps(dict(v=2, pieces=rows)))", "missing or invalid"),
+])
+def test_shortlist_failure_still_reads_the_whole_piece(desk, body, reason, monkeypatch):
+    if body == "save()":  # A complete answer just over the size limit.
+        monkeypatch.setattr(job.shortlist, "_MAX_ANSWER", 64)
+    folder = ranking(desk, body)
+    desk.log("one", "paint")
+    model = desk.model(lambda spec: {"occasions": report(spec.prompt, "paint", "followed")})
+    done = job.run(desk.home, NOW.timestamp())
+    assert done["landed"] == 1 and done["comparison"]["full"] == 1
+    line, = [text for text in done["said"] if text.startswith("The ranking program")]
+    assert reason in line and "second" in line and line in job.describe(job.status(desk.home, NOW.timestamp()))
+    assert "paint" in model.specs[0].prompt and "STILL OPEN" not in model.specs[0].prompt
+    run, = folder.glob("run-*")
+    assert (run / "stderr.log").exists() and not (run / "request.json").exists()
+
+
+def test_shortlist_timeout_preserves_progress_and_stops_the_child(desk, noted):
+    folder = ranking(desk, """
+import subprocess, time
+child = subprocess.Popen([sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(15)"],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+assert child.stdout.readline().strip() == b'ready'
+Path('child').write_text(str(child.pid))
+del rows[pieces[1]["id"]]
+save()
+time.sleep(60)
+""", shortlist_secs=1)
+    desk.log("one", "first", "second")
+    desk.model(lambda spec: {"occasions": []})
+    done = job.run(desk.home, NOW.timestamp())
+    assert done["reader"]["lists"] == {"short": 1, "full": 1}
+    assert "time limit" in " ".join(done["said"])
+    assert noted["occasions.shortlist_secs"][0][3:] == (True, 1, "pieces", "dropped")
+    run, = folder.glob("run-*")
+    assert (run / "answer.json").exists() and not (run / "request.json").exists()
+    if os.path.isdir("/proc/self"):
+        from pathlib import Path
+        state = Path("/proc") / (run / "child").read_text() / "stat"
+        end = time.monotonic() + 2
+        while state.exists():
+            try:
+                if state.read_text().split(") ")[1].startswith("Z"):
+                    break
+            except FileNotFoundError:
+                break
+            assert time.monotonic() < end, "child survived"
+            time.sleep(.02)
+
+
+def test_shortlist_comparison_counts_only_reader_moments_and_real_checks(desk, monkeypatch, noted):
+    monkeypatch.setattr(pieces.rule_evidence, "source_key", lambda path: path.stem)
+    ranking(desk, """
+assert len(pieces) == 12
+save()
+""", shortlist_hold_back=50)
+    desk.log("sample", *(f"paint {n} now" for n in range(12)))
+    with store.Store.open(desk.home) as db:
+        cut(desk, db)
+        held, short = [], []
+        for p in sorted(db.pieces(), key=lambda p: p.start):
+            (held if int(hashlib.sha256(p.id.encode()).hexdigest(), 16) % 100 < 50 else short).append(p)
+        assert len(short) >= 3 and len(held) >= 1
+
+    def reply(spec):
+        if spec.prompt.startswith(occasions.CHECKER_OPENING):
+            return said((1, "yes", "ignored"), (2, "no", None), (3, "yes", "followed"))
+        items = []
+        for p in short[:3]:
+            items.extend(report(spec.prompt, p.text.split("USER ")[1], "ignored"))
+        items.extend(report(spec.prompt, held[0].text.split("USER ")[1], "followed"))
+        return {"occasions": items}
+
+    desk.model(reply)
+    done = job.run(desk.home, NOW.timestamp())
+    assert done["reader"]["lists"] == {"short": len(short), "held": len(held)}
+    assert noted["occasions.shortlist_hold_back"][0][4] == len(held)
+    assert done["landed"] == 3
+    assert done["comparison"]["short"] == dict(pieces=len(short), recorded=2, checked=3, confirmed=1, mistaken=1, outside=3)
+    assert done["comparison"]["held"] == dict(pieces=len(held), recorded=1, checked=0, confirmed=0, mistaken=0, outside=1)
+    with store.Store.open(desk.home) as db:
+        db.add_occasions([store.Occasion(OTHER, short[0].id, 1, None, short[0].at, "", "ignored",
+                                         "search", "present", False, True, "landed")], now=NOW)
+        db.prune(NOW + timedelta(days=30))
+        assert not db.pieces()
+    status = job.status(desk.home, (NOW + timedelta(days=30)).timestamp())
+    assert status["comparison"] == done["comparison"]
+    for text in (" ".join(done["said"]), job.describe(status)):
+        assert f"{200 / len(short):.1f} moments per 100 pieces" in text
+        assert "confirmed 33.3% and called 33.3% mistaken" in text and "3 reports about lessons outside" in text
+        assert "the others were judged differently or could not be settled" in text
+        assert "1 report about a lesson the short list would have ruled out" in text
+    expired = store.comparison(desk.home, NOW + timedelta(days=30, seconds=1))
+    assert expired["short"]["pieces"] == expired["held"]["pieces"] == 0
+    settle(desk, reader_enabled="true")
+    assert "short list" in job.describe(job.status(desk.home, NOW.timestamp()))
+    assert "short list" not in job.describe(job.status(desk.home, (NOW + timedelta(days=31)).timestamp()))
+
+
+def test_shortlist_never_sends_work_without_a_current_question_or_by_hand(desk):
+    folder = ranking(desk, "save()", seed=False)
+    desk.log("one", "first", "second")
+    desk.model(lambda _: {"occasions": []})
+    manual = job.run(desk.home, NOW.timestamp(), only="read", calls=1)
+    assert manual["reader"]["read"] == 2 and not folder.exists()
+    desk.log("two", "third")
+    done = job.run(desk.home, NOW.timestamp())
+    assert done["reader"]["reasons"] == {"3 lesson questions still need to be written": 1}
+    assert not folder.exists() and done["comparison"]["full"] == 3
+
+
+def test_shortlist_partial_failure_only_compares_pieces_the_program_ranked(desk, monkeypatch, noted):
+    # Fixed source gives hash buckets 43, 94, 92, 43 in reading order.
+    monkeypatch.setattr(pieces.rule_evidence, "source_key", lambda path: path.stem)
+    ranking(desk, """
+assert len(pieces) == 12
+rows = dict(list(rows.items())[:3])
+save()
+sys.exit(7)
+""", shortlist_hold_back=50)
+    desk.log("sample", *(f"paint {n} now" for n in range(12)))
+    model = desk.model(lambda spec: {"occasions": report(spec.prompt, "paint", "followed")})
+    done = job.run(desk.home, NOW.timestamp())
+    assert "failed with exit code 7" in " ".join(done["said"])
+    assert done["reader"]["lists"] == {"held": 1, "short": 2, "full": 9}
+    assert "--- STILL OPEN for P1: every lesson listed for it" in model.specs[0].prompt
+    assert f"--- STILL OPEN for P2: {OTHER}" in model.specs[0].prompt
+    with store.Store.open(desk.home) as db:
+        answer, = db.answers()
+        choices = answer["answer"]["lists"]
+        first, _, _, fourth, *_ = answer["piece_ids"]
+        assert choices[first] == {"kind": "held", "would_open": [OTHER], "outside": 1}
+        assert choices[fourth] == {"kind": "full", "why": "the program failed"}
+    assert done["comparison"]["held"]["outside"] == 1
+    assert done["comparison"]["short"]["outside"] == 2
+    assert noted["occasions.shortlist_keep"] == [(3, 0, 3, True, 3, "lessons", "dropped")]
+    digest = hashlib.sha256(job.shortlist.command(desk.home).encode()).hexdigest()
+    assert done["setup"] == {"keep": 1, "command_hash": digest[:12]}
+    assert "rank lessons.py" not in json.dumps(done)
+    assert "different ranking setups" not in " ".join(done["said"])
+    ranking(desk, "save()", seed=False, shortlist_keep=2)
+    desk.log("more", "fresh")
+    again = job.run(desk.home, NOW.timestamp())
+    assert again["setup"] == {**done["setup"], "keep": 2}
+    assert "different ranking setups" in job.describe(job.status(desk.home, NOW.timestamp()))
+
+
+def test_shortlist_off_is_quiet_even_with_full_readings(desk):
+    settle(desk, reader_enabled="true", search_enabled="false")
+    desk.log("sample", "paint")
+    desk.model(lambda _: {"occasions": []})
+    done = job.run(desk.home, NOW.timestamp())
+    assert done["comparison"]["full"] == 1
+    for text in (" ".join(done["said"]), job.describe(job.status(desk.home, NOW.timestamp()))):
+        assert "Read 1 piece" in text
+        assert "short list" not in text and "full list" not in text and "comparison" not in text
+
+
+def test_shortlist_missing_program_never_started(desk):
+    ranking(desk, "save()")
+    settle(desk, reader_enabled="true", search_enabled="false", shortlist_command="missing-invented-ranker")
+    desk.log("one", "paint")
+    desk.model(lambda _: {"occasions": []})
+    done = job.run(desk.home, NOW.timestamp())
+    assert done["reader"]["read"] == done["comparison"]["full"] == 1
+    line, = [s for s in done["said"] if s.startswith("The ranking program")]
+    assert "could not be started" in line and "second" not in line
+
+
+def test_shortlist_waits_for_questions_and_stops_after_three_refusals(desk):
+    folder = ranking(desk, "save()", seed=False)
+    good = {LOCAL: "Is the agent weighing cash vs. credit?", OTHER: "Is it choosing a colour, e.g. green?"}
+    model = desk.model(lambda spec: {"questions": {**good, RULE: "One. Two?"}}
+                       if spec.prompt.startswith(occasions.QUESTION_OPENING) else {"occasions": []})
+    desk.log("first", "sample")
+    first = job.run(desk.home, NOW.timestamp())
+    assert first["questions"]["written"] == 2 and first["reader"]["reasons"] == {
+        "1 lesson question still needs to be written": 1}
+    assert not folder.exists()
+    second = job.run(desk.home, NOW.timestamp())
+    assert second["status"] == "ok" and second["questions"]["failed_calls"] == 1
+    desk.log("third", "paint")
+    third = job.run(desk.home, NOW.timestamp())
+    assert third["questions"]["left"] == 0 and third["reader"]["lists"] == {"short": 1}
+    assert f"--- STILL OPEN for P1: {OTHER}, {RULE}" in model.specs[-1].prompt
+    assert job.run(desk.home, NOW.timestamp())["questions"]["calls"] == 0
+    assert len(model.of(occasions.QUESTION_OPENING)) == 3
+    lesson(desk.home, RULE, "Reworded condition.")
+    assert job.run(desk.home, NOW.timestamp())["questions"]["calls"] == 1

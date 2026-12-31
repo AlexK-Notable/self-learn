@@ -117,6 +117,11 @@ class Store:
                     db.execute("BEGIN IMMEDIATE")
                     for name, columns in _TABLES.items():
                         db.execute(f"CREATE TABLE IF NOT EXISTS {name} ({columns})")
+                    # Optional on upgrade. A missing table in _TABLES would erase the old cache.
+                    db.execute("""CREATE TABLE IF NOT EXISTS questions (
+                        lesson, text_sha, question, PRIMARY KEY(lesson, text_sha))""")
+                    db.execute("""CREATE TABLE IF NOT EXISTS question_refusals (
+                        lesson, text_sha, attempts INTEGER, PRIMARY KEY(lesson, text_sha))""")
                 return cls(db)
             except BaseException:
                 db.close()
@@ -313,3 +318,59 @@ def undecided(home, *, since, now) -> dict[str, datetime]:
                     if (at := chrono.to_dt(stamp)) is not None}
     except (OSError, sqlite3.Error):
         return {}
+
+
+def comparison(home, now: datetime) -> dict | None:
+    """Use the time of the reading, even after its older source text expires.
+    The second look may change the result, and a later retirement or failure
+    to record can set 'refuted' without the checker ever saying 'no'."""
+    try:
+        with closing(_reader(home)) as db:
+            db.execute("BEGIN")
+            return _compare(db, now)
+    except (OSError, sqlite3.Error, ValueError, TypeError, LookupError, AttributeError):
+        return None
+
+
+def _compare(db: sqlite3.Connection, now: datetime) -> dict:
+    groups = {kind: dict(pieces=0, recorded=0, checked=0, confirmed=0, mistaken=0, outside=0)
+              for kind in ("short", "held")}
+    reasons: dict[str, int] = {}
+    # Both sets of answers already have the required 30-day lifetime. Count
+    # zero-hit pieces too, and never attribute a weekly search to the reader.
+    choices, original, verdicts = {}, {}, {}
+    setups = set()
+    for ids, raw in db.execute("""SELECT piece_ids,answer FROM answers WHERE landed != -1
+            AND julianday(at) BETWEEN julianday(?) AND julianday(?)""", (_iso(now - timedelta(days=30)), _iso(now))):
+        answer = json.loads(raw)
+        if answer.get("part") == "reader":
+            for key in json.loads(ids):
+                choice = answer.get("lists", {}).get(key, {"kind": "full", "why": "the reading predates short lists"})
+                choices[key] = choice
+                if choice["kind"] != "full" and (setup := answer.get("setup")):
+                    setups.add((setup["keep"], setup["command_hash"]))
+            for item in answer.get("items", []):
+                original[item["lesson"], item["piece_id"]] = item["result"]
+        elif answer.get("part") == "checker":
+            for lesson, key, result in answer["verdicts"]:
+                verdicts[lesson, key] = result
+    for key, choice in choices.items():
+        kind = choice["kind"]
+        if kind == "full":
+            why = choice["why"]
+            reasons[why] = reasons.get(why, 0) + 1
+        else:
+            groups[kind]["pieces"] += 1
+            groups[kind]["outside"] += choice.get("outside", 0)
+    for lesson, key, status, checked in db.execute(
+            "SELECT lesson,piece_id,status,checked FROM occasions WHERE found_by='reader'"):
+        if key not in choices or (lesson, key) not in original or choices[key]["kind"] == "full":
+            continue
+        group = groups[choices[key]["kind"]]
+        group["recorded"] += status == "landed"
+        if checked and (lesson, key) in verdicts:
+            result = verdicts[lesson, key]
+            group["checked"] += 1
+            group["confirmed"] += result == original[lesson, key]
+            group["mistaken"] += result is None
+    return {**groups, "full": sum(reasons.values()), "reasons": reasons, "setups": len(setups)}

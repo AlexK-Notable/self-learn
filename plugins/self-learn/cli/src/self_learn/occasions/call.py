@@ -36,7 +36,7 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
     earlier this month may be tried once more."""
     if locks.held_here(gitops.commit_lock_path(home)):
         raise RuntimeError("a model call must not hold the ledger lock")
-    if job not in ("reader", "checker", "search", "judge"):
+    if job not in ("reader", "checker", "search", "judge", "questions"):
         raise CallFailed("Unknown job.", environment=True)
     chosen = model(home, "occasions")
     timeout = settings.resolve_float(home, "occasions.timeout_secs")
@@ -54,7 +54,9 @@ def answer(home: Path, *, name: str, doctrine: str, prompt: str, job: str, by_ha
         doctrine=doctrine,
         extra_env=invocation.NO_AUTO_MEMORY_ENV, model=chosen, transcript_group="occasions",
         sidecar_key=sidecar, skip_orphan_sweep=True, exclude_dynamic_sections=True,
-        usage=tag({"reader": "occasions.read", "checker": "occasions.check", "search": "occasions.search", "judge": "occasions.judge"}[job]),
+        # The step names stay written out inside this call: a test reads them from here.
+        usage=tag({"reader": "occasions.read", "checker": "occasions.check", "search": "occasions.search",
+                   "judge": "occasions.judge", "questions": "occasions.questions"}[job]),
     )
     started = time.monotonic()
     result = None

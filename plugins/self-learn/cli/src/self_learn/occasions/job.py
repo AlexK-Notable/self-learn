@@ -21,7 +21,7 @@ from typing import Any
 from .. import intents, miner, settings, skill_loads, usage
 from ..primitives import chrono, fsops, locks
 from ..accounts import money
-from . import checker, land, pieces, reader, search, spend, states, store as storing
+from . import checker, land, pieces, questions, reader, search, shortlist, spend, states, store as storing
 from .store import Store, cache_dir
 
 RUNS_KEPT = 60
@@ -144,7 +144,11 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
             except Exception as exc:  # noqa: BLE001 -- one part's trouble never holds back the others
                 # Its message and its source line can quote a session, so only
                 # its kind and its place are kept.
-                done["errors"].append(f"{_PARTS[name]} stopped on an error ({type(exc).__name__}).")
+                message = f"{_PARTS[name]} stopped on an error ({type(exc).__name__})."
+                if name in ("questions", "cleared"):
+                    done.setdefault("warnings", []).append(message)
+                else:
+                    done["errors"].append(message)
                 last = traceback.extract_tb(exc.__traceback__)[-1]
                 print(f"{type(exc).__name__} at {Path(last.filename).name}:{last.lineno}", file=sys.stderr)
             return done[name]
@@ -154,6 +158,21 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
 
         def parts() -> None:
             with Store.open(home) as store:
+                def before_read(lessons, batches):
+                    report = {}
+                    try:
+                        lists = shortlist.prepare(home, store, lessons, batches, report, command, keep)
+                        lists.setup = done["setup"]
+                        return lists
+                    except Exception:  # The optional program must never prevent a reading.
+                        report["error"] = "the rankings could not be prepared"
+                        return shortlist.Lists(default=report["error"])
+                    finally:
+                        if report:
+                            done["shortlist"] = report
+
+                if failed := part("cleared", lambda: shortlist.prune(home)):
+                    done.setdefault("warnings", []).append(f"Could not clear {_n(failed, 'ranking folder')}.")
                 left = {"left_reading": reader, "left_search": search, "left_checks": checker}
                 for name, module in left.items():
                     part(name, lambda module=module: module.finish(home, store, at))
@@ -161,7 +180,12 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 part("shown", lambda: _sweep(home))
                 part("ranked", lambda: reader.rank(home, store, at))
                 if only == "read" or not by_hand and _on(home, "occasions.reader_enabled"):
-                    part("reader", lambda: reader.run(home, store, at, calls, by_hand))
+                    if not by_hand:
+                        command = shortlist.command(home)
+                        keep = settings.resolve_int(home, "occasions.shortlist_keep")
+                        done["setup"] = shortlist.setup(command, keep)
+                        part("questions", lambda: questions.run(home, store))
+                    part("reader", lambda: reader.run(home, store, at, calls, by_hand, None if by_hand else before_read))
                 if only != "read":
                     part("search", lambda: weekly(store))
                 part("checker", lambda: checker.run(home, store, at, calls, by_hand))
@@ -170,6 +194,8 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                 part("waiting", lambda: len(store.pieces(states=["new", "waiting", "failed"])))
 
         part("store", parts)
+        if not by_hand and "reader" in done:
+            done["comparison"] = storing.comparison(home, at)
         done["said"] = _say(done)
         done.update(_ending(done))
         done["finished_at"] = chrono.now_iso()
@@ -178,10 +204,11 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
 
 
 #: Each part as a sentence about its failure names it.
-_PARTS = {"cut": "Splitting up the new work", "shown": "Noting what each agent was shown",
+_PARTS = {"cleared": "Clearing old lesson rankings", "cut": "Splitting up the new work", "shown": "Noting what each agent was shown",
           "left_reading": "Finishing an earlier reading", "left_search": "Finishing an earlier search",
           "left_checks": "Finishing an earlier check", "store": "The run", "ranked": "Choosing what to read",
-          "reader": "The reading", "search": "The weekly search", "checker": "Checking what went wrong",
+          "questions": "Writing lesson questions", "reader": "The reading",
+          "search": "The weekly search", "checker": "Checking what went wrong",
           "landed": "Recording what was found", "pruned": "Clearing out old work", "waiting": "Counting what is left"}
 
 
@@ -189,19 +216,32 @@ def _n(count: int, thing: str) -> str:
     return f"{count} {thing}" + ("" if count == 1 else "s")
 
 
-def _say(done: dict[str, Any]) -> list[str]:
-    """The run in plain sentences."""
+def _say(done: dict[str, Any], *, history: bool | None = None) -> list[str]:
+    """In status, show the current comparison only once, above the history."""
+    show = (shortlist.visible(bool((done.get("setup") or {}).get("command_hash")), done.get("comparison"))
+            if history is None else history)
     out = []
     left = [row for name in ("left_reading", "left_search", "left_checks") if (row := done.get(name))]
     if found := sum(row["found"] for row in left):
         out.append(f"Finished what an earlier run had left: {_n(found, 'possible moment')}.")
     if aside := sum(row["set_aside"] for row in left):
         out.append(f"{_n(aside, 'saved answer')} could not be used and {'was' if aside == 1 else 'were'} set aside.")
+    asked = done.get("questions") if show else None
+    if asked and (asked["written"] or asked["left"] or asked.get("set_aside")):
+        out.append(f"Wrote {_n(asked['written'], 'lesson question')} for the short list. {asked['left']} still to write.")
+        if aside := asked.get("set_aside"):
+            out.append(f"Kept {_n(aside, 'lesson')} open after three unusable questions. A wording change starts another try.")
+        if asked["stopped"]:
+            out.append(f"Writing questions stopped early. {asked['stopped']}")
     if (read := done.get("reader")) is not None:
         out.append(f"Read {_n(read['read'], 'piece')} of work in {_n(read['calls'], 'call')} "
                    f"and reported {_n(read['found'], 'possible moment')}.")
         if read["stopped"]:
             out.append(f"The reading stopped early. {read['stopped']}")
+        if show and "lists" in read:
+            out.extend(shortlist.tonight(read))
+    if show and done.get("shortlist"):
+        out.append(shortlist.program(done["shortlist"]))
     if (search := done.get("search")) is not None:
         out.append(f"Searched for {_n(search['searched'], 'lesson')} not seen to come up lately and reported "
                    f"{_n(search['found'], 'possible moment')}.")
@@ -223,13 +263,17 @@ def _say(done: dict[str, Any]) -> list[str]:
             out.append(f"Checking findings stopped early. {check['stopped']}")
         if check["left"]:
             out.append(f"{_n(check['left'], 'finding')} still to be looked at again.")
+    if asked and asked["failed_calls"]:
+        out.append(f"{_n(asked['failed_calls'], 'call')} to write lesson questions brought no usable answer.")
     if failed := sum(row["failed_calls"] for row in (read, search, check) if row):
         out.append(f"{_n(failed, 'call')} brought no usable answer. What they left open is taken up again another night.")
     if done.get("landed") is not None:
         out.append(f"Recorded {_n(done['landed'], 'moment')}.")
     if done.get("waiting") is not None:
         out.append(f"{_n(done['waiting'], 'piece')} of work left waiting to be read.")
-    return out + done["errors"]
+    if history is None and show and done.get("comparison"):
+        out.extend(shortlist.describe(done["comparison"]))
+    return out + done.get("warnings", []) + done["errors"]
 
 
 def _ending(done: dict[str, Any]) -> dict[str, str]:
@@ -268,7 +312,8 @@ def status(home: Path, now: float | None = None) -> dict[str, Any]:
     billing = money.status(home, at)
     return {
         "reader_enabled": _on(home, "occasions.reader_enabled"), "search_enabled": _on(home, "occasions.search_enabled"),
-        "route": billing["route"],
+        "shortlist_enabled": bool(shortlist.command(home)),
+        "route": billing["route"], "comparison": storing.comparison(home, at),
         "coverage": None if counts is None else vars(counts), "embedding": spend.status(home, at),
         "runs": runs(home, 5)[::-1], "api": billing,
     }
@@ -297,9 +342,13 @@ def describe(status: dict[str, Any]) -> str:
         if seen["reader_checked"]:
             out.append(f"The search looked where the reader had been and found {_n(seen['reader_checked'], 'moment')}; "
                        f"the reader had missed {seen['reader_missed']} of them.")
+    show = shortlist.visible(status.get("shortlist_enabled", False), status.get("comparison"))
+    if show and status.get("comparison"):
+        out.extend(shortlist.describe(status["comparison"]))
     out.append(money(status["embedding"], "Search embeddings"))
     if status["route"] == "api" or status["api"]["usd"]:
         out.append(money(status["api"], "The API key"))
     for row in status["runs"]:
-        out.append(f"\n{row.get('at')}{' (by hand)' if row.get('by_hand') else ''}: {' '.join(row.get('said') or [])}")
+        said = _say(row, history=show) if "comparison" in row or (row.get("reader") or {}).get("lists") else row.get("said") or []
+        out.append(f"\n{row.get('at')}{' (by hand)' if row.get('by_hand') else ''}: {' '.join(said)}")
     return "\n".join(out)
