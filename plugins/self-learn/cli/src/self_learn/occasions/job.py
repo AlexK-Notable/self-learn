@@ -21,7 +21,7 @@ from typing import Any
 from .. import intents, miner, settings, skill_loads, usage
 from ..primitives import chrono, fsops, locks
 from ..accounts import money
-from . import checker, land, pieces, reader, search, spend, store as storing
+from . import checker, land, pieces, reader, search, spend, states, store as storing
 from .store import Store, cache_dir
 
 RUNS_KEPT = 60
@@ -288,9 +288,10 @@ def describe(status: dict[str, Any]) -> str:
         out.append("No work has been looked at yet.")
     else:
         share = "" if seen["share"] is None else f" ({int(seen['share'] * 100)}%)"  # down, as the pages say it
+        left = states.EARLIER_RULE.format(seen["skipped"])
         out.append(f"In 30 days {seen['read']} of {_n(seen['due'], 'piece')} of work due to be read were read{share}. "
-                   f"{seen['waiting']} waiting, {seen['failed']} to be tried again, {seen['expired']} never read in time, "
-                   f"{seen['skipped']} passed over as unlikely to matter.")
+                   f"{seen['waiting']} waiting, {seen['failed']} to be tried again, {seen['expired']} never read in time."
+                   + (f" {left[0].upper()}{left[1:]}." if seen["skipped"] else ""))
         if seen["held"]:
             out.append(f"{_n(seen['held'], 'transcript')} could not be read yet, so the real share is not known.")
         if seen["reader_checked"]:

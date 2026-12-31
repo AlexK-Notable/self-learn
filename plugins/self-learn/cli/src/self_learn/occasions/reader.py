@@ -155,33 +155,33 @@ def _scores(lessons: Lessons, pieces: Sequence[Piece], corpus: Sequence[Piece]) 
     return {key: sum(sorted(found, reverse=True)[:BEST]) / BEST for key, found in best.items()}
 
 
+def _likeliest_first(lessons: Lessons, pieces: Sequence[Piece], corpus: Sequence[Piece]) -> list[Piece]:
+    """The order for a night with more work than its calls can read: the work
+    of sessions a person typed in, then of the rest what sounds most like a
+    lesson. *pieces* come newest first, and stay so wherever that does not decide."""
+    rest = [p for p in pieces if p.kind != "typed"]
+    scores = _scores(lessons, rest, corpus)
+    return [p for p in pieces if p.kind == "typed"] + sorted(rest, key=lambda p: -scores[p.id])
+
+
 def rank(home: Path, store: Store, now: datetime) -> dict[str, int]:
-    """Settle what is due to be read, with code only: all the work of sessions
-    a person typed in, and of the rest the half that sounds most like a
-    lesson. What nobody read within ``occasions.wait_days`` is
+    """Settle what is due to be read, with code only: every new piece of work,
+    whoever did it. What nobody read within ``occasions.wait_days`` is
     given up: it counts as due and missed."""
-    fresh = store.pieces(states=["new"])
-    rest = _newest_first([p for p in fresh if p.kind != "typed"])
-    due = [p.id for p in fresh if p.kind == "typed"]
-    skipped: list[str] = []
-    if rest:
-        scores = _scores(Lessons(home), rest, store.pieces())
-        rest.sort(key=lambda p: -scores[p.id])
-        half = (len(rest) + 1) // 2
-        due += [p.id for p in rest[:half]]
-        skipped = [p.id for p in rest[half:]]
-    # In one step: a half already settled must not be halved again.
-    with store.db:
-        store.db.executemany("UPDATE pieces SET state=?, changed=? WHERE id=? AND state='new'",
-                             [(state, chrono.now_iso(now), key)
-                              for state, ids in (("waiting", due), ("skipped", skipped)) for key in ids])
     kept = timedelta(days=settings.resolve_int(home, "occasions.wait_days"))
+    due = [p.id for p in store.pieces(states=["new"])]
+    # Until S-309 the half of agents' own work that sounded least like a lesson was
+    # marked skipped for good. What of it could still be read in time is due after all.
+    back = [p.id for p in store.pieces(states=["skipped"]) if _when(p) >= now - kept]
+    with store.db:
+        store.db.executemany("UPDATE pieces SET state='waiting', changed=? WHERE id=? AND state IN ('new','skipped')",
+                             [(chrono.now_iso(now), key) for key in due + back])
     held = store.pieces(states=["waiting", "failed"])
     old = [p.id for p in held if _when(p) < now - kept]
     usage.limit("occasions.wait_days", max(((now - _when(p)) / timedelta(days=1) for p in held), default=0), left=len(old),
                 left_as="dropped", home=home)
     store.set_state(old, "expired", now=now)
-    return {"due": len(due), "skipped": len(skipped), "expired": len(old)}
+    return {"due": len(due), "back": len(back), "expired": len(old)}
 
 
 # ------------------------------------------------------------------ the calls
@@ -236,8 +236,8 @@ def _prompt(pieces: Sequence[Piece], lessons: Lessons, opening: str | None = Non
 
 
 def _calls(waiting: Sequence[Piece], lessons: Lessons, size: int) -> list[list[Piece]]:
-    """Calls of *size* pieces, one project's work together, the project with
-    the newest work first."""
+    """Calls of *size* pieces, one project's work together, the projects in
+    the order *waiting* first comes to them."""
     groups: dict[frozenset[str], list[Piece]] = {}
     for piece in waiting:
         groups.setdefault(lessons.scope(piece.cwd), []).append(piece)
@@ -267,13 +267,18 @@ def finish(home: Path, store: Store, now: datetime) -> dict[str, int]:
 
 def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_hand: bool = False) -> dict[str, Any]:
     """Read what waits, newest first, in at most *calls* calls (default
-    ``occasions.calls_per_night``)."""
+    ``occasions.calls_per_night``). When more waits than those calls can
+    read, the likeliest work goes first (:func:`_likeliest_first`) and the
+    rest waits for another night."""
     done = {**Tally().report(), "read": 0, "found": finish(home, store, now)["found"], "dropped": {}}
     size = max(1, settings.resolve_int(home, "occasions.pieces_per_call"))
     limit = settings.resolve_int(home, "occasions.calls_per_night") if calls is None else calls
-    # One whose answer could not be used comes after the ones never tried.
-    waiting = [p for state in ("waiting", "failed") for p in _newest_first(store.pieces(states=[state]))]
+    untried = _newest_first(store.pieces(states=["waiting"]))
     lessons = Lessons(home)
+    if lessons.records and len(untried) > max(0, limit) * size:
+        untried = _likeliest_first(lessons, untried, store.pieces())
+    # One whose answer could not be used comes after the ones never tried.
+    waiting = untried + _newest_first(store.pieces(states=["failed"]))
     if lessons.records:
         batches = -(-len(waiting) // size)
         usage.limit("occasions.calls_per_night", 0, min(batches, limit), left=max(0, len(waiting) - max(0, limit) * size), value=limit,

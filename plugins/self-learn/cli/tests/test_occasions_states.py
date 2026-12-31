@@ -215,6 +215,15 @@ def test_held_files_leave_the_known_counts_readable(tmp_path, monkeypatch):
         assert "could not be read yet" in read["sentence"] and "No work" not in read["sentence"]
 
 
+def test_work_the_earlier_rule_skipped_is_said_only_while_there_is_some():
+    """Until S-309 the reader passed over half of agents' own work; that work is counted until it is 30 days old."""
+    read = {**vars(Coverage()), "reader_enabled": True}
+    said = states._coverage_sentence(read, 30)
+    assert said.startswith("Read 90 of the 100 pieces") and "(90%), and the earlier rule, which read only half of what agents did on their own, left 40 more unread." in said
+    said = states._coverage_sentence({**read, "skipped": 0}, 30)
+    assert said.startswith("Read 90 of the 100 pieces") and "(90%)." in said and "earlier rule" not in said
+
+
 def test_rule_use_keeps_occasions_apart_from_the_miners_checks(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     monkeypatch.setenv("SELF_LEARN_HOME", str(home))
