@@ -183,7 +183,8 @@ def run(home: Path, now: float | None = None, *, only: str | None = None, calls:
                     if not by_hand:
                         command = shortlist.command(home)
                         keep = settings.resolve_int(home, "occasions.shortlist_keep")
-                        done["setup"] = shortlist.setup(command, keep)
+                        share = settings.resolve_int(home, "occasions.shortlist_hold_back")
+                        done["setup"] = shortlist.setup(command, keep, share)
                         part("questions", lambda: questions.run(home, store))
                     part("reader", lambda: reader.run(home, store, at, calls, by_hand, None if by_hand else before_read))
                 if only != "read":

@@ -1869,8 +1869,17 @@ to neither count. Show other full lists separately with their reasons.
 Keep the per-piece limit and the first 12 hexadecimal digits of the
 command line's SHA-256 with the nightly reading run and its answers.
 The command itself stays out of these records. Say when more than one
-combination contributed to the comparison. With no command set and no
-short or held readings in the last 30 days, keep the data but omit the
+combination contributed to the comparison. *(S-313)* Keep the share held
+back with them too, and count it as part of the combination. A night
+whose share is 100 hides no lesson: every ranked piece is held, and
+there is no short-list piece from the same night to set it against.
+Leave those pieces out of both groups, since one unusual night (a
+backlog, for one) would otherwise tilt the held group for 30 days.
+Report them in a sentence of their own, with their findings per 100
+pieces and the reports the unused ranking would have cut. A reading
+saved without the share predates this rule and was such a night. With
+no command set and no short, held or hide-nothing readings in the last
+30 days, keep the data but omit the
 short-list sentences from the nightly summary and status.
 
 **What counts, and how it went** *(S-301)*. The method (version 4) holds the

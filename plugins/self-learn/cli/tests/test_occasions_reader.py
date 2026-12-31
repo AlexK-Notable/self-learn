@@ -1376,6 +1376,35 @@ save()
     assert "short list" not in job.describe(job.status(desk.home, (NOW + timedelta(days=31)).timestamp()))
 
 
+def test_a_night_that_hides_no_lesson_stays_out_of_the_comparison(desk, monkeypatch):
+    monkeypatch.setattr(pieces.rule_evidence, "source_key", lambda path: path.stem)
+    ranking(desk, "save()", shortlist_hold_back=100)
+    desk.log("sample", *(f"paint {n} now" for n in range(12)))
+    desk.model(lambda spec: {"occasions": report(spec.prompt, "paint", "followed")})
+    first = job.run(desk.home, NOW.timestamp())
+    # The night did rank and hold every piece, so an empty held group below is the rule at work.
+    assert first["reader"]["lists"] == {"held": 12}
+    seen = first["comparison"]
+    assert (seen["short"]["pieces"], seen["held"]["pieces"], seen["trial"]["pieces"]) == (0, 0, 12)
+    assert seen["trial"]["recorded"] >= 1 and seen["setups"] == 0
+    assert "hide no lessons" in job.describe(job.status(desk.home, NOW.timestamp()))
+
+    # A reading saved before the share was kept came from such a night too.
+    with store.Store.open(desk.home) as db, db.db:
+        for call, raw in db.db.execute("SELECT call,answer FROM answers").fetchall():
+            answer = json.loads(raw)
+            if answer.get("part") == "reader":
+                del answer["setup"]["hold_back"]
+                db.db.execute("UPDATE answers SET answer=? WHERE call=?", (json.dumps(answer), call))
+    assert store.comparison(desk.home, NOW)["trial"]["pieces"] == 12
+
+    ranking(desk, "save()", seed=False, shortlist_hold_back=50)
+    desk.log("more", *(f"paint {n} again" for n in range(12)))
+    after = job.run(desk.home, NOW.timestamp())["comparison"]
+    assert after["trial"]["pieces"] == 12 and after["setups"] == 1
+    assert after["held"]["pieces"] >= 1 and after["held"]["pieces"] + after["short"]["pieces"] == 12
+
+
 def test_shortlist_never_sends_work_without_a_current_question_or_by_hand(desk):
     folder = ranking(desk, "save()", seed=False)
     desk.log("one", "first", "second")
@@ -1414,10 +1443,10 @@ sys.exit(7)
     assert done["comparison"]["short"]["outside"] == 2
     assert noted["occasions.shortlist_keep"] == [(3, 0, 3, True, 3, "lessons", "dropped")]
     digest = hashlib.sha256(job.shortlist.command(desk.home).encode()).hexdigest()
-    assert done["setup"] == {"keep": 1, "command_hash": digest[:12]}
+    assert done["setup"] == {"keep": 1, "hold_back": 50, "command_hash": digest[:12]}
     assert "rank lessons.py" not in json.dumps(done)
     assert "different ranking setups" not in " ".join(done["said"])
-    ranking(desk, "save()", seed=False, shortlist_keep=2)
+    ranking(desk, "save()", seed=False, shortlist_keep=2, shortlist_hold_back=50)
     desk.log("more", "fresh")
     again = job.run(desk.home, NOW.timestamp())
     assert again["setup"] == {**done["setup"], "keep": 2}
