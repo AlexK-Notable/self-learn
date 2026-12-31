@@ -235,7 +235,9 @@ _TABLE: dict[str, Plain] = {
     "occasions.calls_per_night": _p("occasions", "Groups of work read in one night",
         "Each night self-learn reads what your agents did and notes where one of your lessons applied and how that "
         "went. At 40 pieces per call, 45 calls read up to 1,800 pieces a night and 12 calls read up to 480. "
-        "The newest work goes first. By default self-learn gives up on work it hasn't read within 7 days. "
+        "When more is waiting than these calls can read, work from sessions you typed in goes first, then the work that "
+        "sounds most like one of your lessons, and the rest waits for the next night. By default self-learn gives up on "
+        "work it hasn't read within 7 days. "
         "A busy day may need a higher limit. "
         "Self-learn can make as many calls again to check findings. These calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),
@@ -245,7 +247,7 @@ _TABLE: dict[str, Plain] = {
         "once. These calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),
     "occasions.wait_days": _p("occasions", "Days a piece of work waits to be read",
-        "When self-learn looks for places where a lesson applied, it reads the newest work first. Self-learn never "
+        "Work that self-learn could not read on the night after it was done waits for a later night. Self-learn never "
         "reads work that has waited longer than this many days, so what that work shows about your lessons is lost. A "
         "higher number, up to 30, gives quiet nights more time to catch up. These calls are paid for by the accounts in order. Calls on an API key can cost money.",
         cost="may"),

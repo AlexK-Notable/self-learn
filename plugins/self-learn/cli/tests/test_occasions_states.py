@@ -219,7 +219,7 @@ def test_work_the_earlier_rule_skipped_is_said_only_while_there_is_some():
     """Until S-309 the reader passed over half of agents' own work; that work is counted until it is 30 days old."""
     read = {**vars(Coverage()), "reader_enabled": True}
     said = states._coverage_sentence(read, 30)
-    assert said.startswith("Read 90 of the 100 pieces") and "(90%), and 40 more were left unread under the earlier rule" in said
+    assert said.startswith("Read 90 of the 100 pieces") and "(90%), and the earlier rule, which read only half of what agents did on their own, left 40 more unread." in said
     said = states._coverage_sentence({**read, "skipped": 0}, 30)
     assert said.startswith("Read 90 of the 100 pieces") and "(90%)." in said and "earlier rule" not in said
 

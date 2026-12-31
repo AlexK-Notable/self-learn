@@ -228,6 +228,7 @@ def test_work_the_earlier_rule_skipped_is_due_while_it_can_still_be_read_in_time
             db.db.execute("UPDATE pieces SET state='skipped'")
         assert {p.session for p in db.pieces(states=["skipped"])} == {"lately", "before"}
         assert reader.rank(desk.home, db, NOW) == {"due": 0, "back": 1, "expired": 0}
+        assert reader.rank(desk.home, db, NOW) == {"due": 0, "back": 0, "expired": 0}  # once
         assert {p.session for p in db.pieces(states=["waiting"])} == {"lately"}
         assert {p.session for p in db.pieces(states=["skipped"])} == {"before"}
 
@@ -247,6 +248,18 @@ def test_a_crowded_night_reads_typed_work_then_what_sounds_most_like_a_lesson(de
         assert (done["read"], done["waiting"]) == (3, 2)
         assert {p.session for p in db.pieces(states=["read"])} == {"typed", "door", "shed"}
         assert {p.session for p in db.pieces(states=["waiting"])} == {"cats", "rice"}
+
+
+def test_the_status_says_what_the_earlier_rule_left_unread_only_while_there_is_some():
+    seen = dict(due=10, read=9, waiting=1, failed=0, expired=0, skipped=1, share=0.9, since=None, reader_checked=0,
+                reader_missed=0, held=0)
+    money_row = {"usd": 0.0, "cap": 10.0, "why": ""}
+    status = {"reader_enabled": True, "search_enabled": True, "route": "api", "coverage": seen, "embedding": money_row,
+              "api": money_row, "runs": []}
+    said = job.describe(status)
+    assert "0 never read in time. The earlier rule, which read only half" in said and "left 1 more unread.\n" in said
+    said = job.describe({**status, "coverage": {**seen, "skipped": 0}})
+    assert "0 never read in time.\n" in said and "earlier rule" not in said
 
 
 def test_a_night_with_room_reads_all_of_it(desk):

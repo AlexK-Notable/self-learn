@@ -236,8 +236,8 @@ def _prompt(pieces: Sequence[Piece], lessons: Lessons, opening: str | None = Non
 
 
 def _calls(waiting: Sequence[Piece], lessons: Lessons, size: int) -> list[list[Piece]]:
-    """Calls of *size* pieces, one project's work together, the project with
-    the newest work first."""
+    """Calls of *size* pieces, one project's work together, the projects in
+    the order *waiting* first comes to them."""
     groups: dict[frozenset[str], list[Piece]] = {}
     for piece in waiting:
         groups.setdefault(lessons.scope(piece.cwd), []).append(piece)

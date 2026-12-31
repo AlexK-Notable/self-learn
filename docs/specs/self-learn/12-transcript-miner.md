@@ -1692,17 +1692,21 @@ better half by keywords of the workers' and subagents' pieces was due and
 the other half was `skipped` for good. A piece still in that state is made due
 once, by the job, if it is no older than `occasions.wait_days`. Older ones
 stay `skipped` and are counted apart from what was due, until they are
-dropped at 30 days.
+dropped at 30 days. One exception is older than S-309: when a person types
+into a worker's session, its skipped pieces become new again, and those
+past `occasions.wait_days` are `expired` on the next run.
 
 **A call.** Newest work first, `occasions.pieces_per_call` pieces a call and at
 most `occasions.calls_per_night` calls. At the defaults that is 45 groups of
 40, up to 1,800 pieces a night. Select untried pieces before retries,
 newest first within each group. Only when more untried pieces wait than
-the night's calls can read does the order change: first the pieces of
+the run's calls can read (a night's, or the number given to `occasions read
+--calls`) does the order change: first the pieces of
 sessions a person typed in, then the others by keyword score, best first,
 newest first where neither decides. A piece's score is the mean of its best
 five lessons' word scores, normalised as in §13.2, with the month's pieces as
-the corpus. What is left waits for another night. A tool call keeps up to 2,000 redacted
+the corpus. What is left waits for another night. The order decides which
+pieces a run takes; the calls then go out one project's work together. A tool call keeps up to 2,000 redacted
 characters and a row with a tool call has the same limit. After the tool
 name and the input's text values, append any top-level boolean and numeric
 settings in input order, for example `[run_in_background=true timeout=600000]`.
