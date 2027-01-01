@@ -53,7 +53,10 @@ With a command set, the nightly run does two things before it reads:
 - **Questions.** The program compares a piece with a short yes/no
   question about each lesson, such as "Is the agent preparing to delete
   a shared calendar?". A model writes one for each placed lesson, and a
-  new one when the lesson is reworded (`questions.py`). A lesson whose
+  new one when the lesson is reworded (`questions.py`). When an update
+  to self-learn changes the instructions for writing questions, the
+  existing ones are rewritten too, a few batches a night, and each old
+  question stays in use until its replacement is ready. A lesson whose
   question came back unusable three times is not asked about again until
   its wording changes. Nothing is ranked until 90% of the other lessons
   have a question.
@@ -61,7 +64,9 @@ With a command set, the nightly run does two things before it reads:
   adds the paths of two JSON files to the command: the request, and the
   file to write the answer to (`shortlist.py`). The request holds the
   night's pieces and the questions, so the program sees text from your
-  private sessions. Name only a program you trust, by its full path. The
+  private sessions. Each piece starts with the name of the folder the
+  agent was working in and says whether that was a main agent, a worker
+  or a subagent. Name only a program you trust, by its full path. The
   design document named at the end of this page describes both files.
 
 The reader is then told, for each piece, to weigh the 20 lessons ranked
@@ -75,7 +80,10 @@ are still read with every lesson. `self-learn occasions status` compares
 the two groups over the last 30 days: how many moments were recorded per
 100 pieces, how many findings the second look confirmed or called
 mistaken, and how many reports were about a lesson outside the short
-list.
+list. You can set the share to 100 to try a program out without hiding
+any lesson from the reader. Pieces from such a night have no short-list
+pieces to be compared with, so the status reports them separately and
+leaves them out of both groups.
 
 A reading you start by hand (`self-learn occasions read`) always uses
 every lesson.
@@ -133,7 +141,8 @@ For the short list, `occasions.shortlist_command` is the program to run
 lessons to keep for a piece (20), `occasions.shortlist_secs` how long to
 wait for the program in a night (7,200 seconds),
 `occasions.shortlist_hold_back` how many pieces in 100 to read with
-every lesson for comparison (20, and 0 turns the comparison off), and
+every lesson for comparison (20; 0 turns the comparison off, and 100
+hides no lesson from the reader), and
 `occasions.question_calls` how many calls a night may write questions
 (4, each for up to 24 lessons).
 
