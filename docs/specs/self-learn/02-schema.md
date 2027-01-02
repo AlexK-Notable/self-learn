@@ -8514,7 +8514,7 @@ authority for spending. A second program must not book against the same credit i
 
 #### One model at one company, through OpenRouter
 
-*(S-NEXT-openrouter.)* OpenRouter is a broker: one key, many models, and for each model several companies that may serve
+*(S-317.)* OpenRouter is a broker: one key, many models, and for each model several companies that may serve
 it. `model_routing/drivers/openrouter/` asks for one answer from exactly the model and endpoint in the binding (`model`
 and `endpoint_tag`). That request fixes which company **serves the inference**. What the OpenRouter account does with the
 text besides is decided by the account's own settings, and no request can refuse it: see "What the account must look
@@ -8619,6 +8619,42 @@ itself sends once. Error messages and metadata are never kept, only a known word
 Sources, read 2027-01-02: OpenRouter's pages on errors, provider selection, service tiers, router metadata, plugins, limits,
 usage accounting, Broadcast, classifiers, guardrails, logging and data collection under `openrouter.ai/docs`, and
 `openrouter.ai/openapi.json`.
+
+#### One answer on a separate login *(S-318)*
+
+The Codex and Antigravity CLI packages supply runners for a host to configure. The reserved registry entries
+remain empty. Both need a private home. Codex needs its own fresh sign-in. Antigravity uses an explicit D-Bus
+address for a private file fallback or the existing desktop keyring. Verify which store it uses. Never copy or
+link credentials. On each attempt the host checks the proved program version, home and permissions and a record
+of proof for this setup and binding. Repeat the harmless checks in the package READMEs after upgrades or setup
+changes. Missing proof gives an unsent `launch-refused`. Check subscription, overages and tool containment
+independently. Neither stream establishes the payer or served model. Leave actual model and dollar amounts unknown.
+
+On Linux the launcher locks the private home for one launch, waiting only until the deadline. It runs an absolute
+program with explicit arguments and environment in a new process group, writes instructions and prompt to stdin,
+caps stdout and stderr together at 1,000,000 bytes and keeps the streams separate. A private supervisor asks the
+group to stop at the deadline, allows the program about one second to exit, then kills and reaps remaining
+descendants. The program receives a kill signal if its supervisor dies. The working directory starts empty and
+is removed on return. Unsupported platforms refuse the launch. Unexpected files are named in the driver's
+refusal. No retry, tool result, resume, raw diagnostic stream or partial text comes from the runner.
+
+Codex uses ephemeral JSONL exec, read-only sandboxing, approval policy never and no local execution environment.
+It requires an explicit GPT model and effort. Missing effort gives `no-model`. Shell, web and subagents are
+disabled, though some tools can still be declared. Ignore warning items and nonterminal reconnect errors.
+Only the final answer counts. Antigravity takes one stream-json user message, a Gemini slug including effort,
+an agent without default components and explicit tool denials. Require request-review mode and an empty tool
+list. Accept an omitted list only under proof that the CLI omits it when empty. Both allow stderr notices and
+withhold answers on tool activity, detected model mismatch, an unexpected work file or an unsuccessful exit.
+Only the owner's self-contained native jobs are in scope. The caller validates the final text or JSON.
+
+The receipt separates uncached input, cache reads, output and reasoning within output. Explicit Codex usage
+or quota exhaustion gives `out-of-usage` with a reset when known. A limit naming a family rests the requested
+model only. Antigravity checks AGY_ERROR and the result finish reason, then known wording. Five-hour, individual
+and agent model quota messages give `out-of-usage` without a guessed reset. A login failure gives `no-login`,
+pacing or capacity trouble gives `busy`, a disconnected Codex stream gives `lost` and content filtering or
+tool activity gives `blocked`. A deadline or print timeout gives `timed-out`, an interrupted Antigravity result
+gives `cancelled`, excess output gives `cut-off` and malformed JSON or unrecognised errors give `unknown`.
+Never infer exhaustion or refusal from the assistant's words.
 
 #### Watching a share-out
 
