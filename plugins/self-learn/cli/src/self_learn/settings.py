@@ -628,6 +628,58 @@ def _helper_path(value: object) -> bool:
     return isinstance(value, str) and (not value or os.path.isabs(value))
 
 
+def share_rules(home: Path | str) -> tuple[dict[str, SettingValue], list[str]]:
+    """The numbers of the nightly share-out by their names after
+    ``accounts.share_``, and which of them config.yaml holds in a form that
+    cannot be used. :func:`resolve_setting` puts the default in place of those,
+    which could mean more work than the person wrote; here the caller sees them
+    and leaves out what they belong to. A file that cannot be read makes all of
+    them unusable. Prints nothing."""
+    from ruamel.yaml import YAMLError
+
+    from .primitives import yamlio
+
+    start = "share_"
+    rows = {s.config_key.removeprefix(start): s for s in REGISTRY
+            if s.config_section == "accounts" and s.config_key and s.config_key.startswith(start)}
+    rules = {name: _default_value(s) for name, s in rows.items()}
+    try:
+        path = config.config_path(home)
+        data = yamlio.load_text(path.read_text(encoding="utf-8")) if path.exists() or path.is_symlink() else {}
+        section = {} if data is None else data.get("accounts", {}) if isinstance(data, dict) else None
+        if section is None or not isinstance(section, dict):
+            return rules, sorted(rows)
+    except (YAMLError, OSError, ValueError, OverflowError, RecursionError):
+        return rules, sorted(rows)
+    bad = []
+    for name, setting in rows.items():
+        if start + name not in section:
+            continue
+        value = _parse_config_value(section[start + name], setting.kind)
+        if value is not None and (setting.accepts is None or setting.accepts(value)):
+            value = _apply_validate(value, setting.validate)[0]
+            if value is not None:
+                rules[name] = value
+                continue
+        bad.append(name)
+    return rules, sorted(bad)
+
+
+def _share_unusable(home: Path | str, setting: Setting) -> tuple[str, str] | None:
+    """The source and the note of a share-out setting's row while config.yaml
+    holds something unusable for it (:func:`share_rules`)."""
+    name = (setting.config_key or "").removeprefix("share_")
+    if not setting.name.startswith("accounts.share_") or name not in share_rules(home)[1]:
+        return None
+    what = ("nothing is written down about the share-out" if name in SHARE_WHOLE else
+            "the program is not run" if name == "reader" else "the share-out gives this account no work")
+    return f"config:{setting.name}", f"What config.yaml holds here cannot be used, so {what} until it is corrected."
+
+
+#: The share-out's settings that the whole record hangs on.
+SHARE_WHOLE = frozenset({"mode", "block_requests", "refresh_secs"})
+
+
 #: Limits on real money (`_spending_limit`).
 _SPENDING_LIMITS = frozenset({"occasions.embed_monthly_usd", "occasions.api_monthly_usd",
                               "accounts.openai_monthly_usd", "accounts.gemini_monthly_usd"})
@@ -3142,6 +3194,8 @@ def setting_row(home: Path | str, setting: Setting) -> dict[str, object]:
     off = _skill_writing_off(home) if setting.name == "overseer.skill_writing" else None
     if off is not None:
         value, (source, note) = "off", off
+    elif (unusable := _share_unusable(home, setting)) is not None:
+        value, (source, note) = "off" if setting.name == "accounts.share_mode" else None, unusable
     else:
         value, source = resolve_setting(home, setting)
         note = _fold_note(home, setting, source)

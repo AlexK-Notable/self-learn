@@ -66,7 +66,8 @@ GROUPS: tuple[Group, ...] = (
     Group("share", "Sharing nightly work between accounts",
           "Each night self-learn writes down how it would have shared its short jobs between your subscriptions and "
           "credits, so that you can look at the record before anything changes. It only writes this down. “Order of "
-          "accounts” still decides who does the work, and nothing here spends money.", False),
+          "accounts” still decides who does the work, and nothing here spends money. What one request takes from a "
+          "subscription is an estimate. A number you change here counts from the next night.", False),
     Group("models", "Which model does what",
           "A model name such as sonnet or opus, or a full model id.", False),
     Group("attention", "How it gets your attention", "", False),
@@ -247,8 +248,9 @@ _TABLE: dict[str, Plain] = {
         "With “even”, a night may use what is left of the monthly limit for the Anthropic key divided by the nights until "
         "the credit renews; with “fixed”, it may use the amount you set for a night."),
     "accounts.share_anthropic_renewal_day": _p("share", "Anthropic credit: day it renews",
-        "The day of the month your Anthropic credit renews, so that what is left lasts until then; 0 counts to the end "
-        "of the calendar month (UTC)."),
+        "The day of the month your Anthropic credit renews, so that what is left lasts until then (a day the "
+        "month does not have means its last day); with 0, and until self-learn has recorded a full period, it lasts to "
+        "the calendar month's last day (UTC)."),
     "accounts.share_anthropic_nightly_usd": _p("share", "Anthropic credit: amount for a night",
         "With “fixed”, one night may use at most this many US dollars of your Anthropic credit, and 0 gives that credit "
         "no work."),
@@ -256,8 +258,9 @@ _TABLE: dict[str, Plain] = {
         "With “even”, a night may use what is left of the monthly limit for the OpenAI key divided by the nights until "
         "the credit renews; with “fixed”, it may use the amount you set for a night."),
     "accounts.share_openai_renewal_day": _p("share", "OpenAI credit: day it renews",
-        "The day of the month your OpenAI credit renews, so that what is left lasts until then; 0 counts to the end "
-        "of the calendar month (UTC)."),
+        "The day of the month your OpenAI credit renews, so that what is left lasts until then (a day the "
+        "month does not have means its last day); with 0, and until self-learn has recorded a full period, it lasts to "
+        "the calendar month's last day (UTC)."),
     "accounts.share_openai_nightly_usd": _p("share", "OpenAI credit: amount for a night",
         "With “fixed”, one night may use at most this many US dollars of your OpenAI credit, and 0 gives that credit "
         "no work."),
@@ -265,22 +268,25 @@ _TABLE: dict[str, Plain] = {
         "With “even”, a night may use what is left of the monthly limit for the Gemini key divided by the nights until "
         "the credit renews; with “fixed”, it may use the amount you set for a night."),
     "accounts.share_gemini_renewal_day": _p("share", "Gemini credit: day it renews",
-        "The day of the month your Gemini credit renews, so that what is left lasts until then; 0 counts to the end "
-        "of the calendar month (UTC)."),
+        "The day of the month your Gemini credit renews, so that what is left lasts until then (a day the "
+        "month does not have means its last day); with 0, and until self-learn has recorded a full period, it lasts to "
+        "the calendar month's last day (UTC)."),
     "accounts.share_gemini_nightly_usd": _p("share", "Gemini credit: amount for a night",
         "With “fixed”, one night may use at most this many US dollars of your Gemini credit, and 0 gives that credit "
         "no work."),
     "accounts.share_openrouter_nightly_usd": _p("share", "OpenRouter: amount for a night",
         "One night may use at most this many US dollars of your OpenRouter balance, and 0 gives OpenRouter no work."),
     "accounts.share_block_requests": _p("share", "Requests that stay together",
-        "This many requests of the same kind go to one account together, so a higher number means fewer, larger "
-        "portions and a less even night."),
+        "This many requests of the same kind are given to an account as one portion, so a higher number means fewer, "
+        "larger portions and a less even night; a request that no longer fits its portion's account goes to none."),
     "accounts.share_refresh_secs": _p("share", "Seconds between looks at what is left",
         "While the night's work runs, self-learn checks again how much of each allowance is left once its last look is "
-        "older than this."),
+        "older than this, and uses the new figure from the next portion of work on; a figure older than an hour never "
+        "counts."),
     "accounts.share_reader": _p("share", "Program that reports what is left",
         "The full path of a program you trust that reports what is left of your subscriptions and your OpenRouter "
-        "balance; without it the night can only be shared between the credits self-learn counts itself."),
+        "balance, which self-learn runs by itself during the night with “--fresh” and expects to print JSON; without "
+        "it the night can only be shared between the credits self-learn counts itself."),
     "occasions.route": _p("accounts", "Where the search for lesson use runs",
         "Self-learn reads work and checks where lessons applied. With “auto” it asks the accounts in order. "
         "With “subscription” it stays on your Claude plan. The old value “api” means “auto”. An API key can be charged in auto mode.", cost="yes"),
