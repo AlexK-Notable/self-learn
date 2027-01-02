@@ -6,6 +6,17 @@ The caller validates the final text or JSON. Deliberately no outside tool
 loop, shared service or raw output feed. Review the
 [terms](https://openai.com/policies/terms-of-use/) for the intended use.
 
+On a personal ChatGPT plan, OpenAI may use Codex conversations to improve
+its models. Before opening the route, check that **Improve the model for everyone**
+is off under Settings → Data controls in ChatGPT on the web. See
+[ChatGPT data controls](https://help.openai.com/en/articles/7730893-data-controls-in-chatgpt)
+and [how the preference applies to Codex](https://help.openai.com/en/articles/5722486-how-your-data-is-used-to-improve-model-performance).
+Giving feedback can still share the associated conversation.
+
+Set `accounts.codex_program` to the real executable. A wrapper script can
+stay unchanged when its target changes. Doctor checks the file without
+running it and the job checks the reported version before sending text.
+
 ## One extra sign-in
 
 Use the same OS account. Choose a new private directory outside projects

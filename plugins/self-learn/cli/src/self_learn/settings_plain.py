@@ -57,12 +57,12 @@ GROUPS: tuple[Group, ...] = (
     Group("asked", "Answers and chats you start",
           "Self-learn does this work only when you ask it something.", False),
     Group("accounts", "Who pays for model calls",
-          "By default, Claude answers every short job. Self-learn sends a short job to OpenAI or Google only "
-          "after you run a trial and approve that company’s model for the job. OpenAI keeps what you send for up "
-          "to 30 days to look for abuse, longer if the law requires it or to prevent harm. OpenAI does not train "
-          "on it unless you turn on data sharing. Google keeps it for 55 days for the same purpose and may hold "
-          "parts of it for up to a day to answer faster. Google does not train on it when the key belongs to a "
-          "paid project. For an unpaid project, Google may use the text for training and people may read it.", False),
+          "Claude answers short jobs by default. After a trial and your approval for the job, self-learn can use "
+          "an OpenAI API key, a Gemini API key, OpenRouter, Codex on your ChatGPT login or agy on your Google login. "
+          "With the OpenAI API key, OpenAI normally keeps abuse logs for up to 30 days and does not train its "
+          "foundation models on your text by default. With the Gemini API key, Google keeps abuse logs for 55 days. "
+          "Google excludes paid API prompts and answers from product improvement. Unpaid use may allow training "
+          "and human review. Check the separate data controls below before using either personal login.", False),
     Group("share", "Sharing nightly work between accounts",
           "Each night self-learn writes down how it would have shared its short jobs between your subscriptions and "
           "credits, so that you can look at the record before anything changes. It only writes this down. “Order of "
@@ -207,7 +207,7 @@ _TABLE: dict[str, Plain] = {
         "name and uses subscription allowance or costs money on an API key. You record your judgement when you approve the model for the job. "
         "If you leave this empty, Claude answers all short jobs.", cost="yes"),
     "accounts.gemini_paid_project": _p("accounts", "The Gemini key belongs to a paid project",
-        "Self-learn can ask Google for answers only after you confirm in Google AI Studio that billing is on "
+        "Self-learn can use the Gemini API key for answers only after you confirm in Google AI Studio that billing is on "
         "for the API key’s project. Finding lessons by meaning is separate. Switch this off before changing the key "
         "and on again only after checking its new project.", cost="yes"),
     "accounts.other_sign_in": _p("accounts", "Overnight jobs without a Claude plan",
@@ -237,14 +237,17 @@ _TABLE: dict[str, Plain] = {
         "settings, redacting guardrails, your own Google key and shadow copies. Screening and sampling still occur. "
         "Enter the date you confirmed all eight checks (YYYY-MM-DD, UTC). Clear it before changing accounts or keys."),
     "accounts.codex_program": _p("accounts", "Codex program",
-        "Give the full path to Codex to let short jobs use your ChatGPT allowance. Run accounts prove codex "
-        "after setup and after each update. Until it passes, self-learn skips Codex."),
+        "On a personal ChatGPT plan, OpenAI may use Codex conversations to improve its models. Before opening "
+        "this route, check that “Improve the model for everyone” is off in ChatGPT Settings under Data controls. "
+        "Give the full path to the Codex binary. Avoid wrapper scripts. Run accounts prove codex after setup and updates."),
     "accounts.codex_home": _p("accounts", "Private folder for Codex",
         "Give the full path to a separate folder only you can open. Sign in there once for self-learn. "
         "Never copy or link your everyday sign-in."),
     "accounts.agy_program": _p("accounts", "Antigravity program",
-        "Give the full path to agy to let short jobs use your Google allowance. Leave it empty pending your "
-        "decision on Google’s terms and data controls. Run accounts prove agy after setup and updates."),
+        "On a personal plan, Google may use interactions to improve its models and people may review them. "
+        "Before opening this route, check that Telemetry is off in Antigravity settings. Leave the path empty "
+        "until you review Google’s terms. Use the full path to the agy binary. Avoid wrapper scripts. "
+        "Run accounts prove agy after setup and updates."),
     "accounts.agy_home": _p("accounts", "Private folder for agy",
         "Give the full path to a separate folder only you can open, with its own Google sign-in and the "
         "one-answer agent. Check that it uses the intended plan before sharing private conversations."),

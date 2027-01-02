@@ -482,19 +482,32 @@ A 401 or 403 on the key rests it for 24 hours. Other 4xx refusals of the key its
 let the router try the next account. A pace failure can be tried once more. An unknown Claude
 failure ends that request. See the full failure table in 02 §3a.22.
 
-**Compare before opening.** `SELF_LEARN_OPENAI_API_KEY` and `SELF_LEARN_GEMINI_API_KEY` are the dedicated
-answer keys. Confirm billing before switching on `accounts.gemini_paid_project` and switch it off before changing
-that key. Keep all key values out of settings. `accounts trial STEP --on ACCOUNT:MODEL` sends the five newest
-kept prompts to just that model. Choose `--count 1` for a single exchange, or `--file F` for saved JSON.
-This costs real money. An agent needs a standing grant, a reason with `--note` and the owner's agreed
-ceiling with `--max-usd`. A person can set the same ceiling. It counts what the calls really cost,
-and a call of unknown cost at the most it could have cost. It has to leave room for the most the next call could cost,
-about a dollar for a reader's exchange.
+**Compare before opening.** Add the account to `accounts.order`. A trial sends private text.
+Use `accounts trial STEP --on ACCOUNT:DESTINATION` to try the five newest kept prompts on that destination.
+Choose `--count 1` for one exchange or `--file F` for saved JSON. Agents need a standing grant and a reason
+with `--note` for trials and proofs. Review the checks in 02 §3a.22 before either.
+
+- For the OpenAI and Gemini API keys use `openai:MODEL` or `gemini:MODEL` and supply
+  `SELF_LEARN_OPENAI_API_KEY` or `SELF_LEARN_GEMINI_API_KEY` outside settings. Confirm billing before
+  switching on `accounts.gemini_paid_project` and switch it off before changing that key.
+- For `openrouter:meta/muse-ember-1.1~google-vertex/global`, supply `SELF_LEARN_OPENROUTER_API_KEY`
+  outside settings, set the exact pair in `accounts.openrouter_destination` and agree a positive
+  `accounts.openrouter_monthly_usd`. Complete the eight checks and date `accounts.openrouter_account_checked`
+  in UTC. Clear the date before changing keys or workspaces.
+- For `codex:gpt-6.2-sol~medium` or `agy:gemini-4-neon-medium`, read the driver's README and check the
+  personal account's training and overage controls. Keep agy closed until the owner has reviewed Google's
+  terms. Set the program to the real binary, use a separate private home, sign in there and run
+  `accounts prove codex` or `accounts prove agy` before the trial. Repeat proof after upgrades or setup changes.
+  These checks and trials use subscription allowance and have no dollar estimate.
+
+Trials on keys cost money. An agent must supply the owner's agreed ceiling with `--max-usd`. A person can set
+the same ceiling. It counts what the calls really cost, and a call of unknown cost at the most it could have
+cost. It has to leave room for the most the next call could cost.
 
 Read the private comparison at the path printed by the trial. Self-learn saves it after each exchange.
 Ctrl-C or SIGTERM leaves the completed answers in place. The confirmation identifies an interrupted trial.
 To approve, set `accounts.opened` to the complete comma-separated list of
-`step:tier=account:model@trial` entries with `--note` explaining the judgement. A trial run must have answered
+`step:tier=account:destination@trial` entries with `--note` explaining the judgement. A trial run must have answered
 at least once for that exact combination. A typed or copied setting alone grants no approval.
 
 **Seeing it.** `self-learn doctor accounts` shows keys present on the host, spending records, rests,

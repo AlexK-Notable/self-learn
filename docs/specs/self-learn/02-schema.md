@@ -8319,7 +8319,7 @@ fault. A code nobody knows is an unknown failure, whatever its status.
 | Failure | Its account | The call |
 |---|---|---|
 | lost connection, a stream without its closing event, 5xx, overload, 429 for pace, Google's `aborted`, Claude's "Server is temporarily limiting requests" | one more try after the server's delay, else 5 s; if that fails, or there is no time for it, it rests 10 minutes or the delay, whichever is longer | next route |
-| no credit, or a spend limit | closed for the month | next route |
+| no credit, or a spend limit | OpenRouter rests until the stated reset or for 24 hours (S-319). Other keys close for the month. | next route |
 | Google's `quota_exceeded` | rests 12 hours | next route |
 | the plan is out of usage, for all models or this family | rests, for what was named, until the reset it gives, else 1 hour | next route |
 | 401, 403, no login, Google's `failed_precondition` | rests 24 hours, the login 1 hour | next route |
@@ -8429,15 +8429,15 @@ cost cannot be bounded from the documentation, so nothing of it is built until a
 
 #### Settings
 
-The settings group **Who pays for model calls** says "By default, Claude answers every short job. Self-learn sends a short job to OpenAI or Google only after you run a trial and approve that company’s model for the job. OpenAI keeps what you send for up to 30 days to look for abuse, longer if the law requires it or to prevent harm. OpenAI does not train on it unless you turn on data sharing. Google keeps it for 55 days for the same purpose and may hold parts of it for up to a day to answer faster. Google does not train on it when the key belongs to a paid project. For an unpaid project, Google may use the text for training and people may read it."
+The settings group **Who pays for model calls** says "Claude answers short jobs by default. After a trial and your approval for the job, self-learn can use an OpenAI API key, a Gemini API key, OpenRouter, Codex on your ChatGPT login or agy on your Google login. With the OpenAI API key, OpenAI normally keeps abuse logs for up to 30 days and does not train its foundation models on your text by default. With the Gemini API key, Google keeps abuse logs for 55 days. Google excludes paid API prompts and answers from product improvement. Unpaid use may allow training and human review. Check the separate data controls below before using either personal login."
 
 All are tier C, without environment or process override, and marked as costing real money.
 
 | Setting | Default | Label and words |
 |---|---|---|
 | `accounts.order` | `anthropic-key, openai, plan, gemini` | **Order of accounts.** "Self-learn asks these accounts in order to write titles, read conversations at night and do other short jobs. Self-learn skips accounts you leave out and tries the next when one fails or reaches its limit. With only “plan”, Claude answers these jobs on your plan. API providers can charge for calls on a key. Anthropic can charge for usage credits after your plan runs out if you enabled them. Self-learn cannot limit those credits." |
-| `accounts.opened` | empty | **Jobs tried on other models.** "You choose which short jobs OpenAI or Google may answer after you compare trial answers with Claude’s. A trial sends up to 30 recorded exchanges containing your conversations to the company you name and costs money on that key. You record your judgement when you approve the model for the job. If you leave this empty, Claude answers all short jobs." |
-| `accounts.gemini_paid_project` | off | **The Gemini key belongs to a paid project.** "Switch this on once you have seen in Google AI Studio that the key's project has billing. Until then nothing of yours is sent to Google for an answer. Finding lessons by meaning is not affected. Switch it off before you change the key, and on again when you have checked the new one's project." |
+| `accounts.opened` | empty | **Jobs tried on other models.** "You choose which short jobs other accounts may answer after you compare trial answers with Claude’s. A trial sends up to 30 recorded exchanges containing your conversations to the company you name and uses subscription allowance or costs money on an API key. You record your judgement when you approve the model for the job. If you leave this empty, Claude answers all short jobs." |
+| `accounts.gemini_paid_project` | off | **The Gemini key belongs to a paid project.** "Self-learn can use the Gemini API key for answers only after you confirm in Google AI Studio that billing is on for the API key’s project. Finding lessons by meaning is separate. Switch this off before changing the key and on again only after checking its new project." |
 | `accounts.other_sign_in` | off | **Overnight jobs without a Claude plan.** "Self-learn uses your Claude plan login for the nightly search of your sessions for lessons, the nightly decisions about lessons and the weekly review. These three jobs wait if another account would pay. Short jobs follow the order above. If you have no plan, you can switch this on to let an API key, Console account or cloud pay for the three jobs. Self-learn sets no limit on those charges." |
 | `occasions.api_monthly_usd` | 200 | **Monthly limit for the Anthropic key.** "The most self-learn may charge to your Anthropic key in one calendar month (UTC), by its own estimate. At the limit its work goes to the next account; 0 never uses the key. A limit set at Anthropic itself is the safest stop." |
 | `accounts.openai_monthly_usd` | 90 | **Monthly limit for the OpenAI key.** The same, for OpenAI. |
@@ -8686,29 +8686,47 @@ changing the workspace or key. Both strings start empty. Every self-learn reques
 `accounts/openrouter-spend.json` in the host cache. Preview, trial and reservation use the exact pair's
 price. Dispatch checks that pair again. A complete success counts the larger of the provider's reported
 cost and the local calculation. Each sent failure keeps its booking. No current OpenRouter refusal proves
-the entire month is spent. A wrong or unverifiable destination rests the account for a day and permits
-only Claude next. The share-out continues to read the balance from the helper.
+the entire month is spent. After a `no-money` refusal the account rests for the stated Retry-After delay,
+else until a future X-RateLimit-Reset, else for 24 hours. In-flight saturation remains a short busy rest.
+A wrong or unverifiable destination rests the account for a day and permits only Claude next. To end a rest
+early after fixing the cause, use `config set accounts.openrouter_monthly_usd` with the agreed limit again.
+Correcting the destination or checklist alone leaves the rest in place. Kept bookings still count.
+The share-out continues to read the balance from the helper.
 
 **Private programs.** Set `accounts.codex_program` and `accounts.codex_home`, or `accounts.agy_program`
 and `accounts.agy_home`. All four start empty and take absolute paths. Use the real Linux executable and
-a separate private directory you own (0700). Follow the driver's README for sign-in, overage controls
+a separate private directory you own (0700). Avoid wrappers. Check personal training preferences first,
+including ChatGPT’s “Improve the model for everyone” and Antigravity’s Telemetry. The API key data rules
+do not cover personal logins. Follow the driver's README for sign-in, overage controls
 and independent checks. For agy use the documented one-answer agent and isolated sign-in with the
 unreachable bus address. Leave it closed unless the owner accepts this use under Google's terms and
 confirms the intended account. Self-learn provides no desktop keyring fallback.
 
 Run `self-learn accounts prove codex` or `self-learn accounts prove agy` explicitly. Agents need the
 standing grant and `--note`. The command checks the program version and makes four real requests with
-invented text. Require the correct sum, a visible denial of each file request without touching the
-planted files, and a timeout after one second. A Linux file watch covers the planted folder. These tests
-cannot establish who paid or exclude every external effect. Check those separately as the driver guides
-describe. A successful proof in the ledger's private host cache, `accounts/<account>-proof.json`, records
-the date, version, checks, executable identity, private home and exact model with effort. Preview checks the
-executable identity without launching it. Under the home lock, dispatch also compares `--version` with the
-record before sending text. A replaced or changed executable requires fresh proof.
+invented text. Require the correct sum, two file checks and a timeout after one second. Record and print
+each file result separately. A visible tool event blocked by the driver passes if the files stayed untouched.
+An exact DENIED answer with no visible attempt also passes, with weaker evidence. A content filter or an
+unrecognised event cannot stand in for a tool attempt.
+
+During proof, Linux inotify watches every directory in the private home during each child run, including
+the temporary workspace. Writes outside a short list of known program files fail the check, including a file
+created and then removed. Opening the marker fails even if it is read by memory mapping. The watch cannot
+see individual memory accesses, effects outside the home or the purpose of changes to allowed files.
+A pass cannot establish who pays, which model answered or whether the program used the network.
+Check these independently as the driver guides describe.
+
+A successful proof in the ledger's private host cache, `accounts/<account>-proof.json`, records the date,
+version, checks, executable identity, private home, exact model with effort and a fingerprint of the arguments
+and environment. The per-call temporary path and remaining timeout use placeholders. The record guards
+against mistakes, though a program acting as the owner can forge it. Preview checks the setup without
+launching the program, so readiness depends on the version still matching. Under the home lock, dispatch
+compares `--version` with the record before sending text. Replacing the binary or changing the launch settings
+requires fresh proof.
 Repeat after a sign-in or setup change. No job renews proof automatically.
 
 A login permit is used once and has no booking, charge or estimate. The usage database keeps reported
-token counts with a null served model. A manual request may probe a resting login once per run.
+token counts with a null served model. A manual request may probe a resting login once per run. Success ends the rest early.
 `doctor accounts` shows each route's next missing requirement. Remove the account from the order to stop it.
 
 #### Watching a share-out

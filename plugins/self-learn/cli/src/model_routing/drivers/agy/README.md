@@ -8,6 +8,18 @@ tool loop, shared service or raw output feed. Review
 [terms §§4–6](https://antigravity.google/terms/) and the account's
 data controls before enabling the route.
 
+On a personal plan, Google may use interactions to improve its models
+and people may review them. Before opening the route, check that **Telemetry**
+is off in Antigravity settings. Service, feedback and safety uses remain.
+[Google’s terms §§5–6](https://antigravity.google/terms/) permit supported
+headless use of the unmodified CLI and restrict using it as a raw model
+proxy for external agent loops or inference backends. Keep the route closed
+until the owner has reviewed the intended use.
+
+Set `accounts.agy_program` to the real executable. A wrapper script can
+stay unchanged when its target changes. Doctor checks the file without
+running it and the job checks the reported version before sending text.
+
 ## Choose the sign-in store
 
 Use the same OS account and a new private directory outside projects and
@@ -31,7 +43,8 @@ env -i HOME="$H" PATH=/usr/bin TERM="$TERM" \
 
 Repeat the status check in a fresh process. Verify private file storage,
 continued sign-in after refresh and no effect on everyday agy. If the dead
-address fails to isolate storage, keep the private home and explicitly pass
+address fails to isolate storage, keep the self-learn route closed. Other
+hosts that support the desktop store can keep the private home and explicitly pass
 the desktop session address as `bus_address` instead. Use that same address
 for the status check. Verify the existing keyring login and intended plan
 are recognised without a second sign-in, and everyday agy still works.
