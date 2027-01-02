@@ -407,7 +407,7 @@ def test_nothing_private_in_a_failure(app):
 
 @pytest.mark.parametrize("held,id,kept", [
     (KEY, GENERATION, True),
-    (KEY, "gen-of-some-other-shape", False),
+    (KEY, "gen-of-some-other-shape-altogether", False),
     (KEY, "gen-" + KEY, False),
     (KEY, "gen-1795430642-" + KEY[9:29], False),  # part of the key, in the right shape
     (KEY, "gen-" + PROMPT.replace(" ", "-"), False),
