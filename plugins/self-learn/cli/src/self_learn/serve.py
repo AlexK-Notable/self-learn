@@ -2427,6 +2427,7 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
     is then dropped, and `mine status` (so Home) says why."""
     global _seen_request
     _seen_request = _mine_request_stamp(cache_dir)  # first: nothing before it can fail
+    began = time.time()
     ran: list[JobRecord] = []
     poked = _consume_poke(cache_dir)
     requested = _seen_request not in (None, _stuck_request) and mine_request_waiting(cache_dir, now=now)
@@ -2595,7 +2596,17 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
     # right after mine already ran). Overwrite once more, unconditionally,
     # with what `SUP1` actually promises -- "the next scheduled job" --
     # now that this tick's due-check has already run and can describe it.
-    next_job, next_runs = _next_schedule(home, cache_dir, now)
+    #
+    # S-314: the night's jobs all run inside one tick and can take hours, so
+    # this describes what is next from the clock as it is now: `now` plus the
+    # time the tick took. With the tick's starting `now`, the times the jobs
+    # had just written (`steward.last-run`, the steward journal's newest rows)
+    # lay in its future: `_attempt_epoch` warned "invalid attempt time" and
+    # left a marker file for each, every night, and after a run that did not
+    # finish, the steward's retry was shown too early, counted from the start
+    # of the tick. The due checks above keep `now`. The wall clock, not the
+    # monotonic one, so that time spent suspended counts too.
+    next_job, next_runs = _next_schedule(home, cache_dir, now + max(0.0, time.time() - began))
     write_heartbeat(
         cache_dir,
         pid=pid,
