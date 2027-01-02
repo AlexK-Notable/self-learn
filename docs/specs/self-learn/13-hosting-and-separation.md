@@ -697,6 +697,8 @@ the `premise-moved` and `premise-extract` inputs it makes selectable.
 hand restart of `self-learn-host.service`, and on 2026-10-31 at 03:45 that
 restart killed the nightly mine nine seconds in. Now `serve` records, at start,
 a hash of every Python source file of the `self_learn` package it imported
+and of the `model_routing` package beside it, which holds the router's prices,
+retry rules and web clients
 (path and content, so a landing and an uncommitted edit both change it, and a
 commit that changes no file does not). At the end of every tick, when no job
 is running (each job is counted while it runs and the check refuses while the
