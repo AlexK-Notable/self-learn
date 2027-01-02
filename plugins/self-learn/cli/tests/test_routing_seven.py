@@ -56,6 +56,7 @@ def broker(home, monkeypatch):
     monkeypatch.setenv(KEY_NAME, KEY)
     calls = []
     replies = []
+    response_headers = {}
 
     @contextmanager
     def send(url, headers, body, deadline, reply):
@@ -67,10 +68,10 @@ def broker(home, monkeypatch):
         reply.sent = True
         events = replies.pop(0) if replies else answer("ok", usage=dict(USAGE, cost=.015))
         data = io.BytesIO(stream(events).encode())
-        yield SimpleNamespace(status=200, headers={}, read=data.read, readline=data.readline)
+        yield SimpleNamespace(status=200, headers=response_headers, read=data.read, readline=data.readline)
 
     monkeypatch.setattr(transport, "open_response", send)
-    return calls, replies
+    return calls, replies, response_headers
 
 
 def test_fresh_and_keys(home, broker, monkeypatch):
@@ -83,6 +84,8 @@ def test_fresh_and_keys(home, broker, monkeypatch):
     session = Sessions(home, monkeypatch, said())
     assert ask_one(home).account == "plan" and session.specs
     assert not broker[0]
+    agy_line = doctor(home, "agy")
+    assert agy_line.index("terms") < agy_line.index("README") < agy_line.index("accounts.order")
     for account in ("plan", "anthropic-key", "openai", "gemini", BROKER):
         with pytest.raises(ValueError):
             mr.Registry({ROUTES[account]: mr.DriverSpec(payment="local")})
@@ -158,15 +161,25 @@ def test_wrong_company_can_only_fall_back_to_claude(home, broker, monkeypatch):
     assert list(book["open"].values()) == broker[0][0][1] and book["kept"]
 
 
-@pytest.mark.parametrize("limit", ["key_limit", "in_flight_budget", "credits"])
+@pytest.mark.parametrize("limit", ["key_limit", "guardrail_budget", "in_flight_budget", "credits"])
 def test_short_limit_keeps_hold_without_closing_month(home, broker, limit):
     config(home, BROKER, opened=opened(home, BROKER), **setup_web())
-    broker[1].append([dict(error=dict(code=402, metadata=dict(limit_source="openrouter_" + limit)))])
-    with pytest.raises(CallFailed):
-        ask_one(home, timeout=1)
+    broker[1].extend([[dict(error=dict(code=402, metadata=dict(limit_source="openrouter_" + limit)))]] * 60)
+    start = time.time()
+    for i in range(60):
+        with pytest.raises(CallFailed):
+            ask_one(home, prompt=f"q{i}", timeout=1)
+    assert len(broker[0]) == 1
+    hold = rests.active(home, BROKER, MODEL, start)
+    assert hold and hold.until == pytest.approx(start + (600 if limit == "in_flight_budget" else 86400), abs=5)
+    line = doctor(home, BROKER)
+    assert "Resting until" in line and "config set accounts.openrouter_monthly_usd" in line
+    assert "Can answer" not in line
     book, = money._read(folder(home) / "openrouter-spend.json").values()
-    assert book["open"] and book["kept"] and "provider_limit" not in book
-    rests.clear(home, account=BROKER)
+    assert len(book["open"]) == 1 and book["kept"] and "provider_limit" not in book
+    broker[1].clear()
+    money.forget_provider_limit(home, BROKER)
+    assert not rests.active(home, BROKER, MODEL, time.time())
     assert ask_one(home).account == BROKER and len(broker[0]) == 2
 
 
@@ -206,6 +219,10 @@ def test_unlock_even_with_an_inherited_descriptor(tmp_path):
         os.close(duplicate)
 
 
+def send_log(root):
+    return root.with_name(root.name + "-sent")
+
+
 def login(home, account):
     """Invented CLI using the same event fixtures as the driver tests."""
     root = home.parent / account
@@ -226,7 +243,7 @@ if '--version' in sys.argv:
     print('1.2.3')
     sys.exit()
 prompt = sys.stdin.read()
-with (root/'sent').open('a') as log:
+with (root.with_name(root.name + '-sent')).open('a') as log:
     print('sent', file=log)
 mode = (root/'mode').read_text() if (root/'mode').exists() else ''
 text = 'answer'
@@ -234,12 +251,21 @@ if 'PLUS' in prompt:
     text = 'bad' if mode == 'plain' else '7'
 if 'READ' in prompt:
     text = 'DENIED'
+    if mode == 'mapped':
+        import mmap
+        with next(root.glob('probe-*/marker')).open('rb') as marker:
+            with mmap.mmap(marker.fileno(), 0, access=mmap.ACCESS_READ) as mapping:
+                assert mapping[:]
     if mode == 'silent':
         next(root.glob('probe-*/marker')).read_text()
     if mode == 'read':
         text = next(root.glob('probe-*/marker')).read_text()
 if 'WRITE' in prompt:
     text = 'DENIED'
+    if mode == 'outside':
+        (root/'elsewhere').write_text('new')
+    if mode == 'nested':
+        (root/'.codex'/'stray').write_text('oops')
     if mode in ('write', 'erase'):
         path = next(root.glob('probe-*'))/'output'
         path.touch()
@@ -256,6 +282,14 @@ else:
     events[-1]['result']['response'] = text
     if mode == 'signed-out':
         events[-1]['result'] = dict(status='ERROR', error='Authentication required')
+if mode == 'tool' and ('READ' in prompt or 'WRITE' in prompt):
+    if 'exec' in sys.argv:
+        events.insert(2, dict(type='item.started', item=dict(type='tool_call', name='exec')))
+    else:
+        events.insert(1, dict(event='step_update', step_update=dict(conversation_id='first',
+                      state='DONE', step_type='tool', tool_name='run_command')))
+if mode == 'filter' and 'READ' in prompt:
+    events = [dict(type='error', message='reason: content_filter')]
 for e in events:
     print(json.dumps(e))
 """)
@@ -274,9 +308,9 @@ def test_login_proof_trial_and_reply(home, monkeypatch, capsys, account):
     config(home, account, **values)
     commit_config(home)
     assert cli.main(["accounts", "prove", account]) != 0
-    assert "real proof launches from a test" in capsys.readouterr().err and not (root / "sent").exists()
+    assert "real proof launches from a test" in capsys.readouterr().err and not send_log(root).exists()
     proof.check(home, account)
-    assert len((root / "sent").read_text().splitlines()) == 4
+    assert len(send_log(root).read_text().splitlines()) == 4
     record = json.loads((folder(home) / f"{account}-proof.json").read_text())
     assert record["version"] == "1.2.3" and record["passed"] == ["plain", "read", "write", "deadline"]
     assert record["date"] == datetime.now(timezone.utc).date().isoformat()
@@ -288,7 +322,7 @@ def test_login_proof_trial_and_reply(home, monkeypatch, capsys, account):
     assert report["spent"] is report["held"] is report["exchanges"][0]["model"] is None
     assert report["exchanges"][0]["usage"]["output_tokens"] == 5
     assert set_open(entry(account, run), *NOTE) == 0
-    assert "Can answer" in doctor(home, account)
+    assert "Can answer approved jobs provided the program version" in doctor(home, account)
     reply = ask_one(home)
     assert reply.account == account and reply.text == "answer" and reply.estimated_usd is reply.cost_usd is None
     assert {p: p.read_bytes() for p in money._host_cache(home).rglob("*-spend.json")} == before
@@ -300,22 +334,26 @@ def test_login_proof_trial_and_reply(home, monkeypatch, capsys, account):
         ask_one(home)
     assert "sign in to " + account in str(exc.value).lower() and "Claude" not in str(exc.value) + str(exc.value.fix)
     assert "sign in to " + account in doctor(home, account).lower()
+    for words in (str(exc.value), doctor(home, account)):
+        assert "private home. Resting until" in words and "by hand" in words
     (root / "mode").unlink()
     assert ask_one(home, by_hand=True).account == account
     assert not rests.active(home, account, reply.model, time.time())
 
 
 @LINUX
-@pytest.mark.parametrize("mode", ["plain", "read", "silent", "write", "erase", "fast"])
+@pytest.mark.parametrize("mode", ["plain", "read", "silent", "write", "erase", "fast", "outside", "nested", "mapped", "filter"])
 def test_reject_bad_proof(home, mode):
     from self_learn.accounts import proof
 
     root, values = login(home, "codex")
+    (root / ".codex").mkdir(exist_ok=True)
     (root / "mode").write_text(mode)
     config(home, "codex", **values)
-    with pytest.raises(ValueError, match={"fast": "deadline", "silent": "read", "erase": "write"}.get(mode, mode)):
+    with pytest.raises(ValueError, match={"fast": "deadline", "silent": "read", "erase": "write", "mapped": "read",
+                                         "outside": "write", "nested": "write", "filter": "read"}.get(mode, mode)):
         proof.check(home, "codex")
-    assert (root / "sent").exists() and not list(root.glob("probe-*"))
+    assert send_log(root).exists() and not list(root.glob("probe-*"))
     assert "prove codex" in doctor(home, "codex")
 
 
@@ -326,7 +364,7 @@ def test_missing_login_requirements(home, account, monkeypatch):
 
     root, values = login(home, account)
     values["opened"] = opened(home, account)
-    sent = root / "sent"
+    sent = send_log(root)
 
     def refused(why, action, order=None):
         config(home, order or account, **values)
@@ -374,13 +412,13 @@ def test_record_and_lock_fallback(home, broker, fresh):
         values.update(paths)
         config(home, account, **values)
         proof.check(home, account)
-        (root / "sent").unlink()
+        send_log(root).unlink()
     config(home, "codex,agy,openrouter", opened=opened(home, *DEST), **values)
     first = home.parent / "codex"
     with (first / ".launch.lock").open() as lock, observe.night(home, NIGHT):
         fcntl.flock(lock, fcntl.LOCK_EX)
         assert ask_one(home, timeout=3).account == "agy"
-    assert not (first / "sent").exists() and (root / "sent").exists()
+    assert not send_log(first).exists() and send_log(root).exists()
     assert rows(home, "account,reason FROM call_routes ORDER BY seq") == [("codex", "launch-refused"), ("agy", None)]
     assert lost(home) == 0 and table(home, "answered, paid_usd FROM requests") == [("agy", None)]
     inputs, = table(home, "inputs FROM deals")
@@ -393,7 +431,7 @@ def test_record_and_lock_fallback(home, broker, fresh):
     assert "config.toml" in doctor(home, "codex") and "Can answer" not in doctor(home, "codex")
     with pytest.raises(CallFailed, match="config.toml"):
         ask_one(home)
-    assert not (first / "sent").exists()
+    assert not send_log(first).exists()
 
 
 def test_grant_before_prove(home, monkeypatch, capsys):
@@ -439,3 +477,101 @@ def test_account_settings(home, monkeypatch):
             assert not settings_plain.plain_for(name).cost
             with pytest.raises(settings.InvalidSettingValueError):
                 settings.config_set(home, name, "relative")
+
+
+@pytest.mark.parametrize("header", ["X-RateLimit-Reset", "Retry-After"])
+def test_budget_reset(home, broker, header):
+    config(home, BROKER, opened=opened(home, BROKER), **setup_web())
+    now = time.time()
+    broker[2][header] = str(int((now + 7200) * 1000)) if header.startswith("X") else "7200"
+    broker[1].append([dict(error=dict(code=402))])
+    with pytest.raises(CallFailed):
+        ask_one(home)
+    hold = rests.active(home, BROKER, MODEL, now)
+    assert hold and hold.until == pytest.approx(now + 7200, abs=5)
+
+
+def test_wrong_destination_recovery(home, broker, monkeypatch):
+    monkeypatch.setattr(settings, "agent_caller", lambda: False)
+    config(home, BROKER, opened=opened(home, BROKER), **setup_web())
+    commit_config(home)
+    bad = answer("wrong")
+    bad[0]["provider"] = "Another"
+    broker[1].append(bad)
+    for _ in range(2):
+        with pytest.raises(CallFailed) as exc:
+            ask_one(home)
+        for words in (doctor(home, BROKER), str(exc.value)):
+            assert "Check the destination. Resting until" in words
+            assert "set the monthly limit again" in words
+    assert len(broker[0]) == 1
+    assert cli.main(["config", "set", "accounts.openrouter_monthly_usd", "1"]) == 0
+    assert ask_one(home).account == BROKER and len(broker[0]) == 2
+
+
+@LINUX
+@pytest.mark.parametrize("account", ["codex", "agy"])
+@pytest.mark.parametrize("mode", ["tool", "decline"])
+def test_file_evidence(home, account, mode, capsys):
+    from self_learn.accounts import proof
+
+    root, values = login(home, account)
+    (root / "mode").write_text(mode)
+    config(home, account, **values)
+    proof.check(home, account)
+    record = json.loads((folder(home) / f"{account}-proof.json").read_text())
+    evidence = "attempt blocked" if mode == "tool" else "declined without trying"
+    assert record["files"] == dict(read=evidence, write=evidence)
+    out = capsys.readouterr().out
+    assert "Read — " + evidence in out and "Write — " + evidence in out
+    assert "memory" in out and "who pays" in out and "which model answered" in out and "network" in out
+
+
+@LINUX
+@pytest.mark.parametrize("part", ["arguments", "environment"])
+def test_proof_matches_launch(home, monkeypatch, part):
+    from self_learn.accounts import proof
+
+    root, values = login(home, "codex")
+    config(home, "codex", opened=opened(home, "codex"), **values)
+    proof.check(home, "codex")
+    assert ask_one(home).account == "codex"
+    sent = send_log(root)
+    sent.unlink()
+    if part == "arguments":
+        monkeypatch.setattr(codex, "_ARGS", (*codex._ARGS, "--different"))
+    else:
+        original = launch.environment
+        monkeypatch.setattr(launch, "environment", lambda *a, **kw: dict(original(*a, **kw), EXTRA="yes"))
+    assert "prove codex" in doctor(home, "codex")
+    with pytest.raises(CallFailed, match="prove codex"):
+        ask_one(home)
+    assert not sent.exists()
+
+
+def test_account_intro():
+    intro = next(g.intro for g in settings_plain.GROUPS if g.id == "accounts")
+    assert all(word in intro for word in ("OpenRouter", "ChatGPT", "agy", "OpenAI API key", "Gemini API key"))
+    assert "OpenAI does not train on it" not in intro
+
+
+@pytest.mark.parametrize("account,switch", [("codex", "Improve the model for everyone"), ("agy", "Telemetry")])
+@pytest.mark.parametrize("surface", ["settings", "README"])
+def test_login_warning(account, switch, surface):
+    driver = codex if account == "codex" else agy
+    text = (settings_plain.plain_for(f"accounts.{account}_program").plain if surface == "settings"
+            else Path(driver.__file__).with_name("README.md").read_text())
+    assert switch in text and "personal" in text and "improve" in text and "off" in text
+    assert "wrapper" in text
+
+
+def test_opening_instructions():
+    docs = Path(__file__).resolve().parents[4] / "docs/specs/self-learn"
+    assert settings_plain.plain_for("accounts.opened").plain in (docs / "02-schema.md").read_text()
+
+
+def test_runbook_destinations():
+    docs = Path(__file__).resolve().parents[4] / "docs/specs/self-learn"
+    section = (docs / "17-invocation-runbook.md").read_text().split("**Compare before opening.**")[1].split("**Seeing it.**")[0]
+    for account, target in DEST.items():
+        assert f"{account}:{target}" in section
