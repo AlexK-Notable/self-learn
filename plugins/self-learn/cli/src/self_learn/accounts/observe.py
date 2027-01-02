@@ -47,7 +47,9 @@ The list is then cut into blocks of ``accounts.share_block_requests``, and each
 block is weighed as a whole, by the routes that all its requests can take. Blocks
 are dealt in the order of the list, whichever request comes first, so *routes*
 must answer for any position up to the end of this request's block, and always the
-same. *batch* tells two lists of one step in the same night apart. With
+same. Positions start at zero. *batch* is the list's name: the same for all its
+requests, and another one for every other list, since two lists of one step with the
+same name in a night would share their blocks. With
 ``together=True`` the whole list is one block, as for requests that share a cached
 opening. A caller that cannot say where a request sits leaves *seat* out: its
 requests are then counted as they come, or belong together by *group*. Of *batch*
@@ -82,6 +84,7 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -280,23 +283,22 @@ def _watching(home: Path) -> bool:
 # --------------------------------------------------------------- the readings
 
 
-def _since(home: Path, account: str, start: date, *, whole: bool) -> Fraction | None:
-    """What *account* was charged since *start*, by the usage database. With
-    *whole*, ``None`` unless that is certain to be all of it: the list of routes
-    was kept by then, nothing was lost since or still waits to be added, and every
-    call has an estimate."""
+def _since(home: Path, account: str, start: date) -> Fraction | None:
+    """What *account* was charged since *start*, by the usage database. ``None``
+    unless that is certain to be all of it: the list of routes was kept by then,
+    nothing was lost since or still waits to be added, and every call has an
+    estimate."""
     first = f"{start.isoformat()}T00:00:00.000Z"
     with closing(usage_db.read_only(home)) as db:
-        if whole:
-            began = db.execute("SELECT applied_at FROM schema_history WHERE version = 2").fetchone()
-            if began is None or began[0] > first or usage_db.waiting(home) or db.execute(
-                    "SELECT 1 FROM gaps WHERE last_at >= ? LIMIT 1", (first,)).fetchone():
-                return None
+        began = db.execute("SELECT applied_at FROM schema_history WHERE version = 2").fetchone()
+        if began is None or began[0] > first or usage_db.waiting(home) or db.execute(
+                "SELECT 1 FROM gaps WHERE last_at >= ? LIMIT 1", (first,)).fetchone():
+            return None
         spent, unknown = db.execute(
             "SELECT coalesce(sum(m.estimated_usd), 0), coalesce(sum(m.estimated_usd IS NULL), 0) FROM call_routes r "
             "LEFT JOIN call_models m ON m.call_id = r.call_id WHERE r.account = ? AND r.at >= ? AND r.call_id IS NOT NULL",
             (account, first)).fetchone()
-    return None if whole and unknown else Fraction(str(spent))
+    return None if unknown else Fraction(str(spent))
 
 
 _BY_MONTH, _BY_RENEWAL = "calendar-month", "renewal-day"
@@ -306,7 +308,8 @@ def _credit(home: Path, account: str, renewal_day: int, now: datetime, basis: st
     """What is left of one key's monthly limit, from self-learn's own books,
     which are only read. With a renewal day, spending counts from that day if the
     books are complete since then, and else over the calendar month. The night's
-    first reading settles which (*basis*). The month's limit holds either way, and
+    first reading settles which (*basis*); when a later one counts from the renewal
+    day and finds the books no longer complete, what is left is unknown. The month's limit holds either way, and
     so does every booking nobody has settled since the month of the last renewal."""
     limit, today = f"{account}/{share.CREDIT}", now.astimezone(timezone.utc).date()
     usd = lambda value: Fraction(str(value))  # noqa: E731
@@ -321,7 +324,7 @@ def _credit(home: Path, account: str, renewal_day: int, now: datetime, basis: st
                         for v in other["open"].values()), Fraction(0))
             left -= held
             if basis == _BY_RENEWAL or basis is None and not held:
-                spent = _spent(home, account, start, whole=basis is None)
+                spent = _spent(home, account, start)
                 if spent is not None:
                     day, chosen = renewal_day, _BY_RENEWAL
                     left = min(left, cap - spent - held - sum((usd(v) for v in row["open"].values()), Fraction(0)))
@@ -334,10 +337,10 @@ def _credit(home: Path, account: str, renewal_day: int, now: datetime, basis: st
                   observed=now, blocked=bool(row.get("provider_limit")), basis=chosen)
 
 
-def _spent(home: Path, account: str, start: date, *, whole: bool) -> Fraction | None:
+def _spent(home: Path, account: str, start: date) -> Fraction | None:
     """:func:`_since`, or ``None`` when the usage database cannot be asked."""
     try:
-        return _since(home, account, start, whole=whole)
+        return _since(home, account, start)
     except (sqlite3.Error, OSError):
         return None
 
@@ -587,13 +590,15 @@ _ALWAYS = ("plan/week", "codex/week", "agy/week", "agy/short", allowances.OPENRO
 def _history(db: sqlite3.Connection, work_date: str) -> tuple[dict[str, list[Amount]], frozenset[str]]:
     """Every attempt to read each limit tonight, in order, failed ones included,
     and the five-hour windows that hold now. A reading still being waited for is
-    no attempt yet."""
+    no attempt yet. One that was seen used up holds for the whole night, also when
+    a later reading leaves it out."""
     found: dict[str, dict[str, Amount]] = {}
     for row in db.execute("SELECT r.id AS number, a.* FROM amounts a JOIN readings r ON r.id = a.reading WHERE r.work_date = ?",
                           (work_date,)):
         found.setdefault(row["number"], {})[row["limit_name"]] = _amount(row)
     seen: dict[str, list[Amount]] = {}
     short = frozenset({"agy/short"})
+    used_up: set[str] = set()
     for row in db.execute("SELECT id, status, reason FROM readings WHERE work_date = ? ORDER BY id", (work_date,)):
         here = found.get(row["id"], {})
         if row["status"] == "missing":  # the program said nothing at all
@@ -602,9 +607,15 @@ def _history(db: sqlite3.Connection, work_date: str) -> tuple[dict[str, list[Amo
             here.setdefault("plan/fable", Amount("plan/fable", reason="missing"))
             # Claude and Codex may leave this window out, and then it does not hold.
             short = frozenset({"agy/short", *(limit for limit in here if limit.endswith("/short"))})
+            used_up |= {limit for limit in short & here.keys() if _used_up(here[limit])}
         for limit, amount in here.items():
             seen.setdefault(limit, []).append(amount)
-    return seen, short
+    return seen, short | used_up
+
+
+def _used_up(amount: Amount) -> bool:
+    return amount.reason is None and (amount.blocked or amount.used is not None
+                                      and amount.used >= 100 - allowances.SHORT_FLOOR_POINTS)
 
 
 def _budget(limit: str, tries: list[Amount], rules: Mapping[str, Any], now: datetime) -> share.Budget:
@@ -831,6 +842,8 @@ def block(home: Path | str, *, job: str, step: str, request: str, routes: Callab
             here = _open
         if here is None or not context.same_ledger(here.home, Path(home)) or not _watching(here.home):
             return
+        if seat is not None and step in _WHOLE_NIGHT:  # one block whatever the list says
+            routes, seat = routes and partial(routes, seat.position), None
         work = _Work(job, step, request, part, requests, group, seat)
         offered = None if routes is None else _offered(here, work, routes)
         now, ask = _now(), None
@@ -848,8 +861,10 @@ def block(home: Path | str, *, job: str, step: str, request: str, routes: Callab
                            (here.work_date, number, counted, request, part, _stamp(now), json.dumps(highest)))
             if answered:
                 charged = paid is not None and math.isfinite(paid) and paid >= 0
-                db.execute("UPDATE requests SET answered = ?, answered_at = ?, paid_usd = ? WHERE request = ? AND part = ?",
-                           (answered, _stamp(now), str(Fraction(str(paid))) if charged else None, request, part))
+                # The same answer told again without an amount leaves the one that is known.
+                db.execute("UPDATE requests SET paid_usd = coalesce(?, CASE WHEN answered = ? THEN paid_usd END), answered = ?, answered_at = ? "
+                           "WHERE request = ? AND part = ?",
+                           (str(Fraction(str(paid))) if charged else None, answered, answered, _stamp(now), request, part))
         _launch(here.home, ask)
     except Exception:  # noqa: BLE001 -- watching never fails a call
         _gone()
@@ -928,6 +943,7 @@ def again(home: Path, points: Mapping[str, Fraction], cost: Mapping[str, Fractio
     ratios = _measure(rows)
     count = lambda names: dict(sorted(Counter(names).items()))  # noqa: E731
     shown = []
+    used: dict[tuple[str, str], set[Fraction]] = {}
     for night_ in nights:
         mine = lambda table, day=night_["work_date"]: [row for row in table if row["work_date"] == day]  # noqa: E731
         asks = []
@@ -938,6 +954,9 @@ def again(home: Path, points: Mapping[str, Fraction], cost: Mapping[str, Fractio
                 raise Unknown(f"The night of {night_['work_date']} cannot be dealt again: {exc}.") from None
             found = {m.route: min(Fraction(1), m.ratio) for m in ratios if measured and m.ratio and m.step == ask.identity[5]}
             asks.append((ask, share.Rates({**rates.points, **points}, {**rates.cost, **found, **cost})))
+            for m in ratios:
+                if m.step == ask.identity[5]:
+                    used.setdefault((m.route, m.step), set()).add(asks[-1][1].cost.get(m.route, Fraction(1)))
         new = dict(zip((row["id"] for row in mine(deals)), share.again(asks)))
         here = [(row, new[row["deal"]]) for row in mine(rows)]
         shown.append({
@@ -948,7 +967,17 @@ def again(home: Path, points: Mapping[str, Fraction], cost: Mapping[str, Fractio
             "left_out": {route: count(reasons) for route, reasons in _reasons(deal for _row, deal in here).items()},
             "readings": count(row["reason"] or row["status"] for row in mine(readings)),
         })
-    return {"measured": [dict(route=m.route, step=m.step, part_of_highest_cost=round(float(m.ratio), 4), calls=m.calls) for m in ratios],
+    def dealt_by(m: Measured) -> dict[str, Any]:
+        """The rate the nights were really dealt by, and why it is not the measured one."""
+        rates = sorted(used[m.route, m.step])
+        if rates == [m.ratio]:
+            return {"used": round(float(m.ratio), 4), "why": None}
+        why = ("another rate was given with --cost" if m.route in cost else "not asked for with --cost measured" if not measured
+               else "nothing was charged, which is no rate to deal by" if not m.ratio else "more was charged than the highest cost")
+        return {"used": [round(float(rate), 4) for rate in rates] if len(rates) > 1 else round(float(rates[0]), 4), "why": why}
+
+    return {"measured": [dict(route=m.route, step=m.step, part_of_highest_cost=round(float(m.ratio), 4), calls=m.calls, **dealt_by(m))
+                         for m in ratios],
             "nights": shown}
 
 

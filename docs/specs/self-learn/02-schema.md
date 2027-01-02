@@ -8537,14 +8537,15 @@ than one point, gives nothing more that night. A window with nothing used has no
 renewal time that moves with the clock, so only one in use can begin again. "The start" is the first good reading of the
 night: a request before it finds `no-baseline`. When the latest try to read a limit failed, the limit is unknown, whatever
 was known before, until a good reading comes; a reading still on its way is no failure. A five-hour window holds as well
-while it is reported (Google's must be), and Fable needs room in its own week and in the plan's. OpenRouter gives a fixed
+while it is reported (Google's must be), and for the rest of the night once it was seen used up, and Fable needs room in its own week and in the plan's. OpenRouter gives a fixed
 amount, as far as its balance and its key's own limit go.
 
 A key's credit gives what is left of its monthly limit, divided by the nights until it renews or up to a fixed amount.
 Spending counts from its renewal day only when the books are whole since then: the usage database kept its list of routes
 by that day, lost nothing since, has nothing waiting to be added and an estimate for every call, and no booking from
 before this calendar month is unsettled. Otherwise it counts over the calendar month (UTC). The night's first reading
-settles which, and the record says so (`basis`). With a renewal day, a booking nobody settled counts against what is left
+settles which, and the record says so (`basis`); a later one that counts from the renewal day and finds the books no longer
+whole leaves the credit unknown, never a part of the sum. With a renewal day, a booking nobody settled counts against what is left
 also when it is from an earlier month of the period.
 
 **The draw.** A block is weighed as a whole. A route qualifies when all of the block's requests can take it, with the same
@@ -8562,7 +8563,7 @@ has measured, and a credit to pay the highest possible cost. Every request weigh
 and changes nothing. It starts from the rates saved with each block and refuses arithmetic it does not know. `--points
 plan=0.02` replaces the points for one request. `--cost openai=0.3` replaces the part of the highest cost a route is
 expected to charge (above 0, at most 1). `--cost measured` takes that part, for each route and step, from what the
-recorded calls were charged, and says how many calls each rests on.
+recorded calls were charged, and says how many calls each rests on, the rate really used and why where the two differ.
 
 **Readings.** One when a night's scheduled work begins, one when it ends, and one when a request or a job comes and the
 last is older than `accounts.share_refresh_secs`. The program in `accounts.share_reader` must be a regular file of the
