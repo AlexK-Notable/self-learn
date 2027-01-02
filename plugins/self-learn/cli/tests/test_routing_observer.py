@@ -767,7 +767,7 @@ def test_it_never_raises_into_the_caller(home, monkeypatch, breaks):
         where, name = {"settings": (settings, "resolve_setting"), "sqlite": (sqlite3, "connect"),
                        "launch": (observe.procs, "spawn_detached"), "books": (money, "_read")}[breaks]
         monkeypatch.setattr(where, name, boom)
-    else:
+    if breaks != "launch":  # a process left over from one case would write into the next one's folder
         monkeypatch.setattr(observe, "_launch", lambda *a: None)
     if breaks == "arithmetic":
         monkeypatch.setattr(observe.share, "place", boom)
