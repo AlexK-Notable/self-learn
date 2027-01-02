@@ -19,8 +19,14 @@ through `../invocation/`.
 | `anthropic-key` | Claude through an Anthropic API key | `SELF_LEARN_ANTHROPIC_API_KEY` |
 | `openai` | OpenAI's API | `SELF_LEARN_OPENAI_API_KEY` |
 | `gemini` | Google's Gemini API | `SELF_LEARN_GEMINI_API_KEY` |
+| `openrouter` | One specific model at one company | `SELF_LEARN_OPENROUTER_API_KEY` |
+| `codex` | ChatGPT through Codex | private login |
+| `agy` | Gemini through Antigravity | private login |
 
-`accounts.order` says which is tried first. With no keys set, everything
+The last three are outside the shipped order. See 02 §3a.22 (S-319)
+for exact trial names, the OpenRouter checklist and the login proofs.
+
+`accounts.order` says which is tried first. With the shipped order and no keys set, everything
 runs on the login.
 
 A job never moves to OpenAI or Gemini just because a key is present. It
@@ -29,7 +35,7 @@ has to be **opened** to a named model first, and that takes a trial:
 the other model so the answers can be compared (`trials.py`,
 `exchanges.py`), and only then can the job be listed in
 `accounts.opened` (`approvals.py`). A trial sends private session text
-to the provider you name and spends money, so it is never run without
+to the provider you name and uses money or subscription allowance, so it is never run without
 your say.
 
 ## How one call is routed
@@ -73,6 +79,8 @@ is not sent.
 | `observe.py` | Writes down where a nightly share-out would have sent each request; decides nothing |
 | `exchanges.py` | Real requests kept privately so a trial has something to replay |
 | `trials.py` | Replays those requests on one named model |
+| `destinations.py` | Exact trial targets, efforts and OpenRouter checks |
+| `proof.py` | Checks private login programs with invented requests |
 | `approvals.py` | Opens a job to a model once a trial is complete |
 | `display.py` | What `self-learn doctor accounts` shows |
 | `errors.py` | The error a failed call raises |
@@ -80,7 +88,7 @@ is not sent.
 ## Settings that steer it
 
 `accounts.order` and `accounts.opened` are described above.
-`occasions.api_monthly_usd`, `accounts.openai_monthly_usd` and
+`occasions.api_monthly_usd`, `accounts.openai_monthly_usd`, `accounts.openrouter_monthly_usd` and
 `accounts.gemini_monthly_usd` are the monthly limits per key.
 `accounts.gemini_paid_project` and `accounts.other_sign_in` cover two
 special cases. All of them concern real money, so an agent changes them

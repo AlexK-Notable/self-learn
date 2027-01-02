@@ -7881,7 +7881,7 @@ None of the four calls a model.
 
 **Parts 1–3 built.** Trials and approvals are local to this host. No paid fallback for the agent jobs is enabled.
 
-Self-learn can pay for a model call from four accounts. The one-turn jobs, which are given a text and return one, use
+Self-learn ships with four accounts in the order and three more available by explicit setup (S-319 below). The one-turn jobs, which are given a text and return one, use
 them in a set order. The steward, the overseer and the miner stay on the login, and are held when it is out of usage, as
 today. What is new for them is a check that nothing but the login pays. Nothing here starts an agent session that costs
 money. Three rules stand above the rest:
@@ -8236,7 +8236,7 @@ A route is **skipped** for one of these reasons:
     <step>:<tier>=<account>:<model>@<trial>, …
 
 The trial is the id of its run in the usage database (§3a.21). `config set` refuses an entry unless the step is a
-one-turn step, the tier is known, the account is `openai` or `gemini`, the model is a priced one of that provider, no
+one-turn step, the tier is known, the account and model match a priced OpenAI or Gemini destination or one of the S-319 choices below, no
 other entry has the same step, tier and account, and that run holds an answer to this step at this tier from this model.
 Both a person and an agent must give `--note` with their judgement to open a route. Clearing the list needs no judgement. At least one answer for that exact
 combination suffices even if other exchanges failed. The trial and the setting confirmation both give the
@@ -8500,7 +8500,7 @@ once to see its test fail.
 A route names a choice for a job. A driver names the program or API used for one attempt. A payer identifies a login
 or key and a pool identifies the credit it uses. A program supplies the permitted destinations, exact models and order.
 Installing a driver opens no route. Existing openings keep their scope. The Anthropic key still runs Claude Code.
-Codex on the ChatGPT login, agy on the Google login and OpenRouter by key have reserved driver names only.
+OpenRouter uses HTTPS. The host supplies the two login runners through named registry arguments (S-319).
 
 `Router.run` accepts one answer, a job with specified tools or a request to rank, score or choose. Only one answer
 runs. The others return `tools-not-installed` or `decision-not-installed` before a key lookup, booking or launch.
@@ -8622,15 +8622,16 @@ usage accounting, Broadcast, classifiers, guardrails, logging and data collectio
 
 #### One answer on a separate login *(S-318)*
 
-The Codex and Antigravity CLI packages supply runners for a host to configure. The reserved registry entries
-remain empty. Both need a private home. Codex needs its own fresh sign-in. Antigravity uses an explicit D-Bus
+The Codex and Antigravity CLI packages supply runners for a host to configure. Both need a private home. Codex needs its own fresh sign-in. Antigravity uses an explicit D-Bus
 address for a private file fallback or the existing desktop keyring. Verify which store it uses. Never copy or
 link credentials. On each attempt the host checks the proved program version, home and permissions and a record
 of proof for this setup and binding. Repeat the harmless checks in the package READMEs after upgrades or setup
 changes. Missing proof gives an unsent `launch-refused`. Check subscription, overages and tool containment
 independently. Neither stream establishes the payer or served model. Leave actual model and dollar amounts unknown.
 
-On Linux the launcher locks the private home for one launch, waiting only until the deadline. It runs an absolute
+On Linux the launcher locks the private home for one launch. It waits at most one second or a quarter of the
+remaining time, whichever is shorter. An unsent lock timeout carries `home-busy`. The router records
+`launch-refused` and moves on. The launcher unlocks explicitly before closing the file. It runs an absolute
 program with explicit arguments and environment in a new process group, writes instructions and prompt to stdin,
 caps stdout and stderr together at 1,000,000 bytes and keeps the streams separate. A private supervisor asks the
 group to stop at the deadline, allows the program about one second to exit, then kills and reaps remaining
@@ -8650,11 +8651,65 @@ Only the owner's self-contained native jobs are in scope. The caller validates t
 The receipt separates uncached input, cache reads, output and reasoning within output. Explicit Codex usage
 or quota exhaustion gives `out-of-usage` with a reset when known. A limit naming a family rests the requested
 model only. Antigravity checks AGY_ERROR and the result finish reason, then known wording. Five-hour, individual
-and agent model quota messages give `out-of-usage` without a guessed reset. A login failure gives `no-login`,
+and agent model quota messages give `out-of-usage` without a guessed reset. So does explicit non-retryable resource exhaustion. A login failure gives `no-login`,
 pacing or capacity trouble gives `busy`, a disconnected Codex stream gives `lost` and content filtering or
 tool activity gives `blocked`. A deadline or print timeout gives `timed-out`, an interrupted Antigravity result
 gives `cancelled`, excess output gives `cut-off` and malformed JSON or unrecognised errors give `unknown`.
 Never infer exhaustion or refusal from the assistant's words.
+
+#### Opening OpenRouter, Codex and agy for one answer *(S-319)*
+
+The shipped order stays `anthropic-key, openai, plan, gemini`. Add a name to `accounts.order` before any
+trial or proof. Invalid order still leaves only Claude's plan. The occasions setting `subscription` still
+keeps those jobs on that plan alone. The secret scan applies to all three new accounts. A trial sends
+private text too. Neither an existing OpenAI approval nor a paid Gemini project opens a login.
+
+| Account | Exact value after `--on` in `accounts trial STEP` | Additional conditions |
+|---|---|---|
+| `openrouter` | `openrouter:meta/muse-ember-1.1~google-vertex/global` | The key, a positive limit, that pair and the dated checklist |
+| `codex` | `codex:gpt-6.2-sol~medium` | Private ChatGPT login, program and proof for this setup |
+| `agy` | `agy:gemini-4-neon-medium` | Owner's decision on Google's terms and personal data, private login, program and proof for this setup |
+
+These are the initial choices, subject to real verification. For each step and tier, compare the trial answers
+and set `accounts.opened` with a judgement in `--note`. For example, use
+`occasions.read:standard=openrouter:meta/muse-ember-1.1~google-vertex/global@<run>`.
+The text after the account and before `@` is also the exact destination in `call_routes.model`.
+The issuer checks that field and the separate model asked in `calls` against the same answered trial.
+The private local approval and the setting must still agree. Agent trials need the grant and a reason.
+Trials on keys also require the agreed `--max-usd`. The login trials consume subscription allowance.
+
+**OpenRouter.** Supply `SELF_LEARN_OPENROUTER_API_KEY` in the host environment. Set
+`accounts.openrouter_destination` to `meta/muse-ember-1.1~google-vertex/global`. After checking all eight
+items above, record the UTC date (YYYY-MM-DD) in `accounts.openrouter_account_checked`. Clear this before
+changing the workspace or key. Both strings start empty. Every self-learn request is treated as private.
+`accounts.openrouter_monthly_usd` starts at zero. The limit covers trials, retries and jobs together in
+`accounts/openrouter-spend.json` in the host cache. Preview, trial and reservation use the exact pair's
+price. Dispatch checks that pair again. A complete success counts the larger of the provider's reported
+cost and the local calculation. Each sent failure keeps its booking. No current OpenRouter refusal proves
+the entire month is spent. A wrong or unverifiable destination rests the account for a day and permits
+only Claude next. The share-out continues to read the balance from the helper.
+
+**Private programs.** Set `accounts.codex_program` and `accounts.codex_home`, or `accounts.agy_program`
+and `accounts.agy_home`. All four start empty and take absolute paths. Use the real Linux executable and
+a separate private directory you own (0700). Follow the driver's README for sign-in, overage controls
+and independent checks. For agy use the documented one-answer agent and isolated sign-in with the
+unreachable bus address. Leave it closed unless the owner accepts this use under Google's terms and
+confirms the intended account. Self-learn provides no desktop keyring fallback.
+
+Run `self-learn accounts prove codex` or `self-learn accounts prove agy` explicitly. Agents need the
+standing grant and `--note`. The command checks the program version and makes four real requests with
+invented text. Require the correct sum, a visible denial of each file request without touching the
+planted files, and a timeout after one second. A Linux file watch covers the planted folder. These tests
+cannot establish who paid or exclude every external effect. Check those separately as the driver guides
+describe. A successful proof in the ledger's private host cache, `accounts/<account>-proof.json`, records
+the date, version, checks, executable identity, private home and exact model with effort. Preview checks the
+executable identity without launching it. Under the home lock, dispatch also compares `--version` with the
+record before sending text. A replaced or changed executable requires fresh proof.
+Repeat after a sign-in or setup change. No job renews proof automatically.
+
+A login permit is used once and has no booking, charge or estimate. The usage database keeps reported
+token counts with a null served model. A manual request may probe a resting login once per run.
+`doctor accounts` shows each route's next missing requirement. Remove the account from the order to stop it.
 
 #### Watching a share-out
 

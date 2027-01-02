@@ -91,7 +91,8 @@ reading keys or starting work. Invalid requests return `invalid-request`.
 Self-learn supplies its own host in `self_learn/accounts/bridge.py`. Use
 `self-learn doctor accounts` to check order, approvals, keys, limits and rests.
 The private host cache still holds `occasions/api-spend.json`,
-`accounts/openai-spend.json`, `accounts/gemini-spend.json` and
+`accounts/openai-spend.json`, `accounts/gemini-spend.json`,
+`accounts/openrouter-spend.json` and
 `accounts/rests.json`. Use the host's own settings to correct a closed account.
 Never start another spending counter against the same money.
 
@@ -107,8 +108,11 @@ For a built-in, add one file under `drivers/` with a `run(call: Dispatch)`
 function. Give the module its own import line in `registry.py` and set the
 entry's `run`. For an HTTPS driver also set `hosts` on that same entry,
 for example `DriverSpec(payment="api", run=example.run, hosts=("api.example.org",))`.
-Use exact hostnames without schemes or paths. The reserved entries `codex-login`, `agy-login` and
-`openrouter-chat` have no runner yet. Installing one grants no permission.
+Use exact hostnames without schemes or paths. The built-in `openrouter-chat` declares only
+`openrouter.ai`. Pass configured runners to `Registry(codex=..., agy=...)`
+for the two subscription slots. Build them with the [Codex](drivers/codex/README.md)
+and [agy](drivers/agy/README.md) factories and enforce each proof in the host.
+Omitted slots cannot run. Installing a runner grants no permission.
 Keep optional imports inside the selected driver.
 
 Use `transport.send(stream, url, headers, body, call.deadline, call.on_send)`

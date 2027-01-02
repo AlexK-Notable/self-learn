@@ -161,15 +161,26 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   confirmation off before changing the key. Even a person needs `--note`
   to open a route with `accounts.opened` after judging a trial. Clearing the list
   needs no judgement.
+- Agents set `accounts.openrouter_monthly_usd`, `accounts.openrouter_destination`,
+  `accounts.openrouter_account_checked`, `accounts.codex_program`, `accounts.codex_home`,
+  `accounts.agy_program` and `accounts.agy_home` (S-319, 02 §3a.22, tier C)
+  only under the standing grant, with a reason, and report it. Only record
+  the checklist date after the owner confirms it. Leave agy closed pending
+  the owner's decision on Google's terms and data controls.
+- `accounts prove codex` and `accounts prove agy` make four real calls on
+  the owner's subscription. Agents run them only under the standing grant
+  with a reason in `--note` and report what ran. Check the intended plan and
+  overage controls independently. Repeat after upgrades or sign-in changes.
 - Agents set any `accounts.share_*` setting (S-316, 02 §3a.22 "Watching a
   share-out", all tier C) only under the user's standing grant, with a reason, and
   report it. They steer a record of what a nightly share-out would choose, never a
   real call; `accounts.share_reader` names a program self-learn runs.
   `accounts.share_mode` at `off` is the rollback.
 - `accounts trial` sends private exchanges to the named provider and makes
-  real calls on the owner's credit. An agent runs it only within an amount
-  the owner has explicitly agreed to, with that ceiling as `--max-usd`,
-  the standing grant in force and a reason in `--note`. Report what ran.
+  real calls. Agents need the standing grant in force and a reason in
+  `--note`. Report what ran. Login trials consume subscription allowance.
+  On keys, an agent runs a trial only within an amount the owner has
+  explicitly agreed to, with that ceiling as `--max-usd`.
   The grant alone never authorizes spending.
 - `usage status` and `doctor usage` say what the usage database holds; the first also adds rows that wait
   in its folder. `usage import` (S-291) is run once on a
