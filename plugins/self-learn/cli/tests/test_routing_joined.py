@@ -7,6 +7,7 @@ import sqlite3
 import time
 from collections import Counter
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from io import BytesIO
@@ -21,11 +22,12 @@ from test_accounts_route import BUSY, OK, ask_one, config, rows, wire
 from test_accounts_trials import web
 from test_occasions_billing import Sessions, home, said
 from test_occasions_reader import OTHER, desk, lesson
+from test_serve import asked
 from test_routing_observer import NIGHT, fresh, lost, printed, program, read_at_once, say, table
 
 from model_routing.ports import Denial
 from model_routing.router import Invocation
-from self_learn import attention, serve, settings, usage
+from self_learn import attention, miner, serve, settings, usage
 from self_learn.accounts import bridge, display, https, keys, money, observe, route
 
 # The other files' recorded cases, run again below inside a night.
@@ -245,6 +247,65 @@ def test_the_books_are_read_while_the_record_is_free(home, monkeypatch, state, r
         assert len(reads) == 6 and len(spent) == 2 * bool(renewal)
         assert table(home, "count(*) FROM amounts WHERE reading = ?", number) == [(3,)]
     assert len(reads) == 9 and lost(home) == 0
+
+
+@pytest.mark.parametrize("state", ["observe"], indirect=True)
+@pytest.mark.parametrize("due,taken,also", [
+    (False, False, False),  # only a person asked
+    (False, True, False),  # and another host was quicker
+    (False, False, True),  # scheduled work in the same pass
+    (True, False, False),  # due anyway: the one run answers both
+])
+def test_a_mine_only_a_person_asked_for_is_no_night(asked, monkeypatch, state, due, taken, also):
+    only_mine, launched, claim = serve._due_or_hold, [], serve._mine_as_asked
+    monkeypatch.setattr(serve, "_due_or_hold", lambda job, *a: also and job == "maintenance" or only_mine(job, *a))
+    monkeypatch.setattr(serve, "_run_maintenance_job", lambda *a: {"status": "ok"})
+    monkeypatch.setattr(serve, "_mine_is_due", lambda *a, **k: due)
+    monkeypatch.setattr(serve, "_mine_as_asked", lambda *a, **k: (taken and serve.take_mine_request(asked.cache), claim(*a, **k))[1])
+    monkeypatch.setattr(observe, "_launch", lambda *a: launched.append(a))
+    asked.home.mkdir()
+    config(asked.home, "plan", share_reader="/some/program")
+    serve.request_mine(asked.cache)
+    assert [r.name for r in asked.tick()] == ["mine"] + ["maintenance"] * also and asked.runs == ["manual"] * (not taken)
+    nights = table(asked.home, "count(*) FROM nights") if observe._path(asked.home).exists() else [(0,)]
+    assert nights == [(int(due or also),)] and len(launched) == 2 * (due or also) and observe._open is None
+
+
+@pytest.mark.parametrize("state", ["observe"], indirect=True)
+def test_what_a_persons_mine_brought_in_is_no_night_either(asked, monkeypatch, state):
+    monkeypatch.setattr(miner, "run", lambda home, *, trigger: miner.MineResult(status="ok", landed=["lrn-abc00001"]))
+    monkeypatch.setattr(settings, "worker_enabled", lambda home: True)
+    monkeypatch.setattr(serve, "_run_worker_job", lambda home: SimpleNamespace(status="ok"))
+    monkeypatch.setattr(serve.worker, "compare_pending_titles", lambda home: None)
+    serve.request_mine(asked.cache)
+    assert [r.name for r in asked.tick()] == ["mine", "worker"] and not observe._path(asked.home).exists()
+    monkeypatch.setattr(serve, "_mine_is_due", lambda *a, **k: True)
+    assert [r.name for r in asked.tick()] == ["mine", "worker"] and observe._path(asked.home).exists()
+
+
+@pytest.mark.parametrize("state", ["observe"], indirect=True)
+@pytest.mark.parametrize("still,goes", [("openai,plan", ("openai", None)), ("plan", (None, "pin-lost"))])
+def test_a_repair_under_its_own_step_stays_in_the_block(home, monkeypatch, wire, state, still, goes):
+    """As a finding's write and its repair: one request, two steps."""
+    config(home, "openai", share_openai_pace="fixed", share_openai_nightly_usd=10)
+    wire[0].extend([OK] * 3)
+    Sessions(home, monkeypatch, said(), said())
+    monkeypatch.setattr(observe, "_launch", read_at_once)
+    write, repair = "user-model.findings-write", "user-model.findings-repair"
+    tag = usage.Tag(write)
+    with observe.night(home, NIGHT):
+        ask_one(home, step=write, tag=tag)
+        config(home, still, share_openai_pace="fixed", share_openai_nightly_usd=10)
+        say(home, printed())
+        ask_one(home, step=repair, tag=replace(tag, step=repair))
+        ask_one(home, step=repair, tag=usage.Tag(repair))  # a repair of nothing known, with a block of its own
+    found = table(home, "step, block, chosen, reason, json_extract(inputs, '$.identity[5]'), json_extract(inputs, '$.identity[6]') "
+                        "FROM requests ORDER BY id")
+    assert found[0] == (write, "0", "openai", None, write, "0")
+    assert found[1] == (repair, f"{write}/0", *goes, write, "0")
+    assert found[2][:2] == (repair, "0") and found[2][4:] == (repair, "0") and found[2][2] is not None
+    again, = observe.again(home, {}, {})["nights"]
+    assert again["again"] == again["recorded"]
 
 
 def test_the_text_is_looked_over_once(home, monkeypatch, state):

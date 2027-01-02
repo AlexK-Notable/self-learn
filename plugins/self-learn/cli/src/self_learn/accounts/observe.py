@@ -843,19 +843,24 @@ def _dealt(db: sqlite3.Connection, work_date: str, work: _Work, name: str) -> sq
 
 
 def _deal(db: sqlite3.Connection, work_date: str, rules: Mapping[str, Any], now: datetime, work: _Work, name: str,
-          members: list[list[Route]]) -> int:
+          members: list[list[Route]], first: sqlite3.Row | None = None) -> int:
     """Deal a whole block, or what joins one that was dealt before; the number
-    of the new deal."""
+    of the new deal. *first*: the deal of the block it joins, when that is known.
+    A correction may run under another step than the request it corrects: it is
+    written down under its own, and dealt as part of that request's block."""
+    if first is not None and (first["job"], first["step"]) != (work.job, work.step):
+        name = f"{first['step']}/{first['block']}"  # never taken for a block of its own step
+    first = first or _dealt(db, work_date, work, name)
     seen, short = _history(db, work_date)
     offers = _common([tuple(_offer(route, short) for route in routes) for routes in members])
-    ask = share.Ask((_SEED, _SCOPE, work_date, _PROJECT, work.job, work.step, name), work.requests * len(members), offers,
+    block_ = (work.job, work.step, name) if first is None else (first["job"], first["step"], first["block"])
+    ask = share.Ask((_SEED, _SCOPE, work_date, _PROJECT, *block_), work.requests * len(members), offers,
                     {limit: _budget(limit, seen.get(limit, []), rules, now)
                      for limit in sorted({limit for offer in offers for limit in offer.limits})})
     dealt: dict[str, Fraction] = {}
     for row in db.execute("SELECT deal FROM deals WHERE work_date = ? ORDER BY id", (work_date,)):
         for limit, need in json.loads(row["deal"])["takes"].items():
             dealt[limit] = dealt.get(limit, Fraction(0)) + Fraction(need)
-    first = _dealt(db, work_date, work, name)
     pinned = None if first is None else share.Deal(first["chosen"], first["reason"], first["pool"], first["model"])
     rates = _rates()
     deal = share.place(ask, dealt, rates, pinned=pinned)
@@ -877,10 +882,11 @@ def _place(db: sqlite3.Connection, work_date: str, rules: Mapping[str, Any], now
     """The deal that a request belongs to, and 1 if its block was counted out.
     *offered*: the routes by position, its own under -1."""
     own = [offered[-1]]
-    earlier = db.execute("SELECT d.block FROM requests r JOIN deals d ON d.id = r.deal WHERE r.request = ? AND r.work_date = ? "
+    earlier = db.execute("SELECT d.* FROM requests r JOIN deals d ON d.id = r.deal WHERE r.request = ? AND r.work_date = ? "
                          "ORDER BY r.part LIMIT 1", (work.request, work_date)).fetchone()
     if earlier:  # a further send of a request stays with it
-        return _deal(db, work_date, rules, now, work, earlier["block"], own), 0
+        first = _dealt(db, work_date, replace(work, job=earlier["job"], step=earlier["step"]), earlier["block"])
+        return _deal(db, work_date, rules, now, work, earlier["block"], own, first), 0
     if work.seat is not None:
         number = 0
         for name, positions in work.blocks(rules["block_requests"]):
@@ -1083,7 +1089,7 @@ def again(home: Path, points: Mapping[str, Fraction], cost: Mapping[str, Fractio
         nights = db.execute("SELECT * FROM nights WHERE work_date BETWEEN ? AND ? ORDER BY work_date", (since, until)).fetchall()
         rows = db.execute("SELECT r.*, d.step, d.chosen, d.reason FROM requests r JOIN deals d ON d.id = r.deal "
                           "WHERE r.work_date BETWEEN ? AND ? ORDER BY r.id", (since, until)).fetchall()
-        deals = db.execute("SELECT id, work_date, inputs FROM deals WHERE work_date BETWEEN ? AND ? ORDER BY id", (since, until)).fetchall()
+        deals = db.execute("SELECT id, work_date, step, inputs FROM deals WHERE work_date BETWEEN ? AND ? ORDER BY id", (since, until)).fetchall()
         readings = db.execute("SELECT work_date, status, reason FROM readings WHERE work_date BETWEEN ? AND ?", (since, until)).fetchall()
     ratios = _measure(rows)
     count = lambda names: dict(sorted(Counter(names).items()))  # noqa: E731
@@ -1097,10 +1103,10 @@ def again(home: Path, points: Mapping[str, Fraction], cost: Mapping[str, Fractio
                 ask, rates = _ask(row["inputs"])
             except Unknown as exc:
                 raise Unknown(f"The night of {night_['work_date']} cannot be dealt again: {exc}.") from None
-            found = {m.route: min(Fraction(1), m.ratio) for m in ratios if measured and m.ratio and m.step == ask.identity[5]}
+            found = {m.route: min(Fraction(1), m.ratio) for m in ratios if measured and m.ratio and m.step == row["step"]}
             asks.append((ask, share.Rates({**rates.points, **points}, {**rates.cost, **found, **cost})))
             for m in ratios:
-                if m.step == ask.identity[5]:
+                if m.step == row["step"]:
                     used.setdefault((m.route, m.step), set()).add(asks[-1][1].cost.get(m.route, Fraction(1)))
         new = dict(zip((row["id"] for row in mine(deals)), share.again(asks)))
         here = [(row, new[row["deal"]]) for row in mine(rows)]

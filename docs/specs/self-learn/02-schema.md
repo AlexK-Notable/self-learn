@@ -8519,8 +8519,8 @@ of the night's work would have sent each request. It books no money, notes no li
 fail a job; it holds a request up for at most 50 ms, before and after it together. The arithmetic is `model_routing/share.py`, which reads no file, clock or setting;
 `model_routing/allowances.py` decides which figures of the allowance program are believed.
 
-**Where it looks.** `serve.py` puts `observe.passing` around a pass and `observe.night` around each job in it: the first
-job that runs opens the night, the end of the pass closes it, and a pass with nothing due leaves no trace.
+**Where it looks.** `serve.py` puts `observe.passing` around a pass and `observe.night` around each job in it, except a mine that only a
+person asked for and the drafting that follows from it: the first opens the night, the end of the pass closes it, and a pass with nothing due leaves no trace.
 `route.answer` puts `observe.asking` around each request, outside the request's own clock. The routes that qualify come
 from `Invocation.preview`, which asks the router's own questions (order, keys, approvals, the secret scan, rests) of
 every route, on an invocation of its own, and books nothing; the highest cost is the amount `booking.bound` would hold.
@@ -8557,7 +8557,8 @@ the credit still holds. Its weight is how many such blocks it still has room for
 the order of the routes' names, picks one, so the same block always gets the same answer. A caller that sends a list says where each request sits, and the list's
 blocks are dealt in its order whichever request comes first. Where a caller cannot say, requests are counted as they come.
 What joins a block after it was dealt, such as a correction, follows it to the same route, pool and model; when that no
-longer fits it is `pin-lost`, never sent elsewhere. `user-model.distil` is one block for the whole night.
+longer fits it is `pin-lost`, never sent elsewhere. A correction under another step (a finding's repair) keeps its own step
+in the record and the block of the request it corrects. `user-model.distil` is one block for the whole night.
 
 **What is assumed.** One request is taken to cost 0.05 points of any subscription's week and short window, which nobody
 has measured, and a credit to pay the highest possible cost. Every request weighed by the first is marked
