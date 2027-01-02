@@ -4010,7 +4010,11 @@ def test_home_left_open_when_drafting_is_retired(page: "Page", tmp_path: Path) -
         config.write_text("worker:\n  enabled: false\n", encoding="utf-8")
         commit_all(ledger)
         button.click()
-        expect(page.locator("#jobs").get_by_text("Drafting suggestions is retired.")).to_be_visible()
+        # The click sends the page back to Today, which is loaded again whole with the
+        # real command behind it: on a slow machine that takes longer than the five
+        # seconds an expectation waits by default.
+        expect(page.locator("#jobs").get_by_text("Drafting suggestions is retired.")).to_be_visible(
+            timeout=PATIENCE * 1000)
         expect(page.locator("#jobs")).to_contain_text("worker.enabled")
         expect(button).to_have_count(0)
         assert home.runner.calls == []
