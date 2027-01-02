@@ -51,7 +51,7 @@ class Services(mr.Clock):
 
         hooks = mr.Hooks(before_send=before_send, on_event=req.on_event)
         return Invocation(mr.Router(ports), one, hooks, seq=req.tag.progress.routes,
-                          sends=req.tag.progress.attempts, trial=req.trial is not None, legacy=True)
+                          sends=req.tag.progress.attempts, trial=req.trial.account if req.trial else None, legacy=True)
 
     def utc(self) -> datetime:
         return self.req.now()
@@ -101,8 +101,6 @@ class Services(mr.Clock):
     def read(self, work: mr.Work) -> mr.Policy:
         rules = self.rules = route.policy(self.home)
         order = settings.account_order(settings.ACCOUNT_ORDER) if rules.invalid else rules.order
-        if self.req.trial:
-            order = (self.req.trial.account,)
         restricted = work.step.startswith("occasions.") and rules.occasions == "subscription"
         return mr.Policy(order=order, invalid=rules.invalid, scope="subscription" if restricted else "auto",
                          google_paid=rules.google)
@@ -205,12 +203,18 @@ class Services(mr.Clock):
     def finish(self, permit: mr.Permit, evidence: mr.Reply, now: datetime) -> mr.Settlement:
         token = self._token(permit)
         if token.account in CLAUDE:  # an exception escaped before the native adapter returned
+            self._window(evidence)
             money.settle(self.home, token, None, now, reason="lost")
             return self._settled(permit, None)
-        estimate = money.finish(self.home, token, evidence, now)
-        if self.req.trial:
-            self.req.trial.settle(self.trial_amount, estimate)
-        return self._settled(permit, estimate)
+        try:
+            estimate = money.finish(self.home, token, evidence, now)
+            if self.req.trial:
+                self.req.trial.settle(self.trial_amount, estimate)
+            return self._settled(permit, estimate)
+        except BaseException:
+            # Mark only a still-open booking. A completed charge stays put.
+            money.settle(self.home, token, None, self.utc(), reason="lost")
+            raise
 
     def prepare(self, one: mr.One, binding: mr.Binding, permit: mr.Permit) -> invocation.SessionSpec:
         if self.spec is None:
@@ -231,6 +235,9 @@ class Services(mr.Clock):
         if release is not None and not release.done():
             release.set_result(None)
 
+    def _window(self, reply: mr.Reply) -> None:
+        reply.reset, reply.overage, reply.limited_family = self.call.reset, self.call.overage, self.call.limited_family
+
     def launch(self, handle: invocation.SessionSpec, permit: mr.Permit,
                callbacks: mr.Dispatch, deadline: float) -> mr.NativeResult:
         self.outcome = None
@@ -242,7 +249,7 @@ class Services(mr.Clock):
         reply.reported_usd = getattr(self.outcome, "cost_usd", None)
         reply.refused_status = failure_class.refused_status(self.outcome) if self.outcome else None
         reply.session_id = getattr(self.outcome, "session_id", None)
-        reply.reset, reply.overage, reply.limited_family = self.call.reset, self.call.overage, self.call.limited_family
+        self._window(reply)
         return mr.NativeResult(reply=reply, settled=settled)
 
     def consider(self, work: mr.Work, seq: int, route: str, choice: mr.Binding | mr.Denial) -> record.Call:

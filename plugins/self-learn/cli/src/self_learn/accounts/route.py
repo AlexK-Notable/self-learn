@@ -260,6 +260,8 @@ def _answer(home: Path, req: Ask) -> Answer:
             }.get(result.code)
         exc.outcome = host.outcome
         totals.attach(exc)
+        if run.preparation_error is not None:
+            raise exc from run.preparation_error
         raise exc
     assert isinstance(result.value, Text)
     tag = host.call.tag

@@ -97,7 +97,7 @@ class Invocation:
     """The compatibility wrapper can seed counters and recover exact legacy totals."""
 
     def __init__(self, router: Router, one: One, hooks: Hooks, *, seq: int = 0, sends: int = 0,
-                 trial: bool = False, legacy: bool = False):
+                 trial: str | None = None, legacy: bool = False):
         self.ports, self.registry = router.ports, router.registry
         self.one, self.work, self.hooks = one, one.work, hooks
         self.trial, self.legacy = trial, legacy
@@ -105,6 +105,7 @@ class Invocation:
             (self.work.project, self.work.request_id), (count(seq + 1), count(sends + 1))
         )
         self.clock = self.ports.clock
+        self.preparation_error: OSError | None = None
         self.start = self.clock.monotonic()
         self.cutoff = self.start + self.work.timeout_s
         self.finish_by = self.cutoff + self.work.timeout_s
@@ -172,7 +173,10 @@ class Invocation:
                 return self.failure("cancelled", "The request was cancelled.")
             rules = ports.policy.read(self.work)
             allowed = self.work.allowed_routes
-            route = next((r for r in rules.order if r not in self.visited and (allowed is None or r in allowed)
+            # A trial may try only its own route. The explanation of a failure
+            # still depends on whether the configured order includes Claude.
+            order = (self.trial,) if self.trial is not None else rules.order
+            route = next((r for r in order if r not in self.visited and (allowed is None or r in allowed)
                           and (not self.only_claude or r in CLAUDE)), None)
             if route is None:
                 break
@@ -283,7 +287,8 @@ class Invocation:
                     self.skip(handle, route, binding, denial, permit)
                     self.last_reason = denial.code
                     return None
-        except OSError:
+        except OSError as exc:
+            self.preparation_error = exc
             release()
             return self.failure("unknown", "The session could not be prepared.", True)
         except BaseException as exc:
@@ -331,26 +336,36 @@ class Invocation:
                         on_event=self.event if self.hooks.on_event else None, on_send=begin,
                         secrets=ports.secrets, bridge=bridge)
         raised = None
+        settling = False
         try:
             if funds and not driver.native:
                 funds.take(permit, binding)
             assert driver.run is not None
             result = driver.run(call)
-        except OSError:
-            result = Reply(permit.model, sent=True, reason="lost")
+            if isinstance(result, NativeResult):
+                reply, settled = result.reply, result.settled
+            else:
+                reply = result
+                if not reply.reason and (not reply.sent or not reply.text.strip()):
+                    reply.reason = "no-text"
+                if self.trial and reply.problem == "unexpected-model":
+                    reply.reason = "unknown"
+                if funds:
+                    now = self.clock.utc()
+                    settling = True
+                    settled = funds.finish(permit, reply, now)
+                else:
+                    settled = Settlement()
         except BaseException as exc:
-            raised = exc
-            result = Reply(permit.model, sent=True, reason="lost")
-
-        if isinstance(result, NativeResult):
-            reply, settled = result.reply, result.settled
-        else:
-            reply = result
-            if not reply.reason and (not reply.sent or not reply.text.strip()):
-                reply.reason = "no-text"
-            if self.trial and reply.problem == "unexpected-model":
-                reply.reason = "unknown"
-            settled = funds.finish(permit, reply, self.clock.utc()) if funds else Settlement()
+            # Once settlement starts the funds backend owns the hold. Never
+            # run that settlement twice, even if a signal interrupted it.
+            reply = Reply(permit.model, sent=True, reason="lost")
+            if funds and not settling:
+                settled = funds.finish(permit, reply, self.clock.utc())
+            else:
+                settled = Settlement(held_usd=permit.held_usd)
+            if not isinstance(exc, OSError):
+                raised = exc
         if not reply.sent and undo:
             undo()
         self.totals.model = reply.model
