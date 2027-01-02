@@ -3,7 +3,6 @@
 import json
 import re
 import time
-from datetime import datetime
 from pathlib import Path
 
 from ... import launch
@@ -20,7 +19,11 @@ _SETTINGS = json.dumps({
 _GEMINI = re.compile(r"gemini-(?:\d+(?:\.\d+)?-)?[a-z][a-z0-9-]*-(low|medium|high|xhigh|max)")
 
 
-def driver(*, program: Path, home: Path, verify: launch.Verify | None = None) -> Driver:
+def driver(*, program: Path, home: Path, verify: launch.Verify | None = None,
+           bus_address: str = "unix:path=/nonexistent") -> Driver:
+    if not bus_address.strip() or "\0" in bus_address:
+        raise ValueError("An explicit D-Bus address is required.")
+
     def run(call: Dispatch) -> Reply:
         model = call.permit.model
         match = _GEMINI.fullmatch(model)
@@ -32,53 +35,69 @@ def driver(*, program: Path, home: Path, verify: launch.Verify | None = None) ->
                 "--settings", _SETTINGS, "--model", model, "--print-timeout", f"{ms}ms")
         content = call.one.instructions + "\n\n" + call.one.prompt
         line = json.dumps({"event": "user", "message": {"content": content}}) + "\n"
-        return launch.subscription(call, program, home, verify, args, line.encode(), _decode)
+        return launch.subscription(call, program, home, verify, args, line.encode(), _decode,
+                                   bus_address=bus_address)
 
     return run
 
 
-def _failure(model: str, message: str) -> Reply:
-    # The CLI documents an error string, not a stable quota code. Match only
-    # explicit evidence. In particular, a bare 429 doesn't identify a window.
-    lower = message.lower()
-    if lower.startswith(("weekly quota exhausted", "five-hour quota exhausted", "5-hour quota exhausted")):
-        reset = None
-        if match := re.search(r"resets at (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", message):
-            reset = datetime.fromisoformat(match[1]).timestamp()
-        return Reply(model, sent=True, reason="out-of-usage", reset=reset)
-    if lower.startswith(("unauthenticated", "not signed in", "sign-in required")):
+def _failure(model: str, error: dict, result: dict, notices: list[str]) -> Reply:
+    # agy 1.6.7 printmode.agentErrorPayload and the headless changelog.
+    # A resource shortage alone does not identify a subscription window.
+    status = error.get("status", "").upper().replace("_", "")
+    code = error.get("error_code")
+    finish = result.get("finished_reason")
+    if status == "UNAUTHENTICATED" or code in (401, 16):
         reason = "no-login"
-    elif lower.startswith(("rate limit exceeded", "too many requests")):
-        reason = "busy"
-    elif lower.startswith(("content blocked", "blocked by safety")):
-        reason = "blocked"
-    elif lower.startswith("invalid model selection"):
-        reason = "no-model"
-    elif lower.startswith(("deadline exceeded", "print timeout")):
+    elif status == "DEADLINEEXCEEDED" or code == 4 or finish == "print_timeout":
         reason = "timed-out"
+    elif finish == "interrupted":
+        reason = "cancelled"
+    elif status == "UNAVAILABLE" or code in (14, 503):
+        reason = "busy"
     else:
         reason = "unknown"
-    return Reply(model, sent=True, reason=reason)
+        for message in (error.get("short_error", ""), result.get("error", ""), *notices):
+            lower = message.lower()
+            if any(word in lower for word in ("5-hour usage limit reached", "individual quota reached",
+                                              "agent model quota exhausted.")):
+                reason = "out-of-usage"
+            elif "authentication required" in lower or "authentication expired." in lower:
+                reason = "no-login"
+            elif "the response was blocked by content safety filters." in lower:
+                reason = "blocked"
+            elif "invalid model selection" in lower:
+                reason = "no-model"
+            elif "print timeout after " in lower:
+                reason = "timed-out"
+            if reason != "unknown":
+                break
+        if (reason == "unknown" and error.get("retryable") is True
+                and (status == "RESOURCEEXHAUSTED" or code in (8, 429))):
+            reason = "busy"
+    return Reply(model, sent=True, reason=reason, retry=error.get("retryable") is not False)
 
 
 def _decode(model: str, raw: launch.Result) -> Reply:
+    notices = []
+    error = None
+    for line in raw.stderr.splitlines():
+        if line.startswith(b"AGY_ERROR:"):
+            error, = launch.events(line.removeprefix(b"AGY_ERROR:"))
+        else:
+            notices.append(line.decode(errors="replace"))
     rows = launch.events(raw.stdout)
-    if not rows:
-        if raw.stderr and raw.status:
-            return _failure(model, raw.stderr.decode().strip())
+    result = rows[-1]["result"] if rows and rows[-1].get("event") == "result" else None
+    failed = result is not None and (result.get("status") != "SUCCESS" or result.get("finished_reason"))
+    if error is not None or failed or (raw.status and notices):
+        return _failure(model, error or {}, result or {}, notices)
+    if result is None:
         return Reply(model, sent=True, reason="lost")
     first, last = rows[0], rows[-1]
-    if last["event"] != "result":
-        return Reply(model, sent=True, reason="lost")
-    result = last["result"]
-    if result["status"] == "ERROR":
-        return _failure(model, result["error"])
-    if result["status"] != "SUCCESS":
-        return Reply(model, sent=True, reason="unknown")
     init = first["init"]
     if (first["event"] != "init" or first.keys() != {"event", "conversation_id", "init"}
             or init.keys() - {"model", "agent", "tools", "cwd", "permission_mode"}
-            or init.get("agent") != "one-answer" or init.get("tools") != []
+            or init.get("agent") != "one-answer" or init.get("tools", []) != []
             or init.get("permission_mode") != "request-review"
             or last.keys() != {"event", "result"} or result.keys() - {
                 "conversation_id", "status", "response", "num_turns", "duration_seconds", "usage"}

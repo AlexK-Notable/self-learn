@@ -184,18 +184,23 @@ def _exclusive(home: Path, deadline: float) -> Iterator[None]:
         os.close(fd)
 
 
-# A host check of this exact program, isolated home and approved model.
+# Check the recorded proof, unchanged version and private home on each call.
+# The host runs its harmless probes separately, including after an upgrade.
 # Neither settings nor a successful exit are proof of containment or payer.
 Verify = Callable[[Path, Path, "Binding"], bool]
 
 
 def subscription(call: Dispatch, program: Path, home: Path, verify: Verify | None,
                  args: Sequence[str], prompt: bytes, decode: Callable[[str, Result], Reply],
-                 *, codex: bool = False) -> Reply:
+                 *, codex: bool = False, bus_address: str = "unix:path=/nonexistent") -> Reply:
     from .transport import Reply
 
     binding, model = call.binding, call.permit.model
     sent = False
+
+    def unexpected(path: str) -> Reply:
+        name = call.secrets.clean(path) if call.secrets else path
+        return Reply(model, sent=sent, reason="launch-refused", problem=f"Unexpected file {ascii(name)}")
 
     def begin() -> None:
         nonlocal sent
@@ -214,22 +219,33 @@ def subscription(call: Dispatch, program: Path, home: Path, verify: Verify | Non
             # A clean environment does not stop Codex from loading its own .env.
             # The host also checks managed settings, ancestor dirs and login isolation.
             root = home / (".codex" if codex else ".gemini")
-            forbidden = (".env", "config.toml", "hooks.json", "AGENTS.md") if codex else (
-                "antigravity-cli/settings.json", "config/hooks.json", "config/mcp_config.json")
-            if root.is_symlink() or any((root / name).exists() for name in forbidden):
-                return Reply(model, reason="launch-refused")
+            if root.is_symlink():
+                return unexpected(root.name)
+            if codex:
+                for name in (".env", "config.toml", "hooks.json", "AGENTS.md", "AGENTS.override.md"):
+                    if (root / name).exists():
+                        return unexpected(f".codex/{name}")
+            elif problem := _agy_config(root):
+                return unexpected(f".gemini/{problem}")
             with tempfile.TemporaryDirectory(dir=home) as tmp:
                 cwd = Path(tmp) / "work"
                 cwd.mkdir()
                 env = {"HOME": str(home), "TMPDIR": tmp, "TZ": "UTC", "LC_ALL": "C"}
                 if codex:
-                    env["CODEX_HOME"] = str(home / ".codex")
+                    env["CODEX_HOME"] = str(root)
+                    env["CODEX_EXEC_SERVER_URL"] = "none"
+                else:
+                    env["DBUS_SESSION_BUS_ADDRESS"] = bus_address
                 raw = run(program, args, cwd=cwd, env=env, prompt=prompt, deadline=call.deadline, on_send=begin)
                 if raw.timed_out:
                     return Reply(model, sent=sent, reason="timed-out")
                 if raw.oversized:
                     return Reply(model, sent=sent, reason="cut-off")
-                if raw.status is None or cwd.is_symlink() or any(cwd.iterdir()):
+                if cwd.is_symlink():
+                    return unexpected("work")
+                if entry := next(cwd.iterdir(), None):
+                    return unexpected(entry.name)
+                if raw.status is None:
                     return Reply(model, sent=sent, reason="launch-refused")
     except TimeoutError:
         return Reply(model, sent=sent, reason="timed-out")
@@ -240,8 +256,6 @@ def subscription(call: Dispatch, program: Path, home: Path, verify: Verify | Non
         if not reply.reason:
             if raw.status:
                 return Reply(model, sent=True, reason="lost")
-            if raw.stderr.strip():
-                return Reply(model, sent=True, reason="launch-refused")
             reply.text.encode("utf-8")
             if call.secrets:
                 reply.text = call.secrets.clean(reply.text)
@@ -250,15 +264,41 @@ def subscription(call: Dispatch, program: Path, home: Path, verify: Verify | Non
         return Reply(model, sent=True, reason="unknown")
 
 
+def _agy_config(root: Path) -> str | None:
+    """Allow inert first-run preferences and empty MCP configuration."""
+    for name in ("config/hooks.json", "config/mcp_config.json", "antigravity-cli/settings.json"):
+        path = root / name
+        if path.parent.is_symlink() or path.is_symlink():
+            return name
+        if not path.exists():
+            continue
+        if name.endswith("hooks.json") or not path.is_file():
+            return name
+        try:
+            settings = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+        except (OSError, ValueError, RecursionError):
+            return name
+        if name.endswith("mcp_config.json"):
+            if settings not in ({}, {"mcpServers": {}}):
+                return name
+        elif (not isinstance(settings, dict) or settings.get("modelProvider", "") != ""
+              or settings.get("useG1Credits", False) is not False
+              or settings.keys() - {"$schema", "modelProvider", "useG1Credits", "historySize",
+                                    "colorScheme", "showTips", "showFeedbackSurvey"}):
+            return name
+    return None
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
 def events(data: bytes) -> list[dict]:
     """Do not let a second JSON field overwrite evidence of a tool call."""
-    def unique(pairs: list[tuple[str, object]]) -> dict:
-        result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError
-        return result
-
-    rows = [json.loads(line.decode(), object_pairs_hook=unique) for line in data.splitlines()]
+    rows = [json.loads(line.decode(), object_pairs_hook=_unique) for line in data.splitlines()]
     if not all(isinstance(row, dict) for row in rows):
         raise ValueError
     return rows

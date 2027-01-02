@@ -11,15 +11,15 @@ from ...transport import Reply
 _ARGS = (
     "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
     "--skip-git-repo-check", "--sandbox", "read-only", "--web-search", "disabled",
-    "--no-read-memories", "--no-subagents", "--enable", "skip_host_skill_discovery",
-    *(word for feature in ("shell_tool", "unified_exec", "code_mode", "view_image",
+    "--no-read-memories", "--no-subagents", "-c", 'approval_policy="never"',
+    *(word for feature in ("shell_tool", "unified_exec", "view_image",
                            "image_generation", "multi_agent_v2", "apps", "plugins",
                            "hooks", "memories")
       for word in ("--disable", feature)),
     "-c", 'forced_login_method="chatgpt"', "-c", 'cli_auth_credentials_store="file"',
     "-c", 'model_provider="openai"', "-c", "project_doc_max_bytes=0",
     "-c", "skills.bundled.enabled=false", "-c", "cloud.skills.enabled=false",
-    "-c", "orchestrator.skills.enabled=false", "-c", "orchestrator.mcp.enabled=false",
+    "-c", "orchestrator.mcp.enabled=false",
     "-c", "tools.update_plan.enabled=false", "-c", "tools.experimental_request_user_input.enabled=false",
 )
 
@@ -62,15 +62,24 @@ def _reset(message: str) -> float | None:
 def _failure(model: str, message: str) -> Reply:
     message = message.removeprefix("Error: ").replace("’", "'")
     if message.startswith("You've hit your usage limit"):
-        return Reply(model, sent=True, reason="out-of-usage", reset=_reset(message))
+        # policy.matches accepts the exact model. Do not use an opaque limit
+        # label as a scope, since that would fail to rest even this model.
+        scope = model if message.startswith("You've hit your usage limit for ") else None
+        return Reply(model, sent=True, reason="out-of-usage", reset=_reset(message), limited_family=scope)
     if message.startswith("ChatGPT login is required, but an API key"):
         reason = "launch-refused"
-    elif message.startswith(("Not logged in.", "Your access token could not be refreshed", "Unauthorized")):
+    elif message.startswith(("Not logged in.", "Your access token could not be refreshed", "Unauthorized",
+                             "unexpected status 401 ")):
         reason = "no-login"
-    elif message.lower().startswith("rate limit exceeded"):
+    elif message.startswith("Quota exceeded."):
+        reason = "out-of-usage"
+    elif message.lower().startswith(("rate limit exceeded", "selected model is at capacity",
+                                     "we're currently experiencing high demand")):
         reason = "busy"
     elif "reason: content_filter" in message:
         reason = "blocked"
+    elif message.startswith("stream disconnected before completion:"):
+        reason = "lost"
     elif message.startswith("Codex ran out of room"):
         reason = "bad-request"
     else:
@@ -79,7 +88,11 @@ def _failure(model: str, message: str) -> Reply:
 
 
 def _decode(model: str, raw: launch.Result) -> Reply:
-    rows = launch.events(raw.stdout)
+    # collect_warning can run before turn.started or after turn.completed.
+    rows = [row for row in launch.events(raw.stdout) if not (
+        row.get("type") == "item.completed" and row["item"].get("type") == "error"
+        and row["item"].get("severity") == "warning"
+    )]
     if not rows:
         if raw.stderr and raw.status:
             return _failure(model, raw.stderr.decode().strip())
@@ -88,6 +101,8 @@ def _decode(model: str, raw: launch.Result) -> Reply:
         return _failure(model, rows[-1]["error"]["message"])
     if rows[-1]["type"] == "error":
         return _failure(model, rows[-1]["message"])
+    # A transport reconnect emits a top-level error and can still complete.
+    rows = [row for row in rows if row["type"] != "error"]
     if (len(rows) < 3 or rows[0]["type"] != "thread.started" or not rows[0]["thread_id"]
             or rows[1] != {"type": "turn.started"}):
         raise ValueError
@@ -109,7 +124,9 @@ def _decode(model: str, raw: launch.Result) -> Reply:
             return Reply(model, sent=True, reason="no-model", problem="unexpected-model")
         if item.keys() - {"id", "type", "text", "phase"}:
             return Reply(model, sent=True, reason="blocked")
-        if item["type"] == "reasoning" or (item["type"] == "agent_message" and item.get("phase") == "commentary"):
+        if item["type"] == "reasoning" or (
+            item["type"] == "agent_message" and item.get("phase") in ("commentary", "partial_answer")
+        ):
             continue
         if item["type"] != "agent_message" or item.get("phase", "final_answer") != "final_answer" or text is not None:
             return Reply(model, sent=True, reason="blocked")
