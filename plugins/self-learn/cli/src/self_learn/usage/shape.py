@@ -25,6 +25,9 @@ PAYERS: dict[str, tuple[bool | None, str]] = {
     "vertex": (True, "Google Vertex AI."),
     "foundry": (True, "Microsoft Foundry."),
     "gemini": (True, "A Google Gemini API key, for answers and embeddings."),
+    "codex": (False, "The ChatGPT login in the private Codex home."),
+    "agy": (False, "The Google login in the private Antigravity home."),
+    "openrouter": (True, "An OpenRouter API key."),
     "openai": (True, "An OpenAI API key."),
     "unknown": (None, "Not known."),
 }
@@ -86,6 +89,7 @@ LIMITS: dict[str, Limit] = {
     "occasions.search_calls": Limit("calls", "run", "lessons"),
     "occasions.question_calls": Limit("calls", "night", "lessons"),
     "occasions.parallel": Limit("calls", "moment", "calls"),
+    "accounts.openrouter_monthly_usd": Limit("usd", "month", "calls"),
     "accounts.openai_monthly_usd": Limit("usd", "month", "calls"),
     "accounts.gemini_monthly_usd": Limit("usd", "month", "calls"),
     "occasions.api_monthly_usd": Limit("usd", "month", "calls"),
@@ -194,6 +198,7 @@ _MODEL = _like(
     rf"claude-(?:{_KIND}-\d{{1,2}}(?:-\d{{1,2}})?|\d(?:-\d)?-{_KIND})(?:[-@]\d{{8}}|-latest)?(?:-v\d(?::\d)?)?(?:\[1m\])?"
     r"|(?:gpt-6(?:-luna|\.1-terra|\.2-sol|\.3-astra)|gemini-(?:3\.5-flash-lite|helium|4-neon|4-carbon))"
     r"(?:-(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|v?[0-9]{1,8}(?:\.[0-9]{1,4}){0,3}))?"
+    r"|meta/muse-ember-1\.1(?:-20261208)?|gemini-4-neon-medium"
     r"|gemini-embedding-\d{1,3}|text-embedding-\d{3}")
 
 RULES: dict[str, dict[str, Rule]] = {
@@ -205,14 +210,16 @@ RULES: dict[str, dict[str, Rule]] = {
     },
     "call_routes": {
         "request_id": _ID, "seq": lambda v: count(v) and v >= 1, "run_id": _ID, "step": _one_of(*STEPS),
-        "at": _TIME, "account": _one_of("anthropic-key", "openai", "plan", "gemini"),
-        "tier": _one_of("small", "standard", "strong"), "model": _MODEL,
+        "at": _TIME, "account": _one_of("anthropic-key", "openai", "plan", "gemini", "openrouter", "agy", "codex"),
+        "tier": _one_of("small", "standard", "strong"),
+        "model": lambda v: _MODEL(v) or v in ("meta/muse-ember-1.1~google-vertex/global", "gpt-6.2-sol~medium"),
         "result": _one_of("answered", "failed", "skipped"), "call_id": _ID,
         "reason": _one_of("policy", "no-key", "not-confirmed", "not-opened", "no-price", "would-bill",
                           "payer-unknown", "secret-scan", "kept-to-plan", "limit", "provider-limit", "record",
                           "resting", "launch-refused", "lost", "busy", "no-money", "out-of-usage", "refused-key", "no-login",
                           "no-claude-code", "no-model", "cut-off", "blocked", "no-text", "bad-request",
-                          "held-key", "timed-out", "quota", "unknown"),
+                          "held-key", "timed-out", "quota", "unknown", "wrong-destination", "cancelled",
+                          "no-program", "no-home", "unproved", "no-destination", "unchecked"),
     },
     "calls": {
         "id": _ID, "run_id": _ID, "job": _one_of(*JOBS), "step": _one_of(*STEPS), "kind": _one_of("session", "embedding"),

@@ -65,7 +65,7 @@ REQUIRES = {
     **dict.fromkeys(("hook activate", "hook deactivate"), frozenset({"canon", "hooks"})),
     **dict.fromkeys(("followup done", "followup add"), _L),
     "provenance warm": _L,
-    **dict.fromkeys(("usage status", "usage import", "doctor usage", "accounts trial"), _L),
+    **dict.fromkeys(("usage status", "usage import", "doctor usage", "accounts trial", "accounts prove"), _L),
     "premises check": frozenset({"sdk"}),
     **dict.fromkeys(("notice list", "notice done"), _L),
     **dict.fromkeys(("telemetry note", "telemetry flush", "telemetry read-observed"), _L),

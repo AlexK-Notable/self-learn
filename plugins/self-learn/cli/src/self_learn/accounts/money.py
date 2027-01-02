@@ -26,7 +26,12 @@ from .errors import CallFailed
 
 CLAUDE = "anthropic-key"
 CAP_SETTING = "occasions.api_monthly_usd"
-LIMITS = {CLAUDE: CAP_SETTING, "openai": "accounts.openai_monthly_usd", "gemini": "accounts.gemini_monthly_usd"}
+LIMITS = {
+    CLAUDE: CAP_SETTING,
+    "openai": "accounts.openai_monthly_usd",
+    "gemini": "accounts.gemini_monthly_usd",
+    "openrouter": "accounts.openrouter_monthly_usd",
+}
 _API_JOBS = ("reader", "checker")
 _manual_lock = threading.Lock()
 
@@ -75,7 +80,7 @@ def _host_cache(home: Path | str) -> Path:
 
 
 def _path(home: Path | str, account: str = CLAUDE) -> Path:
-    if account in ("openai", "gemini"):
+    if account in ("openai", "gemini", "openrouter"):
         return _host_cache(home) / "accounts" / f"{account}-spend.json"
     return _host_cache(home) / "occasions" / "api-spend.json"
 
@@ -383,8 +388,11 @@ def take(token: Token, account: str) -> None:
         raise CallFailed("This call was not booked.", environment=True)
 
 
-def take_web(token: Token, account: str, instructions: str, prompt: str) -> str:
+def take_web(token: Token, account: str, instructions: str, prompt: str, *,
+             endpoint: str | None = None) -> str:
     """Check the final web request before consuming its one-use token."""
+    if account == "openrouter" and (not endpoint or not token.price or token.price.endpoint != endpoint):
+        raise CallFailed("The serving company does not match the booking.")
     if len(instructions.encode()) + len(prompt.encode()) > token.size:
         raise CallFailed("The request exceeds its booking.")
     if keys.contains(instructions) or keys.contains(prompt):
@@ -405,6 +413,7 @@ def reserve(
     *,
     by_hand: bool = False,
     account: str | None = None,
+    endpoint: str | None = None,
     extra_env: Mapping[str, str] | None = None,
     deadline: float | None = None,
     finish_by: float | None = None,
@@ -431,7 +440,7 @@ def reserve(
     if not paid:
         return Token(_month(now), secrets.token_hex(8), "subscription", model, account, home=str(home), finish_by=finish_by)
     try:
-        price, worst = booking.bound(account, model, size, now)
+        price, worst = booking.bound(account, model, size, now, endpoint)
     except ValueError:
         raise CallFailed(f"No price is known for the model {model} on {account}.", environment=True, reason="no-price") from None
     token = Token(_month(now), secrets.token_hex(8), "api", price.model, account, price, str(home), size, finish_by)
@@ -547,7 +556,9 @@ def forget_provider_limit(home: Path | str, account: str = CLAUDE) -> None:
 def finish(home: Path | str, token: Token, reply: Any, now: datetime) -> float | None:
     """A stream error after HTTP 200 is never an HTTP refusal."""
     refund = booking.refundable(token.account, reply.sent, reply.status)
-    if reply.reason == "no-money":
+    # OpenRouter can refuse a single oversized request or a shorter budget.
+    # None of its limit sources establishes exhaustion for the whole month.
+    if reply.reason == "no-money" and token.account != "openrouter":
         note_provider_limit(home, token, now, refund=refund, reason="provider-limit")
         return 0.0 if refund else None
     if refund:
@@ -557,5 +568,6 @@ def finish(home: Path | str, token: Token, reply: Any, now: datetime) -> float |
         token,
         reply.usage if not reply.reason else None,
         now,
+        reported_usd=reply.reported_usd if token.account == "openrouter" else None,
         reason=reply.problem or reply.reason or "incomplete-usage",
     )

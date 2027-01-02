@@ -13,7 +13,7 @@ from typing import NamedTuple
 from ..primitives import fsops
 from ..usage import db
 from ..usage.context import ONE_TURN
-from . import keys, money, prices
+from . import destinations, keys, money
 
 
 class Entry(NamedTuple):
@@ -33,12 +33,12 @@ def parse(value: object) -> list[Entry]:
     seen = set()
     for item in value.split(","):
         match = re.fullmatch(
-            r"([a-z.-]+):(small|standard|strong)=(openai|gemini):([a-z0-9.-]+)@([0-9a-f]{32})", item.strip()
+            r"([a-z.-]+):(small|standard|strong)=(openai|gemini|codex|agy|openrouter):([a-z0-9./~-]+)@([0-9a-f]{32})", item.strip()
         )
         if not match:
             raise ValueError
         entry = Entry(*match.groups())
-        if entry.step not in ONE_TURN or entry[:3] in seen or prices.price(entry.model).account != entry.account:
+        if entry.step not in ONE_TURN or entry[:3] in seen or not destinations.valid(entry.account, entry.model):
             raise ValueError
         entries.append(entry)
         seen.add(entry[:3])
@@ -91,7 +91,7 @@ def evidence(home: Path, entry: Entry) -> str:
     if not any(
         r[1] == "answered"
         and r[3:7] == entry[:4]
-        and r[7:12] == (entry.model, "answered", entry.account, entry.step, r[0])
+        and r[7:12] == (entry.model.partition("~")[0], "answered", entry.account, entry.step, r[0])
         for r in last.values()
     ):
         raise InvalidSettingValueError(

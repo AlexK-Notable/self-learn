@@ -583,6 +583,19 @@ def _try_override(home: Path | str, setting: Setting) -> tuple[SettingValue, str
 ACCOUNT_ORDER = "anthropic-key, openai, plan, gemini"
 
 
+ACCOUNT_NAMES = (*ACCOUNT_ORDER.split(", "), "openrouter", "codex", "agy")
+
+
+def _destination(value: object) -> bool:
+    from .accounts import destinations
+    return isinstance(value, str) and (not value or destinations.valid("openrouter", value))
+
+
+def _confirmed(value: object) -> bool:
+    from .accounts import destinations
+    return value == "" or destinations.checked(value)
+
+
 def _opened_ok(value: object) -> bool:
     from .accounts import approvals
     return approvals.valid(value)
@@ -592,8 +605,7 @@ def account_order(value: object) -> tuple[str, ...]:
     if not isinstance(value, str):
         return ()
     names = tuple(n.strip() for n in value.split(","))
-    known = ACCOUNT_ORDER.split(", ")
-    return names if len(set(names)) == len(names) and all(n in known for n in names) else ()
+    return names if len(set(names)) == len(names) and all(n in ACCOUNT_NAMES for n in names) else ()
 
 
 def _share(key: str, kind: Kind, default: SettingValue, description: str, **rules: Any) -> Setting:
@@ -682,7 +694,8 @@ SHARE_WHOLE = frozenset({"mode", "block_requests", "refresh_secs"})
 
 #: Limits on real money (`_spending_limit`).
 _SPENDING_LIMITS = frozenset({"occasions.embed_monthly_usd", "occasions.api_monthly_usd",
-                              "accounts.openai_monthly_usd", "accounts.gemini_monthly_usd"})
+                              "accounts.openai_monthly_usd", "accounts.gemini_monthly_usd",
+                              "accounts.openrouter_monthly_usd"})
 
 
 def _spending_limit(home: Path | str, setting: Setting) -> tuple[SettingValue, str] | None:
@@ -1411,7 +1424,7 @@ REGISTRY: tuple[Setting, ...] = (
         "accounts.order", None, "accounts", "order", "str", ACCOUNT_ORDER,
         "accounts to ask in order for short model jobs",
         validate=lambda v: v if account_order(v) else "plan",
-        accepts=lambda v: bool(account_order(v)), accepts_hint="one or more accounts, each once: " + ACCOUNT_ORDER,
+        accepts=lambda v: bool(account_order(v)), accepts_hint="one or more accounts, each once: " + ", ".join(ACCOUNT_NAMES),
         tier="C", override_channel=False,
     ),
     Setting(
@@ -1441,6 +1454,28 @@ REGISTRY: tuple[Setting, ...] = (
         validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
         validate_hint="must be finite and at least zero", tier="C", override_channel=False,
     ),
+    Setting(
+        "accounts.openrouter_monthly_usd", None, "accounts", "openrouter_monthly_usd", "float", 0.0,
+        "monthly limit in US dollars for OpenRouter answers (0 allows no calls)",
+        validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
+        validate_hint="must be finite and at least zero", tier="C", override_channel=False,
+    ),
+    Setting(
+        "accounts.openrouter_destination", None, "accounts", "openrouter_destination", "str", "",
+        "the model and company to ask through OpenRouter",
+        validate=lambda v: v if _destination(v) else "", accepts=_destination,
+        accepts_hint="meta/muse-ember-1.1~google-vertex/global", tier="C", override_channel=False,
+    ),
+    Setting(
+        "accounts.openrouter_account_checked", None, "accounts", "openrouter_account_checked", "str", "",
+        "date you checked the OpenRouter workspace for private text",
+        validate=lambda v: v if _confirmed(v) else "", accepts=_confirmed,
+        accepts_hint="the date you checked, YYYY-MM-DD (UTC)", tier="C", override_channel=False,
+    ),
+    *(Setting(f"accounts.{who}_{key}", None, "accounts", f"{who}_{key}", "str", "",
+              f"absolute path to the {who} {what}", tier="C", override_channel=False,
+              validate=lambda v: v if _helper_path(v) else "", accepts=_helper_path, accepts_hint="an absolute path")
+      for who in ("codex", "agy") for key, what in (("program", "program"), ("home", "private home"))),
     # S-316: what the nightly share-out would do (`accounts/observe.py`). It is
     # only recorded; `accounts.order` decides every real call.
     _share("mode", "str", "observe", "record what the nightly share-out would choose",

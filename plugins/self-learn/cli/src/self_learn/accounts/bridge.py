@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
+from uuid import uuid4
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -19,7 +21,7 @@ from .. import invocation, settings, usage
 from ..invocation import failure_class
 from ..scan import scan
 from ..usage import db, record
-from . import additions, claude, exchanges, keys, money, observe, prices, rests, route
+from . import additions, claude, destinations, exchanges, keys, money, observe, prices, proof, rests, route
 from .errors import CallFailed
 
 T = TypeVar("T")
@@ -45,7 +47,7 @@ def priced(routes: list[tuple[mr.Binding, int]], prompt_bytes: int, now: datetim
             found.append(observe.Route(choice.route, choice.model, pool=choice.pool))
             continue
         try:
-            price, worst = booking.bound(choice.route, choice.model, told + prompt_bytes, now)
+            price, worst = booking.bound(choice.route, choice.model, told + prompt_bytes, now, choice.endpoint_tag)
         except ValueError:  # no known price: no booking either
             continue
         found.append(observe.Route(choice.route, price.model, usd=worst, pool=choice.pool))
@@ -58,6 +60,8 @@ class Services(mr.Clock):
         self.spec: invocation.SessionSpec | None = None
         self.outcome: Any = None
         self.token: money.Token | None = None
+        self.login: tuple[mr.Permit, mr.Binding] | None = None
+        self.taken = False
         self.trial_amount = Decimal(0)
         self.rules: route.Policy
         self.call: record.Call
@@ -79,7 +83,9 @@ class Services(mr.Clock):
             return take() if take else None
 
         hooks = mr.Hooks(before_send=before_send, on_event=req.on_event)
-        return Invocation(mr.Router(ports), one, hooks, seq=req.tag.progress.routes,
+        runner = partial(proof.driver, self.home)
+        registry = mr.Registry(codex=runner, agy=runner)
+        return Invocation(mr.Router(ports, registry), one, hooks, seq=req.tag.progress.routes,
                           sends=req.tag.progress.attempts, trial=req.trial.account if req.trial else None, legacy=True)
 
     def utc(self) -> datetime:
@@ -109,6 +115,8 @@ class Services(mr.Clock):
         return text
 
     def permits(self, work: mr.Work, binding: mr.Binding) -> bool:
+        if binding.route in destinations.NEW:
+            return binding == self.resolve(work, binding.route)
         return ROUTES.get(binding.route) == binding.driver
 
     def present(self, payer: str) -> bool:
@@ -139,13 +147,17 @@ class Services(mr.Clock):
     def resolve(self, work: mr.Work, route_id: str) -> mr.Binding | mr.Denial:
         req, rules = self.req, self.rules
         model = req.model if route_id in CLAUDE else None
-        if req.trial and (route_id not in ("openai", "gemini") or route_id not in rules.order):
+        if route_id in destinations.NEW and route_id not in rules.order:
+            return mr.Denial(code="policy", message=f"add {route_id} to accounts.order")
+        if req.trial and (route_id not in ("openai", "gemini", *destinations.NEW) or route_id not in rules.order):
             return mr.Denial(code="policy")
         if rules.invalid and route_id != "plan":
             return mr.Denial(code="policy", model=model)
         if route_id != "plan" and req.step.startswith("occasions.") and rules.occasions == "subscription":
             return mr.Denial(code="kept-to-plan", model=model)
-        if route_id != "plan" and not keys.get(keys.ACCOUNT[route_id]):
+        if route_id in money.LIMITS and not keys.get(keys.ACCOUNT[route_id]):
+            if route_id == "openrouter":
+                return mr.Denial(code="no-key", message=f"set {keys.OPENROUTER} for self-learn")
             return mr.Denial(code="no-key", model=model)
         if route_id not in CLAUDE:
             if self.suspect:
@@ -154,6 +166,18 @@ class Services(mr.Clock):
                 return mr.Denial(code="not-confirmed")
             if not work.tier:
                 return mr.Denial(code="no-price")
+            if route_id in destinations.NEW:
+                if route_id == "openrouter":
+                    choice = destinations.broker(self.home, self.utc())
+                else:
+                    candidate = proof.proven(self.home, route_id)
+                    choice = candidate if isinstance(candidate, mr.Denial) else candidate.binding
+                if isinstance(choice, mr.Denial):
+                    return choice
+                target = req.trial.model if req.trial else route.approved(self.home, req.step, work.tier, route_id)
+                if target != destinations.name(choice):
+                    return mr.Denial(code="not-opened", message=f"run and approve a trial on {route_id}:{destinations.name(choice)}")
+                return choice
             model = req.trial.model if req.trial else route.approved(self.home, req.step, work.tier, route_id)
         if not model:
             return mr.Denial(code="not-opened")
@@ -182,9 +206,13 @@ class Services(mr.Clock):
     def reserve(self, binding: mr.Binding, work: mr.Work, size: int, now: datetime,
                 deadline: float, finish_by: float) -> mr.Permit | mr.Denial:
         req = self.req
+        if binding.route in destinations.LOGINS:
+            permit = mr.Permit(id=uuid4().hex, model=binding.model)
+            self.login, self.taken = (permit, binding), False
+            return permit
         if req.trial:
             try:
-                self.trial_amount = Decimal(str(prices.worst(binding.model, size, now)))
+                self.trial_amount = Decimal(str(prices.worst(binding.model, size, now, binding.endpoint_tag)))
             except ValueError:
                 return mr.Denial(code="no-price")
             if not req.trial.fits(self.trial_amount):
@@ -192,11 +220,13 @@ class Services(mr.Clock):
         try:
             token = money.reserve(self.home, work.step, binding.model, size, now, account=binding.route,
                                   by_hand=work.manual, extra_env=dict(req.spec.extra_env) if req.spec else None,
-                                  deadline=deadline, finish_by=finish_by)
+                                  deadline=deadline, finish_by=finish_by, endpoint=binding.endpoint_tag)
         except CallFailed as exc:
             return mr.Denial(code=exc.reason or "record", message=str(exc))
         self.token = token
-        self.row["model"] = self.call.model_asked = token.model
+        self.call.model_asked = token.model
+        if binding.route != "openrouter":
+            self.row["model"] = token.model
         held = Decimal(str(token.price.worst(size))) if token.price else None
         return mr.Permit(id=token.id, model=token.model, held_usd=held)
 
@@ -207,11 +237,23 @@ class Services(mr.Clock):
 
     def take(self, permit: mr.Permit, binding: mr.Binding) -> None:
         self.outcome = None
+        if self.login:
+            if (self.taken or self.login != (permit, binding) or keys.contains(self.instructions_for_send)
+                    or keys.contains(self.req.prompt)):
+                raise CallFailed("Invalid login permit or private text contains a key.")
+            self.taken = True
+            return
+        if binding.route == "openrouter" and (permit.model != binding.model or self._token(permit).model != binding.model):
+            raise CallFailed("The model does not match the booking.")
         if self.req.trial:
             self.req.trial.start(self.trial_amount)
-        money.take_web(self._token(permit), binding.route, self.instructions_for_send, self.req.prompt)
+        money.take_web(self._token(permit), binding.route, self.instructions_for_send, self.req.prompt,
+                       endpoint=binding.endpoint_tag)
 
     def release(self, permit: mr.Permit, proof: str) -> None:
+        if self.login and self.login[0] == permit:
+            self.login = None
+            return
         money.release(self.home, self._token(permit))
         self.token = None
 
@@ -223,6 +265,9 @@ class Services(mr.Clock):
                              held_usd=permit.held_usd if usd is None else None)
 
     def finish(self, permit: mr.Permit, evidence: mr.Reply, now: datetime) -> mr.Settlement:
+        if self.login and self.login[0] == permit:
+            self.login = None
+            return mr.Settlement()
         token = self._token(permit)
         if token.account in CLAUDE:  # an exception escaped before the native adapter returned
             self._window(evidence)
@@ -282,7 +327,8 @@ class Services(mr.Clock):
         self.call.tag = tag
         progress.routes = seq
         self.row = dict(request_id=tag.request, seq=seq, run_id=self.call.run.id, step=work.step,
-                        at=db.stamp(), account=route, tier=work.tier, model=choice.model)
+                        at=db.stamp(), account=route, tier=work.tier,
+                        model=destinations.name(choice) if isinstance(choice, mr.Binding) else choice.model)
         return self.call
 
     def begin(self, handle: record.Call) -> None:

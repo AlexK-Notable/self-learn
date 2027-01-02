@@ -13,13 +13,17 @@ from typing import Any
 
 from ruamel.yaml import YAMLError
 
+from model_routing import Denial
+from model_routing.policy import words_for
+
 from .. import config, settings
 from ..primitives import yamlio
 from ..usage import db
 from ..usage.context import ONE_TURN, STEPS
-from . import approvals, keys, money, observe, payer, prices, rests, route
+from . import approvals, destinations, keys, money, observe, payer, prices, proof, rests, route
 
-LABELS = {money.CLAUDE: "Anthropic", "openai": "OpenAI", "plan": "Claude plan", "gemini": "Gemini"}
+LABELS = {money.CLAUDE: "Anthropic", "openai": "OpenAI", "plan": "Claude plan", "gemini": "Gemini",
+          "codex": "ChatGPT", "agy": "Google", "openrouter": "OpenRouter"}
 
 
 def month(home: Path, now: datetime, *, counts: bool = False) -> dict[str, dict[str, Any]]:
@@ -27,6 +31,9 @@ def month(home: Path, now: datetime, *, counts: bool = False) -> dict[str, dict[
     result: dict[str, dict[str, Any]] = {}
     for account in LABELS:
         item = result[account] = dict(month=key, usd=0.0, limit=None, answered=0, went_on=0)
+        if account in destinations.LOGINS:
+            item["usd"] = None
+            continue
         if account == "plan":
             continue
         item["limit"] = money._cap(home, account)
@@ -76,6 +83,8 @@ def month(home: Path, now: datetime, *, counts: bool = False) -> dict[str, dict[
 
 
 def estimate(account: str, item: dict[str, Any]) -> str:
+    if account in destinations.LOGINS:
+        return f"{LABELS[account]} subscription. No dollar estimate."
     dollars = "unknown" if item["usd"] is None else f"${item['usd']:.2f}"
     if account == "plan":
         missing = item.get("missing", 0)
@@ -190,6 +199,19 @@ def _routes(
 ) -> tuple[dict[str, list[str]], dict[str, str]]:
     options: dict[str, list[str]] = {}
     reasons = dict(held)
+    choices = {}
+    for account in destinations.NEW:
+        if account not in rules.order or account in held:
+            continue
+        if account == "openrouter":
+            choice = destinations.broker(home, now)
+        else:
+            check = proof.proven(home, account)
+            choice = check if isinstance(check, Denial) else check.binding
+        if isinstance(choice, Denial):
+            reasons[account] = choice.message
+        else:
+            choices[account] = choice
     models = {}
     cheapest: dict[str, float] = {}
     for step in sorted(ONE_TURN):
@@ -200,25 +222,34 @@ def _routes(
         tier = prices.tier(model)
         options[step] = []
         for account in rules.order:
-            if account in held:
+            if account in held or account in destinations.NEW and account not in choices:
                 continue
             if step.startswith("occasions.") and rules.occasions == "subscription" and account != "plan":
                 reasons.setdefault(account, "The search stays on the plan.")
                 continue
             chosen = model
-            if account in ("openai", "gemini"):
+            endpoint = None
+            if account in choices:
+                choice = choices[account]
+                if not any(e[:4] == (step, tier, account, destinations.name(choice)) for e in entries):
+                    reasons.setdefault(account, f"Run accounts trial for {account}:{destinations.name(choice)} "
+                                                "and approve it in accounts.opened.")
+                    continue
+                chosen, endpoint = choice.model, choice.endpoint_tag
+            elif account in ("openai", "gemini"):
                 found = next((e.model for e in entries if e[:3] == (step, tier, account)), None)
                 if not found:
                     reasons.setdefault(account, "No matching trial approval.")
                     continue
                 chosen = found
-            if rests.active(home, account, chosen, now.timestamp()):
-                reasons[account] = "Resting."
+            if rest := rests.active(home, account, chosen, now.timestamp()):
+                reasons[account] = (words_for(account, rest.reason) + route._when(rest.until)
+                                    if account in choices else "Resting.")
                 continue
-            if account != "plan":
+            if account in money.LIMITS:
                 item = funds[account]
                 try:
-                    minimum = prices.worst(chosen, 0, now)
+                    minimum = prices.worst(chosen, 0, now, endpoint)
                 except ValueError:
                     reasons[account] = "No price."
                     continue
@@ -352,17 +383,16 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
     for account, item in funds.items():
         detail = []
         warning = False
-        if account != "plan":
+        if account in money.LIMITS:
             detail.append("Host key present." if present[account] else "No host key.")
         if account in payers:
             text, warning = payers[account]
             detail.append(text)
         detail.append(estimate(account, item))
-        detail.append(
-            f"Spending record since {item.get('created') or 'unknown'}."
-            if account != "plan"
-            else "No monthly spending record for the plan."
-        )
+        if account in money.LIMITS:
+            detail.append(f"Spending record since {item.get('created') or 'unknown'}.")
+        elif account == "plan":
+            detail.append("No monthly spending record for the plan.")
         if item.get("provider_limit"):
             detail.append(f"Spending stopped by provider on {item['provider_limit']}.")
         for kept in item.get("kept", []):
@@ -373,7 +403,7 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
             if r.account == account and r.until > now.timestamp()
         ]
         detail.append("Resting — " + ", ".join(resting) + "." if resting else "No rest.")
-        if account in ("openai", "gemini"):
+        if account in ("openai", "gemini", *destinations.NEW):
             opened = [
                 f"{STEPS[e.step].words} ({e.tier} on {e.model}, trial {e.run})" for e in entries if e.account == account
             ]
@@ -386,12 +416,16 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
                         warning = True
                         detail.append(f"Trial {entry.run} has no matching answer on record. Check usage status.")
         if account not in rules.order:
-            detail.append("Outside the order.")
+            detail.append(f"Closed. Add {account} to accounts.order." if account in destinations.NEW else "Outside the order.")
+        elif account in active and account in destinations.NEW:
+            detail.append("Can answer approved jobs now.")
         elif account not in active:
             warning = warning or present.get(account, True) or len(rules.order) == 1
-            if account != "plan" and not present[account] and item["usd"]:
+            if account in money.LIMITS and not present[account] and item["usd"]:
                 warning = True
                 detail.append("This key was used this month. Calls go on to the next account if available.")
+            if account in destinations.NEW:
+                detail.insert(0, "Closed.")
             if reasons.get(account) not in detail:
                 detail.append(reasons.get(account, "No available step."))
         rows.append(("WARN" if warning else "OK", account, keys.clean(" ".join(detail))))
@@ -402,6 +436,7 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
     well, text = observe.last_night(home, serve._work_date(home, now.timestamp()), working)
     rows.append(("OK" if well else "WARN", "share-out", text))
     names = {account: f"the {label} key" for account, label in LABELS.items()}
+    names.update(codex="Codex on the ChatGPT login", agy="agy on the Google login")
     names["plan"] = "the plan login"
     for step in STEPS:
         if step not in options:

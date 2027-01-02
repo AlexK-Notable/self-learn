@@ -202,9 +202,9 @@ _TABLE: dict[str, Plain] = {
         "on a key. Anthropic can charge for usage credits after your plan runs out if you enabled them. "
         "Self-learn cannot limit those credits.", cost="yes"),
     "accounts.opened": _p("accounts", "Jobs tried on other models",
-        "You choose which short jobs OpenAI or Google may answer after you compare trial answers with "
+        "You choose which short jobs other accounts may answer after you compare trial answers with "
         "Claude’s. A trial sends up to 30 recorded exchanges containing your conversations to the company you "
-        "name and costs money on that key. You record your judgement when you approve the model for the job. "
+        "name and uses subscription allowance or costs money on an API key. You record your judgement when you approve the model for the job. "
         "If you leave this empty, Claude answers all short jobs.", cost="yes"),
     "accounts.gemini_paid_project": _p("accounts", "The Gemini key belongs to a paid project",
         "Self-learn can ask Google for answers only after you confirm in Google AI Studio that billing is on "
@@ -224,6 +224,30 @@ _TABLE: dict[str, Plain] = {
         "estimate. At the limit its work goes to the next account. With 0 it never uses the key for answers. "
         "A limit set at Google itself is the safest stop. The weekly search’s embeddings have a limit of their own.",
         cost="yes"),
+    "accounts.openrouter_monthly_usd": _p("accounts", "Monthly limit for OpenRouter",
+        "Self-learn can spend up to this many US dollars each calendar month (UTC) on your OpenRouter API key. "
+        "Zero keeps it off. Failed calls still count at their highest expected cost. Set a cap on the key too.",
+        cost="yes"),
+    "accounts.openrouter_destination": _p("accounts", "Model and company at OpenRouter",
+        "Self-learn sends private text through OpenRouter to one company. Use meta/muse-ember-1.1~google-vertex/global "
+        "for Google. Leave empty to keep this route closed. Each job needs a trial for this pair."),
+    "accounts.openrouter_account_checked": _p("accounts", "When you checked OpenRouter",
+        "Before sharing conversations, check the workspace and key. Turn off default and locked plugins, Broadcast "
+        "exports for this key, input and output logging, classifiers, use of inputs and outputs in both privacy "
+        "settings, redacting guardrails, your own Google key and shadow copies. Screening and sampling still occur. "
+        "Enter the date you confirmed all eight checks (YYYY-MM-DD, UTC). Clear it before changing accounts or keys."),
+    "accounts.codex_program": _p("accounts", "Codex program",
+        "Give the full path to Codex to let short jobs use your ChatGPT allowance. Run accounts prove codex "
+        "after setup and after each update. Until it passes, self-learn skips Codex."),
+    "accounts.codex_home": _p("accounts", "Private folder for Codex",
+        "Give the full path to a separate folder only you can open. Sign in there once for self-learn. "
+        "Never copy or link your everyday sign-in."),
+    "accounts.agy_program": _p("accounts", "Antigravity program",
+        "Give the full path to agy to let short jobs use your Google allowance. Leave it empty pending your "
+        "decision on Google’s terms and data controls. Run accounts prove agy after setup and updates."),
+    "accounts.agy_home": _p("accounts", "Private folder for agy",
+        "Give the full path to a separate folder only you can open, with its own Google sign-in and the "
+        "one-answer agent. Check that it uses the intended plan before sharing private conversations."),
     "accounts.share_mode": _p("share", "Keep a record of the share-out",
         "With “observe”, self-learn writes down which account each piece of the night's work would have gone to, and "
         "with “off” it writes nothing down."),
