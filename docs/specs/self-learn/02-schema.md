@@ -7891,7 +7891,9 @@ money. Three rules stand above the rest:
    The agent jobs stay on the login and embeddings keep their own limit, whatever the order says.
 3. **Doubt closes a paid route.** An unreadable setting, record or usage report never opens one or gives money back.
 
-The code is a new package, `self_learn/accounts/`. It imports neither `portrait` nor `occasions`.
+Self-learn calls `self_learn.accounts.route.answer`. Its one-answer loop, prices, booking rules, HTTPS clients and
+stream decoders live in the sibling package `model_routing`. The library imports no self-learn code. The table names
+self-learn's entry points, including the ones that now delegate to the library. The ledger lock must be free at dispatch.
 
 | Module | Holds |
 |---|---|
@@ -7903,7 +7905,8 @@ The code is a new package, `self_learn/accounts/`. It imports neither `portrait`
 | `rests.py` | which account or model is left alone, until when and why |
 | `claude.py` | one tool-free answer through Claude Code, on the login or the key |
 | `https.py`, `openai.py`, `gemini.py` | one tool-free answer over HTTPS |
-| `route.py` | the policy, what closes a route, `answer` |
+| `route.py` | the settings snapshot, trial and ledger checks, `answer` and its refusal receipt |
+| `bridge.py` | application services, including approvals, credentials, monthly files, native sessions and usage recording |
 | `additions.py` | what a step tells the models of one account on top of its instructions *(S-301)* |
 | `exchanges.py`, `trials.py` | private examples, expiry and the trial command |
 | `approvals.py` | the check against a trial and the local approval |
@@ -8491,6 +8494,23 @@ once to see its test fail.
    the oldest.
 10. **Database.** Version 1 with rows in every table opens as version 2 with the same rows, and waiting files of both
     versions are added. `occasions.route: api` and an old limit work unchanged, and this month's total still counts.
+
+#### The routing library *(S-NEXT-core)*
+
+A route names a choice for a job. A driver names the program or API used for one attempt. A payer identifies a login
+or key and a pool identifies the credit it uses. A program supplies the permitted destinations, exact models and order.
+Installing a driver opens no route. Existing openings keep their scope. The Anthropic key still runs Claude Code.
+Codex on the ChatGPT login, agy on the Google login and OpenRouter by key have reserved driver names only.
+
+`Router.run` accepts one answer, a job with specified tools or a request to rank, score or choose. Only one answer
+runs. The others return `tools-not-installed` or `decision-not-installed` before a key lookup, booking or launch.
+No tool or decision request can become a text call. Agent sessions, embeddings and the local ranking command keep
+their current runners.
+
+Each result carries the attempts in order, with skips, sends, known models, usage, charges and outstanding holds.
+A missing amount means unknown. The caller still validates the answer. Self-learn keeps its existing answer and
+failure types and records only actual work in the usage database. The locked monthly files above remain the sole
+authority for spending. A second program must not book against the same credit independently.
 
 #### Build order
 

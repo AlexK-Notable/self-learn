@@ -34,7 +34,8 @@ your say.
 
 ## How one call is routed
 
-`route.py` is the only place that retries a send.
+`route.answer` passes each request through `bridge.py` to the
+[shared router](../../model_routing/README.md). Its loop owns retries.
 
 1. Take the accounts in order and skip any that cannot be used: no key,
    month's limit reached, resting after a refusal (`rests.py`), or the
@@ -57,7 +58,8 @@ is not sent.
 
 | File | What it does |
 |---|---|
-| `route.py` | Chooses the account for a call, retries, falls back |
+| `route.py` | Accepts the job and returns its answer or refusal |
+| `bridge.py` | Supplies settings, approval checks, credentials, spending records, usage and Claude sessions to the router |
 | `claude.py` | One attempt on Claude, by login or by key |
 | `openai.py` | One attempt on OpenAI's API, text only |
 | `gemini.py` | One attempt on Gemini's API, text only |
