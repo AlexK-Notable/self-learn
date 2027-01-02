@@ -4,7 +4,9 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Literal
 
-from .drivers import claude, gemini, openai
+from .drivers import claude
+from .drivers import gemini
+from .drivers import openai
 from .ports import Driver
 from .types import value
 
@@ -15,6 +17,10 @@ class DriverSpec:
     run: Driver | None = None
     native: bool = False
     capability: Literal["one", "decision"] = "one"
+    hosts: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        object.__setattr__(self, "hosts", tuple(self.hosts))
 
 
 ROUTES = MappingProxyType({
@@ -33,8 +39,8 @@ BUILTINS = MappingProxyType({
     "claude-login": DriverSpec(payment="subscription", run=claude.run, native=True),
     "claude-key-compat": DriverSpec(payment="api", run=claude.run, native=True),
     "anthropic-messages": DriverSpec(payment="api"),
-    "openai-responses": DriverSpec(payment="api", run=openai.run),
-    "gemini-interactions": DriverSpec(payment="api", run=gemini.run),
+    "openai-responses": DriverSpec(payment="api", run=openai.run, hosts=("api.openai.com",)),
+    "gemini-interactions": DriverSpec(payment="api", run=gemini.run, hosts=("generativelanguage.googleapis.com",)),
     "codex-login": DriverSpec(payment="subscription"),
     "agy-login": DriverSpec(payment="subscription"),
     "openrouter-chat": DriverSpec(payment="api"),

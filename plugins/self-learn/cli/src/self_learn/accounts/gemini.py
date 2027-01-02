@@ -4,9 +4,10 @@ from collections.abc import Callable
 
 from model_routing.drivers import gemini
 from model_routing.drivers.gemini import Interactions
+from model_routing.registry import BUILTINS, ROUTES
+from model_routing.transport import destinations
 
 from . import https, keys, money
-from .errors import CallFailed
 
 
 def send(
@@ -19,15 +20,9 @@ def send(
     on_event: Callable[[dict], None] | None = None,
     on_send: Callable[[], None] | None = None,
 ) -> https.Reply:
-    if len(instructions.encode()) + len(prompt.encode()) > token.size:
-        raise CallFailed("The request exceeds its booking.")
-    if keys.contains(instructions) or keys.contains(prompt):
-        raise CallFailed("A held API key occurs in the request.")
-    key = keys.get(keys.GEMINI)
-    if not key or not money.booked(token, "gemini"):
-        raise CallFailed("This call has no booking or API key.", environment=True)
-    money.take(token, "gemini")
-    return gemini.send(
-        token.model, key, keys.Stream(), instructions, prompt, wants_json=wants_json,
-        deadline=deadline, on_event=on_event, on_send=on_send,
-    )
+    key = money.take_web(token, "gemini", instructions, prompt)
+    with destinations(BUILTINS[ROUTES["gemini"]].hosts):
+        return gemini.send(
+            token.model, key, keys.Stream(), instructions, prompt, wants_json=wants_json,
+            deadline=deadline, on_event=on_event, on_send=on_send,
+        )

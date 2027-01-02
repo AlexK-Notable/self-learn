@@ -16,13 +16,39 @@ import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from .redaction import Stream as Scrubber
+
+
+# Scope the shared opener to one driver, including the compatibility clients.
+_hosts: ContextVar[tuple[str, ...]] = ContextVar("driver_hosts", default=())
+
+
+@contextmanager
+def destinations(hosts: tuple[str, ...]) -> Iterator[None]:
+    token = _hosts.set(hosts)
+    try:
+        yield
+    finally:
+        _hosts.reset(token)
+
+
+class UndeclaredHost(ValueError):
+    pass
+
+
+def _destination(url: str) -> SplitResult:
+    dest = urlsplit(url)
+    if (dest.scheme != "https" or not dest.hostname or dest.hostname not in _hosts.get()
+            or dest.username is not None or dest.port not in (None, 443)):
+        raise UndeclaredHost("The driver has not declared this HTTPS destination.")
+    return dest
 
 
 def remaining(deadline: float) -> float:
@@ -108,9 +134,8 @@ def open_response(
 ) -> Iterator[http.client.HTTPResponse]:
     if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
         raise RuntimeError("refusing a real connection under pytest")
-    dest = urlsplit(url)
-    if dest.scheme != "https" or dest.hostname not in ("api.openai.com", "generativelanguage.googleapis.com"):
-        raise ValueError("unknown provider")
+    dest = _destination(url)
+    assert dest.hostname is not None
     conn = _Connection(dest.hostname, deadline)
     try:
         with _post(conn, dest.path, headers, body, deadline, reply) as response:
@@ -302,10 +327,13 @@ def send(
     reply.on_send = on_send
     try:
         remaining(deadline)
+        _destination(url)  # Reject before calling even an injected opener.
         with open_response(
             url, {"Content-Type": "application/json", "Accept": "text/event-stream", **headers}, body, deadline, reply
         ) as response:
             reason = stream.read(response, deadline)
+    except UndeclaredHost:
+        reason = "undeclared-host"
     except TimeoutError:
         reason = "timed-out"
     except (OSError, http.client.HTTPException):

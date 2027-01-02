@@ -383,6 +383,19 @@ def take(token: Token, account: str) -> None:
         raise CallFailed("This call was not booked.", environment=True)
 
 
+def take_web(token: Token, account: str, instructions: str, prompt: str) -> str:
+    """Check the final web request before consuming its one-use token."""
+    if len(instructions.encode()) + len(prompt.encode()) > token.size:
+        raise CallFailed("The request exceeds its booking.")
+    if keys.contains(instructions) or keys.contains(prompt):
+        raise CallFailed("A held API key occurs in the request.")
+    key = keys.get(keys.ACCOUNT[account])
+    if not key or not booked(token, account):
+        raise CallFailed("This call has no booking or API key.", environment=True)
+    take(token, account)
+    return key
+
+
 def reserve(
     home: Path | str,
     job: str,

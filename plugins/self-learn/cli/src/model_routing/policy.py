@@ -24,6 +24,7 @@ ACCOUNT = (
 TRANSIENT = ("lost", "busy")
 
 WORDS = {
+    "undeclared-host": "The driver has not declared this HTTPS destination.",
     "cancelled": "The request was cancelled.",
     "policy": "the settings could not be used",
     "no-key": "no key is set",

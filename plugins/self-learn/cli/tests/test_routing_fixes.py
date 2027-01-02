@@ -64,3 +64,64 @@ def test_overage_before_launch_error(home, monkeypatch):
         ask_one(home)
     held = rests.active(home, "plan", "sonnet", time.time())
     assert held and held.reason == "out-of-usage" and held.until == reset
+
+
+def test_web_booking_guards(home, monkeypatch):
+    from self_learn.accounts import https, keys, money, openai
+    from test_accounts_money import DAY, OPEN
+
+    monkeypatch.setenv(keys.OPENAI, "synthetic-value")
+    monkeypatch.setattr(https, "open_response", lambda *args: pytest.fail("unexpected send"))
+    token = money.reserve(home, "reader", OPEN, 80, DAY, account="openai")
+
+    def send(prompt):
+        openai.send(token, "read", prompt, wants_json=False, deadline=time.monotonic() + 3)
+
+    with pytest.raises(CallFailed, match="held API key"):
+        send("synthetic-value")
+    assert money.booked(token, "openai")
+    money.take(token, "openai")
+    with pytest.raises(CallFailed, match="booking"):
+        send("question")
+
+
+def test_driver_hosts(monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    import model_routing as mr
+    from model_routing import redaction, transport
+    from test_routing_contract import WORK
+
+    opened = []
+
+    @contextmanager
+    def fake(url, headers, body, deadline, reply):
+        opened.append(url)
+        reply.sent = True
+        yield SimpleNamespace(status=302, headers={"Location": "https://elsewhere.invalid"}, read=lambda n: b"{}")
+
+    monkeypatch.setattr(transport, "open_response", fake)
+
+    def run(call):
+        stream = transport.Stream(call.binding.model, None, redaction.Stream(()))
+        return transport.send(stream, call.one.prompt, {}, {}, call.deadline, call.on_send)
+
+    policy = SimpleNamespace(
+        read=lambda work: mr.Policy(order=("demo",)),
+        resolve=lambda work, route: mr.Binding(route=route, driver="demo", payer="test", pool="test",
+                                               model="demo", payment="subscription"),
+        instructions=lambda one, route: one.instructions,
+    )
+    privacy = SimpleNamespace(permits=lambda *args: True, sensitive=lambda *args: False, redact=lambda text: text)
+    spec = mr.DriverSpec(payment="subscription", run=run, hosts=("demo.invalid",))
+    router = mr.Router(mr.Ports(policy=policy, privacy=privacy), mr.Registry({"demo": spec}))
+
+    def call(url):
+        return router.run(mr.One(work=WORK, instructions="", prompt=url))
+
+    allowed = "https://demo.invalid/post"
+    assert call(allowed).report.sends == 1
+    denied = call("https://api.openai.com/post")
+    assert denied.code == "undeclared-host" and denied.report.sends == 0
+    assert opened == [allowed]

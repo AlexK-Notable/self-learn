@@ -12,7 +12,7 @@ from . import prices
 from .policy import ACCOUNT, CLAUDE, TRANSIENT, WORDS, Totals, rest, when
 from .ports import Denial, Dispatch, NativeResult, Permit, Policy, Ports, Rest, Settlement
 from .registry import DriverSpec, Registry
-from .transport import Reply
+from .transport import Reply, destinations
 from .types import (
     Attempt, Binding, Decision, Failure, Hooks, One, Report, Success, Text, Tools, Usage, Work, ids, valid,
 )
@@ -341,7 +341,8 @@ class Invocation:
             if funds and not driver.native:
                 funds.take(permit, binding)
             assert driver.run is not None
-            result = driver.run(call)
+            with destinations(driver.hosts):
+                result = driver.run(call)
             if isinstance(result, NativeResult):
                 reply, settled = result.reply, result.settled
             else:
@@ -399,7 +400,7 @@ class Invocation:
         if reason == "timed-out":
             words = f"The model did not answer within {self.work.timeout_s:g} seconds."
         self.notes[route] = words.rstrip(".") + when(until)
-        if self.visible or reason in ("bad-request", "timed-out"):
+        if self.visible or reason in ("bad-request", "timed-out", "undeclared-host"):
             return self.failure(reason, words, account_fault)
         if not account_fault:
             if route in CLAUDE or not any(a in CLAUDE and a not in self.visited for a in rules.order):

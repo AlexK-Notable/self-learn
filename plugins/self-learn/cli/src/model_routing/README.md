@@ -99,10 +99,17 @@ Never start another spending counter against the same money.
 
 For an application driver pass a new ID and `DriverSpec` to `Registry` as above.
 For a built-in, add one file under `drivers/` with a `run(call: Dispatch)`
-function. In `registry.py` import that function and set the corresponding
-entry's `run`. The reserved entries `codex-login`, `agy-login` and
+function. Give the module its own import line in `registry.py` and set the
+entry's `run`. For an HTTPS driver also set `hosts` on that same entry,
+for example `DriverSpec(payment="api", run=example.run, hosts=("api.example.org",))`.
+Use exact hostnames without schemes or paths. The reserved entries `codex-login`, `agy-login` and
 `openrouter-chat` have no runner yet. Installing one grants no permission.
 Keep optional imports inside the selected driver.
+
+Use `transport.send(stream, url, headers, body, call.deadline, call.on_send)`
+inside the runner. The shared client accepts HTTPS to the active driver's
+declared hosts only. It returns `undeclared-host` without dispatch for other
+destinations and follows no redirects. The default host list is empty.
 
 Send once, honor `call.deadline`, call `on_send` at dispatch and pass only
 scrubbed deltas to `on_event` when present. Return a `Reply` with the observed

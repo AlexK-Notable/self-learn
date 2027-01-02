@@ -179,13 +179,7 @@ class Services(mr.Clock):
         self.outcome = None
         if self.req.trial:
             self.req.trial.start(self.trial_amount)
-        token = self._token(permit)
-        instructions = self.instructions_for_send
-        if len(instructions.encode()) + len(self.req.prompt.encode()) > token.size:
-            raise CallFailed("The request exceeds its booking.")
-        if keys.contains(instructions) or keys.contains(self.req.prompt):
-            raise CallFailed("A held API key occurs in the request.")
-        money.take(token, binding.route)
+        money.take_web(self._token(permit), binding.route, self.instructions_for_send, self.req.prompt)
 
     def release(self, permit: mr.Permit, proof: str) -> None:
         money.release(self.home, self._token(permit))
