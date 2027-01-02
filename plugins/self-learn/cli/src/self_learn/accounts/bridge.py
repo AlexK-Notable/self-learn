@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 import model_routing as mr
+from model_routing import booking
 from model_routing.policy import CLAUDE
 from model_routing.redaction import Stream
 from model_routing.registry import ROUTES
@@ -18,10 +19,26 @@ from .. import invocation, settings, usage
 from ..invocation import failure_class
 from ..scan import scan
 from ..usage import db, record
-from . import additions, claude, exchanges, keys, money, prices, rests, route
+from . import additions, claude, exchanges, keys, money, observe, prices, rests, route
 from .errors import CallFailed
 
 T = TypeVar("T")
+
+
+def qualifying(home: Path, req: route.Ask) -> list[observe.Route]:
+    """The routes that may answer *req* now, in order, each with the model and
+    the amount that a booking there would hold. For the record of the share-out."""
+    found = []
+    for choice, size in Services(home, req).invocation(False).preview():
+        if choice.payment == "subscription":
+            found.append(observe.Route(choice.route, choice.model, pool=choice.pool))
+            continue
+        try:
+            price, worst = booking.bound(choice.route, choice.model, size, req.now())
+        except ValueError:  # no known price: no booking either
+            continue
+        found.append(observe.Route(choice.route, price.model, usd=worst, pool=choice.pool))
+    return found
 
 
 class Services(mr.Clock):

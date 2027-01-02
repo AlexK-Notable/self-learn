@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from ruamel.yaml import YAMLError
 
-from model_routing import Failure, Text
+from model_routing import Attempt, Failure, Text
 from model_routing.policy import CLAUDE as _CLAUDE, Totals, when as _when
 
 from .. import config, gitops, invocation, settings, usage
@@ -55,6 +55,31 @@ def allowance(take: Before, halt: threading.Event | None = None, *, release: Fut
         _release.reset(followers)
         _before.reset(token)
         _halt.reset(event)
+
+
+@dataclass(frozen=True)
+class Listed:
+    """Where a request sits in the list its caller sends: its *position* from
+    zero, of *total*, in the list named *batch*. *prompt* gives the prompt at
+    any position. Only the record of the share-out asks (`observe.py`)."""
+
+    position: int
+    total: int
+    batch: str
+    prompt: Callable[[int], str]
+
+
+_listed: ContextVar[Listed | None] = ContextVar("listed", default=None)
+
+
+@contextmanager
+def listed(position: int, total: int, batch: str, prompt: Callable[[int], str]):
+    """Around the one request of a list that is asked inside."""
+    token = _listed.set(Listed(position, total, batch, prompt))
+    try:
+        yield
+    finally:
+        _listed.reset(token)
 
 
 @dataclass
@@ -237,10 +262,19 @@ def _manual_probe(account: str) -> bool:
 
 
 def _answer(home: Path, req: Ask) -> Answer:
+    from . import observe
+
+    # Outside the call itself, so that its time limit and its duration are its own.
+    with observe.asking(home, req, _listed.get()) as attempts:
+        return _ask(home, req, attempts)
+
+
+def _ask(home: Path, req: Ask, attempts: list[Attempt]) -> Answer:
     from .bridge import Services
 
     host = Services(home, req)
     run = host.invocation(req.step not in _TEXT if req.wants_json is None else req.wants_json)
+    run.attempts = attempts
     result = run.run()
     totals = run.totals
     if isinstance(result, Failure):

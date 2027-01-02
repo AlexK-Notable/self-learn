@@ -3,16 +3,21 @@ happened (02 §3a.22, "Watching a share-out").
 
 It only watches. The fixed order decides every real call; nothing here books
 money, counts toward a limit, sends a request to a model or answers a caller.
-Two things are called from outside:
+The background service puts a night around its scheduled work (`serve.py`):
 
-    with observe.night(home, work_date):        # around a pass of scheduled jobs
+    with observe.passing():                     # around a pass over the jobs
         for job in due:
             with observe.night(home, work_date):    # and around each job in it
                 job.run()
 
-The outer one reads the allowances as the night's work begins and ends. The
-inner one only reads them again when the last look has become old, so that the
-job's first request finds a current one. Put none around an idle pass.
+The first job opens the night and the end of the pass closes it; the allowances
+are read at both. Each later job only has them read again when the last look has
+become old, so that its first request finds a current one. A pass in which
+nothing is due leaves no trace.
+
+The entry point of every one-answer call (`route.py`) puts :func:`asking` around
+the call, which asks the router for the routes that qualify (`bridge.qualifying`)
+and uses:
 
     observe.block(home, job="occasions", step="occasions.read", request=tag.request,
                   routes=lambda: [observe.Route("plan", model),
@@ -20,7 +25,7 @@ job's first request finds a current one. Put none around an idle pass.
     ...                                         # the real call, as always
     observe.block(home, job="occasions", step="occasions.read", request=tag.request, answered="openai", paid=0.04)
 
-:func:`block` is the one function for the call path: once before the send, with
+:func:`block` is called twice: once before the send, with
 the routes that qualify in the owner's order and the most each would cost in US
 dollars (a subscription has no cost), and once after it with the route that
 answered, or ``"none"``, and in *paid* what that route really charged for the
@@ -78,7 +83,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from model_routing import allowances, share
 from model_routing.allowances import Amount
@@ -89,7 +94,12 @@ from ..primitives import fsops, procs
 from ..usage import context, db as usage_db
 from . import money
 
-__all__ = ["Route", "Seat", "block", "night"]
+if TYPE_CHECKING:
+    from model_routing import Attempt
+
+    from .route import Ask, Listed
+
+__all__ = ["Route", "Seat", "asking", "block", "night", "passing"]
 
 #: The longest a job may be held up by another writer of the record.
 _BUSY_SECS = 0.5
@@ -184,6 +194,8 @@ class _Night:
 
 _guard = threading.Lock()
 _open: _Night | None = None
+#: Inside :func:`passing`: the night its first job opened, if one did.
+_passing: list[_Night] | None = None
 _lost = 0
 
 
@@ -249,6 +261,15 @@ def _record(home: Path, work_date: str | None = None, *, wait: float = _BUSY_SEC
                 with suppress(FileNotFoundError):
                     os.replace(f"{path}{tail}", f"{path}.damaged{tail}")
         raise
+
+
+@contextmanager
+def _reading(home: Path) -> Iterator[sqlite3.Connection]:
+    """The record as it is at one moment, for a look that changes nothing."""
+    with closing(sqlite3.connect(f"{_path(home).absolute().as_uri()}?mode=ro", uri=True, timeout=_PATIENT_SECS)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        yield db
 
 
 def _watching(home: Path) -> bool:
@@ -464,10 +485,35 @@ def _end(home: Path, work_date: str) -> None:
 
 
 @contextmanager
+def passing() -> Iterator[None]:
+    """One pass over the scheduled jobs. The first :func:`night` inside stays
+    open until the pass is over, so a pass that runs no job leaves no trace."""
+    global _open, _passing
+    opened: list[_Night] = []
+    with _guard:
+        _passing = opened
+    try:
+        yield
+    finally:
+        with _guard:
+            _passing = None
+            _open = None if opened else _open
+        for here in opened:
+            _close(here)
+
+
+def _close(here: _Night) -> None:
+    try:
+        _end(here.home, here.work_date)
+    except Exception:  # noqa: BLE001 -- watching never fails a job
+        _gone()
+
+
+@contextmanager
 def night(home: Path | str, work_date: str) -> Iterator[None]:
-    """A pass of scheduled jobs that belongs to the night of *work_date*. Inside
-    another one it only sees to it that the last look is not old. Nothing that
-    goes wrong here reaches the jobs, and what they raise passes through."""
+    """One scheduled job, or several, that belong to the night of *work_date*.
+    Inside another one it only sees to it that the last look is not old. Nothing
+    that goes wrong here reaches the jobs, and what they raise passes through."""
     global _open
     mine = False
     try:
@@ -480,7 +526,10 @@ def night(home: Path | str, work_date: str) -> Iterator[None]:
         elif _watching(place) or "mode" in settings.share_rules(place)[1]:  # an unusable mode is off, and says so
             if _begin(place, work_date, inside=False):
                 with _guard:
-                    _open, mine = _Night(place, work_date), True
+                    _open = _Night(place, work_date)
+                    mine = _passing is None
+                    if _passing is not None:
+                        _passing.append(_open)
     except Exception:  # noqa: BLE001 -- watching never fails a job
         _gone()
     try:
@@ -489,10 +538,7 @@ def night(home: Path | str, work_date: str) -> Iterator[None]:
         if mine:
             with _guard:
                 _open = None
-            try:
-                _end(Path(home), work_date)
-            except Exception:  # noqa: BLE001
-                _gone()
+            _close(_Night(Path(home), work_date))
 
 
 # ------------------------------------------------------------------ the block
@@ -613,6 +659,41 @@ def _written(ask: share.Ask, dealt: Mapping[str, Fraction], rates: share.Rates, 
         "points_per_request": {pool: str(n) for pool, n in rates.points.items()},
         "part_of_highest_cost": {route: str(n) for route, n in rates.cost.items()},
     })
+
+
+def last_night(home: Path, tonight: str) -> tuple[bool, str]:
+    """Whether all is well with the record of the newest night, *tonight* at the
+    latest, and a line about it. Only reads."""
+    rules, bad = settings.share_rules(home)
+    if "mode" in bad:
+        return False, "Not recording: accounts.share_mode holds something else than off or observe."
+    if rules["mode"] != "observe":
+        return True, "Switched off (accounts.share_mode)."
+    try:
+        if not _path(home).exists():
+            return True, "No night has been recorded yet."
+        with _reading(home) as db:
+            night_ = db.execute("SELECT * FROM nights ORDER BY work_date DESC LIMIT 1").fetchone()
+            if night_ is None:
+                return True, "No night has been recorded yet."
+            day = night_["work_date"]
+            requests = db.execute("SELECT count(*) FROM requests WHERE work_date = ?", (day,)).fetchone()[0]
+            readings = Counter(row["reason"] if row["status"] == "missing" else None
+                               for row in db.execute("SELECT status, reason FROM readings WHERE work_date = ?", (day,)))
+    except (sqlite3.Error, OSError):
+        return False, "The record cannot be read."
+    late = day < tonight
+    said = [f"The night of {tonight} has no record. The last one that has:"] if late else []
+    if night_["off"] is not None:
+        return False, " ".join([*said, f"Night of {day} not recorded: {night_['off']}."])
+    missing = {why.replace("-", " "): n for why, n in readings.items() if why is not None}
+    why = f" ({', '.join(f'{name}: {n}' for name, n in sorted(missing.items()))})" if missing else ""
+    said.append(f"Night of {day} recorded, {requests} request{'' if requests == 1 else 's'}. "
+                f"{sum(missing.values())} of {readings.total()} allowance readings missing{why}.")
+    if night_["lost"]:
+        said.append(f"{night_['lost']} thing{'' if night_['lost'] == 1 else 's'} could not be saved.")
+    # Without a program of the owner's there is nothing that could have been read.
+    return not late and not night_["lost"] and not missing.keys() - {"no program"}, " ".join(said)
 
 
 class Unknown(ValueError):
@@ -774,6 +855,39 @@ def block(home: Path | str, *, job: str, step: str, request: str, routes: Callab
         _gone()
 
 
+@contextmanager
+def asking(home: Path, req: Ask, listed: Listed | None = None) -> Iterator[list[Attempt]]:
+    """Around one real request on its way through the fixed order
+    (:func:`.route.answer`): :func:`block` before it and after it. The router puts
+    its attempts in the list this gives. What a person asked for and a trial are
+    no part of a night."""
+    attempts: list[Attempt] = []
+    with _guard:
+        here = _open
+    run = context.current()
+    if here is None or run is None or req.trial or req.by_hand:
+        yield attempts
+        return
+
+    def routes(position: int | None = None) -> list[Route]:
+        from .bridge import qualifying  # late: it needs this module
+
+        if listed is None or position is None or position == listed.position:
+            return qualifying(home, req)
+        return qualifying(home, replace(req, prompt=listed.prompt(position)))
+
+    seat = None if listed is None else Seat(listed.position, listed.total, listed.batch)
+    # A correction is a further send under the number the router goes on from.
+    work = dict[str, Any](job=run.job, step=req.step, request=req.tag.request, part=req.tag.progress.attempts + 1, seat=seat)
+    block(home, **work, routes=routes)
+    try:
+        yield attempts
+    finally:
+        last = attempts[-1] if attempts and attempts[-1].disposition == "answered" else None
+        block(home, **work, answered=last.route if last else "none",
+              paid=None if last is None or last.charged_usd is None else float(last.charged_usd))
+
+
 # ------------------------------------------------------------- a night again
 
 
@@ -805,9 +919,7 @@ def again(home: Path, points: Mapping[str, Fraction], cost: Mapping[str, Fractio
     """The recorded nights dealt again. Only reads the record. Each block starts
     from the rates saved with it; *measured* ratios replace its costs, and *points*
     and *cost* replace whatever they name."""
-    with closing(sqlite3.connect(f"{_path(home).absolute().as_uri()}?mode=ro", uri=True, timeout=_PATIENT_SECS)) as db:
-        db.row_factory = sqlite3.Row
-        db.execute("BEGIN")
+    with _reading(home) as db:
         nights = db.execute("SELECT * FROM nights WHERE work_date BETWEEN ? AND ? ORDER BY work_date", (since, until)).fetchall()
         rows = db.execute("SELECT r.*, d.step, d.chosen, d.reason FROM requests r JOIN deals d ON d.id = r.deal "
                           "WHERE r.work_date BETWEEN ? AND ? ORDER BY r.id", (since, until)).fetchall()

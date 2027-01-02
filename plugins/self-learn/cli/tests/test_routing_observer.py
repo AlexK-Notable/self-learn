@@ -645,15 +645,6 @@ def everything(home):
             if p.is_file() and not p.name.startswith("share.sqlite3")}
 
 
-def watched(home, tag):
-    """One real call with the observer around it, as the call path will use it."""
-    put_in = lambda **more: observe.block(home, job="occasions", step="occasions.read", request=tag.request, **more)  # noqa: E731
-    put_in(routes=lambda: [Route("plan", "sonnet"), Route("openai", OPEN, usd=prices.worst(OPEN, 20))])
-    answer = ask_one(home, tag=tag)
-    put_in(answered=answer.account)
-    return answer
-
-
 def test_it_books_nothing_and_counts_nothing(home, wire, monkeypatch):
     wire[0].append(OK)
     ask_one(home)  # so that there are books to change
@@ -685,7 +676,7 @@ def test_the_same_account_answers_whatever_is_recorded(home, wire, monkeypatch, 
     with observe.night(home, NIGHT):
         if state == "observe":
             say(home, printed(), phase="start")
-        answers = [watched(home, usage.Tag("occasions.read")) for _ in range(2)]
+        answers = [ask_one(home) for _ in range(2)]  # the real call path, which tells the record by itself
     assert [a.account for a in answers] == ["openai", "plan"] and seen == [OPEN] * 3 and len(session.specs) == 1
     assert [r[0] for r in rows(home, "account FROM call_routes WHERE result = 'answered' ORDER BY at")] == ["openai", "plan"]
     if state == "observe":

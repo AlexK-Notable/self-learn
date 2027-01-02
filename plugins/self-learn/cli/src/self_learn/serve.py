@@ -86,7 +86,7 @@ from . import hosts as hosts_mod
 from .overseer import notify as overseer_notify
 from .overseer import run as overseer_run
 from .occasions import job as occasions_job
-from .accounts import keys, payer, rests
+from .accounts import keys, observe, payer, rests
 from .portrait import job as user_model_job
 from .primitives import chrono, fsops, names, procs
 from .ledger import resolve_home
@@ -2009,7 +2009,9 @@ def run_one_job(
     actor = _JOB_ACTORS.get(job.name)
     with _RunningHeartbeat(cache_dir, pid=beat_pid, job=job.name, tick_secs=tick_secs) as heartbeat, (
         attribution.job(actor) if actor is not None else contextlib.nullcontext()
-    ), usage.run(job.name, home=home, started_by="host", work_date=_work_date(home, started, job=job.name, cache_dir=cache_dir)) as here:
+    ), usage.run(job.name, home=home, started_by="host", work_date=(
+        night := _work_date(home, started, job=job.name, cache_dir=cache_dir)
+    )) as here, (observe.night(home, night) if home is not None else contextlib.nullcontext()):
         # L6: counted while it runs, so the re-exec on new code can never
         # replace this process in the middle of a job.
         _jobs_in_flight += 1
@@ -2444,7 +2446,9 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
         only_asked = requested and miner.miner_enabled(home)
         return only_asked
 
-    with _worker_autokick_disabled():
+    # S-316: the pass is one night to the record of the share-out, opened by the
+    # first job that runs; a pass with nothing due leaves no trace there.
+    with _worker_autokick_disabled(), observe.passing():
         if _due_or_hold(
             "mine",
             home,
