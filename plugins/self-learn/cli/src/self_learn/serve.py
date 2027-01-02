@@ -2696,8 +2696,8 @@ def _fingerprint(code: str | None, env: str | None) -> str | None:
 
 
 def code_fingerprint(root: Path | None = None) -> str | None:
-    """A hash of every Python source file under the package *root* (default:
-    the one this process runs), by relative path and CONTENT. A landing
+    """Hash the Python sources of the host package and its model_routing
+    sibling by package, relative path and CONTENT. A landing
     (a new `HEAD`) and an uncommitted edit both change it; a commit that
     changes no file, or a touch, does not. `None` when the tree cannot be
     read, which never triggers a re-exec. About 4 MB of source; a few
@@ -2705,16 +2705,19 @@ def code_fingerprint(root: Path | None = None) -> str | None:
     base = root if root is not None else _code_root()
     digest = hashlib.sha256()
     try:
-        files = sorted(
-            p for p in base.rglob("*.py") if "__pycache__" not in p.relative_to(base).parts
-        )
-        for path in files:
-            digest.update(path.relative_to(base).as_posix().encode("utf-8"))
-            digest.update(b"\0")
-            digest.update(hashlib.sha256(path.read_bytes()).digest())
+        for package in (base, base.with_name("model_routing")):
+            files = sorted(
+                p for p in package.rglob("*.py") if "__pycache__" not in p.relative_to(package).parts
+            )
+            if package == base and not files:
+                return None
+            for path in files:
+                digest.update(path.relative_to(base.parent).as_posix().encode("utf-8"))
+                digest.update(b"\0")
+                digest.update(hashlib.sha256(path.read_bytes()).digest())
     except OSError:
         return None
-    return digest.hexdigest()[:16] if files else None
+    return digest.hexdigest()[:16]
 
 
 @dataclass

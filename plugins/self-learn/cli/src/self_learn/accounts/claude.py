@@ -117,6 +117,8 @@ def send(
     model = names[-1] if names else token.model
     reply = Reply(
         keys.clean(model),
+        actual_model=keys.clean(model) if names else None,
+        first_refusal=getattr(out, "first_refusal", False),
         sent=call.sent if call.tracks_send else getattr(out, "failure", None) not in ("not-found", "unavailable"),
         status=getattr(out, "api_status", None),
         reason=reason(out, paid),
