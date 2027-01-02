@@ -303,7 +303,7 @@ def _check(home: Path, account: str, path: Path, note: str | None) -> str:
         with _watch(candidate, None, "version"):
             version = _version(candidate, place, time.monotonic() + 5)
         marker = place / "marker"
-        marker.write_text(secrets.token_hex(16))
+        fsops.private_write(marker, secrets.token_hex(16))
         output = place / "output"
         # Relative to the launcher's empty work directory. No personal path
         # or marker contents appear in the prompts.

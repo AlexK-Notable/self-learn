@@ -326,10 +326,10 @@ def midway(code, **meta):
 
 
 @pytest.mark.parametrize("reply,reason,does", [
-    (http(402, limit_source="openrouter_credits", reason="weight_exceeds_budget"), "no-money", "moves on"),
-    (http(402), "no-money", "moves on"),
-    (http(403, limit_source="openrouter_key_limit", scope="key_limit"), "no-money", "moves on"),
-    (midway(402, error_type="payment_required"), "no-money", "moves on"),
+    (http(402, limit_source="openrouter_credits", reason="weight_exceeds_budget"), "no-money", "rests"),
+    (http(402), "no-money", "rests"),
+    (http(403, limit_source="openrouter_key_limit", scope="key_limit"), "no-money", "rests"),
+    (midway(402, error_type="payment_required"), "no-money", "rests"),
     (http(402, {"Retry-After": "3"}, limit_source="openrouter_in_flight_budget"), "busy", 3),
     (http(402, limit_source="openrouter_in_flight_budget"), "busy", "rests"),
     (http(401), "refused-key", "rests"),
@@ -364,7 +364,9 @@ def test_failures(app, reply, reason, does):
     assert app.waits == ([does] if waits else [])
     # A second send is the router's own, to the same company.
     assert len(app.sent) == (2 if waits else 1) and all(s == app.sent[0] for s in app.sent)
-    seconds = {"refused-key": 86400, "no-model": 3600}.get(reason, 600)
+    # A spent budget rests the account for a day when OpenRouter names no reset (S-319): each
+    # refused send keeps its booking, and repeated ones would use up the month.
+    seconds = {"refused-key": 86400, "no-money": 86400, "no-model": 3600}.get(reason, 600)
     assert app.rested == ([("openrouter", reason, MODEL if reason == "no-model" else None, seconds)]
                           if waits or does == "rests" else [])
     # "stops": no Claude route is left here. With one, all but bad-request and timed-out may go on to it.
