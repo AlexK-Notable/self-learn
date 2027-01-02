@@ -320,10 +320,16 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
                     first.setdefault(start, n)
                     openings[n] = start
 
+        def prefix(n: int) -> str | None:
+            return openings.get(n, "") if len(batches) > 1 else None
+
+        def prompt(n: int) -> str:
+            return _prompt(batches[n], lessons, prefix(n), lists.opened)
+
         def ask(n: int) -> call.Answer:
-            prefix = openings.get(n, "") if len(batches) > 1 else None
-            return call.answer(home, job="reader", name=f"reader-{run_id}-{n}", doctrine=shared,
-                               prompt=_prompt(batches[n], lessons, prefix, lists.opened), by_hand=by_hand, cache_prefix=prefix)
+            with route.listed(n, len(batches), run_id, prompt):
+                return call.answer(home, job="reader", name=f"reader-{run_id}-{n}", doctrine=shared,
+                                   prompt=prompt(n), by_hand=by_hand, cache_prefix=prefix(n))
 
         def take(n: int, answer: call.Answer) -> bool:
             pieces = batches[n]

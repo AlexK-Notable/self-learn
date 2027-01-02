@@ -96,6 +96,15 @@ def reserved(take: route.Before):
             raise
 
 
+def opened(prompt: str) -> str:
+    return f"{SESSION_OPENING}\n\n{prompt}"
+
+
+def listed(position: int, total: int, batch: str, prompt: Callable[[int], str]):
+    """:func:`.route.listed` for the *prompt* that :func:`answer` is given."""
+    return route.listed(position, total, batch, lambda n: opened(prompt(n)))
+
+
 def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, timeout: float,
            on_event: Callable[[dict], None] | None = None, before_send: route.Before | None = None,
            request: usage.Tag | None = None) -> str:
@@ -110,7 +119,7 @@ def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, time
         work.mkdir(parents=True, exist_ok=True)
         chosen = model(home, task)
         spec = invocation.SessionSpec(
-            surface="ask", prompt=f"{SESSION_OPENING}\n\n{prompt}", cwd=work, timeout=timeout,
+            surface="ask", prompt=opened(prompt), cwd=work, timeout=timeout,
             containment=invocation.containment_for(
                 "ask", allowed_tools="", read_roots=(str(work),), read_denied=ask.read_denied(home),
                 read_denied_names=attention_packet.SECRET_DENY.names,

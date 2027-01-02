@@ -16,6 +16,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .. import settings, usage
+from ..accounts import route
 from ..compilers import _body_sections
 from ..index import fts5, gemini, inputs, protocol, registry, rrf
 from ..mining import tools
@@ -192,11 +193,14 @@ def _ask_all(home, store, now, batches, doctrine, prompt, take, result, by_hand,
     names = [f"search-{'clues' if clues else 'judge'}-{uuid4().hex}" for _ in batches]
     failed = [False] * len(batches)
 
+    def text(n):
+        return doctrine.splitlines()[0] + "\n" + prompt(batches[n])
+
     def ask(n):
         try:
-            return call.answer(home, job="search" if clues else "judge", name=names[n], doctrine=doctrine, by_hand=by_hand,
-                               cache_prefix="" if not clues and min(limit, len(batches)) > 1 else None,
-                               prompt=doctrine.splitlines()[0] + "\n" + prompt(batches[n]))
+            with route.listed(n, len(batches), names[0], text):
+                return call.answer(home, job="search" if clues else "judge", name=names[n], doctrine=doctrine, by_hand=by_hand,
+                                   cache_prefix="" if not clues and min(limit, len(batches)) > 1 else None, prompt=text(n))
         except call.CallFailed as exc:
             failed[n] = not exc.environment
             raise
