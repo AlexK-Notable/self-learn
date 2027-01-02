@@ -8503,35 +8503,51 @@ fail or delay a job. The arithmetic is `model_routing/share.py`, which reads no 
 week. From that comes off the larger of the rise seen since the start, whoever caused it, and what was already given out
 on paper; the two can be the same work, so they are never added. A window that began again, or whose use fell by more
 than one point, gives nothing more that night. A window with nothing used has not begun, and providers then give a
-renewal time that moves with the clock, so only one in use can begin again. Without a believed reading at the start of
-the night a subscription takes no part. A five-hour window holds as well where it is reported (Google's must be), and
-Fable needs room in its own week and in the plan's. A credit gives what is left of its monthly limit, divided by the
-nights until it renews or up to a fixed amount. Its renewal day counts once the usage database covers the time since the
-last renewal; until then the calendar month (UTC) stands in. OpenRouter gives a fixed amount, as far as its balance and
-its key's own limit go.
+renewal time that moves with the clock, so only one in use can begin again. "The start" is the first good reading of the
+night: a request before it finds `no-baseline`. When the latest try to read a limit failed, the limit is unknown, whatever
+was known before, until a good reading comes; a reading still on its way is no failure. A five-hour window holds as well
+while it is reported (Google's must be), and Fable needs room in its own week and in the plan's. OpenRouter gives a fixed
+amount, as far as its balance and its key's own limit go.
 
-**The draw.** A route qualifies when its forecast fits every limit it draws on. Its weight is how many such requests it
-still has room for, by its tightest limit. Routes paid by one pool count once, by the first that fits. The SHA-256 of
+A key's credit gives what is left of its monthly limit, divided by the nights until it renews or up to a fixed amount.
+Spending counts from its renewal day only when the books are whole since then: the usage database kept its list of routes
+by that day, lost nothing since, has nothing waiting to be added and an estimate for every call, and no booking from
+before this calendar month is unsettled. Otherwise it counts over the calendar month (UTC). The night's first reading
+settles which, and the record says so (`basis`). With a renewal day, a booking nobody settled counts against what is left
+also when it is from an earlier month of the period.
+
+**The draw.** A block is weighed as a whole. A route qualifies when all of the block's requests can take it, with the same
+pool and model, when its forecast fits every limit it draws on, and when the highest cost of each single request fits what
+the credit still holds. Its weight is how many such blocks it still has room for, by its tightest limit. Routes paid by one pool count once, by the first that fits. The SHA-256 of
 `["share-v1", seed, scope, night, project, job, step, block]` as compact JSON, read as a fraction of the weights' sum in
-the order of the routes' names, picks one, so the same block always gets the same answer. Later requests of a block
-follow its first; one that no longer fits is `pin-lost`, never sent elsewhere. `user-model.distil` is one block for the
-whole night.
+the order of the routes' names, picks one, so the same block always gets the same answer. A caller that sends a list says where each request sits, and the list's
+blocks are dealt in its order whichever request comes first. Where a caller cannot say, requests are counted as they come.
+What joins a block after it was dealt, such as a correction, follows it to the same route, pool and model; when that no
+longer fits it is `pin-lost`, never sent elsewhere. `user-model.distil` is one block for the whole night.
 
 **What is assumed.** One request is taken to cost 0.05 points of any subscription's week and short window, which nobody
 has measured, and a credit to pay the highest possible cost. Every request weighed by the first is marked
-`uncalibrated`. Its inputs are kept with it, so `python -m self_learn.accounts.observe again --points plan=0.02 --cost
-openai=0.3` deals recorded nights again under other figures and changes nothing.
+`uncalibrated`. Its inputs are kept with it, so `python -m self_learn.accounts.observe again` deals recorded nights again
+and changes nothing. It starts from the rates saved with each block and refuses arithmetic it does not know. `--points
+plan=0.02` replaces the points for one request. `--cost openai=0.3` replaces the part of the highest cost a route is
+expected to charge (above 0, at most 1). `--cost measured` takes that part, for each route and step, from what the
+recorded calls were charged, and says how many calls each rests on.
 
 **Readings.** One when a night's scheduled work begins, one when it ends, and one when a request or a job comes and the
-last is older than `accounts.share_refresh_secs`. The program in `accounts.share_reader` runs with `--fresh`, without a
-shell, with a short list of environment variables and no key, for at most 90 seconds and 1 MiB. A process of its own runs
-it and saves the answer, so nobody waits. It prints one JSON object with `schema_version` 1 and `services`; whatever is
-missing, older than ten minutes (or twice the refresh setting), from the future or at odds with itself is unknown, with
-a reason. What is left of the keys comes from self-learn's own books, which are only read.
+last is older than `accounts.share_refresh_secs`. The program in `accounts.share_reader` must be a regular file of the
+user's own that nobody else may change. It runs with `--fresh`, without a shell, for at most 90 seconds and 1 MiB. A
+process of its own runs it and saves the answer, so nobody waits; both get a short list of environment variables and no
+key. It prints one JSON object with `schema_version` 1 and `services`; whatever is missing, from the future or at odds
+with itself is unknown, with a reason. A reading counts for ten minutes, or for twice the refresh setting up to an hour. What is left of the keys comes from self-learn's own books, which are only read.
 
 **The record** is `accounts/share.sqlite3` in the ledger's cache folder: `nights` (with the settings as they were when
-each began, which hold for all of it, and how many entries could not be saved), `readings`, `amounts` and `requests`. It
-keeps 90 nights. It holds no prompt, answer, output of the program or path; of a group's name only a hash.
+each began, which hold for all of it, and how many entries could not be saved), `readings`, `amounts`, `deals` (one for
+each block, and one for whatever joined it later) and `requests` (with the most each could cost and what it was charged).
+It keeps 90 nights. It holds no prompt, answer, output of the program or path; of a group's or list's name only a hash.
+
+**A value typed wrongly into config.yaml** does not become the default, which could mean more work than was written. It
+switches off what it belongs to: the record for `mode`, `block_requests` and `refresh_secs`, one account for its own
+numbers, the program for `reader`. The night, the block or the reading says why, and so does the settings page.
 
 The settings have a group of their own, **Sharing nightly work between accounts**. All are `accounts.share_*`, tier
 C, without environment or process override:
