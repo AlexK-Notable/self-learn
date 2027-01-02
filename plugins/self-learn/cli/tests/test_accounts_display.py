@@ -166,7 +166,7 @@ def test_doctor_one_line_for_all_jobs_in_order(home, monkeypatch, capsys):
     monkeypatch.setenv(keys.ANTHROPIC, "trial-example")
     assert cli.main(["doctor", "accounts"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 6
+    assert len(lines) == 9
     assert lines[-2] == "doctor: OK share-out — No night has been recorded yet."
     assert lines[-1] == "doctor: OK Every short job would use: the plan login, then the Anthropic key"
     assert not any(step in line for step in usage.context.ONE_TURN for line in lines)
