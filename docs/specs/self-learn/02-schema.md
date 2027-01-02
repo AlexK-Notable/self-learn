@@ -8515,30 +8515,38 @@ authority for spending. A second program must not book against the same credit i
 #### One answer on a separate login *(S-NEXT-logins)*
 
 The Codex and Antigravity CLI packages supply runners for a host to configure. The reserved registry entries
-remain empty. Neither runner can start by default. A host must first prove that the exact program, separate
-private home, account, model and effort use only the intended subscription, without overages or tools. It must
-check that proof at each attempt. The package READMEs give the checks. Use a fresh independent login, never a
-copy or link to everyday credentials. A refresh can replace the token. Only the provider's own program handles it.
+remain empty. Both need a private home. Codex needs its own fresh sign-in. Antigravity uses an explicit D-Bus
+address for a private file fallback or the existing desktop keyring. Verify which store it uses. Never copy or
+link credentials. On each attempt the host checks the proved program version, home and permissions and a record
+of proof for this setup and binding. Repeat the harmless checks in the package READMEs after upgrades or setup
+changes. Missing proof gives an unsent `launch-refused`. Check subscription, overages and tool containment
+independently. Neither stream establishes the payer or served model. Leave actual model and dollar amounts unknown.
 
-On Linux the launcher runs one absolute program with explicit arguments and environment, in a new process group.
-It writes the instructions and prompt to stdin, caps stdout and stderr together at 1,000,000 bytes and keeps the
-streams separate. A private child subreaper ends and reaps descendants even if the leader exits. The temporary
-working directory starts empty and is removed on return. Unsupported platforms refuse the launch. No retry,
-tool result, resume, raw diagnostic or partial text comes from the runner.
+On Linux the launcher locks the private home for one launch, waiting only until the deadline. It runs an absolute
+program with explicit arguments and environment in a new process group, writes instructions and prompt to stdin,
+caps stdout and stderr together at 1,000,000 bytes and keeps the streams separate. A private supervisor asks the
+group to stop at the deadline, allows the program about one second to exit, then kills and reaps remaining
+descendants. The program receives a kill signal if its supervisor dies. The working directory starts empty and
+is removed on return. Unsupported platforms refuse the launch. Unexpected files are named in the driver's
+refusal. No retry, tool result, resume, raw diagnostic stream or partial text comes from the runner.
 
-Codex uses ephemeral JSONL exec, a read-only sandbox, an explicit GPT model and effort, and disables user
-configuration, rules, web search, shell and agent features. Antigravity takes one stream-json user message,
-a Gemini slug including effort, an agent with no default components and explicit tool denials. Its initial
-tool list must be empty. Both withhold the answer on tool activity, a different payer, model mismatch, an
-unexpected file in the working directory or an unsuccessful exit. Stream checks alone cannot establish containment.
+Codex uses ephemeral JSONL exec, read-only sandboxing, approval policy never and no local execution environment.
+It requires an explicit GPT model and effort. Missing effort gives `no-model`. Shell, web and subagents are
+disabled, though some tools can still be declared. Ignore warning items and nonterminal reconnect errors.
+Only the final answer counts. Antigravity takes one stream-json user message, a Gemini slug including effort,
+an agent without default components and explicit tool denials. Require request-review mode and an empty tool
+list. Accept an omitted list only under proof that the CLI omits it when empty. Both allow stderr notices and
+withhold answers on tool activity, detected model mismatch, an unexpected work file or an unsuccessful exit.
 Only the owner's self-contained native jobs are in scope. The caller validates the final text or JSON.
 
-The receipt counts uncached input, cache reads, output and reasoning within output. Neither protocol establishes
-the served model on success. Leave it and dollar amounts unknown. Refuse an unproved launch with `launch-refused`.
-Explicit plan exhaustion in either window is `out-of-usage` with a reset when known. A login failure is
-`no-login`, pacing is `busy`, an interrupted connection is `lost` and a content or tool block is `blocked`.
-The deadline gives `timed-out`, excess output gives `cut-off` and malformed JSON gives `unknown`. Never infer
-exhaustion or a refusal from the assistant's words.
+The receipt separates uncached input, cache reads, output and reasoning within output. Explicit Codex usage
+or quota exhaustion gives `out-of-usage` with a reset when known. A limit naming a family rests the requested
+model only. Antigravity checks AGY_ERROR and the result finish reason, then known wording. Five-hour, individual
+and agent model quota messages give `out-of-usage` without a guessed reset. A login failure gives `no-login`,
+pacing or capacity trouble gives `busy`, a disconnected Codex stream gives `lost` and content filtering or
+tool activity gives `blocked`. A deadline or print timeout gives `timed-out`, an interrupted Antigravity result
+gives `cancelled`, excess output gives `cut-off` and malformed JSON or unrecognised errors give `unknown`.
+Never infer exhaustion or refusal from the assistant's words.
 
 #### Watching a share-out
 

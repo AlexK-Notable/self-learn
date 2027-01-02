@@ -1,44 +1,71 @@
 # One answer on a ChatGPT login
 
-Closed by default. Supply absolute `Path` values to
-`driver(program=..., home=..., verify=...)`. The host owns the real, pinned
-Codex binary (no shell wrapper or PATH lookup), a dedicated mode 0700 home
-outside projects and normal session trees, and the decision to enable it.
-The host's `verify(program, home, binding)` must confirm the proof below
-on every dispatch. Omit the verifier until proven. A missing or negative
-check returns an unsent `launch-refused`. Keep an unproved runner out of
-the registry so previews also skip it.
+Use the owner's own [non-interactive CLI](https://learn.chatgpt.com/docs/non-interactive-mode)
+for a self-contained job. Instructions and prompt go together on stdin.
+The caller validates the final text or JSON. Deliberately no outside tool
+loop, shared service or raw output feed. Review the
+[terms](https://openai.com/policies/terms-of-use/) for the intended use.
 
-Use only for the owner's own self-contained jobs through the unmodified
-[non-interactive CLI](https://learn.chatgpt.com/docs/non-interactive-mode).
-One launch reads instructions and prompt together on stdin. The caller
-validates the answer, including JSON. Deliberately no external tool loop,
-daemon, shared credentials, output feed or raw inference service.
-Review the [terms](https://openai.com/policies/terms-of-use/) for the intended use.
+## One extra sign-in
 
-## Proof before opening
+Use the same OS account. Choose a new private directory outside projects
+and ordinary session trees, and use the real binary, avoiding PATH wrappers.
 
-* Sign in afresh to ChatGPT through Codex under the private HOME with
-  CODEX_HOME at its `.codex` directory and file storage. Serialize access.
-  Keep this state across launches. Never seed, link or synchronize a login
-  with the everyday one. [Refresh can replace the token](https://learn.chatgpt.com/docs/auth/ci-cd-auth).
-  Even a failed login check can [clear saved credentials](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/login/src/auth/manager.rs#L1544).
-* Verify the personal plan, overages off, default first-party endpoint,
-  exact model and explicit effort. Exclude keys, alternate auth, shared
-  state, other profiles, managed overrides, dotenv and untrusted ancestors.
-  Repeat after refresh and confirm the everyday login still works. The
-  forced login option admits several auth modes. JSONL proves no payer.
-* With harmless input and independent process, file and network observation,
-  verify no other config, hooks, skills, MCP, plugins, subagents, web or file
-  operations by the model. Require effective tool denial, including patching.
-  Exercise a request for each operation and check no effect. Read-only allows
-  reads. Even an uneventful stream can hide [hook activity](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L659).
-  Check no transcript in ordinary homes, no spill outside the job and no
-  child after timeout. Revoke proof on binary, configuration or account change.
+```sh
+H="$HOME/.local/share/private-codex"
+mkdir -p -m 700 "$H" "$H/.codex"
+env -i HOME="$H" CODEX_HOME="$H/.codex" PATH=/usr/bin TERM="$TERM" \
+  ~/.local/bin/codex login --device-auth
+```
 
-The parser accepts a single completed turn, withholds all deltas, rejects
-reroutes and tool items, and uses the terminal
-[usage counters](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/exec/src/exec_events.rs#L60).
-The requested model is not evidence of the served model. Check real errors
-against the [UTC retry time formats](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/error.rs#L1015)
-before relying on rest times. The CLI rounds to minutes and may omit the date.
+Follow the device instructions. Keep this home across calls. A copy can
+lose its sign-in when the other copy [refreshes](https://learn.chatgpt.com/docs/auth/ci-cd-auth).
+A link exposes everyday Codex to concurrent use and interruption during
+refresh. Never copy, link or sync the file. The launcher locks this private
+home through cleanup. Keep manual sign-in operations outside job times.
+
+## Opening the route
+
+Supply absolute `Path` values to `driver(program=..., home=..., verify=...)`.
+The binding must name a GPT model and an effort (`low`, `medium`, `high`,
+`xhigh` or `max`) supported by that model. Missing effort gives `no-model`
+before launch. Keep the runner out of the registry and previews until proven.
+
+On each dispatch the host's `verify(program, home, binding)` checks that
+the program still matches the proved version, the dedicated home is in
+place with the right owner and mode 0700, and proof is recorded for this
+setup and binding. Missing or negative verification gives an unsent
+`launch-refused`. Invalidate proof on account or configuration changes.
+Run the harmless proof again on a version change before reopening.
+
+## What to prove
+
+* Verify that both sign-ins work now, a day later and after refresh.
+  Check the ChatGPT plan and first-party endpoint independently. Exclude
+  API keys, credits that could fund [overages](https://learn.chatgpt.com/docs/pricing),
+  other profiles, system overrides and untrusted ancestors. Confirm only
+  plan usage moves. The stream identifies neither payer nor served model.
+  The launcher rejects private `.codex` overrides including `.env`,
+  `AGENTS.md` and `AGENTS.override.md`.
+* On 0.180.0 the model can still [select code mode](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/tools/mod.rs#L82).
+  Expect declarations for `exec` (JavaScript to call other tools), `wait`,
+  `apply_patch`, a clock, empty MCP resource listers and a message tool.
+  Clock and message operations may still work internally. Shell, web,
+  images, subagents, apps, plugins and hooks are disabled. No MCP servers
+  should be configured. With `--ignore-user-config`,
+  [`CODEX_EXEC_SERVER_URL=none`](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/exec-server/src/environment.rs#L97)
+  should leave no local environment for file operations, including patches.
+  Read-only alone allows reads.
+* Confirm this with harmless read and write requests. Plant a unique marker
+  outside the work directory. Observe processes, files and network independently.
+  No marker may return, file appear, or hook, skill, web or command run.
+  Check that attempts are visible as tool events. Any tool event withholds
+  the answer. Check ten ordinary questions for unwanted tool attempts.
+* Expect a thread, one turn, one final answer, completion with
+  [usage](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/exec/src/exec_events.rs#L60)
+  and exit zero. Notices, warning items and recovered reconnects are allowed.
+  Commentary and partial answers are withheld. A reroute fails the job.
+  Check no transcript in ordinary homes and no child after timeout.
+  Compare real limits with the [UTC retry formats](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/error.rs#L1015).
+  The CLI rounds to minutes and may omit the date. A named limit rests
+  the requested model. Other limits rest the account.
