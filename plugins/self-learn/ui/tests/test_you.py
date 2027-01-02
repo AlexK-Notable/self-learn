@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -52,7 +53,9 @@ def test_the_pages_read_to_the_person_and_start_nothing(world):
     assert "Except when frost is forecast, because wet leaves freeze." in one
     assert "You picked “Before breakfast”." in one and "You sounded tired." in one
     # A read without the two sides still says how many, and shows the latest.
-    assert "7 moments fit this. 3 of them can be shown, from Mon 6 Jul to Tue 4 Aug." in one and "1 moment goes against it, on Wed 17 Jun." in one
+    # The fixture's moments are in 2026, and a date outside the current year is shown with its year.
+    year = "" if datetime.now().year == 2026 else " 2026"
+    assert f"7 moments fit this. 3 of them can be shown, from Mon 6 Jul{year} to Tue 4 Aug{year}." in one and f"1 moment goes against it, on Wed 17 Jun{year}." in one
     assert '<svg class="pie"' not in one and "4 of the 8 moments can be shown" in one
     assert "this gives way to" in client.get("/you/model/um-a102").text
     # Nothing nags: no counts of what has not been looked at.

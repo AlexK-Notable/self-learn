@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -904,7 +905,9 @@ def test_a_refresh_brings_the_notice_the_date_and_where_it_stands_together(page,
                                          can={"put_away": False, "back": False})
     page.evaluate("document.dispatchEvent(new CustomEvent('self-learn:refresh', {cancelable: true}))")
     expect(page.locator(".find-notice")).to_have_text(STATES["failed"])
-    expect(page.locator(".find-top")).to_contain_text("on 20 December.")
+    # A date outside the current year is shown with its year.
+    year = "" if datetime.now().year == 2026 else " 2026"
+    expect(page.locator(".find-top")).to_contain_text(f"on 20 December{year}.")
     expect(page.locator(".find-kicker")).to_contain_text("An earlier finding, written on ")
     expect(page.locator(".find-notes")).to_contain_text("This made way for another finding.")
     expect(page.locator(".find-stale")).to_be_hidden()
