@@ -8516,8 +8516,19 @@ authority for spending. A second program must not book against the same credit i
 
 *(S-316.)* `accounts.order` decides every real call. Beside it, `accounts/observe.py` writes down where a share-out
 of the night's work would have sent each request. It books no money, notes no limit, sends nothing to a model and cannot
-fail or delay a job. The arithmetic is `model_routing/share.py`, which reads no file, clock or setting;
+fail a job; it adds a few hundredths of a second to a request. The arithmetic is `model_routing/share.py`, which reads no file, clock or setting;
 `model_routing/allowances.py` decides which figures of the allowance program are believed.
+
+**Where it looks.** `serve.py` puts `observe.passing` around a pass and `observe.night` around each job in it: the first
+job that runs opens the night, the end of the pass closes it, and a pass with nothing due leaves no trace.
+`route.answer` puts `observe.asking` around each request, outside the request's own clock. The routes that qualify come
+from `Invocation.preview`, which asks the router's own questions (order, keys, approvals, the secret scan, rests) of
+every route, on an invocation of its own, and books nothing; the highest cost is the amount `booking.bound` would hold.
+What only a booking finds is not in it: a spent month, which the credit's own budget covers, and a Claude login that
+would be billed. What the answering route charged is the router's settled amount. A trial, a request made by hand and
+anything outside a pass stay out. The reader, the search, the questions, and the You page's reading, framing and
+guessing say where each request sits in their list (`route.listed`); the checker cannot, because it finds its next batch
+only when a call is about to start. `self-learn doctor accounts` has one line, `share-out`, about the newest night.
 
 **The night's budget.** A subscription gives a night at most `min(share, 100 - used at the start - floor)` points of its
 week. From that comes off the larger of the rise seen since the start, whoever caused it, and what was already given out

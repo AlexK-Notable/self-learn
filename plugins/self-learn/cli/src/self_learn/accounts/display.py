@@ -17,7 +17,7 @@ from .. import config, settings
 from ..primitives import yamlio
 from ..usage import db
 from ..usage.context import ONE_TURN, STEPS
-from . import approvals, keys, money, payer, prices, rests, route
+from . import approvals, keys, money, observe, payer, prices, rests, route
 
 LABELS = {money.CLAUDE: "Anthropic", "openai": "OpenAI", "plan": "Claude plan", "gemini": "Gemini"}
 
@@ -395,6 +395,10 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
             if reasons.get(account) not in detail:
                 detail.append(reasons.get(account, "No available step."))
         rows.append(("WARN" if warning else "OK", account, keys.clean(" ".join(detail))))
+    from .. import serve  # late: it is above this module
+
+    well, text = observe.last_night(home, serve._work_date(home, now.timestamp()))
+    rows.append(("OK" if well else "WARN", "share-out", text))
     names = {account: f"the {label} key" for account, label in LABELS.items()}
     names["plan"] = "the plan login"
     for step in STEPS:
