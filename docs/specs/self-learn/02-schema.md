@@ -8515,8 +8515,10 @@ authority for spending. A second program must not book against the same credit i
 #### One model at one company, through OpenRouter
 
 *(S-NEXT-openrouter.)* OpenRouter is a broker: one key, many models, and for each model several companies that may serve
-it. `model_routing/drivers/openrouter/` sends one answer to exactly the model and endpoint in the binding (`model` and
-`endpoint_tag`), or sends nothing. The driver is written and not registered, so no setting can reach it yet. It knows
+it. `model_routing/drivers/openrouter/` asks for one answer from exactly the model and endpoint in the binding (`model`
+and `endpoint_tag`). That request fixes which company **serves the inference**. What the OpenRouter account does with the
+text besides is decided by the account's own settings, and no request can refuse it: see "What the account must look
+like" below. The driver is written and not registered, so no setting can reach it yet. It knows
 one destination, the one the owner named for testing: `meta/muse-ember-1.1` at `google-vertex/global`. The row says how
 to recognise an answer from there and which efforts the model takes. It gives no permission; the binding does that.
 
@@ -8525,25 +8527,61 @@ to recognise an answer from there and which efforts the model takes. It gives no
 | Address | `POST https://openrouter.ai/api/v1/chat/completions`, `Authorization: Bearer`, `X-OpenRouter-Metadata: enabled` |
 | Destination | `provider: {only: [tag], order: [tag], allow_fallbacks: false, require_parameters: true}`. No list of other models. |
 | Price class | `service_tier: "default"`. The tag alone also matches the endpoint's dearer priority tier. |
-| Additions | `plugins` switches off `web`, `context-compression` and `response-healing`, which the account's settings could turn on for every request. Web search would give the text to one more company. |
-| Thinking | `reasoning: {effort}` from the binding, or `medium`, since this model's own default is `max`. An effort the model does not list is refused before sending. |
+| Additions | `plugins` asks for `web`, `context-compression` and `response-healing` to be off. That beats an account default, but not one locked with "Prevent overrides". |
+| Thinking | `reasoning: {effort}` from the binding, or `medium` when it names none, since this model's own default is `max`. An effort the model does not list, an empty one included, is refused before sending. |
 | Most output | `max_tokens: 60000`, thinking included. The endpoint does not list `max_completion_tokens`, which `require_parameters` would refuse. |
 | JSON | `response_format: {type: "json_object"}` when the caller asks for it |
 
 **Before sending.** A missing or unknown endpoint, a permit for another model or an unlisted effort gives `policy`. A
 model and endpoint without a price give `no-price`. Nothing is sent and the booking goes back.
 
-**Who answered.** The driver holds the text until the stream has ended, then compares every `model` and `provider` the
-stream named, and in `openrouter_metadata` the selected endpoint and every company tried. Anything other than the
-expected company (`Google` for this endpoint) or the model's two names (as asked, and with its date), no name at all, or
-a plugin that ran, gives `wrong-destination`. The text is then withheld and the booking stays. This is OpenRouter's
-own statement and arrives after the text was sent. It names a company, never an endpoint or region: `Google` does not prove that
-`global` answered. The pinned request is what keeps the text from going elsewhere; the check finds out if it did not.
+**What the account must look like.** Private text may be sent only when all of this holds for the OpenRouter workspace
+whose key is used. A request cannot check it, and the driver does not. The step that registers this route shows the list
+to the owner, in `doctor accounts` or on the settings page, and keeps the route closed to private text until the owner
+says it was checked. Best is a workspace and key used for nothing else.
+
+- [ ] Settings > Plugins (`openrouter.ai/settings/plugins`): no plugin is on by default, and none has "Prevent
+  overrides". A locked web search would send a query made from the text to a search company.
+- [ ] Settings > Observability (`openrouter.ai/settings/observability`): Broadcast is off, or no destination takes this
+  key. Broadcast exports the input and the answer unless the destination has Privacy Mode.
+- [ ] Workspace > Observability (`openrouter.ai/workspaces/default/observability`): Input & Output Logging is off for
+  this key. With it on, OpenRouter keeps prompts and answers for at least three months.
+- [ ] Workspace > Classifiers (`openrouter.ai/workspaces/default/classifiers`): no active classifier. One sends the prompt
+  to another model after the answer has returned.
+- [ ] Workspace > Settings (`openrouter.ai/workspaces/default/settings`) and Settings > Privacy
+  (`openrouter.ai/settings/privacy`): OpenRouter's use of inputs and outputs is off.
+- [ ] Workspace > Guardrails (`openrouter.ai/workspaces/default/guardrails`): none that redacts, which would change the
+  text before the model reads it.
+- [ ] Workspace > BYOK settings (`openrouter.ai/integrations`): no key of the owner's own for the serving company.
+  With one, that company bills the owner directly, outside the monthly limit here.
+- [ ] Enterprise accounts only: no shadow rule copies this workspace's requests to another endpoint.
+
+Two things no setting turns off: OpenRouter itself reads the text in passing to screen for child abuse material, and it
+samples a small number of prompts, which a model with zero retention sorts into categories. Sending private text means
+accepting both. **A clean answer does not prove that no copy was made**: exports, classifiers and shadow copies run apart
+from it and need not appear in it.
+
+**Who answered.** The driver holds the text until the stream has ended, then compares what the stream said of itself.
+Every `model` and `provider` named, in a chunk, in the endpoint `openrouter_metadata` marks as selected or in any try it
+lists, must be the expected company (`Google` for this endpoint) and one of the model's two names, as asked or with its
+date. A failed try at another company counts too, since it was given the text. A success must be what names them: a chunk
+with both, a selected endpoint, or a last try with status 200. A list of tries without exactly one success at its end, one
+shorter than the number of tries reported, or a row without a name is not clear enough. A reported `service_tier` must be
+`default`; none reported is accepted. A plugin stage must not be listed; guardrail stages are accepted. If any of this
+fails the reason is `wrong-destination`, the text is withheld and the booking stays. This is OpenRouter's own statement and
+comes after the text was sent, so it can show a wrong destination and never undo one. It names a company, not an endpoint
+or region: `Google` does not prove that `global` answered.
+
+**A whole answer.** One kind of finish, however often it is repeated, then `[DONE]` with no event left open. Two different
+finishes, or data not closed by a blank line before `[DONE]`, give `unknown` and no text. The generation ID goes on the
+receipt only in the shape `gen-`, ten digits, a dash and twenty letters or digits, and only when the host finds no part of
+a held key in it.
 
 **Cost.** `usage.cost` is the provider's figure in dollars and goes on the receipt as reported. The booking is settled
 at the larger of it and our own price for the counts. An answer without a usable cost, one paid through a key of the
-owner's own at the serving company, a cache write (none is priced there) or counts that disagree is still delivered,
-and its whole booking stays outstanding. Thinking is part of `completion_tokens`, cached input part of `prompt_tokens`.
+owner's own at the serving company (said in `usage` or in `openrouter_metadata`), a cache write (none is priced there) or
+counts that disagree is still delivered, and its whole booking stays outstanding. Counts and cost are taken together or
+not at all, and a second usage frame that is faulty or different cancels the first. Thinking is part of `completion_tokens`, cached input part of `prompt_tokens`.
 
 A price belongs to a model **at an endpoint**. `prices.price(model, now, endpoint)` finds only that pair, and without an
 endpoint such a model has no price, so no other account can use the row. Dollars for a million tokens, read on
@@ -8556,19 +8594,30 @@ endpoint such a model has no price, so no other account can use the row. Dollars
 **Failures.** The same rules read an HTTP error and an error inside a 200 stream: first `metadata.limit_source`, then
 `metadata.error_type`, then the code.
 
-| What OpenRouter says | Reason |
-|---|---|
-| 402; 403 for a spent key limit, guardrail budget or workspace budget | `no-money` |
-| 402 because running requests fill the in-flight budget; 408, 429, 5xx; an upstream timeout or overload | `busy`, after `Retry-After` when given |
-| 401 | `refused-key` |
-| Any other 403: moderation, a guardrail, a refusal, a region | `blocked`. A bad key is a 401, so this is read as a refusal of the text, which then goes to no other company except Claude. |
-| 404: the model or endpoint is gone, or takes no such request | `no-model` |
-| Other 4xx for the request itself | `bad-request` |
-| The stream ends without `[DONE]` | `lost` |
+| What OpenRouter says | Reason | What the router does |
+|---|---|---|
+| 402; 403 for a spent key limit, guardrail budget or workspace budget | `no-money` | the next account |
+| 408, 429, 5xx; an upstream timeout or overload; 402 because running requests fill the in-flight budget | `busy` | one more try, then ten minutes' rest and the next account |
+| The stream ends without `[DONE]`, or the connection breaks | `lost` | the same |
+| 401 | `refused-key` | a day's rest, the next account |
+| 404: the model or endpoint is gone, or takes no such request | `no-model` | an hour's rest for this model, the next account |
+| 400, 412, 413, 422, or a typed fault in the request | `bad-request` | ends the request |
+| Nothing before our own deadline | `timed-out` | ends the request |
+| Any other 403: moderation, a guardrail, a refusal, a region | `blocked` | Claude or nothing |
+| The output limit was reached | `cut-off` | Claude or nothing |
+| Another 4xx, or an answer that is not whole | `unknown` | Claude or nothing |
 
-The driver never tries again or elsewhere. Error messages and metadata are never kept, only a known word or the number.
-Sources, read 2027-01-02: OpenRouter's pages on errors, provider selection, service tiers, router metadata, plugins, limits
-and usage accounting under `openrouter.ai/docs`, and `openrouter.ai/openapi.json`.
+"Claude or nothing" means the text goes to no account but `plan` or `anthropic-key`, if the order still holds one that was
+not asked and the host permits it; otherwise the request ends. A refusal the driver makes before sending, and
+`wrong-destination`, are treated the same way. A bad key is a 401, so an unexplained 403 is read as a refusal of the text.
+
+The wait before the one more try is `Retry-After`, else for a 429 the time in `X-RateLimit-Reset` (milliseconds since
+1970, at most a day ahead), else five seconds. There is no second try if the wait passes the deadline, if
+`X-Should-Retry` is false, or for an in-flight 402 that gives no time; a longer wait makes the rest as long. The driver
+itself sends once. Error messages and metadata are never kept, only a known word or the number.
+Sources, read 2027-01-02: OpenRouter's pages on errors, provider selection, service tiers, router metadata, plugins, limits,
+usage accounting, Broadcast, classifiers, guardrails, logging and data collection under `openrouter.ai/docs`, and
+`openrouter.ai/openapi.json`.
 
 #### Watching a share-out
 
