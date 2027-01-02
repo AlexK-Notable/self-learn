@@ -246,6 +246,26 @@ prompt = sys.stdin.read()
 with (root.with_name(root.name + '-sent')).open('a') as log:
     print('sent', file=log)
 mode = (root/'mode').read_text() if (root/'mode').exists() else ''
+if mode in ('startup', 'stray') and 'exec' in sys.argv:
+    import sqlite3
+    helper = root/'.codex/tmp/arg0-linux/codex-arg0a1B2c3'
+    helper.mkdir(parents=True, exist_ok=True)
+    (helper/'.lock').touch()
+    for alias in ('apply_patch', 'applypatch', 'codex-linux-sandbox'):
+        if not (helper/alias).is_symlink():
+            (helper/alias).symlink_to(Path(sys.argv[0]))
+    with sqlite3.connect(root/'.codex/state_5.sqlite') as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE IF NOT EXISTS startup (n)")
+    db.close()
+    if mode == 'stray':
+        (helper/'other').touch()
+if mode == 'stray':
+    (root/'vanished').touch()
+    (root/'vanished').unlink()
+    (root/'new').mkdir()
+    (root/'new'/'extra').write_text('private payload')
+    (root/'another').write_text('private payload')
 text = 'answer'
 if 'PLUS' in prompt:
     text = 'bad' if mode == 'plain' else '7'
@@ -575,3 +595,63 @@ def test_runbook_destinations():
     section = (docs / "17-invocation-runbook.md").read_text().split("**Compare before opening.**")[1].split("**Seeing it.**")[0]
     for account, target in DEST.items():
         assert f"{account}:{target}" in section
+
+
+@LINUX
+def test_codex_startup(home):
+    from self_learn.accounts import proof
+
+    root, values = login(home, "codex")
+    (root / "mode").write_text("startup")
+    config(home, "codex", **values)
+    proof.check(home, "codex")
+    assert (root / ".codex/tmp/arg0-linux/codex-arg0a1B2c3/apply_patch").is_symlink()
+    assert (root / ".codex/state_5.sqlite").is_file()
+    assert len(send_log(root).read_text().splitlines()) == 4
+
+
+@LINUX
+@pytest.mark.parametrize("account", ["codex", "agy"])
+@pytest.mark.parametrize("stage", ["startup", "before"])
+def test_refused_paths(home, account, stage):
+    from self_learn.accounts import proof
+
+    root, values = login(home, account)
+    config(home, account, **values)
+    if stage == "startup":
+        (root / "mode").write_text("stray")
+        paths = {"another", "vanished", "new", "new/extra"}
+        if account == "codex":
+            paths.add(".codex/tmp/arg0-linux/codex-arg0a1B2c3/other")
+    else:
+        paths = ({".codex/config.toml", ".codex/hooks.json"} if account == "codex" else
+                 {".gemini/config/hooks.json", ".gemini/config/mcp_config.json"})
+        for path in paths:
+            (root / path).parent.mkdir(exist_ok=True, parents=True)
+            (root / path).write_text("private payload")
+    with pytest.raises(ValueError) as error:
+        proof.check(home, account)
+    message = keys.clean(str(error.value))
+    assert all(path in message for path in paths), message
+    record = (folder(home) / f"{account}-proof.json").read_text()
+    assert set(json.loads(record)["unexpected_paths"]) == paths
+    assert "private payload" not in record + message and str(root) not in record + message
+    assert send_log(root).exists() == (stage == "startup")
+    assert isinstance(proof.proven(home, account), mr.Denial)
+
+
+@pytest.mark.parametrize("source,seconds", [("body", 108000), ("body", 30), ("Retry-After", 1), ("X-RateLimit-Reset", 30)])
+def test_budget_window(home, broker, source, seconds):
+    config(home, BROKER, opened=opened(home, BROKER), **setup_web())
+    now = time.time()
+    detail = dict(limit_source="openrouter_guardrail_budget")
+    if source == "body":
+        detail["resets_at"] = datetime.fromtimestamp(now + seconds, timezone.utc).isoformat().replace("+00:00", "Z")
+    else:
+        broker[2][source] = str(int((now + seconds) * 1000)) if source.startswith("X") else str(seconds)
+    broker[1].append([dict(error=dict(code=403, metadata=detail))])
+    with pytest.raises(CallFailed):
+        ask_one(home)
+    hold = rests.active(home, BROKER, MODEL, now)
+    assert hold and hold.until == pytest.approx(now + max(3600, seconds), abs=5)
+    assert rests.active(home, BROKER, MODEL, now + 12 * 60) == hold

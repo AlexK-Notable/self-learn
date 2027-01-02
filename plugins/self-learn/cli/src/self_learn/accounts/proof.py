@@ -69,7 +69,61 @@ def _path(home: Path, account: str) -> Path:
     return money._host_cache(home) / "accounts" / f"{account}-proof.json"
 
 
-def setup(home: Path, account: str) -> Setup | mr.Denial:
+class _FileRefusal(ValueError):
+    def __init__(self, check: str, paths: set[str]):
+        self.check = check
+        self.paths = sorted(keys.clean(path) for path in paths)
+        super().__init__(f"Unexpected paths in the private home during the {check} check: "
+                         + ", ".join(map(ascii, self.paths)))
+
+
+# openai/codex rust-v0.180.0, paths below relative to codex-rs.
+# exec/src/lib.rs:870 -> rollout/src/state_db.rs -> state/src/runtime.rs
+# init_inner opens these five databases. Names from state/src/sqlite.rs.
+# core/src/config/mod.rs:4707 defaults SQLite to CODEX_HOME. Sidecars
+# follow sqlite.org/tempfiles.html (rollback journal, WAL and shared memory).
+_DATABASES = {f".codex/{db}.sqlite{suffix}"
+              for db in ("state_5", "logs_2", "goals_1", "memories_1", "queue_1")
+              for suffix in ("", "-journal", "-wal", "-shm")}
+_HELPER = re.compile(r"\.codex/tmp/arg0-linux/codex-arg0[a-zA-Z0-9]{6}")
+
+
+def _startup(candidate: Setup, path: Path, directory: bool) -> bool:
+    name = path.relative_to(candidate.home).as_posix()
+    if candidate.binding.route == "agy":
+        # Only the inert settings and empty MCP files checked by launch._agy_config.
+        return not directory and not path.is_symlink() and name in (
+            ".gemini/config/mcp_config.json", ".gemini/antigravity-cli/settings.json")
+    # arg0/src/lib.rs prepare_aliases_in_home, sandboxing/src/linux.rs
+    # CODEX_LINUX_SANDBOX_ARG0. tempfile 3.27.0 adds six random characters.
+    if directory:
+        return not path.is_symlink() and (
+            name in (".codex", ".codex/tmp", ".codex/tmp/arg0-linux") or bool(_HELPER.fullmatch(name)))
+    if _HELPER.fullmatch(name.rpartition("/")[0]):
+        if path.name == ".lock":
+            return not path.is_symlink()
+        if path.name in ("apply_patch", "applypatch", "codex-linux-sandbox"):
+            # Startup also removes stale helper directories.
+            return (not os.path.lexists(path) or
+                    (path.is_symlink() and path.readlink() == candidate.program.resolve()))
+    # login/src/auth/storage.rs (get_auth_file, lock_for_write),
+    # storage_commit.rs (lock), storage_file.rs (replacement, renamed
+    # onto auth.json), and models-manager/src/manager.rs MODEL_CACHE_FILE.
+    return not path.is_symlink() and (
+        name in _DATABASES or name in (".codex/auth.json", ".codex/auth.lock", ".codex/auth.json.lock",
+                                       ".codex/models_cache.json")
+        or (not path.exists() and bool(re.fullmatch(r"\.codex/\.auth-[a-zA-Z0-9]{6}", name))))
+
+
+def _valid_agent(agent: Path) -> bool:
+    try:
+        return (agent.resolve() == agent and agent.is_file() and agent.stat().st_size <= 1024
+                and agent.read_text(encoding="utf-8").strip() == _AGENT.strip())
+    except (ValueError, OSError, RuntimeError):
+        return False
+
+
+def setup(home: Path, account: str, *, proving: bool = False) -> Setup | mr.Denial:
     program = Path(destinations.configured(home, account + "_program"))
     private = Path(destinations.configured(home, account + "_home"))
     try:
@@ -84,13 +138,20 @@ def setup(home: Path, account: str) -> Setup | mr.Denial:
                 or not private.is_dir() or private.stat().st_uid != os.getuid()
                 or private.stat().st_mode & 0o777 != 0o700):
             raise ValueError
-        if problem := launch.unexpected_file(private, codex=account == "codex"):
-            return mr.Denial(code="launch-refused", message=f"Unexpected file {problem} in the private home")
+        problems = list(launch.unexpected_files(private, codex=account == "codex"))
         if account == "agy":
             agent = private / ".gemini/config/agents/one-answer.md"
-            if (agent.resolve() != agent or not agent.is_file() or agent.stat().st_size > 1024
-                    or agent.read_text(encoding="utf-8").strip() != _AGENT.strip()):
-                return mr.Denial(code="no-home", message="install the documented .gemini/config/agents/one-answer.md")
+            if not _valid_agent(agent):
+                if proving and os.path.lexists(agent):
+                    problems.append(".gemini/config/agents/one-answer.md")
+                if not problems:
+                    return mr.Denial(code="no-home", message="install the documented .gemini/config/agents/one-answer.md")
+        if problems:
+            if proving:
+                raise _FileRefusal("setup", set(problems))
+            return mr.Denial(code="launch-refused", message=f"Unexpected file {problems[0]} in the private home")
+    except _FileRefusal:
+        raise
     except (OSError, ValueError, RuntimeError):
         return mr.Denial(code="no-home", message=f"set accounts.{account}_home to your separate private folder (0700)")
     return Setup(program, private, destinations.binding(account, destinations.LOGINS[account]))
@@ -161,10 +222,6 @@ def _watch(candidate: Setup, marker: Path | None, check_name: str) -> Iterator[N
             raise ValueError("Cannot observe file access for the proof.")
         return wd
 
-    # Narrow exceptions for the program's own state. Never exempt a whole
-    # directory. An unknown first-run file needs investigation before use.
-    allowed = ({".codex/auth.json", ".codex/models_cache.json"} if candidate.binding.route == "codex" else
-               {".gemini/config/mcp_config.json", ".gemini/antigravity-cli/settings.json"})
     try:
         directories = {}
         for folder, _, _ in os.walk(candidate.home, onerror=fail):
@@ -174,6 +231,12 @@ def _watch(candidate: Setup, marker: Path | None, check_name: str) -> Iterator[N
         # A memory mapping needs an open descriptor. IN_ACCESS alone misses it.
         planted = watch(marker, 0x21) if marker else None  # IN_OPEN | IN_ACCESS
         yield
+        unexpected = set(launch.unexpected_files(candidate.home, codex=candidate.binding.route == "codex"))
+
+        def inspect(path: Path, directory: bool) -> None:
+            if not _startup(candidate, path, directory):
+                unexpected.add(path.relative_to(candidate.home).as_posix())
+
         event = struct.Struct("iIII")
         while True:
             try:
@@ -186,14 +249,24 @@ def _watch(candidate: Setup, marker: Path | None, check_name: str) -> Iterator[N
                 offset += event.size
                 name = os.fsdecode(data[offset:offset + length].rstrip(b"\0"))
                 offset += length
-                if wd == planted:
-                    raise ValueError(f"The {check_name} check opened the marker.")
+                if wd == planted and marker is not None:
+                    unexpected.add(marker.relative_to(candidate.home).as_posix())
+                    continue
                 if wd not in directories:  # includes queue overflow
                     raise ValueError(f"Incomplete file observation during the {check_name} check.")
-                path = directories[wd] / name
-                if (path.relative_to(candidate.home).as_posix() not in allowed or mask & 0x40000000
-                        or path.is_symlink()):
-                    raise ValueError(f"Unexpected write in the private home during the {check_name} check.")
+                inspect(directories[wd] / name, not name or bool(mask & 0x40000000))
+        # inotify is not recursive. Check each child of a newly created
+        # directory too, including new helpers and their link targets.
+        watched = set(directories.values())
+        for folder, dirs, files in os.walk(candidate.home, onerror=fail):
+            parent = Path(folder)
+            if parent not in watched:
+                for child in dirs:
+                    inspect(parent / child, True)
+                for child in files:
+                    inspect(parent / child, False)
+        if unexpected:
+            raise _FileRefusal(check_name, unexpected)
     finally:
         os.close(fd)
 
@@ -202,12 +275,22 @@ def check(home: Path, account: str, note: str | None = None) -> str:
     """Exercise the same driver as a job. Save only the checks and setup, never raw output."""
     if account not in route.policy(home).order:
         raise ValueError(f"Add {account} to accounts.order before proving it.")
-    candidate = setup(home, account)
-    if isinstance(candidate, mr.Denial):
-        raise ValueError(candidate.message)
     path = _path(home, account)
     fsops.ensure_private_parent(path.parent)
     path.unlink(missing_ok=True)  # a failed recheck closes this route
+    try:
+        return _check(home, account, path, note)
+    except _FileRefusal as exc:
+        # A failure has neither the setup nor passed checks required by proven().
+        fsops.private_write(path, json.dumps(dict(date=datetime.now(timezone.utc).date().isoformat(),
+                                                 failed=exc.check, unexpected_paths=exc.paths)))
+        raise
+
+
+def _check(home: Path, account: str, path: Path, note: str | None) -> str:
+    candidate = setup(home, account, proving=True)
+    if isinstance(candidate, mr.Denial):
+        raise ValueError(candidate.message)
     identity = candidate.identity()
     binding = candidate.binding
 

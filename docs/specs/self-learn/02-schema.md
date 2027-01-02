@@ -8712,7 +8712,11 @@ unrecognised event cannot stand in for a tool attempt.
 
 During proof, Linux inotify watches every directory in the private home during each child run, including
 the temporary workspace. Writes outside a short list of known program files fail the check, including a file
-created and then removed. Opening the marker fails even if it is read by memory mapping. The watch cannot
+created and then removed in a watched folder. The Codex exceptions cover its Linux helper names, sign-in
+and model cache files and the five startup databases with their SQLite sidecars. New directories are
+checked after the child exits, so transient files inside a newly created folder can escape observation.
+A file refusal prints the unexpected relative paths and saves them in a failed proof record without
+file contents. Opening the marker fails even if it is read by memory mapping. The watch cannot
 see individual memory accesses, effects outside the home or the purpose of changes to allowed files.
 A pass cannot establish who pays, which model answered or whether the program used the network.
 Check these independently as the driver guides describe.

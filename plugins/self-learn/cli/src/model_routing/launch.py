@@ -275,41 +275,48 @@ def subscription(call: Dispatch, program: Path, home: Path, verify: Verify | Non
 
 def unexpected_file(home: Path, *, codex: bool) -> str | None:
     """Use the same file checks before preview and under the launch lock."""
+    return next(unexpected_files(home, codex=codex), None)
+
+
+def unexpected_files(home: Path, *, codex: bool) -> Iterator[str]:
     root = home / (".codex" if codex else ".gemini")
     if root.is_symlink():
-        return root.name
+        yield root.name
+        return
     if codex:
         for name in (".env", "config.toml", "hooks.json", "AGENTS.md", "AGENTS.override.md"):
             if (root / name).exists():
-                return f".codex/{name}"
-    elif problem := _agy_config(root):
-        return f".gemini/{problem}"
-    return None
+                yield f".codex/{name}"
+    else:
+        for problem in _agy_config(root):
+            yield f".gemini/{problem}"
 
 
-def _agy_config(root: Path) -> str | None:
+def _agy_config(root: Path) -> Iterator[str]:
     """Allow inert first-run preferences and empty MCP configuration."""
     for name in ("config/hooks.json", "config/mcp_config.json", "antigravity-cli/settings.json"):
         path = root / name
         if path.parent.is_symlink() or path.is_symlink():
-            return name
+            yield name
+            continue
         if not path.exists():
             continue
         if name.endswith("hooks.json") or not path.is_file():
-            return name
+            yield name
+            continue
         try:
             settings = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
         except (OSError, ValueError, RecursionError):
-            return name
+            yield name
+            continue
         if name.endswith("mcp_config.json"):
             if settings not in ({}, {"mcpServers": {}}):
-                return name
+                yield name
         elif (not isinstance(settings, dict) or settings.get("modelProvider", "") != ""
               or settings.get("useG1Credits", False) is not False
               or settings.keys() - {"$schema", "modelProvider", "useG1Credits", "historySize",
                                     "colorScheme", "showTips", "showFeedbackSurvey"}):
-            return name
-    return None
+            yield name
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict:
