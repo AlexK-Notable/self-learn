@@ -76,6 +76,11 @@ class Budget:
             return ZERO
         return max(ZERO, self.tonight - max(self.risen, dealt))
 
+    def whole(self, dealt: Fraction) -> Fraction | None:
+        """What a credit itself still holds by the same count, tonight's part or
+        not. ``None``: there was no first reading."""
+        return None if self.opened is None else self.opened - max(self.risen, dealt)
+
 
 def window(readings: Sequence[Used], *, share: Fraction | None, floor: Fraction, tolerance: Fraction,
            same_within: timedelta) -> Budget:
@@ -163,21 +168,23 @@ def nights_left(today: date, renews: date) -> int:
 @dataclass(frozen=True)
 class Offer:
     """One route that may do the work, the limits it draws on, and for a credit
-    the most the work can cost. ``None``: nobody knows."""
+    the most the work can cost. ``None``: nobody knows. *each*: the most that the
+    dearest single request of it can cost, where the work is several."""
 
     route: str
     pool: str
     limits: tuple[str, ...]
     usd: Fraction | None = None
     model: str | None = None
+    each: Fraction | None = None
 
 
 @dataclass(frozen=True)
 class Rates:
     """What work is expected to take. *points*: points of a subscription's
     allowance for one request, by pool. *cost*: the part of the highest
-    possible cost that a credit is expected to pay, by pool (all of it when
-    not named)."""
+    possible cost that is expected to be charged, above 0 and at most 1, by
+    route (all of it when not named)."""
 
     points: Mapping[str, Fraction]
     cost: Mapping[str, Fraction] = field(default_factory=dict)
@@ -185,8 +192,9 @@ class Rates:
 
 @dataclass(frozen=True)
 class Ask:
-    """One request with everything the arithmetic needs. *identity* names its
-    block: seed, scope, night, project, job, step and the block's own id."""
+    """Work with everything the arithmetic needs: a whole block, or what joins
+    one. *identity* names the block: seed, scope, night, project, job, step and
+    the block's own id."""
 
     identity: tuple[str, ...]
     requests: int
@@ -196,9 +204,12 @@ class Ask:
 
 @dataclass(frozen=True)
 class Deal:
+    #: The route, and whose allowance and which model it was chosen with.
     chosen: str | None
     #: Why nothing was chosen.
     reason: str | None = None
+    pool: str | None = None
+    model: str | None = None
     #: What the chosen route's limits are charged on paper.
     takes: Mapping[str, Fraction] = field(default_factory=dict)
     #: ``(route, pool, weight)`` in the order of the draw.
@@ -213,7 +224,7 @@ def _takes(offer: Offer, requests: int, rates: Rates) -> dict[str, Fraction] | N
     takes = {}
     for limit in offer.limits:
         if limit.endswith("/" + CREDIT):
-            need = None if offer.usd is None else offer.usd * rates.cost.get(offer.pool, Fraction(1))
+            need = None if offer.usd is None else offer.usd * rates.cost.get(offer.route, Fraction(1))
         else:
             points = rates.points.get(offer.pool)
             need = None if points is None else points * requests
@@ -238,6 +249,11 @@ def _weigh(offer: Offer, ask: Ask, dealt: Mapping[str, Fraction], rates: Rates) 
         left = budget.left(dealt.get(limit, ZERO))
         if left < need:
             return "too-large" if left else "used-up"
+        if limit.endswith("/" + CREDIT):
+            # However little a call is expected to cost, its highest cost is booked.
+            worst, whole = offer.usd if offer.each is None else offer.each, budget.whole(dealt.get(limit, ZERO))
+            if worst is not None and whole is not None and worst > whole:
+                return "too-large"
         weight = left / need if weight is None else min(weight, left / need)
     assert weight is not None
     return weight, takes
@@ -246,15 +262,16 @@ def _weigh(offer: Offer, ask: Ask, dealt: Mapping[str, Fraction], rates: Rates) 
 def place(ask: Ask, dealt: Mapping[str, Fraction], rates: Rates, *, pinned: Deal | None = None) -> Deal:
     """Where the work would go, given what was already *dealt* tonight.
 
-    The first request of a block draws among the routes that can take it, each
-    weighted by how many such pieces it still has room for. Later ones follow
-    that draw (*pinned*): a block is never split between routes."""
+    A block draws among the routes that can take all of it, each weighted by how
+    many such blocks it still has room for. What joins it later follows that
+    draw (*pinned*), to the same route, pool and model, or goes nowhere."""
     if pinned is not None:
         if pinned.chosen is None:
             return Deal(None, pinned.reason or "wait")
         for offer in ask.offers:
-            if offer.route == pinned.chosen and not isinstance(found := _weigh(offer, ask, dealt, rates), str):
-                return Deal(offer.route, takes=found[1])
+            same = (offer.route, offer.pool, offer.model) == (pinned.chosen, pinned.pool, pinned.model)
+            if same and not isinstance(found := _weigh(offer, ask, dealt, rates), str):
+                return Deal(offer.route, None, offer.pool, offer.model, found[1])
         return Deal(None, "pin-lost")
     fits: dict[str, tuple[Offer, Fraction, dict[str, Fraction]]] = {}
     refused: dict[str, str] = {}
@@ -278,15 +295,16 @@ def place(ask: Ask, dealt: Mapping[str, Fraction], rates: Rates, *, pinned: Deal
         if upto > mark:
             chosen, takes = offer, needs
             break
-    return Deal(chosen.route, None, takes, tuple((row[0].route, row[0].pool, row[1]) for row in rows), refused, digest)
+    return Deal(chosen.route, None, chosen.pool, chosen.model, takes, tuple((row[0].route, row[0].pool, row[1]) for row in rows), refused, digest)
 
 
-def again(asks: Iterable[Ask], rates: Rates) -> list[Deal]:
-    """A recorded night, in its order, dealt again under *rates*."""
+def again(asks: Iterable[tuple[Ask, Rates]]) -> list[Deal]:
+    """A recorded night, in its order, dealt again, each block under the rates
+    beside it."""
     dealt: dict[str, Fraction] = {}
     first: dict[tuple[str, ...], Deal] = {}
     deals = []
-    for ask in asks:
+    for ask, rates in asks:
         deal = place(ask, dealt, rates, pinned=first.get(ask.identity))
         first.setdefault(ask.identity, deal)
         for limit, need in deal.takes.items():

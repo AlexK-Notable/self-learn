@@ -29,9 +29,10 @@ from .share import Left, Used
 HELPER_SECS = 90.0
 #: The most it may print.
 HELPER_BYTES = 1 << 20
-#: How old a reading may be and still decide (never less than twice the refresh
-#: setting, or a slow setting would leave every block without one).
+#: How old a reading may be and still decide. A slower refresh setting allows
+#: twice its own length, but never more than OLDEST.
 MAX_AGE = timedelta(minutes=10)
+OLDEST = timedelta(hours=1)
 #: How far a helper's clock may be ahead of ours.
 AHEAD = timedelta(minutes=1)
 #: Providers round the time a window renews a little differently each time.
@@ -67,6 +68,8 @@ class Amount:
     blocked: bool = False
     #: Why there is no value.
     reason: str | None = None
+    #: What a credit's amount was counted over, where there is a choice.
+    basis: str | None = None
 
     def as_used(self) -> Used:
         assert self.used is not None

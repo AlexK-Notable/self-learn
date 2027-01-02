@@ -1,6 +1,7 @@
 """The share-out's arithmetic, against cases worked by hand."""
 
 import ast
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction as F
 from pathlib import Path
@@ -11,6 +12,7 @@ from model_routing import share
 from model_routing.share import Ask, Budget, Left, Offer, Rates, Used
 
 THURSDAY = datetime(2027, 1, 7, 19, tzinfo=timezone.utc)
+ZERO = F(0)
 ONE_POINT = Rates({"plan": F(1), "codex": F(1), "agy": F(1)})
 PLAN = Offer("plan", "plan", ("plan/week",))
 OPENAI = Offer("openai", "openai", ("openai/credit",), F(1, 2))
@@ -160,16 +162,38 @@ def test_a_block_is_never_split():
     assert (lost.chosen, lost.reason, lost.takes) == (None, "pin-lost", {})
     # Drawn anew, the third would go to the plan: by then the weights are 2 and 2.
     assert share.place(here, {"openai/credit": F(1)}, ONE_POINT).chosen == "plan"
-    assert [deal.chosen for deal in share.again([here] * 5, ONE_POINT)] == ["openai"] * 4 + [None]
+    assert [deal.chosen for deal in share.again([(here, ONE_POINT)] * 5)] == ["openai"] * 4 + [None]
 
 
 def test_a_night_dealt_again_under_a_measured_cost():
     night = [ask(PLAN, block=str(n), plan_week=week(10)) for n in range(8)]
-    count = lambda rates: sum(deal.chosen == "plan" for deal in share.again(night, rates))  # noqa: E731
+    count = lambda rates: sum(deal.chosen == "plan" for deal in share.again([(ask_, rates) for ask_ in night]))  # noqa: E731
     assert count(ONE_POINT) == 5 and count(Rates({"plan": F(1, 20)})) == 8 and count(Rates({"plan": F(2)})) == 2
     dear = [ask(OPENAI, block=str(n), openai_credit=share.credit([Left(F(12), None)], F(2))) for n in range(20)]
-    assert sum(d.chosen == "openai" for d in share.again(dear, ONE_POINT)) == 4
-    assert sum(d.chosen == "openai" for d in share.again(dear, Rates({}, {"openai": F(1, 4)}))) == 16
+    assert sum(d.chosen == "openai" for d in share.again([(d, ONE_POINT) for d in dear])) == 4
+    assert sum(d.chosen == "openai" for d in share.again([(d, Rates({}, {"openai": F(1, 4)})) for d in dear])) == 16
+
+
+def test_the_highest_cost_has_to_fit_however_little_is_expected():
+    def deal(has, offer=OPENAI, dealt=ZERO):
+        budget = share.credit([Left(F(has), None)], F(has))
+        return share.place(ask(offer, openai_credit=budget), {"openai/credit": dealt}, Rates({}, {"openai": F(3, 10)}))
+
+    assert (deal("0.20").chosen, deal("0.20").refused) == (None, {"openai": "too-large"})  # 15 cents expected, 50 booked
+    assert deal("0.50").takes == {"openai/credit": F(15, 100)} and deal("0.60", dealt=F(2, 10)).chosen is None
+    # Tonight's part may be less than one booking, as long as the credit itself holds it.
+    tonight = share.credit([Left(F(12), None)], F(2, 10))
+    assert share.place(ask(OPENAI, openai_credit=tonight), {}, Rates({}, {"openai": F(3, 10)})).chosen == "openai"
+    # Of a block of several, each has to fit, not their sum.
+    assert deal("0.50", Offer("openai", "openai", ("openai/credit",), F(3, 2), None, F(1, 2))).chosen == "openai"
+
+
+def test_what_joins_a_block_goes_with_the_same_model_from_the_same_pool():
+    budgets = dict(openai_credit=share.credit([Left(F(12), None)], F(2)), other_credit=share.credit([Left(F(12), None)], F(2)))
+    first = share.place(ask(OPENAI, **budgets), {}, ONE_POINT)
+    for changed in (replace(OPENAI, model="larger"), replace(OPENAI, pool="other", limits=("other/credit",))):
+        assert share.place(ask(changed, **budgets), {}, ONE_POINT).chosen == "openai"  # by itself it would do
+        assert share.place(ask(changed, **budgets), {}, ONE_POINT, pinned=first).reason == "pin-lost"
 
 
 def test_the_package_knows_nothing_of_self_learn_and_the_arithmetic_reads_nothing():
