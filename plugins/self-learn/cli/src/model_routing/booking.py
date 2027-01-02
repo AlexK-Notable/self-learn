@@ -15,8 +15,9 @@ def over_limit(cap: float, counted: float, more: float) -> bool:
     return cap == 0 or counted >= cap or counted + more > cap
 
 
-def bound(account: str, model: str, size: int, now: datetime) -> tuple[prices.Price, float]:
-    price = prices.price(model, now)
+def bound(account: str, model: str, size: int, now: datetime,
+          endpoint: str | None = None) -> tuple[prices.Price, float]:
+    price = prices.price(model, now, endpoint)
     if account != price.account:
         raise ValueError
     return price, price.worst(size)

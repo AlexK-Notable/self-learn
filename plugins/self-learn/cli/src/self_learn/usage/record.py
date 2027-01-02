@@ -370,14 +370,20 @@ class Call:
 
     @_never_fails
     def response(self, reply: Any, estimate: float | None) -> None:
-        from ..accounts.prices import PRICES_OF
+        from model_routing.prices import OPENROUTER_PRICES_OF, PRICES_OF
 
+        login = self.payer in ("codex", "agy")
+        broker = self.payer == "openrouter"
+        reported = reply.reported_usd if broker else None
         models = []
         if reply.usage:
-            models.append({"model": reply.model, "role": "answer", **_counts(reply.usage),
-                           "estimated_usd": estimate, "price_list": PRICES_OF})
+            models.append({"model": reply.actual_model if login or broker else reply.model,
+                           "role": "answer", **_counts(reply.usage), "reported_usd": reported,
+                           "estimated_usd": estimate,
+                           "price_list": None if login else OPENROUTER_PRICES_OF if broker else PRICES_OF})
         ending = "timed-out" if reply.reason == "timed-out" else "failed" if reply.reason else "answered"
         self._save({"ending": ending, "http_status": reply.status, "usage_from": "response",
+                    "reported_usd": reported, "cost_known": "complete" if reported is not None else "none",
                     "tokens_known": "complete" if models else "none"}, models)
 
     def _used(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:

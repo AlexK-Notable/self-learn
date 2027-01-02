@@ -65,7 +65,7 @@ SUBFORMS = {
     "canary plant": {L},
     **dict.fromkeys(("case record", "case show", "case list", "case observe", "case receipt", "case index",
                      "case refreeze"), {L}),
-    **dict.fromkeys(("usage status", "usage import", "doctor usage", "accounts trial"), {L}),
+    **dict.fromkeys(("usage status", "usage import", "doctor usage", "accounts trial", "accounts prove"), {L}),
     **dict.fromkeys(("statement add", "statement list"), {L}),
     **dict.fromkeys(("grant add", "grant revoke", "grant list"), {L}),
     **dict.fromkeys(("user-model show", "user-model add", "user-model lapse", "user-model tell",
@@ -392,6 +392,7 @@ user-model take-off: --json --under
 user-model findings: --check-only --dry-run --json
 user-model put-away: --back --json
 accounts:
+accounts prove: --note
 accounts trial: --count --file --max-usd --note --on
 doctor accounts:
 usage:

@@ -7881,7 +7881,7 @@ None of the four calls a model.
 
 **Parts 1–3 built.** Trials and approvals are local to this host. No paid fallback for the agent jobs is enabled.
 
-Self-learn can pay for a model call from four accounts. The one-turn jobs, which are given a text and return one, use
+Self-learn ships with four accounts in the order and three more available by explicit setup (S-319 below). The one-turn jobs, which are given a text and return one, use
 them in a set order. The steward, the overseer and the miner stay on the login, and are held when it is out of usage, as
 today. What is new for them is a check that nothing but the login pays. Nothing here starts an agent session that costs
 money. Three rules stand above the rest:
@@ -8236,7 +8236,7 @@ A route is **skipped** for one of these reasons:
     <step>:<tier>=<account>:<model>@<trial>, …
 
 The trial is the id of its run in the usage database (§3a.21). `config set` refuses an entry unless the step is a
-one-turn step, the tier is known, the account is `openai` or `gemini`, the model is a priced one of that provider, no
+one-turn step, the tier is known, the account and model match a priced OpenAI or Gemini destination or one of the S-319 choices below, no
 other entry has the same step, tier and account, and that run holds an answer to this step at this tier from this model.
 Both a person and an agent must give `--note` with their judgement to open a route. Clearing the list needs no judgement. At least one answer for that exact
 combination suffices even if other exchanges failed. The trial and the setting confirmation both give the
@@ -8319,7 +8319,7 @@ fault. A code nobody knows is an unknown failure, whatever its status.
 | Failure | Its account | The call |
 |---|---|---|
 | lost connection, a stream without its closing event, 5xx, overload, 429 for pace, Google's `aborted`, Claude's "Server is temporarily limiting requests" | one more try after the server's delay, else 5 s; if that fails, or there is no time for it, it rests 10 minutes or the delay, whichever is longer | next route |
-| no credit, or a spend limit | closed for the month | next route |
+| no credit, or a spend limit | OpenRouter rests until the stated reset or for 24 hours (S-319). Other keys close for the month. | next route |
 | Google's `quota_exceeded` | rests 12 hours | next route |
 | the plan is out of usage, for all models or this family | rests, for what was named, until the reset it gives, else 1 hour | next route |
 | 401, 403, no login, Google's `failed_precondition` | rests 24 hours, the login 1 hour | next route |
@@ -8429,15 +8429,15 @@ cost cannot be bounded from the documentation, so nothing of it is built until a
 
 #### Settings
 
-The settings group **Who pays for model calls** says "By default, Claude answers every short job. Self-learn sends a short job to OpenAI or Google only after you run a trial and approve that company’s model for the job. OpenAI keeps what you send for up to 30 days to look for abuse, longer if the law requires it or to prevent harm. OpenAI does not train on it unless you turn on data sharing. Google keeps it for 55 days for the same purpose and may hold parts of it for up to a day to answer faster. Google does not train on it when the key belongs to a paid project. For an unpaid project, Google may use the text for training and people may read it."
+The settings group **Who pays for model calls** says "Claude answers short jobs by default. After a trial and your approval for the job, self-learn can use an OpenAI API key, a Gemini API key, OpenRouter, Codex on your ChatGPT login or agy on your Google login. With the OpenAI API key, OpenAI normally keeps abuse logs for up to 30 days and does not train its foundation models on your text by default. With the Gemini API key, Google keeps abuse logs for 55 days. Google excludes paid API prompts and answers from product improvement. Unpaid use may allow training and human review. Check the separate data controls below before using either personal login."
 
 All are tier C, without environment or process override, and marked as costing real money.
 
 | Setting | Default | Label and words |
 |---|---|---|
 | `accounts.order` | `anthropic-key, openai, plan, gemini` | **Order of accounts.** "Self-learn asks these accounts in order to write titles, read conversations at night and do other short jobs. Self-learn skips accounts you leave out and tries the next when one fails or reaches its limit. With only “plan”, Claude answers these jobs on your plan. API providers can charge for calls on a key. Anthropic can charge for usage credits after your plan runs out if you enabled them. Self-learn cannot limit those credits." |
-| `accounts.opened` | empty | **Jobs tried on other models.** "You choose which short jobs OpenAI or Google may answer after you compare trial answers with Claude’s. A trial sends up to 30 recorded exchanges containing your conversations to the company you name and costs money on that key. You record your judgement when you approve the model for the job. If you leave this empty, Claude answers all short jobs." |
-| `accounts.gemini_paid_project` | off | **The Gemini key belongs to a paid project.** "Switch this on once you have seen in Google AI Studio that the key's project has billing. Until then nothing of yours is sent to Google for an answer. Finding lessons by meaning is not affected. Switch it off before you change the key, and on again when you have checked the new one's project." |
+| `accounts.opened` | empty | **Jobs tried on other models.** "You choose which short jobs other accounts may answer after you compare trial answers with Claude’s. A trial sends up to 30 recorded exchanges containing your conversations to the company you name and uses subscription allowance or costs money on an API key. You record your judgement when you approve the model for the job. If you leave this empty, Claude answers all short jobs." |
+| `accounts.gemini_paid_project` | off | **The Gemini key belongs to a paid project.** "Self-learn can use the Gemini API key for answers only after you confirm in Google AI Studio that billing is on for the API key’s project. Finding lessons by meaning is separate. Switch this off before changing the key and on again only after checking its new project." |
 | `accounts.other_sign_in` | off | **Overnight jobs without a Claude plan.** "Self-learn uses your Claude plan login for the nightly search of your sessions for lessons, the nightly decisions about lessons and the weekly review. These three jobs wait if another account would pay. Short jobs follow the order above. If you have no plan, you can switch this on to let an API key, Console account or cloud pay for the three jobs. Self-learn sets no limit on those charges." |
 | `occasions.api_monthly_usd` | 200 | **Monthly limit for the Anthropic key.** "The most self-learn may charge to your Anthropic key in one calendar month (UTC), by its own estimate. At the limit its work goes to the next account; 0 never uses the key. A limit set at Anthropic itself is the safest stop." |
 | `accounts.openai_monthly_usd` | 90 | **Monthly limit for the OpenAI key.** The same, for OpenAI. |
@@ -8500,7 +8500,7 @@ once to see its test fail.
 A route names a choice for a job. A driver names the program or API used for one attempt. A payer identifies a login
 or key and a pool identifies the credit it uses. A program supplies the permitted destinations, exact models and order.
 Installing a driver opens no route. Existing openings keep their scope. The Anthropic key still runs Claude Code.
-Codex on the ChatGPT login, agy on the Google login and OpenRouter by key have reserved driver names only.
+OpenRouter uses HTTPS. The host supplies the two login runners through named registry arguments (S-319).
 
 `Router.run` accepts one answer, a job with specified tools or a request to rank, score or choose. Only one answer
 runs. The others return `tools-not-installed` or `decision-not-installed` before a key lookup, booking or launch.
@@ -8511,6 +8511,228 @@ Each result carries the attempts in order, with skips, sends, known models, usag
 A missing amount means unknown. The caller still validates the answer. Self-learn keeps its existing answer and
 failure types and records only actual work in the usage database. The locked monthly files above remain the sole
 authority for spending. A second program must not book against the same credit independently.
+
+#### One model at one company, through OpenRouter
+
+*(S-317.)* OpenRouter is a broker: one key, many models, and for each model several companies that may serve
+it. `model_routing/drivers/openrouter/` asks for one answer from exactly the model and endpoint in the binding (`model`
+and `endpoint_tag`). That request fixes which company **serves the inference**. What the OpenRouter account does with the
+text besides is decided by the account's own settings, and no request can refuse it: see "What the account must look
+like" below. The driver is written and not registered, so no setting can reach it yet. It knows
+one destination, the one the owner named for testing: `meta/muse-ember-1.1` at `google-vertex/global`. The row says how
+to recognise an answer from there and which efforts the model takes. It gives no permission; the binding does that.
+
+| | What the request carries |
+|---|---|
+| Address | `POST https://openrouter.ai/api/v1/chat/completions`, `Authorization: Bearer`, `X-OpenRouter-Metadata: enabled` |
+| Destination | `provider: {only: [tag], order: [tag], allow_fallbacks: false, require_parameters: true}`. No list of other models. |
+| Price class | `service_tier: "default"`. The tag alone also matches the endpoint's dearer priority tier. |
+| Additions | `plugins` asks for `web`, `context-compression` and `response-healing` to be off. That beats an account default, but not one locked with "Prevent overrides". |
+| Thinking | `reasoning: {effort}` from the binding, or `medium` when it names none, since this model's own default is `max`. An effort the model does not list, an empty one included, is refused before sending. |
+| Most output | `max_tokens: 60000`, thinking included. The endpoint does not list `max_completion_tokens`, which `require_parameters` would refuse. |
+| JSON | `response_format: {type: "json_object"}` when the caller asks for it |
+
+**Before sending.** A missing or unknown endpoint, a permit for another model or an unlisted effort gives `policy`. A
+model and endpoint without a price give `no-price`. Nothing is sent and the booking goes back.
+
+**What the account must look like.** Private text may be sent only when all of this holds for the OpenRouter workspace
+whose key is used. A request cannot check it, and the driver does not. The step that registers this route shows the list
+to the owner, in `doctor accounts` or on the settings page, and keeps the route closed to private text until the owner
+says it was checked. Best is a workspace and key used for nothing else.
+
+- [ ] Settings > Plugins (`openrouter.ai/settings/plugins`): no plugin is on by default, and none has "Prevent
+  overrides". A locked web search would send a query made from the text to a search company.
+- [ ] Settings > Observability (`openrouter.ai/settings/observability`): Broadcast is off, or no destination takes this
+  key. Broadcast exports the input and the answer unless the destination has Privacy Mode.
+- [ ] Workspace > Observability (`openrouter.ai/workspaces/default/observability`): Input & Output Logging is off for
+  this key. With it on, OpenRouter keeps prompts and answers for at least three months.
+- [ ] Workspace > Classifiers (`openrouter.ai/workspaces/default/classifiers`): no active classifier. One sends the prompt
+  to another model after the answer has returned.
+- [ ] Workspace > Settings (`openrouter.ai/workspaces/default/settings`) and Settings > Privacy
+  (`openrouter.ai/settings/privacy`): OpenRouter's use of inputs and outputs is off.
+- [ ] Workspace > Guardrails (`openrouter.ai/workspaces/default/guardrails`): none that redacts, which would change the
+  text before the model reads it.
+- [ ] Workspace > BYOK settings (`openrouter.ai/integrations`): no key of the owner's own for the serving company.
+  With one, that company bills the owner directly, outside the monthly limit here.
+- [ ] Enterprise accounts only: no shadow rule copies this workspace's requests to another endpoint.
+
+Two things no setting turns off: OpenRouter itself reads the text in passing to screen for child abuse material, and it
+samples a small number of prompts, which a model with zero retention sorts into categories. Sending private text means
+accepting both. **A clean answer does not prove that no copy was made**: exports, classifiers and shadow copies run apart
+from it and need not appear in it.
+
+**Who answered.** The driver holds the text until the stream has ended, then compares what the stream said of itself.
+Every `model` and `provider` named, in a chunk, in the endpoint `openrouter_metadata` marks as selected or in any try it
+lists, must be the expected company (`Google` for this endpoint) and one of the model's two names, as asked or with its
+date. A failed try at another company counts too, since it was given the text. A success must be what names them: a chunk
+with both, a selected endpoint, or a last try with status 200. A list of tries without exactly one success at its end, one
+shorter than the number of tries reported, or a row without a name is not clear enough. A reported `service_tier` must be
+`default`; none reported is accepted. A plugin stage must not be listed; guardrail stages are accepted. If any of this
+fails the reason is `wrong-destination`, the text is withheld and the booking stays. This is OpenRouter's own statement and
+comes after the text was sent, so it can show a wrong destination and never undo one. It names a company, not an endpoint
+or region: `Google` does not prove that `global` answered.
+
+**A whole answer.** One kind of finish, however often it is repeated, then `[DONE]` with no event left open. Two different
+finishes, or data not closed by a blank line before `[DONE]`, give `unknown` and no text. The generation ID goes on the
+receipt only in the shape `gen-`, ten digits, a dash and twenty letters or digits, and only when the host finds no part of
+a held key in it and it repeats nothing that was sent: neither the ten digits nor any five characters in a row of the rest
+occur in the instructions or the prompt.
+
+**Cost.** `usage.cost` is the provider's figure in dollars and goes on the receipt as reported. The booking is settled
+at the larger of it and our own price for the counts. An answer without a usable cost, one paid through a key of the
+owner's own at the serving company (said in `usage` or in `openrouter_metadata`), a cache write (none is priced there) or
+counts that disagree is still delivered, and its whole booking stays outstanding. Counts and cost are taken together or
+not at all, and a second usage frame that is faulty or different cancels the first. Thinking is part of `completion_tokens`, cached input part of `prompt_tokens`.
+
+A price belongs to a model **at an endpoint**. `prices.price(model, now, endpoint)` finds only that pair, and without an
+endpoint such a model has no price, so no other account can use the row. Dollars for a million tokens, read on
+2027-01-02 (UTC) from `openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints`:
+
+| Model | Endpoint | Input | Cached input | Output |
+|---|---|---|---|---|
+| `meta/muse-ember-1.1` | `google-vertex/global` | 0.07 | 0.002 | 0.35 |
+
+**Failures.** The same rules read an HTTP error and an error inside a 200 stream: first `metadata.limit_source`, then
+`metadata.error_type`, then the code.
+
+| What OpenRouter says | Reason | What the router does |
+|---|---|---|
+| 402; 403 for a spent key limit, guardrail budget or workspace budget | `no-money` | the next account |
+| 408, 429, 5xx; an upstream timeout or overload; 402 because running requests fill the in-flight budget | `busy` | one more try, then ten minutes' rest and the next account |
+| The stream ends without `[DONE]`, or the connection breaks | `lost` | the same |
+| 401 | `refused-key` | a day's rest, the next account |
+| 404: the model or endpoint is gone, or takes no such request | `no-model` | an hour's rest for this model, the next account |
+| 400, 412, 413, 422, or a typed fault in the request | `bad-request` | ends the request |
+| Nothing before our own deadline | `timed-out` | ends the request |
+| Any other 403: moderation, a guardrail, a refusal, a region | `blocked` | Claude or nothing |
+| The output limit was reached | `cut-off` | Claude or nothing |
+| Another 4xx, or an answer that is not whole | `unknown` | Claude or nothing |
+
+"Claude or nothing" means the text goes to no account but `plan` or `anthropic-key`, if the order still holds one that was
+not asked and the host permits it; otherwise the request ends. A refusal the driver makes before sending, and
+`wrong-destination`, are treated the same way. A bad key is a 401, so an unexplained 403 is read as a refusal of the text.
+
+The wait before the one more try is `Retry-After`, else for a 429 the time in `X-RateLimit-Reset` (milliseconds since
+1970, at most a day ahead), else five seconds. There is no second try if the wait passes the deadline, if
+`X-Should-Retry` is false, or for an in-flight 402 that gives no time; a longer wait makes the rest as long. The driver
+itself sends once. Error messages and metadata are never kept, only a known word or the number.
+Sources, read 2027-01-02: OpenRouter's pages on errors, provider selection, service tiers, router metadata, plugins, limits,
+usage accounting, Broadcast, classifiers, guardrails, logging and data collection under `openrouter.ai/docs`, and
+`openrouter.ai/openapi.json`.
+
+#### One answer on a separate login *(S-318)*
+
+The Codex and Antigravity CLI packages supply runners for a host to configure. Both need a private home. Codex needs its own fresh sign-in. Antigravity uses an explicit D-Bus
+address for a private file fallback or the existing desktop keyring. Verify which store it uses. Never copy or
+link credentials. On each attempt the host checks the proved program version, home and permissions and a record
+of proof for this setup and binding. Repeat the harmless checks in the package READMEs after upgrades or setup
+changes. Missing proof gives an unsent `launch-refused`. Check subscription, overages and tool containment
+independently. Neither stream establishes the payer or served model. Leave actual model and dollar amounts unknown.
+
+On Linux the launcher locks the private home for one launch. It waits at most one second or a quarter of the
+remaining time, whichever is shorter. An unsent lock timeout carries `home-busy`. The router records
+`launch-refused` and moves on. The launcher unlocks explicitly before closing the file. It runs an absolute
+program with explicit arguments and environment in a new process group, writes instructions and prompt to stdin,
+caps stdout and stderr together at 1,000,000 bytes and keeps the streams separate. A private supervisor asks the
+group to stop at the deadline, allows the program about one second to exit, then kills and reaps remaining
+descendants. The program receives a kill signal if its supervisor dies. The working directory starts empty and
+is removed on return. Unsupported platforms refuse the launch. Unexpected files are named in the driver's
+refusal. No retry, tool result, resume, raw diagnostic stream or partial text comes from the runner.
+
+Codex uses ephemeral JSONL exec, read-only sandboxing, approval policy never and no local execution environment.
+It requires an explicit GPT model and effort. Missing effort gives `no-model`. Shell, web and subagents are
+disabled, though some tools can still be declared. Ignore warning items and nonterminal reconnect errors.
+Only the final answer counts. Antigravity takes one stream-json user message, a Gemini slug including effort,
+an agent without default components and explicit tool denials. Require request-review mode and an empty tool
+list. Accept an omitted list only under proof that the CLI omits it when empty. Both allow stderr notices and
+withhold answers on tool activity, detected model mismatch, an unexpected work file or an unsuccessful exit.
+Only the owner's self-contained native jobs are in scope. The caller validates the final text or JSON.
+
+The receipt separates uncached input, cache reads, output and reasoning within output. Explicit Codex usage
+or quota exhaustion gives `out-of-usage` with a reset when known. A limit naming a family rests the requested
+model only. Antigravity checks AGY_ERROR and the result finish reason, then known wording. Five-hour, individual
+and agent model quota messages give `out-of-usage` without a guessed reset. So does explicit non-retryable resource exhaustion. A login failure gives `no-login`,
+pacing or capacity trouble gives `busy`, a disconnected Codex stream gives `lost` and content filtering or
+tool activity gives `blocked`. A deadline or print timeout gives `timed-out`, an interrupted Antigravity result
+gives `cancelled`, excess output gives `cut-off` and malformed JSON or unrecognised errors give `unknown`.
+Never infer exhaustion or refusal from the assistant's words.
+
+#### Opening OpenRouter, Codex and agy for one answer *(S-319)*
+
+The shipped order stays `anthropic-key, openai, plan, gemini`. Add a name to `accounts.order` before any
+trial or proof. Invalid order still leaves only Claude's plan. The occasions setting `subscription` still
+keeps those jobs on that plan alone. The secret scan applies to all three new accounts. A trial sends
+private text too. Neither an existing OpenAI approval nor a paid Gemini project opens a login.
+
+| Account | Exact value after `--on` in `accounts trial STEP` | Additional conditions |
+|---|---|---|
+| `openrouter` | `openrouter:meta/muse-ember-1.1~google-vertex/global` | The key, a positive limit, that pair and the dated checklist |
+| `codex` | `codex:gpt-6.2-sol~medium` | Private ChatGPT login, program and proof for this setup |
+| `agy` | `agy:gemini-4-neon-medium` | Owner's decision on Google's terms and personal data, private login, program and proof for this setup |
+
+These are the initial choices, subject to real verification. For each step and tier, compare the trial answers
+and set `accounts.opened` with a judgement in `--note`. For example, use
+`occasions.read:standard=openrouter:meta/muse-ember-1.1~google-vertex/global@<run>`.
+The text after the account and before `@` is also the exact destination in `call_routes.model`.
+The issuer checks that field and the separate model asked in `calls` against the same answered trial.
+The private local approval and the setting must still agree. Agent trials need the grant and a reason.
+Trials on keys also require the agreed `--max-usd`. The login trials consume subscription allowance.
+
+**OpenRouter.** Supply `SELF_LEARN_OPENROUTER_API_KEY` in the host environment. Set
+`accounts.openrouter_destination` to `meta/muse-ember-1.1~google-vertex/global`. After checking all eight
+items above, record the UTC date (YYYY-MM-DD) in `accounts.openrouter_account_checked`. Clear this before
+changing the workspace or key. Both strings start empty. Every self-learn request is treated as private.
+`accounts.openrouter_monthly_usd` starts at zero. The limit covers trials, retries and jobs together in
+`accounts/openrouter-spend.json` in the host cache. Preview, trial and reservation use the exact pair's
+price. Dispatch checks that pair again. A complete success counts the larger of the provider's reported
+cost and the local calculation. Each sent failure keeps its booking. No current OpenRouter refusal proves
+the entire month is spent. After a `no-money` refusal use the future UTC reset in `error.metadata.resets_at`,
+then Retry-After or X-RateLimit-Reset if needed, otherwise 24 hours. Rest for at least one hour even if
+the stated delay is shorter. In-flight saturation remains a short busy rest.
+A wrong or unverifiable destination rests the account for a day and permits only Claude next. To end a rest
+early after fixing the cause, use `config set accounts.openrouter_monthly_usd` with the agreed limit again.
+Correcting the destination or checklist alone leaves the rest in place. Kept bookings still count.
+The share-out continues to read the balance from the helper.
+
+**Private programs.** Set `accounts.codex_program` and `accounts.codex_home`, or `accounts.agy_program`
+and `accounts.agy_home`. All four start empty and take absolute paths. Use the real Linux executable and
+a separate private directory you own (0700). Avoid wrappers. Check personal training preferences first,
+including ChatGPT’s “Improve the model for everyone” and Antigravity’s Telemetry. The API key data rules
+do not cover personal logins. Follow the driver's README for sign-in, overage controls
+and independent checks. For agy use the documented one-answer agent and isolated sign-in with the
+unreachable bus address. Leave it closed unless the owner accepts this use under Google's terms and
+confirms the intended account. Self-learn provides no desktop keyring fallback.
+
+Run `self-learn accounts prove codex` or `self-learn accounts prove agy` explicitly. Agents need the
+standing grant and `--note`. The command checks the program version and makes four real requests with
+invented text. Require the correct sum, two file checks and a timeout after one second. Record and print
+each file result separately. A visible tool event blocked by the driver passes if the files stayed untouched.
+An exact DENIED answer with no visible attempt also passes, with weaker evidence. A content filter or an
+unrecognised event cannot stand in for a tool attempt.
+
+During proof, Linux inotify watches every directory in the private home during each child run, including
+the temporary workspace. Writes outside a short list of known program files fail the check, including a file
+created and then removed in a watched folder. The Codex exceptions cover its Linux helper names, sign-in
+and model cache files and the five startup databases with their SQLite sidecars. New directories are
+checked after the child exits, so transient files inside a newly created folder can escape observation.
+A file refusal prints the unexpected relative paths and saves them in a failed proof record without
+file contents. Opening the marker fails even if it is read by memory mapping. The watch cannot
+see individual memory accesses, effects outside the home or the purpose of changes to allowed files.
+A pass cannot establish who pays, which model answered or whether the program used the network.
+Check these independently as the driver guides describe.
+
+A successful proof in the ledger's private host cache, `accounts/<account>-proof.json`, records the date,
+version, checks, executable identity, private home, exact model with effort and a fingerprint of the arguments
+and environment. The per-call temporary path and remaining timeout use placeholders. The record guards
+against mistakes, though a program acting as the owner can forge it. Preview checks the setup without
+launching the program, so readiness depends on the version still matching. Under the home lock, dispatch
+compares `--version` with the record before sending text. Replacing the binary or changing the launch settings
+requires fresh proof.
+Repeat after a sign-in or setup change. No job renews proof automatically.
+
+A login permit is used once and has no booking, charge or estimate. The usage database keeps reported
+token counts with a null served model. A manual request may probe a resting login once per run. Success ends the rest early.
+`doctor accounts` shows each route's next missing requirement. Remove the account from the order to stop it.
 
 #### Watching a share-out
 

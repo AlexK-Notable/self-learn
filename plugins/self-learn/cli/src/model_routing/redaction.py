@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 
-_PUBLIC = ("sk-ant-api03-", "sk-proj-", "sk-svcacct-", "sk-admin-", "AIzaSy")
+_PUBLIC = ("sk-ant-api03-", "sk-proj-", "sk-or-v1-", "sk-svcacct-", "sk-admin-", "AIzaSy")
 
 
 def contains(text: str, values: Iterable[str]) -> bool:

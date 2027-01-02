@@ -74,6 +74,15 @@ _WEB = {
     "gemini-4-neon": (3.0, 3.75, 0.15, 15.0),
     "gemini-4-carbon": (4.0, 5.0, 0.20, 20.0),
 }
+# One model at one serving company behind OpenRouter. The pair is the key, so a
+# price read for one company is never used for another. First effective day,
+# UTC, then USD per million: input, cached read, output. No cache write price
+# is listed. From https://openrouter.ai/api/v1/models/<model>/endpoints, where
+# the company's endpoint is the row's `tag`.
+OPENROUTER_PRICES_OF = "2027-01-02"
+_ENDPOINTS = {
+    ("meta/muse-ember-1.1", "google-vertex/global"): (OPENROUTER_PRICES_OF, 0.07, 0.002, 0.35),
+}
 OUTPUT = 60_000
 
 
@@ -99,6 +108,7 @@ class Price:
     normal: tuple[float, ...]
     threshold: float = math.inf
     multiplier: float = 1
+    endpoint: str | None = None
 
     def rates(self, size: int) -> tuple[float, ...]:
         if size <= self.threshold:
@@ -121,7 +131,14 @@ class Price:
         return sum(n * r for n, r in zip(counts, self.rates(sum(counts[:4])), strict=True)) / 1_000_000
 
 
-def price(model: str, now: datetime | None = None) -> Price:
+def price(model: str, now: datetime | None = None, endpoint: str | None = None) -> Price:
+    """With *endpoint*, only the price of exactly this model there."""
+    if endpoint is not None:
+        day = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date().isoformat()
+        since, base, read, out = _ENDPOINTS.get((model, endpoint), ("", 0, 0, 0))
+        if not since or day < since:
+            raise ValueError(f"no price is known for the model {model} at {endpoint}")
+        return Price("openrouter", model, (base, base, base, read, out), endpoint=endpoint)
     family = _family(model)
     if family:
         return Price("anthropic-key", _full_name(model), _PRICES[family], *_LONG_PROMPT.get(family, (math.inf, 1)))
@@ -138,8 +155,8 @@ def price(model: str, now: datetime | None = None) -> Price:
     return Price("gemini", model, (base, write, write, read, out))
 
 
-def worst(model: str, size: int, now: datetime | None = None) -> float:
-    return price(model, now).worst(size)
+def worst(model: str, size: int, now: datetime | None = None, endpoint: str | None = None) -> float:
+    return price(model, now, endpoint).worst(size)
 
 
 def count(source: Mapping[str, Any], name: str, default: object = None) -> int:
@@ -170,7 +187,7 @@ def tokens(usage: Mapping[str, Any], *, strict: bool = False, account: str = "an
     return (count(usage, "input_tokens"), five, written - five, read, count(usage, "output_tokens"))
 
 
-def estimate(model: str, usage: Mapping[str, Any], now: datetime | None = None) -> float:
-    old = _EARLIER.get(_bare(model))
-    rates = Price("plan", model, old) if old else price(model, now)
+def estimate(model: str, usage: Mapping[str, Any], now: datetime | None = None, endpoint: str | None = None) -> float:
+    old = _EARLIER.get(_bare(model)) if endpoint is None else None
+    rates = Price("plan", model, old) if old else price(model, now, endpoint)
     return rates.cost(tokens(usage, account=rates.account))

@@ -16,21 +16,27 @@ from typing import Any
 from .. import grants, settings, usage
 from ..reader_prompt import PIECE, PLACED, PROJECT, READER_OPENING, STILL_OPEN
 from ..usage.context import ONE_TURN
-from . import additions, exchanges, keys, prices, route
+from . import additions, destinations, exchanges, keys, route
 from .errors import CallFailed
 
 
 def parser(sub: Any) -> None:
     accounts = sub.add_parser("accounts", help="try a short job on another model")
-    trial = accounts.add_subparsers(dest="accounts_command", required=True).add_parser(
-        "trial", allow_abbrev=False, help="spend real money to try one model on kept exchanges"
+    verbs = accounts.add_subparsers(dest="accounts_command", required=True)
+    prove = verbs.add_parser("prove", allow_abbrev=False, help="use subscription allowance for four invented checks")
+    prove.add_argument("account", choices=tuple(destinations.LOGINS))
+    prove.add_argument("--note", help="reason for these launches (required for agents)")
+    trial = verbs.add_parser(
+        "trial", allow_abbrev=False, help="use credit or subscription allowance to try one model on kept exchanges"
     )
     trial.add_argument("step", choices=sorted(ONE_TURN))
-    trial.add_argument("--on", required=True, metavar="ACCOUNT:MODEL")
+    trial.add_argument("--on", required=True, metavar="ACCOUNT:MODEL",
+                       help="include the serving company for OpenRouter (model~company) or effort for "
+                            "Codex (gpt-6.2-sol~medium). For agy use gemini-4-neon-medium.")
     source = trial.add_mutually_exclusive_group()
     source.add_argument("--count", type=int, default=5, help="newest exchanges to try (default 5, maximum 30)")
     source.add_argument("--file", type=Path, help="one JSON exchange or a list of up to 30")
-    trial.add_argument("--max-usd", help="maximum dollars to spend across all tries (required for agents)")
+    trial.add_argument("--max-usd", help="maximum dollars to spend across all tries (required for agents on keys)")
     trial.add_argument("--note", help="reason for this trial (required for agents)")
 
 
@@ -94,9 +100,13 @@ def _prefixes(step: str, samples: list[dict]) -> list[str | None]:
 
 
 def run(home: Path, args: argparse.Namespace) -> int:
+    if args.accounts_command == "prove":
+        from . import proof
+        return proof.run(home, args.account, args.note)
     account, _, model = args.on.partition(":")
+    login = account in destinations.LOGINS
     try:
-        if account not in ("openai", "gemini") or prices.price(model).account != account:
+        if not destinations.valid(account, model):
             raise ValueError
         maximum = Decimal(args.max_usd) if args.max_usd is not None else None
         if maximum is not None and (not maximum.is_finite() or maximum < 0):
@@ -105,11 +115,11 @@ def run(home: Path, args: argparse.Namespace) -> int:
             raise ValueError
     except (ValueError, InvalidOperation):
         print(
-            "Choose a priced model of the named account, 1 to 30 exchanges and a finite nonnegative dollar limit.",
+            "Choose a supported destination, 1 to 30 exchanges and a finite nonnegative dollar limit for keys.",
             file=sys.stderr,
         )
         return 64
-    if settings.agent_caller() and maximum is None:
+    if settings.agent_caller() and not login and maximum is None:
         print("An agent must give the agreed limit with --max-usd.", file=sys.stderr)
         return 64
     try:
@@ -160,7 +170,9 @@ def run(home: Path, args: argparse.Namespace) -> int:
                 if stop.code:
                     break
                 reply = route.answer(home, req)
-                result.update(reply=reply.text, model=reply.model, sends=reply.sends)
+                result.update(reply=reply.text, model=None if login else reply.model, sends=reply.sends)
+                if login:
+                    result["usage"] = reply.usage
             except CallFailed as exc:
                 result.update(failure=exc.reason or "unknown", why=str(exc), sends=exc.sends)
             except KeyboardInterrupt as exc:
@@ -175,6 +187,8 @@ def run(home: Path, args: argparse.Namespace) -> int:
                 failures[result["failure"]] += 1
             try:
                 data = dict(report, spent=str(trial.spent), held=str(trial.held), over_booking=trial.over_booking, interrupted=bool(stop.code))
+                if login:
+                    data.update(spent=None, held=None, maximum=None)
                 path = exchanges.save(home, run.id, data)
                 if stop.code and not data["interrupted"]:
                     exchanges.save(home, run.id, dict(data, interrupted=True))
@@ -185,7 +199,8 @@ def run(home: Path, args: argparse.Namespace) -> int:
             if trial.stopped or stop.code:
                 break
         print(f"Trial {run.id} on {account}:{model}. " + summary(len(results) - sum(failures.values()), failures) + ".")
-        print(f"The calls cost ${trial.spent:.4f}.")
+        if not login:
+            print(f"The calls cost ${trial.spent:.4f}.")
         if trial.held:
             print(f"Another ${trial.held:.4f} counts for calls whose cost is not known, at the most they could have cost.")
         if trial.over_booking:

@@ -171,7 +171,9 @@ class TestConfigGet:
             "occasions.reader_enabled", "occasions.search_enabled",
             "occasions.route", "occasions.embed_monthly_usd", "occasions.api_monthly_usd",
             "accounts.openai_monthly_usd", "accounts.gemini_monthly_usd", "accounts.other_sign_in",
-        "accounts.order", "accounts.opened", "accounts.gemini_paid_project",
+            "accounts.order", "accounts.opened", "accounts.gemini_paid_project",
+            "accounts.openrouter_monthly_usd", "accounts.openrouter_destination", "accounts.openrouter_account_checked",
+            "accounts.codex_program", "accounts.codex_home", "accounts.agy_program", "accounts.agy_home",
             # What the nightly share-out would do (S-316): the person's numbers.
             *(f"accounts.share_{who}_{what}" for who in ("plan", "codex", "agy", "fable") for what in ("points", "floor")),
             *(f"accounts.share_{who}_{what}" for who in ("anthropic", "openai", "gemini")

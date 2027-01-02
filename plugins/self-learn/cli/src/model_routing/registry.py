@@ -7,6 +7,7 @@ from typing import Literal
 from .drivers import claude
 from .drivers import gemini
 from .drivers import openai
+from .drivers import openrouter
 from .ports import Driver
 from .types import value
 
@@ -43,13 +44,18 @@ BUILTINS = MappingProxyType({
     "gemini-interactions": DriverSpec(payment="api", run=gemini.run, hosts=("generativelanguage.googleapis.com",)),
     "codex-login": DriverSpec(payment="subscription"),
     "agy-login": DriverSpec(payment="subscription"),
-    "openrouter-chat": DriverSpec(payment="api"),
+    "openrouter-chat": DriverSpec(payment="api", run=openrouter.run, hosts=("openrouter.ai",)),
     "local-rank-v1": DriverSpec(payment="local", capability="decision"),
 })
 
 
 class Registry:
-    def __init__(self, extra: Mapping[str, DriverSpec] | None = None):
+    def __init__(self, extra: Mapping[str, DriverSpec] | None = None, *,
+                 codex: Driver | None = None, agy: Driver | None = None):
         if extra and BUILTINS.keys() & extra.keys():
             raise ValueError("A built-in driver cannot be replaced.")
-        self.drivers = MappingProxyType({**BUILTINS, **(extra or {})})
+        drivers = {**BUILTINS, **(extra or {})}
+        for name, run in (("codex-login", codex), ("agy-login", agy)):
+            if run is not None:
+                drivers[name] = DriverSpec(payment="subscription", run=run)
+        self.drivers = MappingProxyType(drivers)

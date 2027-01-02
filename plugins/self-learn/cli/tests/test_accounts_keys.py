@@ -57,7 +57,7 @@ def test_children(loaded, monkeypatch, launches):
 def test_host(loaded, monkeypatch):
     serve.write_heartbeat(loaded, pid=os.getpid(), next_job=None)
     beat = serve.read_heartbeat(loaded)
-    assert beat["keys"] == {**dict.fromkeys(NAMES, True), "ANTHROPIC_API_KEY": False}
+    assert beat["keys"] == {**dict.fromkeys(NAMES, True), "ANTHROPIC_API_KEY": False, "SELF_LEARN_OPENROUTER_API_KEY": False}
     given = {}
     monkeypatch.setattr(serve, "_reexec", lambda _argv, env: given.update(env))
     monkeypatch.setattr(serve, "_new_code_imports", lambda *a, **k: (True, ""))

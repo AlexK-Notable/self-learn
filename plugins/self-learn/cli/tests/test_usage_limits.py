@@ -168,7 +168,7 @@ def _noted_in(source: str) -> set[str]:
 def test_every_limit_is_noted_somewhere():
     noted = set().union(*(_noted_in(p.read_text(encoding="utf-8")) for p in SOURCE.rglob("*.py")))
     # Named by a constant or a table where they are noted; the last two in the web pages' own package. Each has a test that reads its row.
-    elsewhere = {"accounts.openai_monthly_usd", "accounts.gemini_monthly_usd",
+    elsewhere = {"accounts.openai_monthly_usd", "accounts.gemini_monthly_usd", "accounts.openrouter_monthly_usd",
                  "occasions.api_monthly_usd", "user_model.findings_calls_per_night", "user_model.findings_calls_by_hand",
                  "overseer.script_reviews_per_run", "scripts.reviews_per_day", "steward.turns_per_lesson", "sdk.max_budget_usd",
                  *(n for n in shape.LIMITS if n.startswith("sdk.max_turns.")), "pane.max_turns", "pane.max_budget_usd"}

@@ -1,4 +1,4 @@
-"""Only the host restart gets all five names. No import of the model stack."""
+"""Only the host restart gets all key names. No import of the model stack."""
 
 from __future__ import annotations
 
@@ -9,12 +9,13 @@ if TYPE_CHECKING:
     from model_routing import redaction
 
 ANTHROPIC = "SELF_LEARN_ANTHROPIC_API_KEY"
+OPENROUTER = "SELF_LEARN_OPENROUTER_API_KEY"
 OPENAI = "SELF_LEARN_OPENAI_API_KEY"
 GEMINI = "SELF_LEARN_GEMINI_API_KEY"
 EMBED = "GEMINI_API_KEY"
 EXPORTED = "ANTHROPIC_API_KEY"
-NAMES = (ANTHROPIC, OPENAI, GEMINI, EMBED, EXPORTED)
-ACCOUNT = {"anthropic-key": ANTHROPIC, "openai": OPENAI, "gemini": GEMINI}
+NAMES = (ANTHROPIC, OPENAI, GEMINI, OPENROUTER, EMBED, EXPORTED)
+ACCOUNT = {"anthropic-key": ANTHROPIC, "openai": OPENAI, "gemini": GEMINI, "openrouter": OPENROUTER}
 _held: dict[str, str] = {}
 HELD = "The text contains a held API key. Nothing was sent."
 

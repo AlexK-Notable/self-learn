@@ -9,7 +9,7 @@ from itertools import count
 from typing import Any
 
 from . import prices
-from .policy import ACCOUNT, CLAUDE, TRANSIENT, WORDS, Totals, rest, when
+from .policy import ACCOUNT, CLAUDE, TRANSIENT, WORDS, Totals, rest, rest_message, words_for
 from .ports import Denial, Dispatch, NativeResult, Permit, Policy, Ports, Rest, Settlement
 from .registry import DriverSpec, Registry
 from .transport import Reply, destinations
@@ -217,7 +217,7 @@ class Invocation:
                 else:
                     if self.last_reason == "unknown":
                         self.last_reason, self.totals.account = held.reason, route
-                    self.notes[route] = WORDS.get(held.reason, "resting") + when(held.until)
+                    self.notes[route] = rest_message(route, words_for(route, held.reason, "resting"), held.until)
                     self.skip(handle, route, choice, Denial(code="resting"))
                     continue
             if self.clock.monotonic() >= self.cutoff:
@@ -280,7 +280,8 @@ class Invocation:
             disposition="skipped" if not reply.sent else "failed" if reply.reason else "answered",
             reason=reply.reason, sent=reply.sent, usage=_usage(reply), reported_usd=_number(reply.reported_usd),
             estimated_usd=settled.estimated_usd, charged_usd=settled.charged_usd, held_usd=settled.held_usd,
-            booking_id=permit.id if permit else None, provider_request_id=reply.provider_request_id,
+            booking_id=permit.id if permit and binding and binding.driver not in ("codex-login", "agy-login") else None,
+            provider_request_id=reply.provider_request_id,
             session_id=reply.session_id, duration_s=duration,
         )
         self.attempts.append(attempt)
@@ -366,6 +367,8 @@ class Invocation:
                 reply, settled = result.reply, result.settled
             else:
                 reply = result
+                if not reply.sent and reply.code == "home-busy":
+                    reply.reason = "launch-refused"
                 if not reply.reason and (not reply.sent or not reply.text.strip()):
                     reply.reason = "no-text"
                 if self.trial and reply.problem == "unexpected-model":
@@ -415,10 +418,19 @@ class Invocation:
         until = probe.until if probe else rest(
             self.ports.rests, self.clock.wall_seconds(), route, permit.model, reason, reply, self.finish_by, delay
         )
-        words = reply.problem if route in CLAUDE and reply.problem else WORDS.get(reason, WORDS["unknown"])
+        words = reply.problem if route in CLAUDE and reply.problem else words_for(route, reason)
+        if binding.driver in ("codex-login", "agy-login") and reason == "launch-refused":
+            if reply.code == "home-busy":
+                words = "the private home is busy. Try again later"
+            elif reply.problem and reply.problem.startswith("Unexpected file "):
+                words = reply.problem
+            else:
+                words = f"check the private {route} home and run accounts prove {route}"
         if reason == "timed-out":
             words = f"The model did not answer within {self.work.timeout_s:g} seconds."
-        self.notes[route] = words.rstrip(".") + when(until)
+        self.notes[route] = rest_message(route, words, until)
+        if until and route in ("openrouter", "codex", "agy"):
+            words = self.notes[route]
         if self.visible or reason in ("bad-request", "timed-out", "undeclared-host"):
             return self.failure(reason, words, account_fault)
         if not account_fault:

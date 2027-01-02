@@ -57,12 +57,12 @@ GROUPS: tuple[Group, ...] = (
     Group("asked", "Answers and chats you start",
           "Self-learn does this work only when you ask it something.", False),
     Group("accounts", "Who pays for model calls",
-          "By default, Claude answers every short job. Self-learn sends a short job to OpenAI or Google only "
-          "after you run a trial and approve that company’s model for the job. OpenAI keeps what you send for up "
-          "to 30 days to look for abuse, longer if the law requires it or to prevent harm. OpenAI does not train "
-          "on it unless you turn on data sharing. Google keeps it for 55 days for the same purpose and may hold "
-          "parts of it for up to a day to answer faster. Google does not train on it when the key belongs to a "
-          "paid project. For an unpaid project, Google may use the text for training and people may read it.", False),
+          "Claude answers short jobs by default. After a trial and your approval for the job, self-learn can use "
+          "an OpenAI API key, a Gemini API key, OpenRouter, Codex on your ChatGPT login or agy on your Google login. "
+          "With the OpenAI API key, OpenAI normally keeps abuse logs for up to 30 days and does not train its "
+          "foundation models on your text by default. With the Gemini API key, Google keeps abuse logs for 55 days. "
+          "Google excludes paid API prompts and answers from product improvement. Unpaid use may allow training "
+          "and human review. Check the separate data controls below before using either personal login.", False),
     Group("share", "Sharing nightly work between accounts",
           "Each night self-learn writes down how it would have shared its short jobs between your subscriptions and "
           "credits, so that you can look at the record before anything changes. It only writes this down. “Order of "
@@ -202,12 +202,12 @@ _TABLE: dict[str, Plain] = {
         "on a key. Anthropic can charge for usage credits after your plan runs out if you enabled them. "
         "Self-learn cannot limit those credits.", cost="yes"),
     "accounts.opened": _p("accounts", "Jobs tried on other models",
-        "You choose which short jobs OpenAI or Google may answer after you compare trial answers with "
+        "You choose which short jobs other accounts may answer after you compare trial answers with "
         "Claude’s. A trial sends up to 30 recorded exchanges containing your conversations to the company you "
-        "name and costs money on that key. You record your judgement when you approve the model for the job. "
+        "name and uses subscription allowance or costs money on an API key. You record your judgement when you approve the model for the job. "
         "If you leave this empty, Claude answers all short jobs.", cost="yes"),
     "accounts.gemini_paid_project": _p("accounts", "The Gemini key belongs to a paid project",
-        "Self-learn can ask Google for answers only after you confirm in Google AI Studio that billing is on "
+        "Self-learn can use the Gemini API key for answers only after you confirm in Google AI Studio that billing is on "
         "for the API key’s project. Finding lessons by meaning is separate. Switch this off before changing the key "
         "and on again only after checking its new project.", cost="yes"),
     "accounts.other_sign_in": _p("accounts", "Overnight jobs without a Claude plan",
@@ -224,6 +224,33 @@ _TABLE: dict[str, Plain] = {
         "estimate. At the limit its work goes to the next account. With 0 it never uses the key for answers. "
         "A limit set at Google itself is the safest stop. The weekly search’s embeddings have a limit of their own.",
         cost="yes"),
+    "accounts.openrouter_monthly_usd": _p("accounts", "Monthly limit for OpenRouter",
+        "Self-learn can spend up to this many US dollars each calendar month (UTC) on your OpenRouter API key. "
+        "Zero keeps it off. Failed calls still count at their highest expected cost. Set a cap on the key too.",
+        cost="yes"),
+    "accounts.openrouter_destination": _p("accounts", "Model and company at OpenRouter",
+        "Self-learn sends private text through OpenRouter to one company. Use meta/muse-ember-1.1~google-vertex/global "
+        "for Google. Leave empty to keep this route closed. Each job needs a trial for this pair."),
+    "accounts.openrouter_account_checked": _p("accounts", "When you checked OpenRouter",
+        "Before sharing conversations, check the workspace and key. Turn off default and locked plugins, Broadcast "
+        "exports for this key, input and output logging, classifiers, use of inputs and outputs in both privacy "
+        "settings, redacting guardrails, your own Google key and shadow copies. Screening and sampling still occur. "
+        "Enter the date you confirmed all eight checks (YYYY-MM-DD, UTC). Clear it before changing accounts or keys."),
+    "accounts.codex_program": _p("accounts", "Codex program",
+        "On a personal ChatGPT plan, OpenAI may use Codex conversations to improve its models. Before opening "
+        "this route, check that “Improve the model for everyone” is off in ChatGPT Settings under Data controls. "
+        "Give the full path to the Codex binary. Avoid wrapper scripts. Run accounts prove codex after setup and updates."),
+    "accounts.codex_home": _p("accounts", "Private folder for Codex",
+        "Give the full path to a separate folder only you can open. Sign in there once for self-learn. "
+        "Never copy or link your everyday sign-in."),
+    "accounts.agy_program": _p("accounts", "Antigravity program",
+        "On a personal plan, Google may use interactions to improve its models and people may review them. "
+        "Before opening this route, check that Telemetry is off in Antigravity settings. Leave the path empty "
+        "until you review Google’s terms. Use the full path to the agy binary. Avoid wrapper scripts. "
+        "Run accounts prove agy after setup and updates."),
+    "accounts.agy_home": _p("accounts", "Private folder for agy",
+        "Give the full path to a separate folder only you can open, with its own Google sign-in and the "
+        "one-answer agent. Check that it uses the intended plan before sharing private conversations."),
     "accounts.share_mode": _p("share", "Keep a record of the share-out",
         "With “observe”, self-learn writes down which account each piece of the night's work would have gone to, and "
         "with “off” it writes nothing down."),

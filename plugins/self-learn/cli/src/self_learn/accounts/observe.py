@@ -442,7 +442,9 @@ def _read_books(home: Path, reading: int, wait: float = _BUSY_SECS) -> None:
         here = {row["limit_name"] for row in db.execute("SELECT limit_name FROM amounts WHERE reading = ?", (reading,))}
         work_date = db.execute("SELECT work_date FROM readings WHERE id = ?", (reading,)).fetchone()[0]
         rules, bases = json.loads(_night_settings(db, work_date)), _bases(db, work_date)
-    accounts = [account for account in money.LIMITS if f"{account}/{share.CREDIT}" not in here]
+    # OpenRouter's credit comes from the allowance helper. It has no renewal
+    # day and the local spending cap must never stand in for a balance.
+    accounts = [account for account in money.LIMITS if account != "openrouter" and f"{account}/{share.CREDIT}" not in here]
     if accounts:
         amounts = _books(home, accounts, rules, bases, _now())
         with _record(home, wait=wait) as db:
@@ -470,8 +472,9 @@ def _quick_books(here: _Night, until: float, now: datetime) -> list[Amount]:
         if not _old(db, here.work_date, rules, now):
             return []
         bases = _bases(db, here.work_date)
-    return _books(here.home, [account for account in money.LIMITS if rules[f"{_setting_of(account)}_renewal_day"] <= 1
-                         or bases.get(f"{account}/{share.CREDIT}") == _BY_MONTH], rules, bases, now)
+    return _books(here.home, [account for account in money.LIMITS if account != "openrouter" and (
+                         rules[f"{_setting_of(account)}_renewal_day"] <= 1
+                         or bases.get(f"{account}/{share.CREDIT}") == _BY_MONTH)], rules, bases, now)
 
 
 def _finish(home: Path, reading: int, reason: str | None, amounts: Iterable[Amount], wait: float = _BUSY_SECS) -> None:

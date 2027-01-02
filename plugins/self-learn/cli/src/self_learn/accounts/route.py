@@ -17,7 +17,7 @@ from typing import Any, Callable
 from ruamel.yaml import YAMLError
 
 from model_routing import Attempt, Failure, Text
-from model_routing.policy import CLAUDE as _CLAUDE, Totals, when as _when
+from model_routing.policy import CLAUDE as _CLAUDE, Totals, when as _when, words_for
 
 from .. import config, gitops, invocation, settings, usage
 from ..invocation import failure_class
@@ -252,7 +252,7 @@ _probe_lock = threading.Lock()
 
 def _manual_probe(account: str) -> bool:
     run = usage.current()
-    if account not in _CLAUDE or run is None:
+    if account not in (*_CLAUDE, "codex", "agy") or run is None:
         return False
     with _probe_lock:
         if account in run.probed_accounts:
@@ -296,6 +296,8 @@ def _ask(home: Path, req: Ask, done: list[Attempt]) -> Answer:
                 "out-of-usage": failure_class.QUOTA_FIX,
                 "refused-key": failure_class.DEDICATED_KEY_FIX if totals.account == money.CLAUDE else None,
             }.get(result.code)
+            if totals.account in ("codex", "agy"):
+                exc.fix = words_for(totals.account, result.code) if result.code == "no-login" else None
         exc.outcome = host.outcome
         totals.attach(exc)
         if run.preparation_error is not None:
