@@ -4,6 +4,7 @@ import re
 from collections.abc import Callable
 
 from ... import transport as https, prices
+from ...ports import Dispatch
 from ...redaction import Stream as Scrubber
 from ...prices import count
 
@@ -139,3 +140,14 @@ def send(
         deadline,
         on_send,
     )
+
+
+def run(call: "Dispatch") -> https.Reply:
+    secrets = call.secrets
+    assert secrets is not None
+    one = call.one
+    return secrets.use(call.binding.payer, lambda key: send(
+        call.permit.model, key, secrets.stream(), one.instructions, one.prompt,
+        wants_json=one.output == "json_object", cache_prefix=one.cache_prefix,
+        deadline=call.deadline, on_event=call.on_event, on_send=call.on_send,
+    ))

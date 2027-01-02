@@ -8,7 +8,7 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import prices
+from model_routing.policy import matches
 from ..primitives import fsops, locks, names
 
 
@@ -35,8 +35,7 @@ def _read(path: Path) -> list[Rest]:
 def active(home: Path | str, account: str, model: str, now: float) -> Rest | None:
     return max(
         (r for r in _read(_path(home)) if r.account == account and r.until > now
-         and (r.model in (None, model) or (r.reason == 'out-of-usage' and r.model == prices._family(model))
-              or (r.reason == 'no-model' and r.model == prices._full_name(model)))),
+         and matches(r.model, r.reason, model)),
         key=lambda r: r.until,
         default=None,
     )

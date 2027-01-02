@@ -1,0 +1,290 @@
+"""One Ask's services and private handles. No session objects cross into public reports."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Callable, TypeVar
+
+import model_routing as mr
+from model_routing.policy import CLAUDE
+from model_routing.registry import ROUTES
+from model_routing.router import Invocation
+
+from .. import invocation, settings, usage
+from ..invocation import failure_class
+from ..scan import scan
+from ..usage import db, record
+from . import additions, claude, exchanges, keys, money, prices, rests, route
+from .errors import CallFailed
+
+T = TypeVar("T")
+
+
+class Services(mr.Clock):
+    def __init__(self, home: Path, req: route.Ask):
+        self.home, self.req = home, req
+        self.spec: invocation.SessionSpec | None = None
+        self.outcome: Any = None
+        self.token: money.Token | None = None
+        self.trial_amount = Decimal(0)
+        self.rules: route.Policy
+        self.call: record.Call
+        self.row: dict[str, Any]
+
+    def invocation(self, wants_json: bool) -> Invocation:
+        req = self.req
+        current = usage.current()
+        assert current is not None
+        work = mr.Work(project="self-learn", run_id=current.id, request_id=req.tag.request, step=req.step,
+                       model_hint=req.model, timeout_s=req.timeout, block_id=req.tag.request,
+                       tier=prices.tier(req.model), manual=req.by_hand, items=req.tag.items)
+        one = mr.One(work=work, instructions=req.instructions, prompt=req.prompt,
+                     output="json_object" if wants_json else "text", cache_prefix=req.cache_prefix)
+        ports = mr.Ports(policy=self, clock=self, privacy=self, secrets=self, funds=self,
+                         rests=self, recorder=self, bridge=self)
+        def before_send():
+            take = req.before_send or route._before.get()
+            return take() if take else None
+
+        hooks = mr.Hooks(before_send=before_send, on_event=req.on_event)
+        return Invocation(mr.Router(ports), one, hooks, seq=req.tag.progress.routes,
+                          sends=req.tag.progress.attempts, trial=req.trial is not None, legacy=True)
+
+    def utc(self) -> datetime:
+        return self.req.now()
+
+    def wall_seconds(self) -> float:
+        return route.time.time()
+
+    def monotonic(self) -> float:
+        return route.time.monotonic()
+
+    def wait(self, seconds: float, cancelled: Callable[[], bool] | None) -> None:
+        route._sleep(seconds)
+
+    def guard(self, work: mr.Work) -> None:
+        # The wrapper also checks this before entering a usage run.
+        route.guard(self.home, self.req)
+
+    def sensitive(self, instructions: str, prompt: str) -> bool:
+        self.suspect = bool(scan(instructions) or scan(prompt))
+        return self.suspect
+
+    def redact(self, text: str) -> str:
+        # Diagnostic fields have already passed the legacy key scrubber.
+        return text
+
+    def permits(self, work: mr.Work, binding: mr.Binding) -> bool:
+        return ROUTES.get(binding.route) == binding.driver
+
+    def present(self, payer: str) -> bool:
+        return bool(keys.get(keys.ANTHROPIC if payer == "api-key" else keys.ACCOUNT[payer]))
+
+    def use(self, payer: str, callback: Callable[[str], T]) -> T:
+        key = keys.get(keys.ACCOUNT[payer])
+        if not key:
+            raise CallFailed("This call has no booking or API key.", environment=True)
+        return callback(key)
+
+    def contains(self, text: str) -> bool:
+        return keys.contains(text)
+
+    def clean(self, text: str) -> str:
+        return keys.clean(text)
+
+    def stream(self) -> keys.Stream:
+        return keys.Stream()
+
+    def read(self, work: mr.Work) -> mr.Policy:
+        rules = self.rules = route.policy(self.home)
+        order = settings.account_order(settings.ACCOUNT_ORDER) if rules.invalid else rules.order
+        if self.req.trial:
+            order = (self.req.trial.account,)
+        restricted = work.step.startswith("occasions.") and rules.occasions == "subscription"
+        return mr.Policy(order=order, invalid=rules.invalid, scope="subscription" if restricted else "auto",
+                         google_paid=rules.google)
+
+    def resolve(self, work: mr.Work, route_id: str) -> mr.Binding | mr.Denial:
+        req, rules = self.req, self.rules
+        model = req.model if route_id in CLAUDE else None
+        if req.trial and (route_id not in ("openai", "gemini") or route_id not in rules.order):
+            return mr.Denial(code="policy")
+        if rules.invalid and route_id != "plan":
+            return mr.Denial(code="policy", model=model)
+        if route_id != "plan" and req.step.startswith("occasions.") and rules.occasions == "subscription":
+            return mr.Denial(code="kept-to-plan", model=model)
+        if route_id != "plan" and not keys.get(keys.ACCOUNT[route_id]):
+            return mr.Denial(code="no-key", model=model)
+        if route_id not in CLAUDE:
+            if self.suspect:
+                return mr.Denial(code="secret-scan")
+            if route_id == "gemini" and not rules.google:
+                return mr.Denial(code="not-confirmed")
+            if not work.tier:
+                return mr.Denial(code="no-price")
+            model = req.trial.model if req.trial else route.approved(self.home, req.step, work.tier, route_id)
+        if not model:
+            return mr.Denial(code="not-opened")
+        return mr.Binding(route=route_id, driver=ROUTES[route_id], model=model,
+                          payment="subscription" if route_id == "plan" else "api",
+                          payer="api-key" if route_id == money.CLAUDE else route_id, pool=route_id)
+
+    def instructions(self, one: mr.One, route: str) -> str:
+        self.instructions_for_send = additions.told(one.work.step, route, one.instructions)
+        return self.instructions_for_send
+
+    def cap(self, pool: str, period: str) -> Decimal | None:
+        return Decimal(str(money._cap(self.home, pool))) if pool in money.LIMITS else None
+
+    def active(self, binding: mr.Binding, now: float) -> mr.Rest | None:
+        r = rests.active(self.home, binding.route, binding.model, now)
+        return mr.Rest(scope=r.account, reason=r.reason, until=r.until, revision=r) if r else None
+
+    def claim_probe(self, run: str, payer: str, kind: str) -> bool:
+        return route._manual_probe(money.CLAUDE if payer == "api-key" else payer)
+
+    def leave(self, scope: str, reason: str, until: float, *, model: str | None, deadline: float) -> None:
+        rests.leave(self.home, scope, reason, until, model=model, deadline=deadline)
+
+    def recover(self, exact_rest: mr.Rest, deadline: float) -> None:
+        assert isinstance(exact_rest.revision, rests.Rest)
+        rests.recovered(self.home, tested=exact_rest.revision, deadline=deadline)
+
+    def reserve(self, binding: mr.Binding, work: mr.Work, size: int, now: datetime,
+                deadline: float, finish_by: float) -> mr.Permit | mr.Denial:
+        req = self.req
+        if req.trial:
+            try:
+                self.trial_amount = Decimal(str(prices.worst(binding.model, size, now)))
+            except ValueError:
+                return mr.Denial(code="no-price")
+            if not req.trial.fits(self.trial_amount):
+                return mr.Denial(code="limit", message="this call could take the trial past --max-usd")
+        try:
+            token = money.reserve(self.home, work.step, binding.model, size, now, account=binding.route,
+                                  by_hand=work.manual, extra_env=dict(req.spec.extra_env) if req.spec else None,
+                                  deadline=deadline, finish_by=finish_by)
+        except CallFailed as exc:
+            return mr.Denial(code=exc.reason or "record", message=str(exc))
+        self.token = token
+        self.row["model"] = self.call.model_asked = token.model
+        held = Decimal(str(token.price.worst(size))) if token.price else None
+        return mr.Permit(id=token.id, model=token.model, held_usd=held)
+
+    def _token(self, permit: mr.Permit) -> money.Token:
+        if self.token is None or self.token.id != permit.id:
+            raise CallFailed("This call was not booked.", environment=True)
+        return self.token
+
+    def take(self, permit: mr.Permit, binding: mr.Binding) -> None:
+        self.outcome = None
+        if self.req.trial:
+            self.req.trial.start(self.trial_amount)
+        token = self._token(permit)
+        instructions = self.instructions_for_send
+        if len(instructions.encode()) + len(self.req.prompt.encode()) > token.size:
+            raise CallFailed("The request exceeds its booking.")
+        if keys.contains(instructions) or keys.contains(self.req.prompt):
+            raise CallFailed("A held API key occurs in the request.")
+        money.take(token, binding.route)
+
+    def release(self, permit: mr.Permit, proof: str) -> None:
+        money.release(self.home, self._token(permit))
+        self.token = None
+
+    def _settled(self, permit: mr.Permit, estimate: float | None) -> mr.Settlement:
+        paid = self._token(permit).route == "api"
+        self.token = None
+        usd = Decimal(str(estimate)) if estimate is not None else None
+        return mr.Settlement(estimated_usd=usd, charged_usd=usd if paid else None,
+                             held_usd=permit.held_usd if usd is None else None)
+
+    def finish(self, permit: mr.Permit, evidence: mr.Reply, now: datetime) -> mr.Settlement:
+        token = self._token(permit)
+        if token.account in CLAUDE:  # an exception escaped before the native adapter returned
+            money.settle(self.home, token, None, now, reason="lost")
+            return self._settled(permit, None)
+        estimate = money.finish(self.home, token, evidence, now)
+        if self.req.trial:
+            self.req.trial.settle(self.trial_amount, estimate)
+        return self._settled(permit, estimate)
+
+    def prepare(self, one: mr.One, binding: mr.Binding, permit: mr.Permit) -> invocation.SessionSpec:
+        if self.spec is None:
+            self.spec = claude.prepare(self.home, self.req)
+        return self.spec
+
+    def ready(self, handle: invocation.SessionSpec, permit: mr.Permit) -> mr.Denial | None:
+        try:
+            claude.ready(handle, self._token(permit))
+        except CallFailed as exc:
+            if exc.reason != "would-bill":
+                raise
+            return mr.Denial(code="would-bill", message=str(exc))
+        return None
+
+    def first_usable(self, route_id: str) -> None:
+        release = route._release.get()
+        if release is not None and not release.done():
+            release.set_result(None)
+
+    def launch(self, handle: invocation.SessionSpec, permit: mr.Permit,
+               callbacks: mr.Dispatch, deadline: float) -> mr.NativeResult:
+        self.outcome = None
+        reply, self.outcome, estimate = claude.send(
+            self.home, handle, self._token(permit), self.call, callbacks.on_event, deadline, self.req.now
+        )
+        settled = self._settled(permit, estimate)
+        self.outcome_model = reply.model
+        reply.reported_usd = getattr(self.outcome, "cost_usd", None)
+        reply.refused_status = failure_class.refused_status(self.outcome) if self.outcome else None
+        reply.session_id = getattr(self.outcome, "session_id", None)
+        reply.reset, reply.overage, reply.limited_family = self.call.reset, self.call.overage, self.call.limited_family
+        return mr.NativeResult(reply=reply, settled=settled)
+
+    def consider(self, work: mr.Work, seq: int, route: str, choice: mr.Binding | mr.Denial) -> record.Call:
+        progress = self.req.tag.progress
+        tag = replace(self.req.tag, attempt=progress.attempts + 1)
+        who = "api-key" if route == money.CLAUDE else route
+        self.call = record.call(tag, self.home, model_asked=choice.model, payer=who, prompt_chars=len(self.req.prompt))
+        self.call.tag = tag
+        progress.routes = seq
+        self.row = dict(request_id=tag.request, seq=seq, run_id=self.call.run.id, step=work.step,
+                        at=db.stamp(), account=route, tier=work.tier, model=choice.model)
+        return self.call
+
+    def begin(self, handle: record.Call) -> None:
+        handle.begin()
+        if self.req.trial:
+            self.req.trial.posted = True
+
+    def end(self, handle: record.Call, attempt: mr.Attempt, evidence: mr.Reply | None, raised: BaseException | None) -> None:
+        row = dict(self.row, result=attempt.disposition, reason=attempt.reason)
+        if not attempt.sent:
+            handle.skipped(dict(row, call_id=None))
+            return
+        handle.sent = True
+        handle.route_row = dict(row, call_id=handle.id)
+        if raised:
+            handle.finish(raised=raised)
+            return
+        self.req.tag.progress.attempts += 1
+        if attempt.route in CLAUDE:
+            handle.finish(self.outcome)
+        else:
+            handle.response(evidence, float(attempt.estimated_usd) if attempt.estimated_usd is not None else None)
+
+    def turned_down(self, work: mr.Work, reason: str) -> None:
+        # route.answer owns the single refusal receipt (including pre-run denials).
+        pass
+
+    def usable(self, request_id: str, attempt_no: int, used: bool) -> None:
+        record.usable(self.home, replace(self.req.tag, attempt=attempt_no), used)
+
+    def sample(self, one: mr.One, result: mr.Success) -> None:
+        if (self.row["account"] in CLAUDE and one.work.tier
+                and prices.tier(self.outcome_model) and isinstance(result.value, mr.Text)):
+            exchanges.keep(self.home, self.req, result.value.text, one.output == "json_object")
