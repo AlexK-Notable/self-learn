@@ -177,6 +177,11 @@ _LITERAL_CONFIG_FIRST_NAMES = frozenset(
         "occasions.embed_monthly_usd", "occasions.api_monthly_usd",
         "accounts.openai_monthly_usd", "accounts.gemini_monthly_usd", "accounts.other_sign_in",
         "accounts.order", "accounts.opened", "accounts.gemini_paid_project",
+        # What the nightly share-out would do (S-NEXT-share): the person's numbers.
+        *(f"accounts.share_{who}_{what}" for who in ("plan", "codex", "agy", "fable") for what in ("points", "floor")),
+        *(f"accounts.share_{who}_{what}" for who in ("anthropic", "openai", "gemini")
+          for what in ("pace", "renewal_day", "nightly_usd")),
+        *(f"accounts.share_{what}" for what in ("mode", "openrouter_nightly_usd", "block_requests", "refresh_secs", "reader")),
         "occasions.calls_per_night", "occasions.pieces_per_call",
         "occasions.search_calls", "occasions.parallel", "occasions.timeout_secs",
         "user_model.enabled",  # S-253

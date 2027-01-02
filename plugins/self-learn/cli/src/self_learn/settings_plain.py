@@ -63,6 +63,10 @@ GROUPS: tuple[Group, ...] = (
           "on it unless you turn on data sharing. Google keeps it for 55 days for the same purpose and may hold "
           "parts of it for up to a day to answer faster. Google does not train on it when the key belongs to a "
           "paid project. For an unpaid project, Google may use the text for training and people may read it.", False),
+    Group("share", "Sharing nightly work between accounts",
+          "Each night self-learn writes down how it would have shared its short jobs between your subscriptions and "
+          "credits, so that you can look at the record before anything changes. It only writes this down. “Order of "
+          "accounts” still decides who does the work, and nothing here spends money.", False),
     Group("models", "Which model does what",
           "A model name such as sonnet or opus, or a full model id.", False),
     Group("attention", "How it gets your attention", "", False),
@@ -219,6 +223,64 @@ _TABLE: dict[str, Plain] = {
         "estimate. At the limit its work goes to the next account. With 0 it never uses the key for answers. "
         "A limit set at Google itself is the safest stop. The weekly search’s embeddings have a limit of their own.",
         cost="yes"),
+    "accounts.share_mode": _p("share", "Keep a record of the share-out",
+        "With “observe”, self-learn writes down which account each piece of the night's work would have gone to, and "
+        "with “off” it writes nothing down."),
+    "accounts.share_plan_points": _p("share", "Claude plan: most for one night",
+        "One night may use at most this many points, out of 100, of the weekly allowance of your Claude plan."),
+    "accounts.share_plan_floor": _p("share", "Claude plan: keep for you",
+        "The night gives your Claude plan no more work once only this many points, out of 100, of its week are left."),
+    "accounts.share_codex_points": _p("share", "ChatGPT plan: most for one night",
+        "One night may use at most this many points, out of 100, of the weekly allowance of your ChatGPT plan."),
+    "accounts.share_codex_floor": _p("share", "ChatGPT plan: keep for you",
+        "The night gives your ChatGPT plan no more work once only this many points, out of 100, of its week are left."),
+    "accounts.share_agy_points": _p("share", "Google plan: most for one night",
+        "One night may use at most this many points, out of 100, of the weekly allowance of your Google plan."),
+    "accounts.share_agy_floor": _p("share", "Google plan: keep for you",
+        "The night gives your Google plan no more work once only this many points, out of 100, of its week are left."),
+    "accounts.share_fable_points": _p("share", "Claude Fable: most for one night",
+        "One night's work for a Fable model may use at most this many points, out of 100, of Fable's own weekly "
+        "allowance, and has to fit the night's part of your Claude plan as well."),
+    "accounts.share_fable_floor": _p("share", "Claude Fable: keep for you",
+        "The night gives Fable models no more work once only this many points, out of 100, of Fable's own week are left."),
+    "accounts.share_anthropic_pace": _p("share", "Anthropic credit: how it is spread",
+        "With “even”, a night may use what is left of the monthly limit for the Anthropic key divided by the nights until "
+        "the credit renews; with “fixed”, it may use the amount you set for a night."),
+    "accounts.share_anthropic_renewal_day": _p("share", "Anthropic credit: day it renews",
+        "The day of the month your Anthropic credit renews, so that what is left lasts until then; 0 counts to the end "
+        "of the calendar month (UTC)."),
+    "accounts.share_anthropic_nightly_usd": _p("share", "Anthropic credit: amount for a night",
+        "With “fixed”, one night may use at most this many US dollars of your Anthropic credit, and 0 gives that credit "
+        "no work."),
+    "accounts.share_openai_pace": _p("share", "OpenAI credit: how it is spread",
+        "With “even”, a night may use what is left of the monthly limit for the OpenAI key divided by the nights until "
+        "the credit renews; with “fixed”, it may use the amount you set for a night."),
+    "accounts.share_openai_renewal_day": _p("share", "OpenAI credit: day it renews",
+        "The day of the month your OpenAI credit renews, so that what is left lasts until then; 0 counts to the end "
+        "of the calendar month (UTC)."),
+    "accounts.share_openai_nightly_usd": _p("share", "OpenAI credit: amount for a night",
+        "With “fixed”, one night may use at most this many US dollars of your OpenAI credit, and 0 gives that credit "
+        "no work."),
+    "accounts.share_gemini_pace": _p("share", "Gemini credit: how it is spread",
+        "With “even”, a night may use what is left of the monthly limit for the Gemini key divided by the nights until "
+        "the credit renews; with “fixed”, it may use the amount you set for a night."),
+    "accounts.share_gemini_renewal_day": _p("share", "Gemini credit: day it renews",
+        "The day of the month your Gemini credit renews, so that what is left lasts until then; 0 counts to the end "
+        "of the calendar month (UTC)."),
+    "accounts.share_gemini_nightly_usd": _p("share", "Gemini credit: amount for a night",
+        "With “fixed”, one night may use at most this many US dollars of your Gemini credit, and 0 gives that credit "
+        "no work."),
+    "accounts.share_openrouter_nightly_usd": _p("share", "OpenRouter: amount for a night",
+        "One night may use at most this many US dollars of your OpenRouter balance, and 0 gives OpenRouter no work."),
+    "accounts.share_block_requests": _p("share", "Requests that stay together",
+        "This many requests of the same kind go to one account together, so a higher number means fewer, larger "
+        "portions and a less even night."),
+    "accounts.share_refresh_secs": _p("share", "Seconds between looks at what is left",
+        "While the night's work runs, self-learn checks again how much of each allowance is left once its last look is "
+        "older than this."),
+    "accounts.share_reader": _p("share", "Program that reports what is left",
+        "The full path of a program you trust that reports what is left of your subscriptions and your OpenRouter "
+        "balance; without it the night can only be shared between the credits self-learn counts itself."),
     "occasions.route": _p("accounts", "Where the search for lesson use runs",
         "Self-learn reads work and checks where lessons applied. With “auto” it asks the accounts in order. "
         "With “subscription” it stays on your Claude plan. The old value “api” means “auto”. An API key can be charged in auto mode.", cost="yes"),

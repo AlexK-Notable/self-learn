@@ -130,7 +130,7 @@ import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from . import attribution, config, gitops, intents, ledger
 from .primitives import fsops
@@ -594,6 +594,38 @@ def account_order(value: object) -> tuple[str, ...]:
     names = tuple(n.strip() for n in value.split(","))
     known = ACCOUNT_ORDER.split(", ")
     return names if len(set(names)) == len(names) and all(n in known for n in names) else ()
+
+
+def _share(key: str, kind: Kind, default: SettingValue, description: str, **rules: Any) -> Setting:
+    """One number of the nightly share-out (S-NEXT-share): the person's, and
+    never an exported variable's."""
+    return Setting(f"accounts.share_{key}", None, "accounts", f"share_{key}", kind, default, description,
+                   tier="C", override_channel=False, **rules)
+
+
+def _share_points(key: str, default: float, description: str) -> Setting:
+    return _share(key, "float", default, description, validate=_within(0, 100), validate_hint=_between(0, 100))
+
+
+def _share_usd(key: str, description: str) -> Setting:
+    return _share(key, "float", 0.0, description, validate=lambda v: v if 0 <= cast(float, v) < math.inf else None,
+                  validate_hint="must be finite and at least zero")
+
+
+def _share_credit(key: str, name: str) -> tuple[Setting, ...]:
+    """How one API credit is paced."""
+    return (
+        _share(f"{key}_pace", "str", "even", f"how the {name} credit is spread over the nights",
+               validate=lambda v: v if v in ("even", "fixed") else "even",
+               accepts=lambda v: v in ("even", "fixed"), accepts_hint="even or fixed"),
+        _share(f"{key}_renewal_day", "int", 0, f"day of the month the {name} credit renews (0: the calendar month, UTC)",
+               validate=_within(0, 31), validate_hint=_between(0, 31)),
+        _share_usd(f"{key}_nightly_usd", f"US dollars of the {name} credit a night may use under fixed pacing"),
+    )
+
+
+def _helper_path(value: object) -> bool:
+    return isinstance(value, str) and (not value or os.path.isabs(value))
 
 
 #: Limits on real money (`_spending_limit`).
@@ -1357,6 +1389,30 @@ REGISTRY: tuple[Setting, ...] = (
         validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
         validate_hint="must be finite and at least zero", tier="C", override_channel=False,
     ),
+    # S-NEXT-share: what the nightly share-out would do (`accounts/observe.py`). It is
+    # only recorded; `accounts.order` decides every real call.
+    _share("mode", "str", "observe", "record what the nightly share-out would choose",
+           validate=lambda v: v if v == "observe" else "off",
+           accepts=lambda v: v in ("observe", "off"), accepts_hint="observe or off"),
+    _share_points("plan_points", 5.0, "points of the Claude plan's week a night may use"),
+    _share_points("plan_floor", 30.0, "points of the Claude plan's week a night leaves alone"),
+    _share_points("codex_points", 5.0, "points of the ChatGPT plan's week a night may use"),
+    _share_points("codex_floor", 30.0, "points of the ChatGPT plan's week a night leaves alone"),
+    _share_points("agy_points", 5.0, "points of the Google plan's week a night may use"),
+    _share_points("agy_floor", 30.0, "points of the Google plan's week a night leaves alone"),
+    _share_points("fable_points", 5.0, "points of Claude Fable's own week a night may use"),
+    _share_points("fable_floor", 30.0, "points of Claude Fable's own week a night leaves alone"),
+    *_share_credit("anthropic", "Anthropic"),
+    *_share_credit("openai", "OpenAI"),
+    *_share_credit("gemini", "Gemini"),
+    _share_usd("openrouter_nightly_usd", "US dollars of the OpenRouter balance a night may use"),
+    _share("block_requests", "int", 1, "requests of one step dealt to an account together",
+           validate=_within(1, 1000), validate_hint=_between(1, 1000)),
+    _share("refresh_secs", "int", 300, "age in seconds at which the allowances are read again during a night",
+           validate=_within(60, 86400), validate_hint=_between(60, 86400)),
+    _share("reader", "str", "", "program that reports the allowances, by its full path",
+           validate=lambda v: v if _helper_path(v) else "",
+           accepts=_helper_path, accepts_hint="the full path of a program, without options, or nothing"),
     # S-263. Real money: what the nightly reader may spend on the API key.
     Setting(
         "occasions.api_monthly_usd", None, "occasions", "api_monthly_usd", "float", 200.0,
