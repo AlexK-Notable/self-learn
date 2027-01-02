@@ -8512,6 +8512,64 @@ A missing amount means unknown. The caller still validates the answer. Self-lear
 failure types and records only actual work in the usage database. The locked monthly files above remain the sole
 authority for spending. A second program must not book against the same credit independently.
 
+#### One model at one company, through OpenRouter
+
+*(S-NEXT-openrouter.)* OpenRouter is a broker: one key, many models, and for each model several companies that may serve
+it. `model_routing/drivers/openrouter/` sends one answer to exactly the model and endpoint in the binding (`model` and
+`endpoint_tag`), or sends nothing. The driver is written and not registered, so no setting can reach it yet. It knows
+one destination, the one the owner named for testing: `meta/muse-ember-1.1` at `google-vertex/global`. The row says how
+to recognise an answer from there and which efforts the model takes. It gives no permission; the binding does that.
+
+| | What the request carries |
+|---|---|
+| Address | `POST https://openrouter.ai/api/v1/chat/completions`, `Authorization: Bearer`, `X-OpenRouter-Metadata: enabled` |
+| Destination | `provider: {only: [tag], order: [tag], allow_fallbacks: false, require_parameters: true}`. No list of other models. |
+| Price class | `service_tier: "default"`. The tag alone also matches the endpoint's dearer priority tier. |
+| Additions | `plugins` switches off `web`, `context-compression` and `response-healing`, which the account's settings could turn on for every request. Web search would give the text to one more company. |
+| Thinking | `reasoning: {effort}` from the binding, or `medium`, since this model's own default is `max`. An effort the model does not list is refused before sending. |
+| Most output | `max_tokens: 60000`, thinking included. The endpoint does not list `max_completion_tokens`, which `require_parameters` would refuse. |
+| JSON | `response_format: {type: "json_object"}` when the caller asks for it |
+
+**Before sending.** A missing or unknown endpoint, a permit for another model or an unlisted effort gives `policy`. A
+model and endpoint without a price give `no-price`. Nothing is sent and the booking goes back.
+
+**Who answered.** The driver holds the text until the stream has ended, then compares every `model` and `provider` the
+stream named, and in `openrouter_metadata` the selected endpoint and every company tried. Anything other than the
+expected company (`Google` for this endpoint) or the model's two names (as asked, and with its date), no name at all, or
+a plugin that ran, gives `wrong-destination`. The text is then withheld and the booking stays. This is OpenRouter's
+own statement and arrives after the text was sent. It names a company, never an endpoint or region: `Google` does not prove that
+`global` answered. The pinned request is what keeps the text from going elsewhere; the check finds out if it did not.
+
+**Cost.** `usage.cost` is the provider's figure in dollars and goes on the receipt as reported. The booking is settled
+at the larger of it and our own price for the counts. An answer without a usable cost, one paid through a key of the
+owner's own at the serving company, a cache write (none is priced there) or counts that disagree is still delivered,
+and its whole booking stays outstanding. Thinking is part of `completion_tokens`, cached input part of `prompt_tokens`.
+
+A price belongs to a model **at an endpoint**. `prices.price(model, now, endpoint)` finds only that pair, and without an
+endpoint such a model has no price, so no other account can use the row. Dollars for a million tokens, read on
+2027-01-02 (UTC) from `openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints`:
+
+| Model | Endpoint | Input | Cached input | Output |
+|---|---|---|---|---|
+| `meta/muse-ember-1.1` | `google-vertex/global` | 0.07 | 0.002 | 0.35 |
+
+**Failures.** The same rules read an HTTP error and an error inside a 200 stream: first `metadata.limit_source`, then
+`metadata.error_type`, then the code.
+
+| What OpenRouter says | Reason |
+|---|---|
+| 402; 403 for a spent key limit, guardrail budget or workspace budget | `no-money` |
+| 402 because running requests fill the in-flight budget; 408, 429, 5xx; an upstream timeout or overload | `busy`, after `Retry-After` when given |
+| 401 | `refused-key` |
+| Any other 403: moderation, a guardrail, a refusal, a region | `blocked`. A bad key is a 401, so this is read as a refusal of the text, which then goes to no other company except Claude. |
+| 404: the model or endpoint is gone, or takes no such request | `no-model` |
+| Other 4xx for the request itself | `bad-request` |
+| The stream ends without `[DONE]` | `lost` |
+
+The driver never tries again or elsewhere. Error messages and metadata are never kept, only a known word or the number.
+Sources, read 2027-01-02: OpenRouter's pages on errors, provider selection, service tiers, router metadata, plugins, limits
+and usage accounting under `openrouter.ai/docs`, and `openrouter.ai/openapi.json`.
+
 #### Watching a share-out
 
 *(S-316.)* `accounts.order` decides every real call. Beside it, `accounts/observe.py` writes down where a share-out
