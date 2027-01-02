@@ -253,7 +253,8 @@ _TABLE: dict[str, Plain] = {
         "the calendar month's last day (UTC)."),
     "accounts.share_anthropic_nightly_usd": _p("share", "Anthropic credit: amount for a night",
         "With “fixed”, one night may use at most this many US dollars of your Anthropic credit, and 0 gives that credit "
-        "no work."),
+        "no work. Today the figure only shapes the record of the share-out; once the share-out directs real work, "
+        "what a night uses here is money on that API key.", cost="may"),
     "accounts.share_openai_pace": _p("share", "OpenAI credit: how it is spread",
         "With “even”, a night may use what is left of the monthly limit for the OpenAI key divided by the nights until "
         "the credit renews; with “fixed”, it may use the amount you set for a night."),
@@ -263,7 +264,8 @@ _TABLE: dict[str, Plain] = {
         "the calendar month's last day (UTC)."),
     "accounts.share_openai_nightly_usd": _p("share", "OpenAI credit: amount for a night",
         "With “fixed”, one night may use at most this many US dollars of your OpenAI credit, and 0 gives that credit "
-        "no work."),
+        "no work. Today the figure only shapes the record of the share-out; once the share-out directs real work, "
+        "what a night uses here is money on that API key.", cost="may"),
     "accounts.share_gemini_pace": _p("share", "Gemini credit: how it is spread",
         "With “even”, a night may use what is left of the monthly limit for the Gemini key divided by the nights until "
         "the credit renews; with “fixed”, it may use the amount you set for a night."),
@@ -273,9 +275,12 @@ _TABLE: dict[str, Plain] = {
         "the calendar month's last day (UTC)."),
     "accounts.share_gemini_nightly_usd": _p("share", "Gemini credit: amount for a night",
         "With “fixed”, one night may use at most this many US dollars of your Gemini credit, and 0 gives that credit "
-        "no work."),
+        "no work. Today the figure only shapes the record of the share-out; once the share-out directs real work, "
+        "what a night uses here is money on that API key.", cost="may"),
     "accounts.share_openrouter_nightly_usd": _p("share", "OpenRouter: amount for a night",
-        "One night may use at most this many US dollars of your OpenRouter balance, and 0 gives OpenRouter no work."),
+        "One night may use at most this many US dollars of your OpenRouter balance, and 0 gives OpenRouter no work. "
+        "Today the figure only shapes the record of the share-out; once the share-out directs real work, what a night uses "
+        "here is money from that balance.", cost="may"),
     "accounts.share_block_requests": _p("share", "Requests that stay together",
         "This many requests of the same kind are given to an account as one portion, so a higher number means fewer, "
         "larger portions and a less even night; a request that no longer fits its portion's account goes to none."),
