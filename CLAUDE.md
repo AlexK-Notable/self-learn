@@ -161,6 +161,11 @@ ledger on a given host) belong in `CLAUDE.local.md`, which is git-ignored.
   confirmation off before changing the key. Even a person needs `--note`
   to open a route with `accounts.opened` after judging a trial. Clearing the list
   needs no judgement.
+- Agents set any `accounts.share_*` setting (S-316, 02 §3a.22 "Watching a
+  share-out", all tier C) only under the user's standing grant, with a reason, and
+  report it. They steer a record of what a nightly share-out would choose, never a
+  real call; `accounts.share_reader` names a program self-learn runs.
+  `accounts.share_mode` at `off` is the rollback.
 - `accounts trial` sends private exchanges to the named provider and makes
   real calls on the owner's credit. An agent runs it only within an amount
   the owner has explicitly agreed to, with that ceiling as `--max-usd`,
