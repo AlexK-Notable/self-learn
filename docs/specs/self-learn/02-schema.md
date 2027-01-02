@@ -8492,6 +8492,62 @@ once to see its test fail.
 10. **Database.** Version 1 with rows in every table opens as version 2 with the same rows, and waiting files of both
     versions are added. `occasions.route: api` and an old limit work unchanged, and this month's total still counts.
 
+#### Watching a share-out
+
+*(S-NEXT-share.)* `accounts.order` decides every real call. Beside it, `accounts/observe.py` writes down where a share-out
+of the night's work would have sent each request. It books no money, notes no limit, sends nothing to a model and cannot
+fail or delay a job. The arithmetic is `model_routing/share.py`, which reads no file, clock or setting;
+`model_routing/allowances.py` decides which figures of the allowance program are believed.
+
+**The night's budget.** A subscription gives a night at most `min(share, 100 - used at the start - floor)` points of its
+week. From that comes off the larger of the rise seen since the start, whoever caused it, and what was already given out
+on paper; the two can be the same work, so they are never added. A window that began again, or whose use fell by more
+than one point, gives nothing more that night. A window with nothing used has not begun, and providers then give a
+renewal time that moves with the clock, so only one in use can begin again. Without a believed reading at the start of
+the night a subscription takes no part. A five-hour window holds as well where it is reported (Google's must be), and
+Fable needs room in its own week and in the plan's. A credit gives what is left of its monthly limit, divided by the
+nights until it renews or up to a fixed amount. Its renewal day counts once the usage database covers the time since the
+last renewal; until then the calendar month (UTC) stands in. OpenRouter gives a fixed amount, as far as its balance and
+its key's own limit go.
+
+**The draw.** A route qualifies when its forecast fits every limit it draws on. Its weight is how many such requests it
+still has room for, by its tightest limit. Routes paid by one pool count once, by the first that fits. The SHA-256 of
+`["share-v1", seed, scope, night, project, job, step, block]` as compact JSON, read as a fraction of the weights' sum in
+the order of the routes' names, picks one, so the same block always gets the same answer. Later requests of a block
+follow its first; one that no longer fits is `pin-lost`, never sent elsewhere. `user-model.distil` is one block for the
+whole night.
+
+**What is assumed.** One request is taken to cost 0.05 points of any subscription's week and short window, which nobody
+has measured, and a credit to pay the highest possible cost. Every request weighed by the first is marked
+`uncalibrated`. Its inputs are kept with it, so `python -m self_learn.accounts.observe again --points plan=0.02 --cost
+openai=0.3` deals recorded nights again under other figures and changes nothing.
+
+**Readings.** One when a night's scheduled work begins, one when it ends, and one when a request or a job comes and the
+last is older than `accounts.share_refresh_secs`. The program in `accounts.share_reader` runs with `--fresh`, without a
+shell, with a short list of environment variables and no key, for at most 90 seconds and 1 MiB. A process of its own runs
+it and saves the answer, so nobody waits. It prints one JSON object with `schema_version` 1 and `services`; whatever is
+missing, older than ten minutes (or twice the refresh setting), from the future or at odds with itself is unknown, with
+a reason. What is left of the keys comes from self-learn's own books, which are only read.
+
+**The record** is `accounts/share.sqlite3` in the ledger's cache folder: `nights` (with the settings as they were when
+each began, which hold for all of it, and how many entries could not be saved), `readings`, `amounts` and `requests`. It
+keeps 90 nights. It holds no prompt, answer, output of the program or path; of a group's name only a hash.
+
+The settings have a group of their own, **Sharing nightly work between accounts**. All are `accounts.share_*`, tier
+C, without environment or process override:
+
+| Setting | Default |
+|---|---|
+| `mode` | `observe`; `off` takes effect at once |
+| `plan_points`, `codex_points`, `agy_points`, `fable_points` | 5 points out of 100 |
+| `plan_floor`, `codex_floor`, `agy_floor`, `fable_floor` | 30 points out of 100 |
+| `anthropic_pace`, `openai_pace`, `gemini_pace` | `even`, or `fixed` |
+| `anthropic_renewal_day`, `openai_renewal_day`, `gemini_renewal_day` | 0, the calendar month |
+| `anthropic_nightly_usd`, `openai_nightly_usd`, `gemini_nightly_usd`, `openrouter_nightly_usd` | 0 |
+| `block_requests` | 1 |
+| `refresh_secs` | 300 |
+| `reader` | empty: only the credits are known |
+
 #### Build order
 
 Three parts on one branch. **Each part brings the plain words, group and cost flag of every setting it adds**
