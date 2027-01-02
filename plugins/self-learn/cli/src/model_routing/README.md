@@ -23,9 +23,6 @@ class Labels:
     def instructions(self, one, route):
         return one.instructions
 
-    def cap(self, pool, period):
-        return None
-
     def permits(self, work, binding):
         return binding.route == "desk" and binding.driver == "uppercase"
 

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from model_routing import redaction
+if TYPE_CHECKING:
+    from model_routing import redaction
 
 ANTHROPIC = "SELF_LEARN_ANTHROPIC_API_KEY"
 OPENAI = "SELF_LEARN_OPENAI_API_KEY"
@@ -51,12 +52,16 @@ def child(env: dict[str, str], *, embed: bool) -> dict[str, str]:
 
 
 def contains(text: str) -> bool:
+    from model_routing import redaction
+
     return redaction.contains(text, map(get, NAMES))
 
 
-class Stream(redaction.Stream):
-    def __init__(self) -> None:
-        super().__init__(map(get, NAMES))
+def Stream() -> redaction.Stream:
+    """The hook only needs hold(). Load the scrubber when someone uses it."""
+    from model_routing import redaction
+
+    return redaction.Stream(map(get, NAMES))
 
 
 def clean(text: str) -> str:

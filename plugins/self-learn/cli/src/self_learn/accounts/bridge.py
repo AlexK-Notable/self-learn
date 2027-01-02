@@ -10,6 +10,7 @@ from typing import Any, Callable, TypeVar
 
 import model_routing as mr
 from model_routing.policy import CLAUDE
+from model_routing.redaction import Stream
 from model_routing.registry import ROUTES
 from model_routing.router import Invocation
 
@@ -95,7 +96,7 @@ class Services(mr.Clock):
     def clean(self, text: str) -> str:
         return keys.clean(text)
 
-    def stream(self) -> keys.Stream:
+    def stream(self) -> Stream:
         return keys.Stream()
 
     def read(self, work: mr.Work) -> mr.Policy:
@@ -133,9 +134,6 @@ class Services(mr.Clock):
     def instructions(self, one: mr.One, route: str) -> str:
         self.instructions_for_send = additions.told(one.work.step, route, one.instructions)
         return self.instructions_for_send
-
-    def cap(self, pool: str, period: str) -> Decimal | None:
-        return Decimal(str(money._cap(self.home, pool))) if pool in money.LIMITS else None
 
     def active(self, binding: mr.Binding, now: float) -> mr.Rest | None:
         r = rests.active(self.home, binding.route, binding.model, now)
@@ -287,9 +285,6 @@ class Services(mr.Clock):
     def turned_down(self, work: mr.Work, reason: str) -> None:
         # route.answer owns the single refusal receipt (including pre-run denials).
         pass
-
-    def usable(self, request_id: str, attempt_no: int, used: bool) -> None:
-        record.usable(self.home, replace(self.req.tag, attempt=attempt_no), used)
 
     def sample(self, one: mr.One, result: mr.Success) -> None:
         if (self.row["account"] in CLAUDE and one.work.tier
