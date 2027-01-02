@@ -1993,14 +1993,16 @@ def _work_date(home: Path | None, now: float, *, job: str = "", cache_dir: Path 
 
 def run_one_job(
     cache_dir: Path, job: Job, *, pid: int | None = None, tick_secs: float | None = None,
-    home: Path | None = None,
+    home: Path | None = None, scheduled: bool = True,
 ) -> JobRecord:
     """Executes `job.run()` to completion — never interrupted mid-flight
     (§5.2a: SERIAL) — then advances the heartbeat (`SUP1`) naming this
     job as the one just run. This is THE scheduler primitive: both
     `run_forever`'s real tick loop and `MS1-seq`'s test drive jobs
     through this exact function, so "a real serve scheduler loop" means
-    the same code path in both places."""
+    the same code path in both places. *scheduled*: False for work that runs
+    only because a person asked for it, which the record of the share-out
+    leaves out (S-316)."""
     global _jobs_in_flight
     if _stopping(cache_dir):
         raise _StopRequested
@@ -2011,7 +2013,7 @@ def run_one_job(
         attribution.job(actor) if actor is not None else contextlib.nullcontext()
     ), usage.run(job.name, home=home, started_by="host", work_date=(
         night := _work_date(home, started, job=job.name, cache_dir=cache_dir)
-    )) as here, (observe.night(home, night) if home is not None else contextlib.nullcontext()):
+    )) as here, (observe.night(home, night) if home is not None and scheduled else contextlib.nullcontext()):
         # L6: counted while it runs, so the re-exec on new code can never
         # replace this process in the middle of a job.
         _jobs_in_flight += 1
@@ -2457,7 +2459,8 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
             mine_due,
         ):
             mine_record = run_one_job(
-                cache_dir, Job("mine", "miner-reader", lambda: _mine_as_asked(home, cache_dir, only_asked=only_asked)), pid=pid, tick_secs=tick_secs, home=home
+                cache_dir, Job("mine", "miner-reader", lambda: _mine_as_asked(home, cache_dir, only_asked=only_asked)), pid=pid, tick_secs=tick_secs, home=home,
+                scheduled=not only_asked,
             )
             ran.append(mine_record)
             _log_stopped_refusal("mine", getattr(mine_record.result, "stopped", None) or [])
@@ -2476,6 +2479,8 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
                     worker_record = run_one_job(
                         cache_dir, Job("worker", "worker", lambda: _run_worker_job(home)),
                         pid=pid, tick_secs=tick_secs, home=home,
+                        # What a person's mine brought in is still that person's asking.
+                        scheduled=not (only_asked and landed),
                     )
                 except _StopRequested:
                     # The miner's kick was disabled for this tick. Leave
