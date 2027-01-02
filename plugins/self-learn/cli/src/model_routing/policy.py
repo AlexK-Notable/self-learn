@@ -90,6 +90,7 @@ def rest(
         # Every sent refusal keeps its booking. Avoid spending the cap on
         # repeated checks while still letting a new budget take effect.
         until = reply.reset if reply.reset and reply.reset > now else now + (reply.delay or 86400)
+        until = max(now + 3600, until)  # A seconds-long reset would book another refusal every minute.
         scope = None
     elif reason == "out-of-usage":
         until = reply.reset if reply.reset and reply.reset > now else now + 3600

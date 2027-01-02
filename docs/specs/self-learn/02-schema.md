@@ -8686,8 +8686,9 @@ changing the workspace or key. Both strings start empty. Every self-learn reques
 `accounts/openrouter-spend.json` in the host cache. Preview, trial and reservation use the exact pair's
 price. Dispatch checks that pair again. A complete success counts the larger of the provider's reported
 cost and the local calculation. Each sent failure keeps its booking. No current OpenRouter refusal proves
-the entire month is spent. After a `no-money` refusal the account rests for the stated Retry-After delay,
-else until a future X-RateLimit-Reset, else for 24 hours. In-flight saturation remains a short busy rest.
+the entire month is spent. After a `no-money` refusal use the future UTC reset in `error.metadata.resets_at`,
+then Retry-After or X-RateLimit-Reset if needed, otherwise 24 hours. Rest for at least one hour even if
+the stated delay is shorter. In-flight saturation remains a short busy rest.
 A wrong or unverifiable destination rests the account for a day and permits only Claude next. To end a rest
 early after fixing the cause, use `config set accounts.openrouter_monthly_usd` with the agreed limit again.
 Correcting the destination or checklist alone leaves the rest in place. Kept bookings still count.

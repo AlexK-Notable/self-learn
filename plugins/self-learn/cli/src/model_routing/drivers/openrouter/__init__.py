@@ -12,6 +12,7 @@ import math
 import re
 import time
 from collections.abc import Callable
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
@@ -139,6 +140,14 @@ class Completions(https.Stream):
         code: Any = error.get("code")
         kind: Any = detail.get("error_type")
         limit: Any = detail.get("limit_source")
+        # OpenRouter's 403 budget metadata gives a UTC instant, or null.
+        if LIMITS.get(limit) == "no-money" and isinstance(reset := detail.get("resets_at"), str):
+            try:
+                instant = datetime.fromisoformat(reset)
+                if instant.tzinfo == timezone.utc and instant.timestamp() > time.time():
+                    self.reply.reset = instant.timestamp()
+            except (ValueError, OSError, OverflowError):
+                pass
         if type(code) is not int:
             code = self.reply.status or 0
         # Our own words or a number, never a string the provider chose.
@@ -277,7 +286,7 @@ class Completions(https.Stream):
         ), deadline)
         if ended:  # without this last line the connection was cut
             reason = self.ending()
-        if reason == "no-money" and not reply.delay:
+        if reason == "no-money" and not reply.reset and not reply.delay:
             # Unlike the delay before a second try, a budget reset can be
             # more than a day away. Keep the absolute time when supplied.
             reply.reset = _reset_at(response.headers)
