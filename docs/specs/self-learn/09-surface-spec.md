@@ -1223,7 +1223,8 @@ returns, row for row; it computes no value and keeps no copy of the registry.
   model use, one group for each job that has them (How much self-learn reads for
   lessons, Finding when lessons applied, What self-learn knows about you, The
   findings on the You page, Deciding and drafting lessons, Answers and chats you
-  start); Which model does what, How it gets your attention, then the folded
+  start); Who pays for model calls; Sharing nightly work between accounts; Which
+  model does what, How it gets your attention, then the folded
   groups (what the overnight read looks at, time limits, what one model call may
   use, Amazon Bedrock, everything else). A group the CLI marks `folded` is a closed `<details>`; the others are
   open. A row with no or an unknown `group` goes in the last group, so a partial

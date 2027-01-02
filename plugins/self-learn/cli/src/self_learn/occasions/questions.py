@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .. import settings, usage
+from ..accounts import route
 from . import QUESTION_OPENING, answers, call, reader, states
 from .store import Store
 
@@ -111,10 +112,17 @@ def write(home: Path, store: Store) -> dict:
     sent = [False] * len(batches)
     written = stopped_rewrites = 0
 
+    run_id = uuid4().hex
+
+    def prompt(n):
+        return "\n".join([QUESTION_OPENING, *map(lessons.row, batches[n])])
+
+    sending = route.Sending(home, len(batches), run_id, prompt)
+
     def ask(n):
-        prompt = "\n".join([QUESTION_OPENING, *map(lessons.row, batches[n])])
         try:
-            answer = call.answer(home, job="questions", name=f"questions-{uuid4().hex}", doctrine=_METHOD, prompt=prompt)
+            with sending.at(n):
+                answer = call.answer(home, job="questions", name=f"questions-{uuid4().hex}", doctrine=_METHOD, prompt=prompt(n))
         except Exception as exc:
             # Even a stop at the allowance may carry earlier sends for this batch.
             sent[n] = getattr(exc, "sent", False)

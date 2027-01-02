@@ -20,7 +20,7 @@ from .. import usage, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
 from . import framing, moments, view, words
-from .call import CallFailed, answer, as_json
+from .call import CallFailed, answer, as_json, sending
 
 TIMEOUT = 900.0
 VERDICTS = ("same", "partly", "different")
@@ -179,16 +179,20 @@ def guess(home: Path, *, limit: int, done: dict[str, Any] | None = None) -> int:
     why |= passed
     due = [m for m in due if m["id"] in framed]
 
+    def prompt(n: int) -> str:
+        m = due[n]
+        return f"WHAT IS KNOWN ABOUT THEM\n\n{known}\n\nTHE DECISION\n\n1. ({m['project']}) {framed[m['id']].text}\n\n{guessing}"
+
     def ask(n: int, m: dict) -> dict:
         # One decision a call: what came later in a day often tells what was decided earlier in it.
-        found = _numbered(as_json(answer(
-            home, task="user_distiller", name=f"guess-{stamp}-{n}", doctrine=guessing, timeout=TIMEOUT,
-            prompt=f"WHAT IS KNOWN ABOUT THEM\n\n{known}\n\nTHE DECISION\n\n1. ({m['project']}) {framed[m['id']].text}\n\n{guessing}",
-        )).get("guesses"), "guess")
+        with decisions.at(n - 1):
+            found = _numbered(as_json(answer(home, task="user_distiller", name=f"guess-{stamp}-{n}", doctrine=guessing,
+                                             timeout=TIMEOUT, prompt=prompt(n - 1))).get("guesses"), "guess")
         if 1 not in found:
             raise CallFailed("The answer held no guess.")
         return found[1]
 
+    decisions = sending(home, len(due), stamp, prompt)
     guesses: dict[int, dict] = {}
     for n, (m, found) in enumerate(zip(due, framing.side_by_side(ask, due), strict=True), 1):
         if isinstance(found, CallFailed):

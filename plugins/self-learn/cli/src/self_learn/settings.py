@@ -130,7 +130,7 @@ import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from . import attribution, config, gitops, intents, ledger
 from .primitives import fsops
@@ -594,6 +594,90 @@ def account_order(value: object) -> tuple[str, ...]:
     names = tuple(n.strip() for n in value.split(","))
     known = ACCOUNT_ORDER.split(", ")
     return names if len(set(names)) == len(names) and all(n in known for n in names) else ()
+
+
+def _share(key: str, kind: Kind, default: SettingValue, description: str, **rules: Any) -> Setting:
+    """One number of the nightly share-out (S-316): the person's, and
+    never an exported variable's."""
+    return Setting(f"accounts.share_{key}", None, "accounts", f"share_{key}", kind, default, description,
+                   tier="C", override_channel=False, **rules)
+
+
+def _share_points(key: str, default: float, description: str) -> Setting:
+    return _share(key, "float", default, description, validate=_within(0, 100), validate_hint=_between(0, 100))
+
+
+def _share_usd(key: str, description: str) -> Setting:
+    return _share(key, "float", 0.0, description, validate=lambda v: v if 0 <= cast(float, v) < math.inf else None,
+                  validate_hint="must be finite and at least zero")
+
+
+def _share_credit(key: str, name: str) -> tuple[Setting, ...]:
+    """How one API credit is paced."""
+    return (
+        _share(f"{key}_pace", "str", "even", f"how the {name} credit is spread over the nights",
+               validate=lambda v: v if v in ("even", "fixed") else "even",
+               accepts=lambda v: v in ("even", "fixed"), accepts_hint="even or fixed"),
+        _share(f"{key}_renewal_day", "int", 0, f"day of the month the {name} credit renews (0: the calendar month, UTC)",
+               validate=_within(0, 31), validate_hint=_between(0, 31)),
+        _share_usd(f"{key}_nightly_usd", f"US dollars of the {name} credit a night may use under fixed pacing"),
+    )
+
+
+def _helper_path(value: object) -> bool:
+    return isinstance(value, str) and (not value or os.path.isabs(value))
+
+
+def share_rules(home: Path | str) -> tuple[dict[str, SettingValue], list[str]]:
+    """The numbers of the nightly share-out by their names after
+    ``accounts.share_``, and which of them config.yaml holds in a form that
+    cannot be used. :func:`resolve_setting` puts the default in place of those,
+    which could mean more work than the person wrote; here the caller sees them
+    and leaves out what they belong to. A file that cannot be read makes all of
+    them unusable. Prints nothing."""
+    from ruamel.yaml import YAMLError
+
+    from .primitives import yamlio
+
+    start = "share_"
+    rows = {s.config_key.removeprefix(start): s for s in REGISTRY
+            if s.config_section == "accounts" and s.config_key and s.config_key.startswith(start)}
+    rules = {name: _default_value(s) for name, s in rows.items()}
+    try:
+        path = config.config_path(home)
+        data = yamlio.load_text(path.read_text(encoding="utf-8")) if path.exists() or path.is_symlink() else {}
+        section = {} if data is None else data.get("accounts", {}) if isinstance(data, dict) else None
+        if section is None or not isinstance(section, dict):
+            return rules, sorted(rows)
+    except (YAMLError, OSError, ValueError, OverflowError, RecursionError):
+        return rules, sorted(rows)
+    bad = []
+    for name, setting in rows.items():
+        if start + name not in section:
+            continue
+        value = _parse_config_value(section[start + name], setting.kind)
+        if value is not None and (setting.accepts is None or setting.accepts(value)):
+            value = _apply_validate(value, setting.validate)[0]
+            if value is not None:
+                rules[name] = value
+                continue
+        bad.append(name)
+    return rules, sorted(bad)
+
+
+def _share_unusable(home: Path | str, setting: Setting) -> tuple[str, str] | None:
+    """The source and the note of a share-out setting's row while config.yaml
+    holds something unusable for it (:func:`share_rules`)."""
+    name = (setting.config_key or "").removeprefix("share_")
+    if not setting.name.startswith("accounts.share_") or name not in share_rules(home)[1]:
+        return None
+    what = ("nothing is written down about the share-out" if name in SHARE_WHOLE else
+            "the program is not run" if name == "reader" else "the share-out gives this account no work")
+    return f"config:{setting.name}", f"What config.yaml holds here cannot be used, so {what} until it is corrected."
+
+
+#: The share-out's settings that the whole record hangs on.
+SHARE_WHOLE = frozenset({"mode", "block_requests", "refresh_secs"})
 
 
 #: Limits on real money (`_spending_limit`).
@@ -1357,6 +1441,30 @@ REGISTRY: tuple[Setting, ...] = (
         validate=lambda v: v if 0 <= cast(float, v) < float("inf") else None,
         validate_hint="must be finite and at least zero", tier="C", override_channel=False,
     ),
+    # S-316: what the nightly share-out would do (`accounts/observe.py`). It is
+    # only recorded; `accounts.order` decides every real call.
+    _share("mode", "str", "observe", "record what the nightly share-out would choose",
+           validate=lambda v: v if v == "observe" else "off",
+           accepts=lambda v: v in ("observe", "off"), accepts_hint="observe or off"),
+    _share_points("plan_points", 5.0, "points of the Claude plan's week a night may use"),
+    _share_points("plan_floor", 30.0, "points of the Claude plan's week a night leaves alone"),
+    _share_points("codex_points", 5.0, "points of the ChatGPT plan's week a night may use"),
+    _share_points("codex_floor", 30.0, "points of the ChatGPT plan's week a night leaves alone"),
+    _share_points("agy_points", 5.0, "points of the Google plan's week a night may use"),
+    _share_points("agy_floor", 30.0, "points of the Google plan's week a night leaves alone"),
+    _share_points("fable_points", 5.0, "points of Claude Fable's own week a night may use"),
+    _share_points("fable_floor", 30.0, "points of Claude Fable's own week a night leaves alone"),
+    *_share_credit("anthropic", "Anthropic"),
+    *_share_credit("openai", "OpenAI"),
+    *_share_credit("gemini", "Gemini"),
+    _share_usd("openrouter_nightly_usd", "US dollars of the OpenRouter balance a night may use"),
+    _share("block_requests", "int", 1, "requests of one step dealt to an account together",
+           validate=_within(1, 1000), validate_hint=_between(1, 1000)),
+    _share("refresh_secs", "int", 300, "age in seconds at which the allowances are read again during a night",
+           validate=_within(60, 86400), validate_hint=_between(60, 86400)),
+    _share("reader", "str", "", "program that reports the allowances, by its full path",
+           validate=lambda v: v if _helper_path(v) else "",
+           accepts=_helper_path, accepts_hint="the full path of a program, without options, or nothing"),
     # S-263. Real money: what the nightly reader may spend on the API key.
     Setting(
         "occasions.api_monthly_usd", None, "occasions", "api_monthly_usd", "float", 200.0,
@@ -3086,6 +3194,8 @@ def setting_row(home: Path | str, setting: Setting) -> dict[str, object]:
     off = _skill_writing_off(home) if setting.name == "overseer.skill_writing" else None
     if off is not None:
         value, (source, note) = "off", off
+    elif (unusable := _share_unusable(home, setting)) is not None:
+        value, (source, note) = "off" if setting.name == "accounts.share_mode" else None, unusable
     else:
         value, source = resolve_setting(home, setting)
         note = _fold_note(home, setting, source)

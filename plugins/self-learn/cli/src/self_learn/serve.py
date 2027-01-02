@@ -86,7 +86,7 @@ from . import hosts as hosts_mod
 from .overseer import notify as overseer_notify
 from .overseer import run as overseer_run
 from .occasions import job as occasions_job
-from .accounts import keys, payer, rests
+from .accounts import keys, observe, payer, rests
 from .portrait import job as user_model_job
 from .primitives import chrono, fsops, names, procs
 from .ledger import resolve_home
@@ -1993,14 +1993,16 @@ def _work_date(home: Path | None, now: float, *, job: str = "", cache_dir: Path 
 
 def run_one_job(
     cache_dir: Path, job: Job, *, pid: int | None = None, tick_secs: float | None = None,
-    home: Path | None = None,
+    home: Path | None = None, scheduled: bool = True,
 ) -> JobRecord:
     """Executes `job.run()` to completion — never interrupted mid-flight
     (§5.2a: SERIAL) — then advances the heartbeat (`SUP1`) naming this
     job as the one just run. This is THE scheduler primitive: both
     `run_forever`'s real tick loop and `MS1-seq`'s test drive jobs
     through this exact function, so "a real serve scheduler loop" means
-    the same code path in both places."""
+    the same code path in both places. *scheduled*: False for work that runs
+    only because a person asked for it, which the record of the share-out
+    leaves out (S-316)."""
     global _jobs_in_flight
     if _stopping(cache_dir):
         raise _StopRequested
@@ -2009,7 +2011,9 @@ def run_one_job(
     actor = _JOB_ACTORS.get(job.name)
     with _RunningHeartbeat(cache_dir, pid=beat_pid, job=job.name, tick_secs=tick_secs) as heartbeat, (
         attribution.job(actor) if actor is not None else contextlib.nullcontext()
-    ), usage.run(job.name, home=home, started_by="host", work_date=_work_date(home, started, job=job.name, cache_dir=cache_dir)) as here:
+    ), usage.run(job.name, home=home, started_by="host", work_date=(
+        night := _work_date(home, started, job=job.name, cache_dir=cache_dir)
+    )) as here, (observe.night(home, night) if home is not None and scheduled else contextlib.nullcontext()):
         # L6: counted while it runs, so the re-exec on new code can never
         # replace this process in the middle of a job.
         _jobs_in_flight += 1
@@ -2444,7 +2448,9 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
         only_asked = requested and miner.miner_enabled(home)
         return only_asked
 
-    with _worker_autokick_disabled():
+    # S-316: the pass is one night to the record of the share-out, opened by the
+    # first job that runs; a pass with nothing due leaves no trace there.
+    with _worker_autokick_disabled(), observe.passing():
         if _due_or_hold(
             "mine",
             home,
@@ -2453,7 +2459,8 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
             mine_due,
         ):
             mine_record = run_one_job(
-                cache_dir, Job("mine", "miner-reader", lambda: _mine_as_asked(home, cache_dir, only_asked=only_asked)), pid=pid, tick_secs=tick_secs, home=home
+                cache_dir, Job("mine", "miner-reader", lambda: _mine_as_asked(home, cache_dir, only_asked=only_asked)), pid=pid, tick_secs=tick_secs, home=home,
+                scheduled=not only_asked,
             )
             ran.append(mine_record)
             _log_stopped_refusal("mine", getattr(mine_record.result, "stopped", None) or [])
@@ -2472,6 +2479,8 @@ def _run_tick(home: Path, cache_dir: Path, *, now: float, pid: int, tick_secs: f
                     worker_record = run_one_job(
                         cache_dir, Job("worker", "worker", lambda: _run_worker_job(home)),
                         pid=pid, tick_secs=tick_secs, home=home,
+                        # What a person's mine brought in is still that person's asking.
+                        scheduled=not (only_asked and landed),
                     )
                 except _StopRequested:
                     # The miner's kick was disabled for this tick. Leave
@@ -2696,8 +2705,8 @@ def _fingerprint(code: str | None, env: str | None) -> str | None:
 
 
 def code_fingerprint(root: Path | None = None) -> str | None:
-    """A hash of every Python source file under the package *root* (default:
-    the one this process runs), by relative path and CONTENT. A landing
+    """Hash the Python sources of the host package and its model_routing
+    sibling by package, relative path and CONTENT. A landing
     (a new `HEAD`) and an uncommitted edit both change it; a commit that
     changes no file, or a touch, does not. `None` when the tree cannot be
     read, which never triggers a re-exec. About 4 MB of source; a few
@@ -2705,16 +2714,19 @@ def code_fingerprint(root: Path | None = None) -> str | None:
     base = root if root is not None else _code_root()
     digest = hashlib.sha256()
     try:
-        files = sorted(
-            p for p in base.rglob("*.py") if "__pycache__" not in p.relative_to(base).parts
-        )
-        for path in files:
-            digest.update(path.relative_to(base).as_posix().encode("utf-8"))
-            digest.update(b"\0")
-            digest.update(hashlib.sha256(path.read_bytes()).digest())
+        for package in (base, base.with_name("model_routing")):
+            files = sorted(
+                p for p in package.rglob("*.py") if "__pycache__" not in p.relative_to(package).parts
+            )
+            if package == base and not files:
+                return None
+            for path in files:
+                digest.update(path.relative_to(base.parent).as_posix().encode("utf-8"))
+                digest.update(b"\0")
+                digest.update(hashlib.sha256(path.read_bytes()).digest())
     except OSError:
         return None
-    return digest.hexdigest()[:16] if files else None
+    return digest.hexdigest()[:16]
 
 
 @dataclass

@@ -34,7 +34,8 @@ your say.
 
 ## How one call is routed
 
-`route.py` is the only place that retries a send.
+`route.answer` passes each request through `bridge.py` to the
+[shared router](../../model_routing/README.md). Its loop owns retries.
 
 1. Take the accounts in order and skip any that cannot be used: no key,
    month's limit reached, resting after a refusal (`rests.py`), or the
@@ -57,7 +58,8 @@ is not sent.
 
 | File | What it does |
 |---|---|
-| `route.py` | Chooses the account for a call, retries, falls back |
+| `route.py` | Accepts the job and returns its answer or refusal |
+| `bridge.py` | Supplies settings, approval checks, credentials, spending records, usage and Claude sessions to the router |
 | `claude.py` | One attempt on Claude, by login or by key |
 | `openai.py` | One attempt on OpenAI's API, text only |
 | `gemini.py` | One attempt on Gemini's API, text only |
@@ -68,6 +70,7 @@ is not sent.
 | `rests.py` | Temporary holds on an account or a model after a refusal |
 | `payer.py` | Checks who a Claude call would bill before it is made |
 | `additions.py` | What a job adds to its instructions for one provider's models |
+| `observe.py` | Writes down where a nightly share-out would have sent each request; decides nothing |
 | `exchanges.py` | Real requests kept privately so a trial has something to replay |
 | `trials.py` | Replays those requests on one named model |
 | `approvals.py` | Opens a job to a model once a trial is complete |
@@ -84,8 +87,9 @@ special cases. All of them concern real money, so an agent changes them
 only under the owner's standing permission, with a reason.
 
 `self-learn doctor accounts` shows which keys are present, what each
-account has spent this month, which accounts are resting, and which jobs
-may use which model.
+account has spent this month, which accounts are resting, which jobs
+may use which model, and whether the record of the share-out has the last
+night.
 
 ## Where the design is written down
 
