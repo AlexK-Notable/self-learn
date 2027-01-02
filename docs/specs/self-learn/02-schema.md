@@ -8575,7 +8575,8 @@ or region: `Google` does not prove that `global` answered.
 **A whole answer.** One kind of finish, however often it is repeated, then `[DONE]` with no event left open. Two different
 finishes, or data not closed by a blank line before `[DONE]`, give `unknown` and no text. The generation ID goes on the
 receipt only in the shape `gen-`, ten digits, a dash and twenty letters or digits, and only when the host finds no part of
-a held key in it.
+a held key in it and it repeats nothing that was sent: neither the ten digits nor any five characters in a row of the rest
+occur in the instructions or the prompt.
 
 **Cost.** `usage.cost` is the provider's figure in dollars and goes on the receipt as reported. The booking is settled
 at the larger of it and our own price for the counts. An answer without a usable cost, one paid through a key of the

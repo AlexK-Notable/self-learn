@@ -176,7 +176,7 @@ class App(Clock):
             "desk": mr.DriverSpec(payment="local", run=desk),
         })
         ports = mr.Ports(policy=self, privacy=self, secrets=self, clock=self, funds=self, rests=self, recorder=self)
-        one = mr.One(work=WORK, instructions="Answer in JSON", prompt=PROMPT, **options)
+        one = mr.One(**{"work": WORK, "instructions": "Answer in JSON", "prompt": PROMPT, **options})
         return mr.Router(ports, registry).run(one, hooks=mr.Hooks(on_event=self.seen.append))
 
 
@@ -407,6 +407,7 @@ def test_nothing_private_in_a_failure(app):
 
 @pytest.mark.parametrize("held,id,kept", [
     (KEY, GENERATION, True),
+    (KEY, "gen-of-some-other-shape", False),
     (KEY, "gen-" + KEY, False),
     (KEY, "gen-1795430642-" + KEY[9:29], False),  # part of the key, in the right shape
     (KEY, "gen-" + PROMPT.replace(" ", "-"), False),
@@ -423,6 +424,26 @@ def test_receipt_id(app, monkeypatch, held, id, kept, late_error):
     for attempt in result.report.attempts[:len(app.sent)]:
         assert attempt.provider_request_id == (id if kept else None)
     assert kept or id not in said(result) + "".join(str(vars(e)) for e in app.evidence)
+
+
+@pytest.mark.parametrize("id,kept", [
+    (GENERATION, True),
+    ("gen-1795430642-PrivateSessionText42", False),
+    ("gen-1795430642-xxAliceMoorexxxxxxxx", False),  # a shorter word inside the random part
+    ("gen-5550123456-6gWd5yqNOcR4rpmZj49T", False),
+])
+@pytest.mark.parametrize("place", ["prompt", "instructions"])
+def test_receipt_id_repeats_nothing_sent(app, id, kept, place):
+    result = app.ask(good(every(answer("yes"), id=id)),
+                     **{place: "PrivateSessionText42 from AliceMoore, call 5550123456, at 1795430001"})
+    assert result.report.attempts[0].provider_request_id == (id if kept else None)
+    assert app.evidence[0].provider_request_id == (id if kept else None)
+
+
+def test_last_receipt_id_decides(app):
+    events = changed(answer("yes"), -1, id="gen-1795430642-PrivateSessionText42")
+    result = app.ask(good(events), prompt="PrivateSessionText42")
+    assert isinstance(result, mr.Success) and result.report.attempts[0].provider_request_id is None
 
 
 def test_key_in_an_answer(app):
@@ -540,7 +561,11 @@ def test_usage_counts_once_and_whole(app, events, problem):
     # No blank line after the last data, so its event was never finished.
     (stream([chunk("yes"), paid()], end="data: {}\ndata: [DONE]\n\n"), False),
     (stream([chunk("yes"), paid()], end='data: {"provider": "Azure"}\ndata: [DONE]\n\n'), False),
-], ids=["stop-twice", "length", "filtered", "error", "length-last", "finished-event", "pending", "pending-foreign"])
+    # The shared parser ends an event at an empty line only, not at one of spaces.
+    (stream([chunk("yes"), paid()], end='data: {"provider": "Azure"}\n  \ndata: [DONE]\n\n'), False),
+    (stream([chunk("yes"), paid()], end="data: {}\r\n\r\ndata: [DONE]\r\n\r\n"), True),
+], ids=["stop-twice", "length", "filtered", "error", "length-last", "finished-event", "pending", "pending-foreign",
+        "pending-spaces", "finished-crlf"])
 def test_endings(app, data, answered):
     result = app.ask((200, data, {}))
     assert len(app.sent) == 1 and isinstance(result, mr.Success) == answered

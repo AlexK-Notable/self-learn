@@ -107,10 +107,12 @@ def until_reset(headers: Any) -> float | None:
 class Completions(https.Stream):
     """Holds the text back until the whole answer has named its model and company."""
 
-    def __init__(self, model: str, there: Destination, on_event: Callable[[dict], None] | None, secrets: Secrets):
+    def __init__(self, model: str, there: Destination, on_event: Callable[[dict], None] | None, secrets: Secrets,
+                 one: One):
         super().__init__(model, on_event, secrets.stream())
-        self.there, self.secrets = there, secrets
+        self.there, self.secrets, self.one = there, secrets, one
         self.parts: list[str] = []
+        self.given: Any = None
         # Everything named, by failed tries too, must be the destination.
         self.models: set[Any] = set()
         self.companies: set[Any] = set()
@@ -168,7 +170,8 @@ class Completions(https.Stream):
             self.tiers.add(event["service_tier"])
         if event.get("openrouter_metadata"):
             self.routing(event["openrouter_metadata"])
-        if "id" in event:
+        if "id" in event and event["id"] != self.given:  # every chunk repeats it, and the text can be long
+            self.given = event["id"]
             self.reply.provider_request_id = self.receipt(event["id"])
         if event.get("usage") is not None:
             self.account(event["usage"])
@@ -185,7 +188,13 @@ class Completions(https.Stream):
 
     def receipt(self, given: Any) -> str | None:
         """The generation ID, for OpenRouter's Logs page, if it can be nothing else."""
-        if not isinstance(given, str) or not re.fullmatch(r"gen-[0-9]{10}-[A-Za-z0-9]{20}", given):
+        shape = re.fullmatch(r"gen-([0-9]{10})-([A-Za-z0-9]{20})", given) if isinstance(given, str) else None
+        if not shape:
+            return None
+        # Five characters in a row from the text are too many. The number is a time,
+        # which text with times in it shares the start of, so it counts as a whole.
+        parts = [shape[1], *(shape[2][i : i + 5] for i in range(16))]
+        if any(part in text for part in parts for text in (self.one.instructions, self.one.prompt)):
             return None
         return None if self.secrets.contains(given) or self.secrets.clean(given) != given else given
 
@@ -249,7 +258,7 @@ class Completions(https.Stream):
             nonlocal ended, pending
             line = response.readline(limit)
             if not line.startswith(b"data:"):
-                pending = pending and bool(line.strip())  # a blank line finishes the event
+                pending = pending and bool(line.rstrip(b"\r\n"))  # as the shared parser ends an event
             elif line[5:].strip() == b"[DONE]":
                 ended, self.broken = True, pending
                 return b""
@@ -320,7 +329,7 @@ def run(call: Dispatch) -> https.Reply:
     except ValueError:
         return https.Reply(model, reason="no-price")
     return secrets.use(asked.payer, lambda key: https.send(
-        Completions(model, there, call.on_event, secrets), URL,
+        Completions(model, there, call.on_event, secrets, call.one), URL,
         {"Authorization": "Bearer " + key, "X-OpenRouter-Metadata": "enabled"},
         request(call.one, model, endpoint, effort), call.deadline, call.on_send,
     ))
