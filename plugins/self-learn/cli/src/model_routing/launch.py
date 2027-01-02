@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import selectors
@@ -9,10 +10,17 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .ports import Dispatch
+    from .transport import Reply
+    from .types import Binding
 
 
 @dataclass(frozen=True, repr=False)
@@ -136,3 +144,93 @@ def run(program: Path, args: Sequence[str], *, cwd: Path, env: Mapping[str, str]
             finally:
                 control.close()
                 proc.wait()
+
+
+# A host check of this exact program, isolated home and approved model.
+# Neither settings nor a successful exit are proof of containment or payer.
+Verify = Callable[[Path, Path, "Binding"], bool]
+
+
+def subscription(call: Dispatch, program: Path, home: Path, verify: Verify | None,
+                 args: Sequence[str], prompt: bytes, decode: Callable[[str, Result], Reply],
+                 *, codex: bool = False) -> Reply:
+    from .transport import Reply
+
+    binding, model = call.binding, call.permit.model
+    sent = False
+
+    def begin() -> None:
+        nonlocal sent
+        call.on_send()
+        sent = True
+
+    try:
+        if (sys.platform != "linux" or binding.payment != "subscription" or binding.model != model
+                or verify is None or not program.is_absolute() or not home.is_absolute()
+                or home.resolve() != home or not home.is_dir() or home.stat().st_mode & 0o077
+                or home == Path.home() or verify(program, home, binding) is not True):
+            return Reply(model, reason="launch-refused")
+        # A clean environment does not stop Codex from loading its own .env.
+        # The host also checks managed settings, ancestor dirs and login isolation.
+        root = home / (".codex" if codex else ".gemini")
+        forbidden = (".env", "config.toml", "hooks.json", "AGENTS.md") if codex else (
+            "antigravity-cli/settings.json", "config/hooks.json", "config/mcp_config.json")
+        if root.is_symlink() or any((root / name).exists() for name in forbidden):
+            return Reply(model, reason="launch-refused")
+        with tempfile.TemporaryDirectory(dir=home) as tmp:
+            cwd = Path(tmp) / "work"
+            cwd.mkdir()
+            env = {"HOME": str(home), "TMPDIR": tmp, "TZ": "UTC", "LC_ALL": "C"}
+            if codex:
+                env["CODEX_HOME"] = str(home / ".codex")
+            raw = run(program, args, cwd=cwd, env=env, prompt=prompt, deadline=call.deadline, on_send=begin)
+            if raw.timed_out:
+                return Reply(model, sent=sent, reason="timed-out")
+            if raw.oversized:
+                return Reply(model, sent=sent, reason="cut-off")
+            if raw.status is None or cwd.is_symlink() or any(cwd.iterdir()):
+                return Reply(model, sent=sent, reason="launch-refused")
+    except OSError:
+        return Reply(model, sent=sent, reason="launch-refused")
+    try:
+        reply = decode(model, raw)
+        if not reply.reason:
+            if raw.status:
+                return Reply(model, sent=True, reason="lost")
+            if raw.stderr.strip():
+                return Reply(model, sent=True, reason="launch-refused")
+            reply.text.encode("utf-8")
+            if call.secrets:
+                reply.text = call.secrets.clean(reply.text)
+        return reply
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError, RecursionError):
+        return Reply(model, sent=True, reason="unknown")
+
+
+def events(data: bytes) -> list[dict]:
+    """Do not let a second JSON field overwrite evidence of a tool call."""
+    def unique(pairs: list[tuple[str, object]]) -> dict:
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError
+        return result
+
+    rows = [json.loads(line.decode(), object_pairs_hook=unique) for line in data.splitlines()]
+    if not all(isinstance(row, dict) for row in rows):
+        raise ValueError
+    return rows
+
+
+def answer(model: str, text: str, usage: dict, *, cached: str, thinking: str) -> Reply:
+    from .prices import count
+    from .transport import Reply
+
+    total, output = count(usage, "input_tokens"), count(usage, "output_tokens")
+    read, reasoning = count(usage, cached), count(usage, thinking)
+    written = count(usage, "cache_write_input_tokens", 0)
+    if (not isinstance(text, str) or read + written > total or reasoning > output
+            or count(usage, "total_tokens", total + output) != total + output):
+        raise ValueError
+    counts = dict(input_tokens=total - read - written, cache_read_input_tokens=read,
+                  cache_creation_input_tokens=written, output_tokens=output)
+    return Reply(model, sent=True, text=text, usage=counts, reasoning=reasoning)
