@@ -143,6 +143,23 @@ def redirected_xdg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str,
     }
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _expectations_wait_as_long_as_the_harness():
+    """A Playwright expectation waits five seconds by default, which is a fixed
+    length of real time deciding an assertion: CI's machine took longer twice in
+    one evening, on two different tests. Every expectation now waits up to the
+    harness's own limit, which is only ever a limit."""
+    try:
+        from playwright.sync_api import expect
+    except ImportError:  # the browser tests are skipped without it
+        yield
+        return
+    from browser_page import PATIENCE
+
+    expect.set_options(timeout=PATIENCE * 1000)
+    yield
+
+
 @pytest.fixture(autouse=True)
 def _client_contexts():
     """Arms support.CLIENT_STACK (Y-15: entered TestClients — one
