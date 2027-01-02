@@ -19,8 +19,14 @@ _SETTINGS = json.dumps({
 _GEMINI = re.compile(r"gemini-(?:\d+(?:\.\d+)?-)?[a-z][a-z0-9-]*-(low|medium|high|xhigh|max)")
 
 
+def arguments(model: str, ms: int | str) -> tuple[str, ...]:
+    return ("--no-server", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--disable-slash-commands", "--sandbox", "--agent", "one-answer",
+            "--settings", _SETTINGS, "--model", model, "--print-timeout", f"{ms}ms")
+
+
 def driver(*, program: Path, home: Path, verify: launch.Verify | None = None,
-           bus_address: str = "unix:path=/nonexistent") -> Driver:
+           bus_address: str = launch.DEFAULT_BUS, observe: launch.Observe | None = None) -> Driver:
     if not bus_address.strip() or "\0" in bus_address:
         raise ValueError("An explicit D-Bus address is required.")
 
@@ -30,13 +36,11 @@ def driver(*, program: Path, home: Path, verify: launch.Verify | None = None,
         if not match or "orchestrator" in model or call.binding.effort not in (None, match[1]):
             return Reply(model, reason="no-model")
         ms = max(1, int((call.deadline - time.monotonic()) * 1000))
-        args = ("--no-server", "--input-format", "stream-json", "--output-format", "stream-json",
-                "--disable-slash-commands", "--sandbox", "--agent", "one-answer",
-                "--settings", _SETTINGS, "--model", model, "--print-timeout", f"{ms}ms")
+        args = arguments(model, ms)
         content = call.one.instructions + "\n\n" + call.one.prompt
         line = json.dumps({"event": "user", "message": {"content": content}}) + "\n"
         return launch.subscription(call, program, home, verify, args, line.encode(), _decode,
-                                   bus_address=bus_address)
+                                   bus_address=bus_address, observe=observe)
 
     return run
 
@@ -116,6 +120,9 @@ def _decode(model: str, raw: launch.Result) -> Reply:
         if row["event"] != "step_update" or row.keys() != {"event", "step_update"}:
             return Reply(model, sent=True, reason="blocked")
         step = row["step_update"]
+        if (step["conversation_id"] == session and step["state"] in ("ACTIVE", "DONE")
+                and step["step_type"] in ("tool", "tool_call")):
+            return Reply(model, sent=True, reason="blocked", code="tool-attempt")
         if (step["conversation_id"] != session or step["state"] not in ("ACTIVE", "DONE")
                 or step["step_type"] not in ("user_input", "agent_response", "checkpoint")
                 or step.keys() - {"conversation_id", "step_index", "state", "step_type",

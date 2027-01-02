@@ -24,16 +24,21 @@ _ARGS = (
 )
 
 
-def driver(*, program: Path, home: Path, verify: launch.Verify | None = None) -> Driver:
+def arguments(model: str, effort: str) -> tuple[str, ...]:
+    return (*_ARGS, "--model", model, "--effort", effort, "-")
+
+
+def driver(*, program: Path, home: Path, verify: launch.Verify | None = None,
+           observe: launch.Observe | None = None) -> Driver:
     def run(call: Dispatch) -> Reply:
         model, effort = call.permit.model, call.binding.effort
         if not re.fullmatch(r"gpt-[a-z0-9][a-z0-9.-]*", model) or effort not in (
             "low", "medium", "high", "xhigh", "max"
         ):
             return Reply(model, reason="no-model")
-        args = (*_ARGS, "--model", model, "--effort", effort, "-")
+        args = arguments(model, effort)
         prompt = (call.one.instructions + "\n\n" + call.one.prompt).encode()
-        return launch.subscription(call, program, home, verify, args, prompt, _decode, codex=True)
+        return launch.subscription(call, program, home, verify, args, prompt, _decode, codex=True, observe=observe)
 
     return run
 
@@ -117,6 +122,9 @@ def _decode(model: str, raw: launch.Result) -> Reply:
                 return Reply(model, sent=True, reason="launch-refused")
             return launch.answer(model, "" if text is None else text, row["usage"],
                                  cached="cached_input_tokens", thinking="reasoning_output_tokens")
+        if row["type"] in ("item.started", "item.updated", "item.completed") and row["item"]["type"] in (
+                "tool_call", "command_execution", "file_change", "mcp_tool_call", "web_search", "collab_tool_call"):
+            return Reply(model, sent=True, reason="blocked", code="tool-attempt")
         if row["type"] != "item.completed" or row.keys() != {"type", "item"}:
             return Reply(model, sent=True, reason="blocked")
         item = row["item"]

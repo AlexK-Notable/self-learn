@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -193,9 +193,24 @@ def _exclusive(home: Path, deadline: float) -> Iterator[None]:
 Verify = Callable[[Path, Path, "Binding"], bool]
 
 
+Observe = Callable[[], AbstractContextManager[None]]
+DEFAULT_BUS = "unix:path=/nonexistent"
+
+
+def environment(home: Path, tmp: str, *, codex: bool, bus_address: str = DEFAULT_BUS) -> dict[str, str]:
+    env = {"HOME": str(home), "TMPDIR": tmp, "TZ": "UTC", "LC_ALL": "C"}
+    if codex:
+        env["CODEX_HOME"] = str(home / ".codex")
+        env["CODEX_EXEC_SERVER_URL"] = "none"
+    else:
+        env["DBUS_SESSION_BUS_ADDRESS"] = bus_address
+    return env
+
+
 def subscription(call: Dispatch, program: Path, home: Path, verify: Verify | None,
                  args: Sequence[str], prompt: bytes, decode: Callable[[str, Result], Reply],
-                 *, codex: bool = False, bus_address: str = "unix:path=/nonexistent") -> Reply:
+                 *, codex: bool = False, bus_address: str = DEFAULT_BUS,
+                 observe: Observe | None = None) -> Reply:
     from .transport import Reply
 
     binding, model = call.binding, call.permit.model
@@ -226,13 +241,11 @@ def subscription(call: Dispatch, program: Path, home: Path, verify: Verify | Non
             with tempfile.TemporaryDirectory(dir=home) as tmp:
                 cwd = Path(tmp) / "work"
                 cwd.mkdir()
-                env = {"HOME": str(home), "TMPDIR": tmp, "TZ": "UTC", "LC_ALL": "C"}
-                if codex:
-                    env["CODEX_HOME"] = str(home / ".codex")
-                    env["CODEX_EXEC_SERVER_URL"] = "none"
-                else:
-                    env["DBUS_SESSION_BUS_ADDRESS"] = bus_address
-                raw = run(program, args, cwd=cwd, env=env, prompt=prompt, deadline=call.deadline, on_send=begin)
+                env = environment(home, tmp, codex=codex, bus_address=bus_address)
+                # A host proving this setup can observe just the child run,
+                # after our temporary files exist and before cleanup.
+                with observe() if observe else nullcontext():
+                    raw = run(program, args, cwd=cwd, env=env, prompt=prompt, deadline=call.deadline, on_send=begin)
                 if raw.timed_out:
                     return Reply(model, sent=sent, reason="timed-out")
                 if raw.oversized:
