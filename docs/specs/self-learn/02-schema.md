@@ -8512,6 +8512,34 @@ A missing amount means unknown. The caller still validates the answer. Self-lear
 failure types and records only actual work in the usage database. The locked monthly files above remain the sole
 authority for spending. A second program must not book against the same credit independently.
 
+#### One answer on a separate login *(S-NEXT-logins)*
+
+The Codex and Antigravity CLI packages supply runners for a host to configure. The reserved registry entries
+remain empty. Neither runner can start by default. A host must first prove that the exact program, separate
+private home, account, model and effort use only the intended subscription, without overages or tools. It must
+check that proof at each attempt. The package READMEs give the checks. Use a fresh independent login, never a
+copy or link to everyday credentials. A refresh can replace the token. Only the provider's own program handles it.
+
+On Linux the launcher runs one absolute program with explicit arguments and environment, in a new process group.
+It writes the instructions and prompt to stdin, caps stdout and stderr together at 1,000,000 bytes and keeps the
+streams separate. A private child subreaper ends and reaps descendants even if the leader exits. The temporary
+working directory starts empty and is removed on return. Unsupported platforms refuse the launch. No retry,
+tool result, resume, raw diagnostic or partial text comes from the runner.
+
+Codex uses ephemeral JSONL exec, a read-only sandbox, an explicit GPT model and effort, and disables user
+configuration, rules, web search, shell and agent features. Antigravity takes one stream-json user message,
+a Gemini slug including effort, an agent with no default components and explicit tool denials. Its initial
+tool list must be empty. Both withhold the answer on tool activity, a different payer, model mismatch, an
+unexpected file in the working directory or an unsuccessful exit. Stream checks alone cannot establish containment.
+Only the owner's self-contained native jobs are in scope. The caller validates the final text or JSON.
+
+The receipt counts uncached input, cache reads, output and reasoning within output. Neither protocol establishes
+the served model on success. Leave it and dollar amounts unknown. Refuse an unproved launch with `launch-refused`.
+Explicit plan exhaustion in either window is `out-of-usage` with a reset when known. A login failure is
+`no-login`, pacing is `busy`, an interrupted connection is `lost` and a content or tool block is `blocked`.
+The deadline gives `timed-out`, excess output gives `cut-off` and malformed JSON gives `unknown`. Never infer
+exhaustion or a refusal from the assistant's words.
+
 #### Watching a share-out
 
 *(S-316.)* `accounts.order` decides every real call. Beside it, `accounts/observe.py` writes down where a share-out
