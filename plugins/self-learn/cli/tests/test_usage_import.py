@@ -586,6 +586,11 @@ def test_the_occasions_job_that_is_over_holds_nothing_up(home):
 @pytest.mark.parametrize("made", [True, False])
 def test_a_dry_run_counts_what_the_import_then_does(tmp_path, monkeypatch, made):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    # Recording has to begin inside the month the tally is for: a month that starts after recording
+    # began is recorded live from its first day, and nothing is added for it. THEN, two days back,
+    # is in the month before on the first two days of a month (this failed on 2027-01-02).
+    month = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    monkeypatch.setitem(globals(), "THEN", max(THEN, month + timedelta(minutes=6)))
     home = make_home(tmp_path)
     if made:
         db.save(home, [])
