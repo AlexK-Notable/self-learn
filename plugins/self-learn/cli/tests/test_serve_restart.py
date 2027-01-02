@@ -99,29 +99,37 @@ def test_request_during_real_tick_waits_for_all_jobs(host, monkeypatch, drafting
     assert any(row["status"] == "reexec" for row in rows)
 
 
-@pytest.mark.parametrize("tick_secs", [2, .3])
+@pytest.mark.parametrize("tick_secs", [2, .8])
 @requires.supervisor
 def test_idle_restart_wakes_within_about_one_second(host, monkeypatch, tick_secs):
     home, cache = host
     class Execed(BaseException):
         pass
-    ticks, sent = [], []
-    monkeypatch.setattr(serve, "_run_tick", lambda *a, **k: ticks.append(time.monotonic()))
+    ticks, sent, timers = [], [], []
+    def request():
+        sent.append(time.monotonic())
+        serve.request_restart(cache)
+    def tick(*a, **k):
+        ticks.append(time.monotonic())
+        if len(ticks) == 1:
+            # The request is timed from the first tick, so it arrives while the loop waits for
+            # the second. Timed from before `run_forever`, with .1 s to spare before the second
+            # tick, a slow start or a late timer thread decided where it fell: on CI it came
+            # after the last tick and nothing re-executed (2027-01-02).
+            timers.append(threading.Timer(.1, request))
+            timers[0].start()
+    monkeypatch.setattr(serve, "_run_tick", tick)
     def reexec(*a):
         assert len(ticks) == 1, "an idle request must not start a new tick first"
         assert time.monotonic() - sent[0] < 1.4
         raise Execed()
     monkeypatch.setattr(serve, "_reexec", reexec)
-    def request():
-        sent.append(time.monotonic())
-        serve.request_restart(cache)
-    timer = threading.Timer(.2, request)
-    timer.start()
     try:
         with pytest.raises(Execed):
             serve.run_forever(home, cache_dir=cache, tick_secs=tick_secs, max_ticks=2)
     finally:
-        timer.join()
+        for timer in timers:
+            timer.join()
 
 
 @pytest.mark.parametrize("failure", ["sync", "import", "exec"])
