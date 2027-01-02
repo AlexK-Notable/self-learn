@@ -18,20 +18,35 @@ job's first request finds a current one. Put none around an idle pass.
                   routes=lambda: [observe.Route("plan", model),
                                   observe.Route("openai", other, usd=prices.worst(other, size, now))])
     ...                                         # the real call, as always
-    observe.block(home, job="occasions", step="occasions.read", request=tag.request, answered="openai")
+    observe.block(home, job="occasions", step="occasions.read", request=tag.request, answered="openai", paid=0.04)
 
 :func:`block` is the one function for the call path: once before the send, with
 the routes that qualify in the owner's order and the most each would cost in US
 dollars (a subscription has no cost), and once after it with the route that
-answered, or ``"none"``. It returns nothing and raises nothing. *routes* is a
-function so that working them out cannot fail the call either, and so that
-nothing is worked out when there is no night to watch: outside
-:func:`night`, in a command typed by a person, or with ``accounts.share_mode``
-at ``off``, it does nothing at all. Use *part* 2, 3 ... for a further send of
-the same request, such as a correction; a lost connection tried again is not
-one. Use *group* where requests must go to one account together; any text will
-do, and only its hash is kept. Asking twice about the same request and part
-changes nothing.
+answered, or ``"none"``, and in *paid* what that route really charged for the
+call, where the caller knows. It returns nothing and raises nothing. *routes* is
+a function so that working them out cannot fail the call either, and so that
+nothing is worked out when there is no night to watch: outside :func:`night`, in
+a command typed by a person, or with ``accounts.share_mode`` at ``off``, it does
+nothing at all. Use *part* 2, 3 ... for a further send of the same request, such
+as a correction; a lost connection tried again is not one. Asking twice about
+the same request and part changes nothing.
+
+A caller that sends a list of requests, perhaps several at once, says where each
+one sits:
+
+    observe.block(home, ..., seat=observe.Seat(position=3, total=45, batch=first_id),
+                  routes=lambda position: [...the routes for the request at that position...])
+
+The list is then cut into blocks of ``accounts.share_block_requests``, and each
+block is weighed as a whole, by the routes that all its requests can take. Blocks
+are dealt in the order of the list, whichever request comes first, so *routes*
+must answer for any position up to the end of this request's block, and always the
+same. *batch* tells two lists of one step in the same night apart. With
+``together=True`` the whole list is one block, as for requests that share a cached
+opening. A caller that cannot say where a request sits leaves *seat* out: its
+requests are then counted as they come, or belong together by *group*. Of *batch*
+and *group* only a hash is kept.
 
 Reading the allowances takes seconds, so it happens in a process of its own,
 which runs the owner's program (``accounts.share_reader``) inside a time limit
@@ -42,7 +57,7 @@ in the record as missing, with the reason.
 Each request is kept with all the arithmetic used, so that a finished night can
 be dealt again under a measured figure:
 
-    python -m self_learn.accounts.observe again --points plan=0.02 --cost openai=0.3
+    python -m self_learn.accounts.observe again --points plan=0.02 --cost measured
 """
 
 from __future__ import annotations
@@ -50,14 +65,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import sqlite3
+import stat
 import sys
 import threading
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
 from pathlib import Path
@@ -70,9 +87,9 @@ from .. import settings
 from ..ledger import resolve_home
 from ..primitives import fsops, procs
 from ..usage import context, db as usage_db
-from . import keys, money
+from . import money
 
-__all__ = ["Route", "block", "night"]
+__all__ = ["Route", "Seat", "block", "night"]
 
 #: The longest a job may be held up by another writer of the record.
 _BUSY_SECS = 0.5
@@ -83,8 +100,8 @@ _SEED, _SCOPE, _PROJECT = "night", "local", "self-learn"
 #: One step that is always one block for the whole night, corrections included:
 #: its requests build on one another.
 _WHOLE_NIGHT = frozenset({"user-model.distil"})
-#: All that the reading program gets of our environment. A key under any name
-#: stays out.
+#: All that the reading process and the program it runs get of our environment.
+#: A key under any name stays out.
 _HELPER_ENV = frozenset({
     "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "XDG_RUNTIME_DIR", "XDG_CACHE_HOME",
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HERMES_HOME",
@@ -94,8 +111,9 @@ _HELPER_ENV = frozenset({
 _TABLES = """
 CREATE TABLE nights (
   work_date TEXT PRIMARY KEY, began_at TEXT NOT NULL,
-  ended_at TEXT,                 -- NULL: still going, or it was interrupted
+  ended_at TEXT,                 -- NULL: still going, interrupted, or switched off on the way
   settings TEXT NOT NULL,        -- as they were when the night began; they hold for all of it
+  off TEXT,                      -- why nothing could be recorded, when a setting was unusable
   lost INTEGER NOT NULL DEFAULT 0 -- things that should be here and could not be saved
 );
 CREATE TABLE readings (
@@ -108,21 +126,30 @@ CREATE INDEX readings_by_night ON readings (work_date, id);
 CREATE TABLE amounts (           -- one limit at one reading: points used out of 100, or dollars left
   reading INTEGER NOT NULL REFERENCES readings ON DELETE CASCADE, limit_name TEXT NOT NULL,
   used TEXT, left_usd TEXT, renews_at TEXT, observed_at TEXT, blocked INTEGER NOT NULL, reason TEXT,
+  basis TEXT,                    -- of a credit: counted since its renewal-day, or over the calendar-month
   PRIMARY KEY (reading, limit_name)
 );
-CREATE TABLE requests (
+CREATE TABLE deals (             -- one for each block, and one for whatever joined a block later
   id INTEGER PRIMARY KEY, work_date TEXT NOT NULL REFERENCES nights ON DELETE CASCADE,
-  job TEXT NOT NULL, step TEXT NOT NULL, block TEXT NOT NULL, counted INTEGER NOT NULL,
-  request TEXT NOT NULL, part INTEGER NOT NULL, at TEXT NOT NULL,
+  job TEXT NOT NULL, step TEXT NOT NULL, block TEXT NOT NULL, at TEXT NOT NULL,
   reading INTEGER,               -- the newest reading asked for by then
   inputs TEXT NOT NULL,          -- everything the arithmetic used: `_ask` turns it back
-  chosen TEXT, reason TEXT,      -- where it would have gone, or why nowhere
+  chosen TEXT, pool TEXT, model TEXT, reason TEXT, -- where it would have gone, or why nowhere
   deal TEXT NOT NULL,            -- weights, routes left out, what it was charged, the draw's digest
-  uncalibrated INTEGER NOT NULL, -- 1: a subscription was weighed by an assumed cost
+  uncalibrated INTEGER NOT NULL  -- 1: a subscription was weighed by an assumed cost
+);
+CREATE INDEX deals_by_block ON deals (work_date, job, step, block, id);
+CREATE TABLE requests (
+  id INTEGER PRIMARY KEY, work_date TEXT NOT NULL REFERENCES nights ON DELETE CASCADE,
+  deal INTEGER NOT NULL REFERENCES deals ON DELETE CASCADE,
+  counted INTEGER NOT NULL,      -- 1: its block was found by counting, as the caller could not say
+  request TEXT NOT NULL, part INTEGER NOT NULL, at TEXT NOT NULL,
+  highest TEXT NOT NULL,         -- the most this one request could cost, by route
   answered TEXT, answered_at TEXT,
+  paid_usd TEXT,                 -- what the route that answered charged for it
   UNIQUE (request, part)
 );
-CREATE INDEX requests_by_block ON requests (work_date, job, step, block, id);
+CREATE INDEX requests_by_night ON requests (work_date, id);
 PRAGMA user_version = 1;
 """
 
@@ -136,6 +163,17 @@ class Route:
     model: str | None = None
     usd: float | None = None
     pool: str | None = None
+
+
+@dataclass(frozen=True)
+class Seat:
+    """Where a request sits in the list its caller sends. See the top of this
+    module."""
+
+    position: int
+    total: int
+    batch: str = ""
+    together: bool = False
 
 
 @dataclass(frozen=True)
@@ -213,64 +251,111 @@ def _record(home: Path, work_date: str | None = None, *, wait: float = _BUSY_SEC
         raise
 
 
-def _settings(home: Path) -> dict[str, Any]:
-    """The share-out's numbers, by their names after ``accounts.share_``. Where
-    the program lies is nobody's business in a record."""
-    start = "accounts.share_"
-    return {s.name.removeprefix(start): settings.resolve_setting(home, s)[0] for s in settings.REGISTRY
-            if s.name.startswith(start) and s.name != "accounts.share_reader"}
-
-
 def _watching(home: Path) -> bool:
-    return settings.resolve_setting(home, settings.by_name("accounts.share_mode"))[0] == "observe"
+    rules, bad = settings.share_rules(home)
+    return "mode" not in bad and rules["mode"] == "observe"
 
 
 # --------------------------------------------------------------- the readings
 
 
-def _since(home: Path, account: str, start: date) -> Fraction | None:
-    """What *account* was charged since *start*, by the usage database; ``None``
-    when that does not reach back so far."""
+def _since(home: Path, account: str, start: date, *, whole: bool) -> Fraction | None:
+    """What *account* was charged since *start*, by the usage database. With
+    *whole*, ``None`` unless that is certain to be all of it: the list of routes
+    was kept by then, nothing was lost since or still waits to be added, and every
+    call has an estimate."""
     first = f"{start.isoformat()}T00:00:00.000Z"
-    try:
-        with closing(usage_db.read_only(home)) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] < 2 or usage_db.began_at(db) > first:
+    with closing(usage_db.read_only(home)) as db:
+        if whole:
+            began = db.execute("SELECT applied_at FROM schema_history WHERE version = 2").fetchone()
+            if began is None or began[0] > first or usage_db.waiting(home) or db.execute(
+                    "SELECT 1 FROM gaps WHERE last_at >= ? LIMIT 1", (first,)).fetchone():
                 return None
-            spent = db.execute("SELECT sum(m.estimated_usd) FROM call_routes r JOIN call_models m ON m.call_id = r.call_id "
-                               "WHERE r.account = ? AND r.at >= ?", (account, first)).fetchone()[0]
-            return Fraction(str(spent or 0))
-    except (sqlite3.Error, OSError, TypeError):
-        return None
+        spent, unknown = db.execute(
+            "SELECT coalesce(sum(m.estimated_usd), 0), coalesce(sum(m.estimated_usd IS NULL), 0) FROM call_routes r "
+            "LEFT JOIN call_models m ON m.call_id = r.call_id WHERE r.account = ? AND r.at >= ? AND r.call_id IS NOT NULL",
+            (account, first)).fetchone()
+    return None if whole and unknown else Fraction(str(spent))
 
 
-def _credit(home: Path, account: str, renewal_day: int, now: datetime) -> Amount:
+_BY_MONTH, _BY_RENEWAL = "calendar-month", "renewal-day"
+
+
+def _credit(home: Path, account: str, renewal_day: int, now: datetime, basis: str | None = None) -> Amount:
     """What is left of one key's monthly limit, from self-learn's own books,
-    which are only read. With a renewal day, spending counts from that day where
-    the usage database knows all of it; the month's limit holds besides."""
+    which are only read. With a renewal day, spending counts from that day if the
+    books are complete since then, and else over the calendar month. The night's
+    first reading settles which (*basis*). The month's limit holds either way, and
+    so does every booking nobody has settled since the month of the last renewal."""
     limit, today = f"{account}/{share.CREDIT}", now.astimezone(timezone.utc).date()
+    usd = lambda value: Fraction(str(value))  # noqa: E731
     try:
-        row = money._row(money._read(money._path(home, account)), money._month(now))
-        cap = Fraction(str(money._cap(home, account)))
-        left = cap - Fraction(str(money._counted(row)))
-        day = 1
+        books, month = money._read(money._path(home, account)), money._month(now)
+        row = money._row(books, month)
+        cap, day, chosen = usd(money._cap(home, account)), 1, _BY_MONTH
+        left = cap - usd(money._counted(row))
         if renewal_day > 1:
-            spent = _since(home, account, share.period_start(today, renewal_day))
-            if spent is not None:
-                day = renewal_day
-                left = min(left, cap - spent - sum((Fraction(str(v)) for v in row["open"].values()), Fraction(0)))
+            start = share.period_start(today, renewal_day)
+            held = sum((usd(v) for name, other in books.items() if start.isoformat()[:7] <= name < month
+                        for v in other["open"].values()), Fraction(0))
+            left -= held
+            if basis == _BY_RENEWAL or basis is None and not held:
+                spent = _spent(home, account, start, whole=basis is None)
+                if spent is not None:
+                    day, chosen = renewal_day, _BY_RENEWAL
+                    left = min(left, cap - spent - held - sum((usd(v) for v in row["open"].values()), Fraction(0)))
+                elif basis == _BY_RENEWAL:
+                    return Amount(limit, reason="no-record", basis=basis)
     except money._UNREADABLE:
-        return Amount(limit, reason="no-record")
+        return Amount(limit, reason="no-record", basis=basis)
     renews = share.next_renewal(today, day)
     return Amount(limit, left=max(Fraction(0), left), renews=datetime(renews.year, renews.month, renews.day, tzinfo=timezone.utc),
-                  observed=now, blocked=bool(row.get("provider_limit")))
+                  observed=now, blocked=bool(row.get("provider_limit")), basis=chosen)
+
+
+def _spent(home: Path, account: str, start: date, *, whole: bool) -> Fraction | None:
+    """:func:`_since`, or ``None`` when the usage database cannot be asked."""
+    try:
+        return _since(home, account, start, whole=whole)
+    except (sqlite3.Error, OSError):
+        return None
 
 
 def _keep(db: sqlite3.Connection, reading: int, amounts: Iterable[Amount]) -> None:
     text = lambda value: None if value is None else str(value)  # noqa: E731
     when = lambda value: None if value is None else _stamp(value)  # noqa: E731
-    db.executemany("INSERT OR IGNORE INTO amounts VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                   [(reading, a.limit, text(a.used), text(a.left), when(a.renews), when(a.observed), int(a.blocked), a.reason)
+    db.executemany("INSERT OR IGNORE INTO amounts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   [(reading, a.limit, text(a.used), text(a.left), when(a.renews), when(a.observed), int(a.blocked), a.reason,
+                     a.basis)
                     for a in amounts])
+
+
+def _setting_of(pool: str) -> str:
+    """What the settings call a pool."""
+    return "anthropic" if pool == money.CLAUDE else pool
+
+
+def _program(home: Path) -> tuple[str | None, str | None]:
+    """The owner's program, or why there is none to run."""
+    rules, bad = settings.share_rules(home)
+    return (None, "bad-setting") if "reader" in bad else (str(rules["reader"]), None) if rules["reader"] else (None, "no-program")
+
+
+def _distrust(path: str) -> str | None:
+    """Why the file a program's path leads to is not run."""
+    here = os.stat(path)
+    if not stat.S_ISREG(here.st_mode):
+        return "not-a-file"
+    if os.name != "nt":
+        if here.st_uid != os.getuid():
+            return "not-yours"
+        if here.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            return "others-can-change-it"
+    return None
+
+
+def _environment() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k.upper() in _HELPER_ENV}
 
 
 def _look(home: Path, db: sqlite3.Connection, work_date: str, rules: Mapping[str, Any], phase: str, now: datetime) -> int | None:
@@ -278,12 +363,14 @@ def _look(home: Path, db: sqlite3.Connection, work_date: str, rules: Mapping[str
     returns the reading's id when the owner's program is to be run for the rest."""
     db.execute("UPDATE readings SET status = 'missing', reason = 'never-came-back' WHERE status = 'asked' AND asked_at < ?",
                (_stamp(now - timedelta(seconds=allowances.HELPER_SECS + 2 * _PATIENT_SECS)),))
-    command = settings.resolve_setting(home, settings.by_name("accounts.share_reader"))[0]
+    command, why = _program(home)
     reading = db.execute("INSERT INTO readings (work_date, phase, asked_at, done_at, status, reason) VALUES (?, ?, ?, ?, ?, ?)",
                          (work_date, phase, _stamp(now), *((None, "asked", None) if command else
-                                                           (_stamp(now), "missing", "no-program")))).lastrowid
+                                                           (_stamp(now), "missing", why)))).lastrowid
     assert reading is not None
-    _keep(db, reading, [_credit(home, account, rules[f"{'anthropic' if account == money.CLAUDE else account}_renewal_day"], now)
+    basis = dict(db.execute("SELECT a.limit_name, a.basis FROM amounts a JOIN readings r ON r.id = a.reading "
+                            "WHERE r.work_date = ? AND a.basis IS NOT NULL AND a.reason IS NULL ORDER BY r.id DESC", (work_date,)).fetchall())
+    _keep(db, reading, [_credit(home, account, rules[f"{_setting_of(account)}_renewal_day"], now, basis.get(f"{account}/{share.CREDIT}"))
                         for account in money.LIMITS])
     return reading if command else None
 
@@ -299,7 +386,7 @@ def _launch(home: Path, reading: int | None) -> None:
         return
     try:
         procs.spawn_detached([sys.executable, "-P", "-m", "self_learn.accounts.observe", "read", str(home), str(reading)],
-                             env=keys.child(dict(os.environ), embed=False))
+                             env=_environment())
     except Exception:
         with _record(home) as db:
             db.execute("UPDATE readings SET status = 'missing', reason = 'could-not-start', done_at = ? WHERE id = ?",
@@ -308,14 +395,16 @@ def _launch(home: Path, reading: int | None) -> None:
 
 def _read(home: Path, reading: int) -> None:
     """In that process: one run of the program, and its answer into the record."""
-    command = settings.resolve_setting(home, settings.by_name("accounts.share_reader"))[0]
     amounts: tuple[Amount, ...] = ()
-    reason: str | None = None
+    command, reason = _program(home)
     try:
-        done = procs.run_bounded([str(command), "--fresh"], timeout=allowances.HELPER_SECS, binary=True,
-                                 max_output_bytes=allowances.HELPER_BYTES, cwd=str(_path(home).parent),
-                                 env={k: v for k, v in os.environ.items() if k.upper() in _HELPER_ENV})
-        amounts = allowances.read(done.stdout, _now())  # its exit code is 1 when one service of several failed
+        if command:
+            command = os.path.realpath(command)
+            reason = _distrust(command)
+        if command and not reason:
+            done = procs.run_bounded([command, "--fresh"], timeout=allowances.HELPER_SECS, binary=True,
+                                     max_output_bytes=allowances.HELPER_BYTES, cwd=str(_path(home).parent), env=_environment())
+            amounts = allowances.read(done.stdout, _now())  # its exit code is 1 when one service of several failed
     except procs.BoundedTimeout:
         reason = "time-limit"
     except procs.OutputLimitExceeded:
@@ -333,24 +422,39 @@ def _read(home: Path, reading: int) -> None:
 # ------------------------------------------------------------------ the night
 
 
-def _begin(home: Path, work_date: str, *, inside: bool) -> None:
+def _begin(home: Path, work_date: str, *, inside: bool) -> bool:
+    """Whether the night can be watched."""
     now = _now()
+    found, bad = settings.share_rules(home)
+    # Where the program lies is nobody's business in a record.
+    written = json.dumps({**{name: value for name, value in found.items() if name != "reader"}, "unusable": bad})
+    off = ", ".join(name for name in bad if name in settings.SHARE_WHOLE)
+    off = f"unusable setting: {off}" if off else None
     with _record(home, work_date) as db:
-        row = db.execute("SELECT settings FROM nights WHERE work_date = ?", (work_date,)).fetchone()
-        rules = json.loads(row["settings"]) if row else _settings(home)
+        row = db.execute("SELECT settings, off FROM nights WHERE work_date = ?", (work_date,)).fetchone()
         if row is None:
-            db.execute("INSERT INTO nights (work_date, began_at, settings) VALUES (?, ?, ?)",
-                       (work_date, _stamp(now), json.dumps(rules)))
+            db.execute("INSERT INTO nights (work_date, began_at, settings, off) VALUES (?, ?, ?, ?)",
+                       (work_date, _stamp(now), written, off))
             db.execute("DELETE FROM nights WHERE work_date NOT IN (SELECT work_date FROM nights ORDER BY work_date DESC LIMIT ?)",
                        (allowances.HISTORY_NIGHTS,))
-        elif not inside:
-            db.execute("UPDATE nights SET ended_at = NULL WHERE work_date = ?", (work_date,))
+        elif row["off"] is not None:  # nothing of it was recorded, so a corrected setting may begin it
+            db.execute("UPDATE nights SET settings = ?, off = ? WHERE work_date = ?", (written, off, work_date))
+        else:
+            written, off = row["settings"], None
+            if not inside:
+                db.execute("UPDATE nights SET ended_at = NULL WHERE work_date = ?", (work_date,))
+        if off is not None:
+            return False
+        rules = json.loads(written)
         ask = (_look(home, db, work_date, rules, "refresh" if inside else "start", now)
                if _old(db, work_date, rules, now) else None)
     _launch(home, ask)
+    return True
 
 
 def _end(home: Path, work_date: str) -> None:
+    if not _watching(home):  # switched off on the way: nothing more is written or run
+        return
     now = _now()
     with _record(home, work_date) as db:
         rules = json.loads(db.execute("SELECT settings FROM nights WHERE work_date = ?", (work_date,)).fetchone()["settings"])
@@ -373,10 +477,10 @@ def night(home: Path | str, work_date: str) -> Iterator[None]:
         if outer is not None:
             if _watching(outer.home):
                 _begin(outer.home, outer.work_date, inside=True)
-        elif _watching(place):
-            _begin(place, work_date, inside=False)
-            with _guard:
-                _open, mine = _Night(place, work_date), True
+        elif _watching(place) or "mode" in settings.share_rules(place)[1]:  # an unusable mode is off, and says so
+            if _begin(place, work_date, inside=False):
+                with _guard:
+                    _open, mine = _Night(place, work_date), True
     except Exception:  # noqa: BLE001 -- watching never fails a job
         _gone()
     try:
@@ -406,48 +510,87 @@ def _offer(route: Route, short: frozenset[str]) -> share.Offer:
         limits = [f"{pool}/{share.CREDIT}"]
     else:
         limits = []
-    return share.Offer(route.route, pool, tuple(limits), None if route.usd is None else Fraction(str(route.usd)), route.model)
+    usd = None if route.usd is None else Fraction(str(route.usd))
+    return share.Offer(route.route, pool, tuple(limits), usd, route.model, usd)
+
+
+def _common(members: list[tuple[share.Offer, ...]]) -> tuple[share.Offer, ...]:
+    """What a whole block can be offered: the routes, by pool and model, that all
+    of its requests can take, each with the sum of what they can cost."""
+    kind = lambda o: (o.route, o.pool, o.model)  # noqa: E731
+    found = []
+    for offer in members[0]:
+        same = [next((o for o in offers if kind(o) == kind(offer)), None) for offers in members]
+        costs = [o.usd for o in same if o is not None and o.usd is not None]
+        if None not in same:
+            known = len(costs) == len(members)
+            found.append(replace(offer, usd=sum(costs, Fraction(0)) if known else None, each=max(costs) if known else None))
+    return tuple(found)
 
 
 def _amount(row: sqlite3.Row) -> Amount:
     fraction = lambda value: None if value is None else Fraction(value)  # noqa: E731
     when = lambda value: None if value is None else datetime.fromisoformat(value)  # noqa: E731
     return Amount(row["limit_name"], fraction(row["used"]), fraction(row["left_usd"]), when(row["renews_at"]),
-                  when(row["observed_at"]), bool(row["blocked"]), row["reason"])
+                  when(row["observed_at"]), bool(row["blocked"]), row["reason"], row["basis"])
 
 
-def _budget(limit: str, rows: list[tuple[str, Amount]], rules: Mapping[str, Any], now: datetime) -> share.Budget:
+_ALWAYS = ("plan/week", "codex/week", "agy/week", "agy/short", allowances.OPENROUTER)
+
+
+def _history(db: sqlite3.Connection, work_date: str) -> tuple[dict[str, list[Amount]], frozenset[str]]:
+    """Every attempt to read each limit tonight, in order, failed ones included,
+    and the five-hour windows that hold now. A reading still being waited for is
+    no attempt yet."""
+    found: dict[str, dict[str, Amount]] = {}
+    for row in db.execute("SELECT r.id AS number, a.* FROM amounts a JOIN readings r ON r.id = a.reading WHERE r.work_date = ?",
+                          (work_date,)):
+        found.setdefault(row["number"], {})[row["limit_name"]] = _amount(row)
+    seen: dict[str, list[Amount]] = {}
+    short = frozenset({"agy/short"})
+    for row in db.execute("SELECT id, status, reason FROM readings WHERE work_date = ? ORDER BY id", (work_date,)):
+        here = found.get(row["id"], {})
+        if row["status"] == "missing":  # the program said nothing at all
+            here |= {limit: Amount(limit, reason=row["reason"]) for limit in (*_ALWAYS, "plan/fable")}
+        elif row["status"] == "read":
+            here.setdefault("plan/fable", Amount("plan/fable", reason="missing"))
+            # Claude and Codex may leave this window out, and then it does not hold.
+            short = frozenset({"agy/short", *(limit for limit in here if limit.endswith("/short"))})
+        for limit, amount in here.items():
+            seen.setdefault(limit, []).append(amount)
+    return seen, short
+
+
+def _budget(limit: str, tries: list[Amount], rules: Mapping[str, Any], now: datetime) -> share.Budget:
     """Tonight's budget of one limit, from what has been read by now."""
     pool, kind = limit.split("/")
-    good = [(phase, a) for phase, a in rows if a.reason is None]
-    number = lambda name: Fraction(str(rules[name]))  # noqa: E731
-    if kind in ("week", "fable"):  # a night's part is counted from the night's own first reading
-        while good and good[0][0] != "start":
-            good.pop(0)
+    name = "fable" if kind == "fable" else _setting_of(pool)
+    if any(bad.startswith(f"{name}_") for bad in rules["unusable"]):
+        return share.Budget(closed="bad-setting")
+    # The night is counted from its first good reading, and only the latest try
+    # says what there is now: a good figure does not outlive a failed look.
+    good = [a for a in tries if a.reason is None]
     if not good:
-        return share.Budget(closed=next((a.reason for _p, a in reversed(rows) if a.reason), "no-reading"))
-    amounts = [a for _p, a in good]
-    last = amounts[-1].observed
-    if last is None or now - last > max(allowances.MAX_AGE, 2 * timedelta(seconds=rules["refresh_secs"])):
+        return share.Budget(closed="no-baseline")
+    if tries[-1].reason is not None:
+        return share.Budget(closed=tries[-1].reason)
+    last = good[-1].observed
+    allowed = max(allowances.MAX_AGE, min(allowances.OLDEST, 2 * timedelta(seconds=rules["refresh_secs"])))
+    if last is None or now - last > allowed:
         return share.Budget(closed="stale")
+    number = lambda what: Fraction(str(rules[f"{name}_{what}"]))  # noqa: E731
     if kind != share.CREDIT:
-        name = "fable" if kind == "fable" else pool
-        return share.window([a.as_used() for a in amounts],
-                            share=None if kind == "short" else number(f"{name}_points"),
-                            floor=allowances.SHORT_FLOOR_POINTS if kind == "short" else number(f"{name}_floor"),
+        return share.window([a.as_used() for a in good], share=None if kind == "short" else number("points"),
+                            floor=allowances.SHORT_FLOOR_POINTS if kind == "short" else number("floor"),
                             tolerance=allowances.TOLERANCE_POINTS, same_within=allowances.SAME_RENEWAL)
-    first = amounts[0]
+    first = good[0]
     assert first.left is not None and first.observed is not None
-    if pool == "openrouter":
-        tonight = number("openrouter_nightly_usd")
+    if limit == allowances.OPENROUTER or rules[f"{name}_pace"] == "fixed":
+        tonight = number("nightly_usd")
     else:
-        name = "anthropic" if pool == money.CLAUDE else pool
-        if rules[f"{name}_pace"] == "fixed":
-            tonight = number(f"{name}_nightly_usd")
-        else:
-            assert first.renews is not None
-            tonight = first.left / share.nights_left(first.observed.date(), first.renews.date())
-    return share.credit([a.as_left() for a in amounts], tonight)
+        assert first.renews is not None
+        tonight = first.left / share.nights_left(first.observed.date(), first.renews.date())
+    return share.credit([a.as_left() for a in good], tonight)
 
 
 def _rates() -> share.Rates:
@@ -458,73 +601,148 @@ def _name(value: Fraction | None) -> str | None:
     return None if value is None else str(value)
 
 
-def _written(ask: share.Ask, dealt: Mapping[str, Fraction], rates: share.Rates) -> str:
+def _written(ask: share.Ask, dealt: Mapping[str, Fraction], rates: share.Rates, bases: Mapping[str, str | None]) -> str:
     """Everything the arithmetic used. :func:`_ask` is the way back."""
     return json.dumps({
         "algorithm": share.ALGORITHM, "identity": ask.identity, "requests": ask.requests,
-        "offers": [dict(route=o.route, pool=o.pool, limits=o.limits, usd=_name(o.usd), model=o.model) for o in ask.offers],
-        "budgets": {limit: dict(tonight=_name(b.tonight), risen=_name(b.risen), closed=b.closed, opened=_name(b.opened), latest=_name(b.latest)) for limit, b in ask.budgets.items()},
+        "offers": [dict(route=o.route, pool=o.pool, limits=o.limits, usd=_name(o.usd), model=o.model, each=_name(o.each))
+                   for o in ask.offers],
+        "budgets": {limit: dict(tonight=_name(b.tonight), risen=_name(b.risen), closed=b.closed, opened=_name(b.opened),
+                                latest=_name(b.latest), basis=bases.get(limit)) for limit, b in ask.budgets.items()},
         "dealt_before": {limit: str(n) for limit, n in dealt.items()},
         "points_per_request": {pool: str(n) for pool, n in rates.points.items()},
+        "part_of_highest_cost": {route: str(n) for route, n in rates.cost.items()},
     })
 
 
-def _ask(written: str) -> share.Ask:
+class Unknown(ValueError):
+    """A record that this version cannot deal again."""
+
+
+def _ask(written: str) -> tuple[share.Ask, share.Rates]:
     data = json.loads(written)
+    if data.get("algorithm") != share.ALGORITHM:
+        raise Unknown(f"it was dealt by {data.get('algorithm')!r}, and this version knows only {share.ALGORITHM}")
     number = lambda value: None if value is None else Fraction(value)  # noqa: E731
-    return share.Ask(
-        tuple(data["identity"]), data["requests"],
-        tuple(share.Offer(o["route"], o["pool"], tuple(o["limits"]), number(o["usd"]), o["model"]) for o in data["offers"]),
-        {limit: share.Budget(Fraction(b["tonight"]), Fraction(b["risen"]), b["closed"], number(b["opened"]), number(b["latest"])) for limit, b in data["budgets"].items()})
+    offers = tuple(share.Offer(o["route"], o["pool"], tuple(o["limits"]), number(o["usd"]), o["model"], number(o["each"]))
+                   for o in data["offers"])
+    budgets = {limit: share.Budget(Fraction(b["tonight"]), Fraction(b["risen"]), b["closed"], number(b["opened"]), number(b["latest"]))
+               for limit, b in data["budgets"].items()}
+    return (share.Ask(tuple(data["identity"]), data["requests"], offers, budgets),
+            share.Rates(*({name: Fraction(n) for name, n in data[what].items()} for what in ("points_per_request", "part_of_highest_cost"))))
 
 
-def _which(db: sqlite3.Connection, where: tuple[str, str, str], request: str, group: str | None, size: int) -> tuple[str, bool]:
-    """The block a request belongs to, and whether it was found by counting."""
-    here = db.execute("SELECT block FROM requests WHERE request = ? AND work_date = ? ORDER BY part LIMIT 1",
-                      (request, where[0])).fetchone()
-    if here:
-        return here["block"], False
-    if where[2] in _WHOLE_NIGHT:
-        return "night", False
-    if group is not None:
-        return "group-" + hashlib.sha256(group.encode("utf-8", "surrogatepass")).hexdigest()[:16], False
-    before = db.execute("SELECT count(*) FROM requests WHERE work_date = ? AND job = ? AND step = ? AND counted = 1", where)
-    return str(before.fetchone()[0] // size), True
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
-def _deal(db: sqlite3.Connection, work_date: str, rules: Mapping[str, Any], now: datetime, *, job: str, step: str, request: str,
-          part: int, requests: int, group: str | None, offered: list[Route], answered: str | None) -> None:
-    where = (work_date, job, step)
-    name, counted = _which(db, where, request, group, rules["block_requests"])
-    seen: dict[str, list[tuple[str, Amount]]] = {}
-    for row in db.execute("SELECT r.phase, a.* FROM amounts a JOIN readings r ON r.id = a.reading WHERE r.work_date = ? "
-                          "ORDER BY r.id", (work_date,)):
-        seen.setdefault(row["limit_name"], []).append((row["phase"], _amount(row)))
-    offers = tuple(_offer(route, frozenset(seen)) for route in offered)
-    wanted = {limit for offer in offers for limit in offer.limits}
-    ask = share.Ask((_SEED, _SCOPE, work_date, _PROJECT, job, step, name), requests, offers,
-                    {limit: _budget(limit, seen.get(limit, []), rules, now) for limit in sorted(wanted)})
+@dataclass(frozen=True)
+class _Work:
+    """What a call of :func:`block` is about."""
+
+    job: str
+    step: str
+    request: str
+    part: int
+    requests: int
+    group: str | None
+    seat: Seat | None
+
+    def blocks(self, size: int) -> list[tuple[str, range]]:
+        """With a seat: the blocks of its list up to its own, each with the
+        positions in it."""
+        seat = self.seat
+        assert seat is not None
+        if seat.total < 1 or not 0 <= seat.position < seat.total:
+            raise ValueError("no such seat")
+        size = seat.total if seat.together else size
+        return [(f"list-{_hash(seat.batch)}-{n}", range(n * size, min((n + 1) * size, seat.total)))
+                for n in range(seat.position // size + 1)]
+
+
+def _dealt(db: sqlite3.Connection, work_date: str, work: _Work, name: str) -> sqlite3.Row | None:
+    """The draw that settled a block."""
+    return db.execute("SELECT * FROM deals WHERE work_date = ? AND job = ? AND step = ? AND block = ? ORDER BY id LIMIT 1",
+                      (work_date, work.job, work.step, name)).fetchone()
+
+
+def _deal(db: sqlite3.Connection, work_date: str, rules: Mapping[str, Any], now: datetime, work: _Work, name: str,
+          members: list[list[Route]]) -> int:
+    """Deal a whole block, or what joins one that was dealt before; the number
+    of the new deal."""
+    seen, short = _history(db, work_date)
+    offers = _common([tuple(_offer(route, short) for route in routes) for routes in members])
+    ask = share.Ask((_SEED, _SCOPE, work_date, _PROJECT, work.job, work.step, name), work.requests * len(members), offers,
+                    {limit: _budget(limit, seen.get(limit, []), rules, now)
+                     for limit in sorted({limit for offer in offers for limit in offer.limits})})
     dealt: dict[str, Fraction] = {}
-    pinned = None
-    for row in db.execute("SELECT job, step, block, chosen, reason, deal FROM requests WHERE work_date = ? ORDER BY id", (work_date,)):
+    for row in db.execute("SELECT deal FROM deals WHERE work_date = ? ORDER BY id", (work_date,)):
         for limit, need in json.loads(row["deal"])["takes"].items():
             dealt[limit] = dealt.get(limit, Fraction(0)) + Fraction(need)
-        if pinned is None and (row["job"], row["step"], row["block"]) == (job, step, name):
-            pinned = share.Deal(row["chosen"], row["reason"])
+    first = _dealt(db, work_date, work, name)
+    pinned = None if first is None else share.Deal(first["chosen"], first["reason"], first["pool"], first["model"])
     rates = _rates()
     deal = share.place(ask, dealt, rates, pinned=pinned)
-    db.execute(
-        "INSERT INTO requests (work_date, job, step, block, counted, request, part, at, reading, inputs, chosen, reason, deal, "
-        "uncalibrated, answered, answered_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT max(id) FROM readings WHERE work_date = ?), "
-        "?, ?, ?, ?, ?, ?, ?)",
-        (*where, name, int(counted), request, part, _stamp(now), work_date, _written(ask, dealt, rates), deal.chosen, deal.reason,
+    bases = {limit: next((a.basis for a in reversed(seen.get(limit, [])) if a.reason is None), None) for limit in ask.budgets}
+    number = db.execute(
+        "INSERT INTO deals (work_date, job, step, block, at, reading, inputs, chosen, pool, model, reason, deal, uncalibrated) "
+        "VALUES (?, ?, ?, ?, ?, (SELECT max(id) FROM readings WHERE work_date = ?), ?, ?, ?, ?, ?, ?, ?)",
+        (work_date, work.job, work.step, name, _stamp(now), work_date, _written(ask, dealt, rates, bases),
+         deal.chosen, deal.pool, deal.model, deal.reason,
          json.dumps({"weights": [[route, pool, str(weight)] for route, pool, weight in deal.weights], "refused": dict(deal.refused),
                      "takes": {limit: str(need) for limit, need in deal.takes.items()}, "digest": deal.digest}),
-         int(any(offer.pool in allowances.SUBSCRIPTIONS for offer in offers)), answered, _stamp(now) if answered else None))
+         int(any(offer.pool in allowances.SUBSCRIPTIONS for offer in offers)))).lastrowid
+    assert number is not None
+    return number
 
 
-def block(home: Path | str, *, job: str, step: str, request: str, routes: Callable[[], Iterable[Route]] | None = None,
-          part: int = 1, requests: int = 1, group: str | None = None, answered: str | None = None) -> None:
+def _place(db: sqlite3.Connection, work_date: str, rules: Mapping[str, Any], now: datetime, work: _Work,
+           offered: Mapping[int, list[Route]]) -> tuple[int, int]:
+    """The deal that a request belongs to, and 1 if its block was counted out.
+    *offered*: the routes by position, its own under -1."""
+    own = [offered[-1]]
+    earlier = db.execute("SELECT d.block FROM requests r JOIN deals d ON d.id = r.deal WHERE r.request = ? AND r.work_date = ? "
+                         "ORDER BY r.part LIMIT 1", (work.request, work_date)).fetchone()
+    if earlier:  # a further send of a request stays with it
+        return _deal(db, work_date, rules, now, work, earlier["block"], own), 0
+    if work.seat is not None:
+        number = 0
+        for name, positions in work.blocks(rules["block_requests"]):
+            known = _dealt(db, work_date, work, name)
+            number = known["id"] if known else _deal(db, work_date, rules, now, work, name, [offered[n] for n in positions])
+        return number, 0
+    if work.step in _WHOLE_NIGHT:
+        return _deal(db, work_date, rules, now, work, "night", own), 0
+    if work.group is not None:
+        return _deal(db, work_date, rules, now, work, "group-" + _hash(work.group), own), 0
+    before = db.execute("SELECT count(*) FROM requests r JOIN deals d ON d.id = r.deal WHERE r.work_date = ? AND d.job = ? "
+                        "AND d.step = ? AND r.counted = 1", (work_date, work.job, work.step)).fetchone()[0]
+    return _deal(db, work_date, rules, now, work, str(before // rules["block_requests"]), own), 1
+
+
+def _offered(here: _Night, work: _Work, routes: Callable[..., Iterable[Route]]) -> dict[int, list[Route]]:
+    """Ask the caller for the routes, before the record is locked: of this request,
+    and of the whole list up to the end of its block as far as it is not dealt yet."""
+    if work.seat is None:
+        return {-1: list(routes())}
+    offered = {-1: list(routes(work.seat.position))}
+    if work.part == 1:
+        with closing(sqlite3.connect(_path(here.home), timeout=_BUSY_SECS, isolation_level=None)) as db:
+            db.row_factory = sqlite3.Row
+            size = json.loads(_night_settings(db, here.work_date))["block_requests"]
+            for name, positions in work.blocks(size):
+                if _dealt(db, here.work_date, work, name) is None:
+                    offered.update({n: offered[-1] if n == work.seat.position else list(routes(n)) for n in positions})
+    return offered
+
+
+def _night_settings(db: sqlite3.Connection, work_date: str) -> str:
+    return db.execute("SELECT settings FROM nights WHERE work_date = ?", (work_date,)).fetchone()[0]
+
+
+def block(home: Path | str, *, job: str, step: str, request: str, routes: Callable[..., Iterable[Route]] | None = None,
+          part: int = 1, requests: int = 1, group: str | None = None, seat: Seat | None = None,
+          answered: str | None = None, paid: float | None = None) -> None:
     """Write down where this work would have gone, and where it went. See the
     top of this module."""
     try:
@@ -532,22 +750,25 @@ def block(home: Path | str, *, job: str, step: str, request: str, routes: Callab
             here = _open
         if here is None or not context.same_ledger(here.home, Path(home)) or not _watching(here.home):
             return
-        offered = None if routes is None else list(routes())
+        work = _Work(job, step, request, part, requests, group, seat)
+        offered = None if routes is None else _offered(here, work, routes)
         now, ask = _now(), None
         with _record(here.home, here.work_date) as db:
             known = db.execute("SELECT 1 FROM requests WHERE request = ? AND part = ?", (request, part)).fetchone()
             if not known:
                 if offered is None:
                     raise LookupError("an answer to a request nobody mentioned")
-                rules = json.loads(db.execute("SELECT settings FROM nights WHERE work_date = ?",
-                                              (here.work_date,)).fetchone()["settings"])
+                rules = json.loads(_night_settings(db, here.work_date))
                 if _old(db, here.work_date, rules, now):
                     ask = _look(here.home, db, here.work_date, rules, "refresh", now)
-                _deal(db, here.work_date, rules, now, job=job, step=step, request=request, part=part, requests=requests,
-                      group=group, offered=offered, answered=answered)
-            elif answered:
-                db.execute("UPDATE requests SET answered = ?, answered_at = ? WHERE request = ? AND part = ?",
-                           (answered, _stamp(now), request, part))
+                number, counted = _place(db, here.work_date, rules, now, work, offered)
+                highest = {route.route: str(Fraction(str(route.usd))) for route in reversed(offered[-1]) if route.usd is not None}
+                db.execute("INSERT INTO requests (work_date, deal, counted, request, part, at, highest) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           (here.work_date, number, counted, request, part, _stamp(now), json.dumps(highest)))
+            if answered:
+                charged = paid is not None and math.isfinite(paid) and paid >= 0
+                db.execute("UPDATE requests SET answered = ?, answered_at = ?, paid_usd = ? WHERE request = ? AND part = ?",
+                           (answered, _stamp(now), str(Fraction(str(paid))) if charged else None, request, part))
         _launch(here.home, ask)
     except Exception:  # noqa: BLE001 -- watching never fails a call
         _gone()
@@ -556,27 +777,67 @@ def block(home: Path | str, *, job: str, step: str, request: str, routes: Callab
 # ------------------------------------------------------------- a night again
 
 
-def again(home: Path, points: Mapping[str, Fraction], cost: Mapping[str, Fraction], *, since: str = "", until: str = "9999") -> list[dict]:
-    """The recorded nights dealt again. Only reads the record."""
-    old = _rates()
-    rates = share.Rates({**old.points, **points}, cost)
-    nights = []
+@dataclass(frozen=True)
+class Measured:
+    """How much of the highest possible cost one route really charged in one step."""
+
+    route: str
+    step: str
+    ratio: Fraction
+    calls: int
+
+
+def _measure(rows: Iterable[sqlite3.Row]) -> list[Measured]:
+    """From the requests of which both are known, dollar for dollar."""
+    sums: dict[tuple[str, str], list[Any]] = {}
+    for row in rows:
+        most = Fraction(json.loads(row["highest"]).get(row["answered"], 0))
+        if row["paid_usd"] is not None and most:
+            total = sums.setdefault((row["answered"], row["step"]), [Fraction(0), Fraction(0), 0])
+            total[0] += Fraction(row["paid_usd"])
+            total[1] += most
+            total[2] += 1
+    return [Measured(route, step, paid / most, calls) for (route, step), (paid, most, calls) in sorted(sums.items())]
+
+
+def again(home: Path, points: Mapping[str, Fraction], cost: Mapping[str, Fraction], *, measured: bool = False,
+          since: str = "", until: str = "9999") -> dict[str, Any]:
+    """The recorded nights dealt again. Only reads the record. Each block starts
+    from the rates saved with it; *measured* ratios replace its costs, and *points*
+    and *cost* replace whatever they name."""
     with closing(sqlite3.connect(f"{_path(home).absolute().as_uri()}?mode=ro", uri=True, timeout=_PATIENT_SECS)) as db:
         db.row_factory = sqlite3.Row
-        for night_ in db.execute("SELECT * FROM nights WHERE work_date BETWEEN ? AND ? ORDER BY work_date", (since, until)).fetchall():
-            rows = db.execute("SELECT * FROM requests WHERE work_date = ? ORDER BY id", (night_["work_date"],)).fetchall()
-            deals = share.again([_ask(row["inputs"]) for row in rows], rates)
-            count = lambda names: dict(sorted(Counter(names).items()))  # noqa: E731
-            nights.append({
-                "night": night_["work_date"], "ended": night_["ended_at"] is not None, "requests": len(rows), "lost": night_["lost"],
-                "answered": count(row["answered"] or "unknown" for row in rows),
-                "recorded": count(row["chosen"] or row["reason"] for row in rows),
-                "again": count(deal.chosen or deal.reason or "wait" for deal in deals),
-                "left_out": {route: count(reasons) for route, reasons in _reasons(deals).items()},
-                "readings": count(row["reason"] or row["status"] for row in db.execute(
-                    "SELECT status, reason FROM readings WHERE work_date = ?", (night_["work_date"],))),
-            })
-    return nights
+        db.execute("BEGIN")
+        nights = db.execute("SELECT * FROM nights WHERE work_date BETWEEN ? AND ? ORDER BY work_date", (since, until)).fetchall()
+        rows = db.execute("SELECT r.*, d.step, d.chosen, d.reason FROM requests r JOIN deals d ON d.id = r.deal "
+                          "WHERE r.work_date BETWEEN ? AND ? ORDER BY r.id", (since, until)).fetchall()
+        deals = db.execute("SELECT id, work_date, inputs FROM deals WHERE work_date BETWEEN ? AND ? ORDER BY id", (since, until)).fetchall()
+        readings = db.execute("SELECT work_date, status, reason FROM readings WHERE work_date BETWEEN ? AND ?", (since, until)).fetchall()
+    ratios = _measure(rows)
+    count = lambda names: dict(sorted(Counter(names).items()))  # noqa: E731
+    shown = []
+    for night_ in nights:
+        mine = lambda table, day=night_["work_date"]: [row for row in table if row["work_date"] == day]  # noqa: E731
+        asks = []
+        for row in mine(deals):
+            try:
+                ask, rates = _ask(row["inputs"])
+            except Unknown as exc:
+                raise Unknown(f"The night of {night_['work_date']} cannot be dealt again: {exc}.") from None
+            found = {m.route: min(Fraction(1), m.ratio) for m in ratios if measured and m.ratio and m.step == ask.identity[5]}
+            asks.append((ask, share.Rates({**rates.points, **points}, {**rates.cost, **found, **cost})))
+        new = dict(zip((row["id"] for row in mine(deals)), share.again(asks)))
+        here = [(row, new[row["deal"]]) for row in mine(rows)]
+        shown.append({
+            "night": night_["work_date"], "ended": night_["ended_at"] is not None, "off": night_["off"], "requests": len(here),
+            "lost": night_["lost"], "answered": count(row["answered"] or "unknown" for row, _deal in here),
+            "recorded": count(row["chosen"] or row["reason"] for row, _deal in here),
+            "again": count(deal.chosen or deal.reason or "wait" for _row, deal in here),
+            "left_out": {route: count(reasons) for route, reasons in _reasons(deal for _row, deal in here).items()},
+            "readings": count(row["reason"] or row["status"] for row in mine(readings)),
+        })
+    return {"measured": [dict(route=m.route, step=m.step, part_of_highest_cost=round(float(m.ratio), 4), calls=m.calls) for m in ratios],
+            "nights": shown}
 
 
 def _reasons(deals: Iterable[share.Deal]) -> dict[str, list[str]]:
@@ -588,14 +849,23 @@ def _reasons(deals: Iterable[share.Deal]) -> dict[str, list[str]]:
 
 
 def _rate(text: str) -> tuple[str, Fraction]:
-    pool, _, number = text.partition("=")
+    name, _, number = text.partition("=")
     try:
         value = Fraction(number)
     except (ValueError, ZeroDivisionError):
         value = Fraction(0)
-    if not pool or value <= 0:
-        raise argparse.ArgumentTypeError("use pool=number, with a number above zero")
-    return pool, value
+    if not name or value <= 0:
+        raise argparse.ArgumentTypeError("use name=number, with a number above 0")
+    return name, value
+
+
+def _part(text: str) -> tuple[str, Fraction] | None:
+    if text == "measured":
+        return None
+    name, value = _rate(text)
+    if value > 1:
+        raise argparse.ArgumentTypeError("a part of the highest possible cost is above 0 and at most 1")
+    return name, value
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -608,8 +878,9 @@ def main(argv: list[str] | None = None) -> int:
     more.add_argument("--home", type=Path, default=None)
     more.add_argument("--points", type=_rate, action="append", default=[], metavar="plan=0.02",
                       help="points of a subscription's weekly allowance that one request takes")
-    more.add_argument("--cost", type=_rate, action="append", default=[], metavar="openai=0.3",
-                      help="part of the highest possible cost that a credit really pays")
+    more.add_argument("--cost", type=_part, action="append", default=[], metavar="measured|openai=0.3",
+                      help="part of the highest possible cost that a route is expected to charge (above 0, at most 1); "
+                           "'measured' takes it, for each route and step, from what the recorded calls really cost")
     more.add_argument("--from", dest="since", default="", metavar="YYYY-MM-DD")
     more.add_argument("--to", dest="until", default="9999", metavar="YYYY-MM-DD")
     args = parser.parse_args(argv)
@@ -620,7 +891,13 @@ def main(argv: list[str] | None = None) -> int:
     if not _path(home).exists():
         print("No night has been recorded yet.", file=sys.stderr)
         return 1
-    print(json.dumps(again(home, dict(args.points), dict(args.cost), since=args.since, until=args.until), indent=2))
+    try:
+        found = again(home, dict(args.points), dict(c for c in args.cost if c), measured=None in args.cost,
+                      since=args.since, until=args.until)
+    except Unknown as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print(json.dumps(found, indent=2))
     return 0
 
 

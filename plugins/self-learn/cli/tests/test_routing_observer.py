@@ -36,7 +36,13 @@ def put(home, **values):
     (home / "config.yaml").write_text(json.dumps({"accounts": {f"share_{k}": v for k, v in values.items()}}), encoding="utf-8")
 
 
+#: The requests, each with the deal it belongs to.
+REQUESTS = ("FROM (SELECT r.*, d.step, d.block, d.chosen, d.reason, d.deal AS sums, d.inputs, d.uncalibrated "
+            "FROM requests r JOIN deals d ON d.id = r.deal)")
+
+
 def table(home, sql, *args):
+    sql = sql.replace("FROM requests", REQUESTS)
     with closing(sqlite3.connect(observe._path(home))) as db:
         return db.execute("SELECT " + sql, args).fetchall()
 
@@ -86,18 +92,18 @@ def program(folder, body):
     return str(path)
 
 
-def say(home, text, **changes):
+def say(home, text, night=NIGHT, **changes):
     """Another reading, as if the helper had printed *text* and the clock moved on."""
     with observe._record(home) as db:
         phase = changes.pop("phase", "refresh")
         number = db.execute("INSERT INTO readings (work_date, phase, asked_at, done_at, status) VALUES (?, ?, ?, ?, 'read')",
-                            (NIGHT, phase, observe._stamp(observe._now()), observe._stamp(observe._now()))).lastrowid
+                            (night, phase, observe._stamp(observe._now()), observe._stamp(observe._now()))).lastrowid
         observe._keep(db, number, allowances.read(json.dumps(text).encode(), observe._now()))
 
 
 def ask(home, request, routes=BOTH, **more):
     assert observe.block(home, job="occasions", step=more.pop("step", "occasions.read"), request=request,
-                         routes=None if routes is None else lambda: routes, **more) is None
+                         routes=routes if routes is None or callable(routes) else lambda *_at: routes, **more) is None
 
 
 # ------------------------------------------------------------ a whole night
@@ -106,6 +112,8 @@ def ask(home, request, routes=BOTH, **more):
 def test_a_night_with_a_real_program_in_a_process_of_its_own(home, tmp_path, monkeypatch):
     for name in (*keys.NAMES, "OPENROUTER_API_KEY", "SOME_TOKEN"):
         monkeypatch.setenv(name, "not-a-key")
+    real, spawned = observe.procs.spawn_detached, []
+    monkeypatch.setattr(observe.procs, "spawn_detached", lambda argv, *, env: spawned.append(env) or real(argv, env=env))
     (tmp_path / "answer").write_text(json.dumps(printed()), encoding="utf-8")
     put(home, reader=program(tmp_path, "(here / 'env').write_text(json.dumps([sys.argv[1:], sorted(os.environ)]))\n"
                                        "while not (here / 'go').exists(): time.sleep(0.02)\n"
@@ -119,13 +127,14 @@ def test_a_night_with_a_real_program_in_a_process_of_its_own(home, tmp_path, mon
         until(lambda: table(home, "1 FROM readings WHERE status != 'asked'"))
         ask(home, "b")
         ask(home, "b", None, answered="openai")
+    assert spawned and all("PATH" in env and not [n for n in env if "KEY" in n or "TOKEN" in n] for env in spawned)
     until(lambda: table(home, "1 FROM readings WHERE phase = 'end' AND status = 'read'"))
     assert table(home, "ended_at IS NOT NULL, lost FROM nights") == [(1, 0)]
     assert dict(table(home, "limit_name, coalesce(used, left_usd) FROM amounts WHERE reading = 1")) == {
         "plan/week": "9", "codex/week": "3", "agy/week": "0", "agy/short": "0", "openrouter/credit": "171/4",
         "anthropic-key/credit": "200", "openai/credit": "90", "gemini/credit": "10"}
-    (one, two) = table(home, "request, answered, uncalibrated, chosen, deal, inputs FROM requests ORDER BY id")
-    assert json.loads(one[4])["refused"] == {"plan": "no-reading"} and one[3] == "openai" and one[1] is None
+    (one, two) = table(home, "request, answered, uncalibrated, chosen, sums, inputs FROM requests ORDER BY id")
+    assert json.loads(one[4])["refused"] == {"plan": "no-baseline"} and one[3] == "openai" and one[1] is None
     assert two[:3] == ("b", "openai", 1) and [r for r, _p, _w in json.loads(two[4])["weights"]] == ["openai", "plan"]
     used = json.loads(two[5])
     assert used["budgets"]["plan/week"]["opened"] == "9" and used["points_per_request"]["plan"] == "1/20"
@@ -179,26 +188,174 @@ def test_the_night_counts_what_it_gave_out_and_what_others_used(home):
         assert table(home, "chosen, reason FROM requests ORDER BY id") == [("plan", None), ("plan", None), (None, "wait")]
     put(home, plan_points=50)  # a setting changed in the night holds from the next one
     with observe.night(home, NIGHT):
+        say(home, printed())
         ask(home, "d", only)
     with observe.night(home, "2027-01-03"):
-        with observe._record(home) as db:
-            db.execute("UPDATE readings SET work_date = '2027-01-03' WHERE phase = 'start'")
+        say(home, printed(), night="2027-01-03", phase="start")
         ask(home, "e", only)
     assert table(home, "chosen FROM requests WHERE request IN ('d', 'e') ORDER BY id") == [(None,), ("plan",)]
 
 
-def test_only_the_reading_at_the_start_opens_a_subscription(home, monkeypatch):
+def refused(home):
+    return dict(table(home, "request, json_extract(sums, '$.refused.plan') FROM requests"))
+
+
+def at_minutes(monkeypatch):
+    """A clock to set, in minutes from now."""
+    start, here = datetime.now(timezone.utc), [0]
+    monkeypatch.setattr(observe, "_now", lambda: start + timedelta(minutes=here[0]))
+    return here, lambda: start + timedelta(minutes=here[0])
+
+
+def test_the_first_good_reading_is_the_baseline(home):
     put(home)
-    now = datetime.now(timezone.utc)
     with observe.night(home, NIGHT):
+        say(home, printed(claude=None), phase="start")  # Claude's login had run out
+        ask(home, "before", BOTH[:1])
         say(home, printed())
-        ask(home, "late", BOTH[:1])
+        ask(home, "after", BOTH[:1])
+    assert refused(home) == {"before": "no-baseline", "after": None}
+    assert json.loads(table(home, "inputs FROM requests WHERE request = 'after'")[0][0])["budgets"]["plan/week"]["opened"] == "9"
+
+
+def test_a_failed_look_ends_what_a_good_one_said_until_the_next_good_one(home, monkeypatch):
+    put(home)
+    here, now = at_minutes(monkeypatch)
+    fable = [Route("plan", "claude-fable-5-2")]
+    broken = printed(now())["services"][0]
+    broken["pools"][0]["windows"][0]["remaining_percent"] = 50.0
+    with_fable = printed(now())["services"][0]
+    week = with_fable["pools"][0]["windows"][0]
+    with_fable["pools"][0]["windows"].append({**week, "name": "seven_day_fable"})
+    with observe.night(home, NIGHT):
+        say(home, printed(now(), claude=with_fable), phase="start")
+        ask(home, "good", BOTH[:1])
+        ask(home, "fable", fable)
+        with observe._record(home) as db:  # asked, and not answered yet: what is known still holds
+            db.execute("INSERT INTO readings (work_date, phase, asked_at, status) VALUES (?, 'refresh', ?, 'asked')",
+                       (NIGHT, observe._stamp(now())))
+        ask(home, "waiting", BOTH[:1])
+        with observe._record(home) as db:
+            db.execute("UPDATE readings SET status = 'missing', reason = 'time-limit' WHERE status = 'asked'")
+        ask(home, "failed", BOTH[:1])
+        say(home, printed(now()))
+        ask(home, "again", BOTH[:1])
+        ask(home, "no-fable", fable)  # its own figure is gone, and only it stops
+        say(home, printed(now(), claude=broken))
+        ask(home, "broken", BOTH[:1])
+    assert refused(home) == {"good": None, "fable": None, "waiting": None, "failed": "time-limit", "again": None,
+                             "no-fable": "missing", "broken": "inconsistent"}
+
+
+def test_a_spending_record_that_breaks_stops_its_credit(home, monkeypatch):
+    put(home, refresh_secs=60)
+    here, _now = at_minutes(monkeypatch)
+    path = money._path(home, "openai")
+    with observe.night(home, NIGHT):
+        ask(home, "a", BOTH[1:])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("broken")
+        here[0] = 2
+        ask(home, "b", BOTH[1:])
+        path.unlink()
+        here[0] = 4
+        ask(home, "c", BOTH[1:])
+    assert table(home, "chosen, json_extract(sums, '$.refused.openai') FROM requests ORDER BY id") == [
+        ("openai", None), (None, "no-record"), ("openai", None)]
+
+
+@pytest.mark.parametrize("refresh,counts,too_old", [(300, 10, 11), (1200, 40, 41), (86400, 60, 61)])
+def test_how_old_a_reading_may_be(home, monkeypatch, refresh, counts, too_old):
+    put(home, refresh_secs=refresh)
+    here, now = at_minutes(monkeypatch)
+    with observe.night(home, NIGHT):
+        say(home, printed(now()), phase="start")
+        monkeypatch.setattr(observe, "_old", lambda *a: False)
+        here[0] = counts - 0.1
+        ask(home, "counts", BOTH[:1])
+        here[0] = too_old
+        ask(home, "too old", BOTH[:1])
+    assert refused(home) == {"counts": None, "too old": "stale"}
+
+
+def test_a_short_window_holds_only_while_it_is_reported(home):
+    put(home)
+    made = printed()
+    windows = made["services"][0]["pools"][0]["windows"]
+    now = datetime.now(timezone.utc)
+    windows.append(dict(name="five_hour", duration_minutes=300, used_percent=100.0, remaining_percent=0.0,
+                        resets_at=(now + timedelta(hours=1)).isoformat()))
+    with observe.night(home, NIGHT):
+        say(home, made, phase="start")
+        ask(home, "full", BOTH[:1])
+        say(home, printed())
+        ask(home, "gone", BOTH[:1])
+    assert refused(home) == {"full": "at-floor", "gone": None}
+
+
+# ------------------------------------------------------ blocks of a list
+
+
+def test_who_comes_first_does_not_decide_where_a_block_goes(home):
+    put(home, block_requests=2, plan_points=0.3, openai_pace="fixed", openai_nightly_usd=2)
+    calls = []
+
+    def routes(position):
+        calls.append(position)
+        return [BOTH[0], Route("openai", OPEN, usd=0.1 * (1 + position % 3))]
+
+    found = {}
+    for day, order in (("2027-01-02", (0, 1, 2, 3, 4, 5, 6)), ("2027-01-02", (6, 3, 0, 5, 1, 4, 2))):
+        with observe.night(home, day):
+            say(home, printed(), phase="start")
+            calls.clear()
+            for position in order:
+                ask(home, f"r{position}", routes, seat=observe.Seat(position, 7, "first"))
+        rows_ = table(home, "request, block, chosen, sums FROM requests ORDER BY request")
+        found[order] = rows_
+        assert len({b for _r, b, _c, _s in rows_}) == 4 and table(home, "count(*) FROM deals") == [(4,)]
+        with closing(sqlite3.connect(observe._path(home))) as db, db:
+            db.execute("DELETE FROM nights")
+            db.execute("DELETE FROM readings"), db.execute("DELETE FROM deals"), db.execute("DELETE FROM requests")
+    one, two = found.values()
+    assert one == two and {c for _r, _b, c, _s in one} == {"plan", "openai"}
+    assert calls.count(6) == 1  # the last is alone in its block, and its routes are asked for once
+
+
+def test_a_block_is_weighed_as_a_whole(home):
+    # The plan has room for one of the two, the credit for both.
+    put(home, block_requests=2, plan_points=0.05, openai_pace="fixed", openai_nightly_usd=1)
+    with observe.night(home, NIGHT):
         say(home, printed(), phase="start")
-        ask(home, "opened", BOTH[:1])
-        monkeypatch.setattr(observe, "_now", lambda: now + timedelta(minutes=11))
-        ask(home, "old", BOTH[:1])
-    said_of = dict(table(home, "request, json_extract(deal, '$.refused.plan') FROM requests"))
-    assert said_of == {"late": "no-reading", "opened": None, "old": "stale"}
+        ask(home, "a", seat=observe.Seat(0, 2))
+        ask(home, "b", seat=observe.Seat(1, 2))
+        # Only what both can take is offered, by model and pool too.
+        other = [Route("plan", "claude-opus-5-6"), Route("gemini", usd=0.01), Route("openai", OPEN, usd=0.5)]
+        ask(home, "c", lambda position: [BOTH, other][position], seat=observe.Seat(0, 2, "second"))
+        ask(home, "d", lambda position: [BOTH[:1], other][position], seat=observe.Seat(0, 2, "third"))
+    rows_ = table(home, "chosen, reason, json_extract(sums, '$.takes') FROM requests ORDER BY id")
+    assert rows_[:2] == [("openai", None, '{"openai/credit":"1"}')] * 2
+    assert json.loads(table(home, "sums FROM requests")[0][0])["refused"] == {"plan": "too-large"}
+    offers = [[(o["route"], o["usd"], o["each"]) for o in json.loads(i)["offers"]] for i, in table(home, "inputs FROM requests ORDER BY id")]
+    assert offers[0] == [("plan", None, None), ("openai", "1", "1/2")]
+    assert offers[2:] == [[("openai", "1", "1/2")], []]
+
+
+def test_a_whole_list_together_and_a_second_list(home):
+    put(home, block_requests=2)
+    with observe.night(home, NIGHT):
+        say(home, printed(), phase="start")
+        for n in range(3):
+            ask(home, f"t{n}", seat=observe.Seat(n, 3, "a private opening", together=True))
+            ask(home, f"u{n}", seat=observe.Seat(n, 3, "another"))
+        ask(home, "t0", part=2, seat=observe.Seat(0, 3, "a private opening", together=True))
+        ask(home, "x", seat=observe.Seat(3, 3))  # no such seat
+    block_of = dict(table(home, "request || part, block FROM requests"))
+    assert block_of["t01"] == block_of["t11"] == block_of["t21"] == block_of["t02"]
+    assert block_of["u01"] == block_of["u11"] != block_of["u21"] and not set(block_of) & {"x1"}
+    takes = [json.loads(s)["takes"] for s, in table(home, "deal FROM deals ORDER BY id")]
+    assert len(takes) == 4 and lost(home) == 1  # the whole list, two blocks of the other, and the correction
+    assert b"private opening" not in observe._path(home).read_bytes()
 
 
 def test_old_looks_are_renewed_and_old_nights_go(home, monkeypatch):
@@ -225,22 +382,70 @@ def test_old_looks_are_renewed_and_old_nights_go(home, monkeypatch):
     assert table(home, "count(*) FROM requests") == [(0,)] and table(home, "count(*) FROM amounts WHERE reading <= 4") == [(0,)]
 
 
-def test_a_finished_night_is_dealt_again(home, capsys):
+def dealt_again(home, capsys, *more):
+    assert observe.main(["again", "--home", str(home), *more]) == 0
+    found = json.loads(capsys.readouterr().out)
+    (night,) = found["nights"]
+    return night, found["measured"]
+
+
+def test_a_finished_night_is_dealt_again(home, capsys, monkeypatch):
     put(home, plan_points=0.1)
     with observe.night(home, NIGHT):
         say(home, printed(), phase="start")
         for n in range(6):
             ask(home, str(n), answered="plan")
     recorded = [c for c, in table(home, "chosen FROM requests ORDER BY id")]
-    assert observe.main(["again", "--home", str(home)]) == 0
-    (same,) = json.loads(capsys.readouterr().out)
+    monkeypatch.setattr(allowances, "POINTS_PER_REQUEST", Fraction(1))  # a later version's estimate
+    same, measured = dealt_again(home, capsys)
     assert same["again"] == same["recorded"] and sum(same["again"].values()) == 6 and same["answered"] == {"plan": 6}
-    assert 0 < recorded.count("plan") <= 2
+    assert 0 < recorded.count("plan") <= 2 and measured == []
     before = observe._path(home).read_bytes()
-    assert observe.main(["again", "--home", str(home), "--points", "plan=0.001", "--cost", "openai=100"]) == 0
-    (other,) = json.loads(capsys.readouterr().out)
-    assert other["again"] == {"plan": 6} and other["left_out"]["openai"] == {"too-large": 6}
-    assert other["recorded"] == same["recorded"] and observe._path(home).read_bytes() == before
+    other, _ = dealt_again(home, capsys, "--points", "plan=0.001")
+    assert other["again"].get("plan", 0) > 2 and other["recorded"] == same["recorded"]
+    assert observe._path(home).read_bytes() == before
+
+
+def test_what_calls_really_cost_is_measured_and_used(home, capsys):
+    put(home, openai_pace="fixed", openai_nightly_usd=0.7)
+    mine = BOTH[1:]  # 50 cents at most, 70 for the night: one fits
+    with observe.night(home, NIGHT):
+        say(home, printed(), phase="start")
+        for n, paid in enumerate((0.04, 0.06, None, float("nan"), -1)):
+            ask(home, str(n), mine)
+            ask(home, str(n), None, answered="openai", paid=paid)
+        ask(home, "other", mine, step="occasions.check", answered="openai", paid=0.5)
+        ask(home, "plan", BOTH, answered="plan", paid=0.3)  # the plan has no highest cost
+        ask(home, "none", mine, answered="none")
+    assert table(home, "json_extract(highest, '$.openai'), paid_usd FROM requests LIMIT 3") == [("1/2", "1/25"), ("1/2", "3/50"), ("1/2", None)]
+    night, measured = dealt_again(home, capsys)
+    assert night["again"] == night["recorded"] and night["recorded"]["openai"] == 1
+    assert measured == [dict(route="openai", step="occasions.check", part_of_highest_cost=1.0, calls=1),
+                        dict(route="openai", step="occasions.read", part_of_highest_cost=0.1, calls=2)]
+    used, same = dealt_again(home, capsys, "--cost", "measured")
+    # Five at 5 cents, then the other step's at its own 50, which is too much, then the last two.
+    assert used["again"].get("openai", 0) + used["again"].get("plan", 0) == 7 and same == measured
+    assert used["left_out"]["openai"] == {"too-large": 1}
+    named, _ = dealt_again(home, capsys, "--cost", "measured", "--cost", "openai=1")
+    assert named["again"] == night["again"]  # what is named goes before what was measured
+
+
+@pytest.mark.parametrize("wrong", ["openai=0", "openai=-1", "openai=1.01", "openai=100", "openai", "=0.5", "openai=x"])
+def test_a_part_of_the_cost_is_above_nothing_and_at_most_all(home, wrong, capsys):
+    with pytest.raises(SystemExit):
+        observe.main(["again", "--home", str(home), "--cost", wrong])
+    assert "argument --cost" in capsys.readouterr().err
+
+
+def test_a_record_of_unknown_arithmetic_is_refused(home, capsys):
+    put(home)
+    with observe.night(home, NIGHT):
+        ask(home, "a")
+    with closing(sqlite3.connect(observe._path(home))) as db, db:
+        db.execute("UPDATE deals SET inputs = json_set(inputs, '$.algorithm', 'share-v9')")
+    assert observe.main(["again", "--home", str(home)]) == 1
+    said_ = capsys.readouterr()
+    assert NIGHT in said_.err and "share-v9" in said_.err and not said_.out
 
 
 # ------------------------------------------------- a program that goes wrong
@@ -252,9 +457,18 @@ def test_a_finished_night_is_dealt_again(home, capsys):
     ("print(json.dumps({'status': 'error', 'services': []}))", "unknown-shape"),
     ("print('x' * 3_000_000)", "too-much-output"),
     (None, "could-not-start"),
+    ("(here / 'ran').touch()", "others-can-change-it"),
+    ("(here / 'ran').touch()", "not-yours"),
+    ("folder", "not-a-file"),
 ])
 def test_a_program_that_goes_wrong_is_a_gap_and_no_more(home, tmp_path, monkeypatch, body, reason):
     path = program(tmp_path, body) if body else str(tmp_path / "absent")
+    if reason == "others-can-change-it":
+        os.chmod(path, 0o720)
+    elif reason == "not-yours":
+        monkeypatch.setattr(observe.os, "getuid", lambda uid=os.getuid(): uid + 1)
+    elif reason == "not-a-file":
+        path = str(tmp_path)
     put(home, reader=path)
     monkeypatch.setattr(observe, "_launch", lambda *a: None)
     monkeypatch.setattr(allowances, "HELPER_SECS", 2.0)
@@ -262,7 +476,8 @@ def test_a_program_that_goes_wrong_is_a_gap_and_no_more(home, tmp_path, monkeypa
         observe._read(home, 1)
         ask(home, "a")
     assert table(home, "status, reason FROM readings WHERE id = 1") == [("missing", reason)]
-    assert table(home, "chosen, json_extract(deal, '$.refused.plan') FROM requests") == [("openai", "no-reading")]
+    assert table(home, "chosen, json_extract(sums, '$.refused.plan') FROM requests") == [("openai", "no-baseline")]
+    assert not (tmp_path / "ran").exists()
     if reason == "time-limit":
         with pytest.raises(ProcessLookupError):
             os.kill(int((tmp_path / "pid").read_text()), 0)
@@ -325,33 +540,86 @@ def test_the_other_allowances():
 # ------------------------------------------------------------ the credits
 
 
-def test_a_credit_is_read_from_the_books(home, monkeypatch):
-    now = datetime(2027, 1, 20, 11, tzinfo=timezone.utc)
+def books(home, **months):
     path = money._path(home, "openai")
     path.parent.mkdir(parents=True, exist_ok=True)
-    row = {"api": {"usd": 24.0}, "subscription": {"usd": 0.0}, "open": {"x": 6.0}}
-    path.write_text(json.dumps({"2027-01": row}))
+    path.write_text(json.dumps({name.replace("_", "-")[1:]: {"api": {"usd": spent}, "subscription": {"usd": 0.0}, "open": held}
+                                for name, (spent, held) in months.items()}))
+
+
+def test_a_credit_is_read_from_the_books(home, monkeypatch):
+    now = datetime(2027, 1, 20, 11, tzinfo=timezone.utc)
+    books(home, _2027_01=(24.0, {"x": 6.0}))
     found = observe._credit(home, "openai", 0, now)
-    assert (found.left, found.renews) == (60, datetime(2027, 2, 1, tzinfo=timezone.utc))
+    assert (found.left, found.renews, found.basis) == (60, datetime(2027, 2, 1, tzinfo=timezone.utc), "calendar-month")
     # A renewal day counts once the usage database covers the time since it.
     assert observe._credit(home, "openai", 15, now) == found
-    monkeypatch.setattr(observe, "_since", lambda home, account, start: Fraction(50) if start == date(2027, 1, 15) else None)
+    asked = []
+    monkeypatch.setattr(observe, "_since", lambda home, account, start, whole: asked.append((start, whole)) or Fraction(50))
     found = observe._credit(home, "openai", 15, now)
-    assert (found.left, found.renews) == (34, datetime(2027, 2, 15, tzinfo=timezone.utc))
-    path.write_text("broken")
+    assert (found.left, found.renews, found.basis) == (34, datetime(2027, 2, 15, tzinfo=timezone.utc), "renewal-day")
+    assert asked == [(date(2027, 1, 15), True)]
+    # The night's first reading settles the way of counting for all of it.
+    assert observe._credit(home, "openai", 15, now, "calendar-month").renews.month == 2
+    assert observe._credit(home, "openai", 15, now, "calendar-month").renews.day == 1
+    assert observe._credit(home, "openai", 15, now, "renewal-day") == found and asked[1:] == [(date(2027, 1, 15), False)]
+    money._path(home, "openai").write_text("broken")
     assert observe._credit(home, "openai", 0, now).reason == "no-record"
 
 
-def test_what_was_charged_since_a_day(home, wire):
+def test_a_booking_nobody_settled_counts_from_an_earlier_month_too(home, monkeypatch):
+    now = datetime(2027, 2, 2, 11, tzinfo=timezone.utc)
+    monkeypatch.setattr(observe, "_since", lambda *a, **kw: Fraction(0))
+    assert observe._credit(home, "openai", 15, now).basis == "renewal-day"
+    books(home, _2026_12=(0.0, {"older": 20.0}), _2027_01=(5.0, {"x": 60.0}))
+    found = observe._credit(home, "openai", 15, now)
+    assert (found.left, found.basis, found.renews.month) == (30, "calendar-month", 3)
+    assert observe._credit(home, "openai", 15, now, "renewal-day").left == 30
+    assert observe._credit(home, "openai", 0, now).left == 90  # by calendar months, as the real limit counts
+
+
+def test_the_nights_first_basis_holds_and_is_recorded(home, monkeypatch):
+    put(home, openai_renewal_day=15, refresh_secs=60)
+    here, _now = at_minutes(monkeypatch)
+    asked = []
+    monkeypatch.setattr(observe, "_since", lambda home, account, start, whole: asked.append(whole) or (None if len(asked) == 1 else Fraction(1)))
+    with observe.night(home, NIGHT):
+        ask(home, "a", BOTH[1:])
+        here[0] = 2
+        ask(home, "b", BOTH[1:])
+    assert asked == [True]  # by the calendar month from then on, though the books would now do
+    assert set(table(home, "basis FROM amounts")) == {("calendar-month",)}
+    budgets = [json.loads(i)["budgets"]["openai/credit"] for i, in table(home, "inputs FROM requests")]
+    assert [b["basis"] for b in budgets] == ["calendar-month"] * 2 and not any(b["closed"] for b in budgets)
+
+
+def test_what_was_charged_since_a_day(home, wire, monkeypatch):
     wire[0].extend([OK, OK])
     cost = sum(Fraction(str(ask_one(home).estimated_usd)) for _ in range(2))
     usage_db.drain(home)
     today = datetime.now(timezone.utc).date()
-    with closing(sqlite3.connect(usage_db.path(home))) as db, db:
-        db.execute("UPDATE schema_history SET applied_at = '2026-01-01T00:00:00.000Z'")
-    assert float(observe._since(home, "openai", today)) == pytest.approx(float(cost)) and cost > 0
-    assert observe._since(home, "openai", today + timedelta(days=1)) == 0 == observe._since(home, "gemini", today)
-    assert observe._since(home, "openai", date(2025, 12, 1)) is None  # before there were any records
+    since = lambda day=today, account="openai", whole=True: observe._spent(home, account, day, whole=whole)  # noqa: E731
+
+    def change(*sql):
+        with closing(sqlite3.connect(usage_db.path(home))) as db, db:
+            db.execute(*sql)
+
+    assert since() is None  # the list of routes began only now
+    change("UPDATE schema_history SET applied_at = '2026-01-01T00:00:00.000Z' WHERE version = 1")
+    assert since() is None
+    change("UPDATE schema_history SET applied_at = '2026-01-01T00:00:00.000Z'")
+    assert float(since()) == pytest.approx(float(cost)) and cost > 0
+    assert since(today + timedelta(days=1)) == 0 == since(account="gemini")
+    assert since(date(2025, 12, 1)) is None
+    with monkeypatch.context() as one:
+        one.setattr(usage_db, "waiting", lambda home: ["a file"])
+        assert since() is None
+    change("UPDATE call_models SET estimated_usd = NULL WHERE call_id = (SELECT min(call_id) FROM call_models)")
+    assert since() is None and 0 < since(whole=False) < cost
+    change("UPDATE call_models SET estimated_usd = 1")
+    assert since() == 2
+    change("INSERT INTO gaps (id, last_at, noticed_at, reason) VALUES ('g', ?, ?, 'damaged-file')", (usage_db.stamp(),) * 2)
+    assert since() is None
 
 
 def test_how_a_credit_is_paced(home):
@@ -481,9 +749,60 @@ def test_outside_a_night_or_switched_off_nothing_is_even_worked_out(home):
         put(home, mode="off")  # holds at once
         observe.block(home, job="occasions", step="occasions.read", request="a", routes=boom)
     assert lost(home) == 0 and table(home, "count(*) FROM requests") == [(0,)]
+    assert table(home, "phase FROM readings") == [("start",)] and table(home, "ended_at FROM nights") == [(None,)]
 
 
 # ------------------------------------------------------------- the settings
+
+
+def write(home, text):
+    (home / "config.yaml").write_text("accounts:\n" + text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("text,what", [
+    ("  share_mode: false", "mode"), ("  share_mode: ''", "mode"), ("  share_mode: obsrve", "mode"), ("  share_mode:", "mode"),
+    ("  share_block_requests: 0", "block_requests"), ("  share_refresh_secs: soon", "refresh_secs"),
+    ("  share_mode: [", "block_requests, mode, refresh_secs"),
+])
+def test_a_mistake_in_what_the_record_hangs_on_switches_it_off_and_says_so(home, text, what, capfd):
+    write(home, text)
+    with observe.night(home, NIGHT):
+        observe.block(home, job="occasions", step="occasions.read", request="a", routes=boom)
+    assert table(home, "off FROM nights") == [(f"unusable setting: {what}",)]
+    assert table(home, "count(*) FROM readings") == [(0,)] and lost(home) == 0
+    assert "obsrve" not in capfd.readouterr().err
+    row = settings.setting_row(home, settings.by_name(f"accounts.share_{what.split(', ')[0]}"))
+    assert "nothing is written down" in row["note"] and row["value"] == ("off" if what == "mode" else None)
+    put(home)  # corrected, the same night can begin
+    with observe.night(home, NIGHT):
+        ask(home, "a")
+    assert table(home, "off FROM nights") == [(None,)] and table(home, "count(*) FROM requests") == [(1,)]
+
+
+@pytest.mark.parametrize("text,out", [
+    ("  share_plan_points: 101", {"plan"}), ("  share_plan_floor: '30'", {"plan"}), ("  share_openai_pace: fixd", {"openai"}),
+    ("  share_openai_nightly_usd: -1", {"openai"}), ("  share_openai_renewal_day: 32", {"openai"}),
+    ("  share_fable_floor: true", set()),  # Fable's own, and this is another model
+    ("  share_plan_points: 5", set()),
+])
+def test_a_mistake_in_an_accounts_own_number_leaves_that_account_out(home, text, out):
+    write(home, text)
+    with observe.night(home, NIGHT):
+        say(home, printed(), phase="start")
+        ask(home, "a")
+    left_out = json.loads(table(home, "sums FROM requests")[0][0])["refused"]
+    assert left_out == dict.fromkeys(out, "bad-setting")
+    name = text.split(":")[0].strip()
+    note = settings.setting_row(home, settings.by_name(f"accounts.{name}"))["note"]
+    assert (note is None) == (text == "  share_plan_points: 5") and (note is None or "no work until it is corrected" in note)
+
+
+def test_a_mistake_in_the_programs_path_runs_nothing(home, monkeypatch):
+    monkeypatch.setattr(observe, "_launch", lambda home, reading: pytest.fail("run") if reading else None)
+    write(home, "  share_reader: helper")
+    with observe.night(home, NIGHT):
+        pass
+    assert set(table(home, "status, reason FROM readings")) == {("missing", "bad-setting")} and lost(home) == 0
 
 
 def test_the_settings():
