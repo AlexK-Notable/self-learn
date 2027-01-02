@@ -161,6 +161,32 @@ class Invocation:
             return Denial(code="not-confirmed")
         return None
 
+    def order(self, rules: Policy) -> tuple[str, ...]:
+        # A trial may try only its own route. The explanation of a failure
+        # still depends on whether the configured order includes Claude.
+        allowed = self.work.allowed_routes
+        return tuple(r for r in ((self.trial,) if self.trial is not None else rules.order) if allowed is None or r in allowed)
+
+    def size(self, told: str) -> int:
+        return len(told.encode()) + len(self.one.prompt.encode())
+
+    def preview(self) -> list[tuple[Binding, int]]:
+        """Every route this request may take now, in order, with the bytes it
+        would send there. It asks what :meth:`run` asks before it books, of all
+        routes instead of up to the first that answers, and it books, sends and
+        records nothing. Only booking finds a spent limit or an unclear payer.
+        Use an invocation of its own, since hosts may keep what they were asked."""
+        ports, found = self.ports, []
+        sensitive = ports.privacy.sensitive(self.one.instructions, self.one.prompt)
+        rules = ports.policy.read(self.work)
+        for route in self.order(rules):
+            choice = ports.policy.resolve(self.work, route)
+            if (isinstance(choice, Denial) or self.eligible(rules, route, choice, sensitive)
+                    or ports.rests and ports.rests.active(choice, self.clock.wall_seconds())):
+                continue
+            found.append((choice, self.size(ports.policy.instructions(self.one, route))))
+        return found
+
     def run(self) -> Success | Failure:
         one, ports = self.one, self.ports
         if not self.legacy and ports.secrets and (
@@ -172,11 +198,7 @@ class Invocation:
             if self.cancelled():
                 return self.failure("cancelled", "The request was cancelled.")
             rules = ports.policy.read(self.work)
-            allowed = self.work.allowed_routes
-            # A trial may try only its own route. The explanation of a failure
-            # still depends on whether the configured order includes Claude.
-            order = (self.trial,) if self.trial is not None else rules.order
-            route = next((r for r in order if r not in self.visited and (allowed is None or r in allowed)
+            route = next((r for r in self.order(rules) if r not in self.visited
                           and (not self.only_claude or r in CLAUDE)), None)
             if route is None:
                 break
@@ -208,7 +230,7 @@ class Invocation:
             if not self.legacy and ports.secrets and ports.secrets.contains(told):
                 self.skip(handle, route, choice, Denial(code="held-key"))
                 continue
-            size = len(told.encode()) + len(one.prompt.encode())
+            size = self.size(told)
             if ports.funds:
                 permit = ports.funds.reserve(choice, self.work, size, now, self.cutoff, self.finish_by)
                 if isinstance(permit, Denial):
