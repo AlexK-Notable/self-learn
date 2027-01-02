@@ -17,7 +17,8 @@ nothing is due leaves no trace.
 
 The entry point of every one-answer call (`route.py`) puts :func:`asking` around
 the call, which asks the router for the routes that qualify (`bridge.preview`).
-It holds the call up for 50 ms at most, before and after it together; what cannot
+Besides its own search for secrets in the text it holds the call up for 50 ms at
+most, before and after it together; what cannot
 be written down in that time is left out and counted. It works like this:
 
     observe.block(home, job="occasions", step="occasions.read", request=tag.request,
@@ -81,9 +82,9 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
 from functools import partial
@@ -212,16 +213,6 @@ class Text:
     size: int
     digest: bytes
     suspicious: bool
-
-
-@dataclass
-class Seen:
-    """What passes between the record and the one request it watches. The router
-    puts its *attempts* here. *suspicious*: whether the request's text may hold a
-    secret, when that was looked at already, so that it need not be again."""
-
-    attempts: list[Attempt] = field(default_factory=list)
-    suspicious: bool | None = None
 
 
 class _TooLate(Exception):
@@ -1017,29 +1008,28 @@ def look_over(home: Path, total: int, prompt: Callable[[int], str]) -> list[Text
 
 
 @contextmanager
-def asking(home: Path, req: Ask, listed: tuple[Sending, int] | None = None) -> Iterator[Seen]:
+def asking(home: Path, req: Ask, listed: tuple[Sending, int] | None, done: Sequence[Attempt]) -> Iterator[None]:
     """Around one real request on its way through the fixed order
     (:func:`.route.answer`): :func:`block` before it and after it, which together
-    hold it up for ``_CALL_SECS`` at most. The search for secrets in its text is not
-    counted, because the router then does without its own. What a person asked for
-    and a trial are no part of a night."""
-    seen = Seen()
+    hold it up for ``_CALL_SECS`` at most, not counting the record's own search for
+    secrets in its text. The call leaves its attempts in *done*, and nothing goes the
+    other way: no real call ever learns what the record found. What a person asked
+    for and a trial are no part of a night."""
     with _guard:
         here = _open
     run = context.current()
     if here is None or run is None or req.trial or req.by_hand:
-        yield seen
+        yield
         return
     from . import bridge  # late: it needs this module
 
     try:
         told = bridge.suspect(req.instructions)
         own = _text(req.prompt, listed[0].texts[listed[1]] if listed is not None and listed[0].texts else None)
-    except Exception:  # noqa: BLE001 -- the router looks at the text itself then
+    except Exception:  # noqa: BLE001 -- watching never fails a call
         _gone()
-        yield seen
+        yield
         return
-    seen.suspicious = told or own.suspicious
     began = time.monotonic()
     found: dict[bool, Any] = {}
 
@@ -1056,9 +1046,9 @@ def asking(home: Path, req: Ask, listed: tuple[Sending, int] | None = None) -> I
     written = _tell(home, _CALL_SECS - _AFTER_SECS, **work, routes=routes)
     left = _CALL_SECS - (time.monotonic() - began)
     try:
-        yield seen
+        yield
     finally:
-        last = seen.attempts[-1] if seen.attempts and seen.attempts[-1].disposition == "answered" else None
+        last = done[-1] if done and done[-1].disposition == "answered" else None
         if written:  # else it is lost already, and there is nothing to add an answer to
             _tell(home, left, **work, answered=last.route if last else "none",
                   paid=None if last is None or last.charged_usd is None else float(last.charged_usd))

@@ -8529,8 +8529,9 @@ would be billed. What the answering route charged is the router's settled amount
 anything outside a pass stay out. The reader, the search, the questions, and the You page's reading, framing and
 guessing say where each request sits in their list (`route.Sending`); the checker cannot, because it finds its next batch
 only when a call is about to start. All texts of a list are looked over before the first is sent. When the record is
-busy for longer than a request may be held up, that request, or its answer, is left out and counted as lost. The search
-for secrets is done once, for the record and the router. `self-learn doctor accounts` has one line, `share-out`, about the newest night. It warns of a night with no
+busy for longer than a request may be held up, that request, or its answer, is left out and counted as lost. The
+record searches the text for secrets itself, which is not in the 50 ms. Nothing it finds reaches a real call: the router
+always does its own search before text may go to another company's model. `self-learn doctor accounts` has one line, `share-out`, about the newest night. It warns of a night with no
 record or no end, of a reading that is missing or never came back, and of entries that could not be saved.
 
 **The night's budget.** A subscription gives a night at most `min(share, 100 - used at the start - floor)` points of its

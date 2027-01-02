@@ -265,17 +265,21 @@ def _answer(home: Path, req: Ask) -> Answer:
     from . import observe
 
     # Outside the call itself, so that its time limit and its duration are its own.
-    with observe.asking(home, req, _listed.get()) as seen:
-        return _ask(home, req, seen.attempts, seen.suspicious)
+    # The call is given nothing by the record: it only writes into *done* at its end.
+    done: list[Attempt] = []
+    with observe.asking(home, req, _listed.get(), done):
+        return _ask(home, req, done)
 
 
-def _ask(home: Path, req: Ask, attempts: list[Attempt], suspicious: bool | None) -> Answer:
+def _ask(home: Path, req: Ask, done: list[Attempt]) -> Answer:
     from .bridge import Services
 
-    host = Services(home, req, suspicious)
+    host = Services(home, req)
     run = host.invocation(req.step not in _TEXT if req.wants_json is None else req.wants_json)
-    run.attempts = attempts
-    result = run.run()
+    try:
+        result = run.run()
+    finally:
+        done.extend(run.attempts)
     totals = run.totals
     if isinstance(result, Failure):
         if not totals.sends:

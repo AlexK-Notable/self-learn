@@ -26,14 +26,15 @@ T = TypeVar("T")
 
 
 def suspect(text: str) -> bool:
-    """Whether *text* may hold a secret."""
+    """Whether *text* may hold a secret, for the record of the share-out only. A
+    real call searches its own text (:meth:`Services.sensitive`)."""
     return bool(scan(text))
 
 
 def preview(home: Path, req: route.Ask, suspicious: bool) -> list[tuple[mr.Binding, int]]:
     """The routes that may answer *req* now, in order, each with the bytes of its
     instructions. Nothing is booked. For the record of the share-out."""
-    return Services(home, req, suspicious).invocation(False).preview()
+    return _Preview(home, req, suspicious).invocation(False).preview()
 
 
 def priced(routes: list[tuple[mr.Binding, int]], prompt_bytes: int, now: datetime) -> list[observe.Route]:
@@ -52,9 +53,8 @@ def priced(routes: list[tuple[mr.Binding, int]], prompt_bytes: int, now: datetim
 
 
 class Services(mr.Clock):
-    def __init__(self, home: Path, req: route.Ask, suspicious: bool | None = None):
-        """*suspicious*: whether the text may hold a secret, when it was looked at before."""
-        self.home, self.req, self.looked = home, req, suspicious
+    def __init__(self, home: Path, req: route.Ask):
+        self.home, self.req = home, req
         self.spec: invocation.SessionSpec | None = None
         self.outcome: Any = None
         self.token: money.Token | None = None
@@ -99,7 +99,9 @@ class Services(mr.Clock):
         route.guard(self.home, self.req)
 
     def sensitive(self, instructions: str, prompt: str) -> bool:
-        self.suspect = suspect(instructions) or suspect(prompt) if self.looked is None else self.looked
+        # Decides whether the text may leave for another company's model: always
+        # its own search, never an answer that somebody else found.
+        self.suspect = bool(scan(instructions) or scan(prompt))
         return self.suspect
 
     def redact(self, text: str) -> str:
@@ -312,3 +314,16 @@ class Services(mr.Clock):
         if (self.row["account"] in CLAUDE and one.work.tier
                 and prices.tier(self.outcome_model) and isinstance(result.value, mr.Text)):
             exchanges.keep(self.home, self.req, result.value.text, one.output == "json_object")
+
+
+class _Preview(Services):
+    """For :func:`preview` alone, which sends nothing: told whether the text may
+    hold a secret, since the record asks about the same text several times."""
+
+    def __init__(self, home: Path, req: route.Ask, suspicious: bool):
+        super().__init__(home, req)
+        self.told = suspicious
+
+    def sensitive(self, instructions: str, prompt: str) -> bool:
+        self.suspect = self.told
+        return self.suspect

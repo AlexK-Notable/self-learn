@@ -6,7 +6,7 @@ import os
 import sqlite3
 import time
 from collections import Counter
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
@@ -196,8 +196,7 @@ def test_a_long_list_does_not_hold_a_call_up(home, monkeypatch, wire, state):
 def test_a_list_goes_on_after_a_lost_request_and_in_any_order(home, monkeypatch, state, size):
     config(home, "plan", share_block_requests=size)
     Sessions(home, monkeypatch, *(said() for _ in range(5)))
-    secret = "token = ghp_" + "a1B2" * 9
-    questions = ["zero", secret, "two", "three", "four"]
+    questions = ["zero", SECRET, "two", "three", "four"]
     with observe.night(home, NIGHT):
         sending = route.Sending(home, 5, "list", questions.__getitem__)
 
@@ -312,14 +311,35 @@ def test_a_repair_under_its_own_step_stays_in_the_block(home, monkeypatch, wire,
     assert again["again"] == again["recorded"]
 
 
-def test_the_text_is_looked_over_once(home, monkeypatch, state):
-    """For secrets, which takes longer than all the rest: the record and the router share it."""
+SECRET = "token = ghp_" + "a1B2" * 9
+
+
+@pytest.mark.parametrize("in_a_list", [False, True])
+@pytest.mark.parametrize("found", [False, True])
+def test_a_real_call_never_goes_by_what_the_record_found(home, monkeypatch, wire, state, found, in_a_list):
+    """Whether text may hold a secret decides if it leaves for another company. The
+    router searches it itself, however wrong the record is."""
+    queue, seen, _waits = wire
     looked, scan = [], bridge.scan
     monkeypatch.setattr(bridge, "scan", lambda text: looked.append(text) or scan(text))
-    Sessions(home, monkeypatch, said())
+    monkeypatch.setattr(bridge, "suspect", lambda text: found)
+    made, init = [], bridge.Services.__init__
+    monkeypatch.setattr(bridge.Services, "__init__", lambda self, *a, **kw: made.append((type(self), len(a), kw)) or init(self, *a, **kw))
+    Sessions(home, monkeypatch, said(), said())
+    queue.extend([OK, OK])
+    texts = [SECRET, "question"]
     with observe.night(home, NIGHT):
-        ask_one(home)
-    assert looked == ["return JSON", "question"]
+        sending = route.Sending(home, 2, "list", texts.__getitem__)
+        answers = []
+        for n, text in enumerate(texts):
+            with sending.at(n) if in_a_list else nullcontext():
+                answers.append(ask_one(home, prompt=text).account)
+    assert answers == ["plan", "openai"] and seen == [OPEN]  # the secret stayed with Claude, the other did not
+    assert looked == [text for prompt in texts for text in ("return JSON", prompt)]  # each call its own text, in full
+    assert [m for m in made if m[0] is bridge.Services] == [(bridge.Services, 2, {})] * 2  # and is told nothing
+    if state == "observe":
+        offered = [[o["route"] for o in json.loads(i)["offers"]] for i, in table(home, "inputs FROM deals ORDER BY id")]
+        assert offered == [["plan"] if found else ["openai", "plan", "gemini"]] * 2  # control: the record was wrong
 
 
 def night_of(desk, monkeypatch, folder):
