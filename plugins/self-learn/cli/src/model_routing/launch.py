@@ -12,7 +12,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -42,25 +43,42 @@ def _supervise() -> None:
     control = socket.socket(fileno=int(sys.argv[1]))
     deadline = float(sys.argv[2])
     children = Path(f"/proc/self/task/{os.getpid()}/children")
-    if not children.is_file() or ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
+    prctl = ctypes.CDLL(None).prctl
+    if not children.is_file() or prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
         return
     # Python startup can add LC_CTYPE. Restore just the caller's allow-list.
     env = {k: os.environ[k] for k in sys.argv[3].split()}
     if time.monotonic() >= deadline:
         return
-    child = subprocess.Popen(sys.argv[4:], start_new_session=True, env=env)
+    supervisor = os.getpid()
+
+    # This isolated interpreter has one thread. Arm the signal before exec,
+    # checking for death between fork and prctl as well.
+    def die_with_supervisor() -> None:
+        if prctl(1, signal.SIGKILL, 0, 0, 0) or os.getppid() != supervisor:  # PR_SET_PDEATHSIG
+            os._exit(1)
+
+    def exited() -> bool:
+        return bool(os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT))
+
+    child = subprocess.Popen(sys.argv[4:], start_new_session=True, env=env, preexec_fn=die_with_supervisor)
     try:
         for fd in (0, 1, 2):
             os.close(fd)
         control.sendall(b"+")
         while (left := deadline - time.monotonic()) > 0:
-            if os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+            if exited():
                 break
             if select.select([control], [], [], min(left, 0.02))[0]:
                 break
     finally:
         # The leader is still ours (even on normal exit), so its group ID
         # cannot have been recycled. Also clean up descendants that used setsid.
+        if time.monotonic() >= deadline and not exited():
+            os.killpg(child.pid, signal.SIGTERM)
+            grace = time.monotonic() + 1
+            while not exited() and time.monotonic() < grace:
+                time.sleep(0.02)
         os.killpg(child.pid, signal.SIGKILL)
         status = child.wait()
         while adopted := children.read_text().split():
@@ -146,6 +164,26 @@ def run(program: Path, args: Sequence[str], *, cwd: Path, env: Mapping[str, str]
                 proc.wait()
 
 
+@contextmanager
+def _exclusive(home: Path, deadline: float) -> Iterator[None]:
+    """Keep concurrent processes from spending the same refresh token."""
+    import fcntl
+
+    fd = os.open(home / ".launch.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(min(left, 0.05))
+        else:
+            raise TimeoutError
+        yield
+    finally:
+        os.close(fd)
+
+
 # A host check of this exact program, isolated home and approved model.
 # Neither settings nor a successful exit are proof of containment or payer.
 Verify = Callable[[Path, Path, "Binding"], bool]
@@ -168,28 +206,33 @@ def subscription(call: Dispatch, program: Path, home: Path, verify: Verify | Non
         if (sys.platform != "linux" or binding.payment != "subscription" or binding.model != model
                 or verify is None or not program.is_absolute() or not home.is_absolute()
                 or home.resolve() != home or not home.is_dir() or home.stat().st_mode & 0o077
-                or home == Path.home() or verify(program, home, binding) is not True):
+                or home == Path.home()):
             return Reply(model, reason="launch-refused")
-        # A clean environment does not stop Codex from loading its own .env.
-        # The host also checks managed settings, ancestor dirs and login isolation.
-        root = home / (".codex" if codex else ".gemini")
-        forbidden = (".env", "config.toml", "hooks.json", "AGENTS.md") if codex else (
-            "antigravity-cli/settings.json", "config/hooks.json", "config/mcp_config.json")
-        if root.is_symlink() or any((root / name).exists() for name in forbidden):
-            return Reply(model, reason="launch-refused")
-        with tempfile.TemporaryDirectory(dir=home) as tmp:
-            cwd = Path(tmp) / "work"
-            cwd.mkdir()
-            env = {"HOME": str(home), "TMPDIR": tmp, "TZ": "UTC", "LC_ALL": "C"}
-            if codex:
-                env["CODEX_HOME"] = str(home / ".codex")
-            raw = run(program, args, cwd=cwd, env=env, prompt=prompt, deadline=call.deadline, on_send=begin)
-            if raw.timed_out:
-                return Reply(model, sent=sent, reason="timed-out")
-            if raw.oversized:
-                return Reply(model, sent=sent, reason="cut-off")
-            if raw.status is None or cwd.is_symlink() or any(cwd.iterdir()):
-                return Reply(model, sent=sent, reason="launch-refused")
+        with _exclusive(home, call.deadline):
+            if verify(program, home, binding) is not True:
+                return Reply(model, reason="launch-refused")
+            # A clean environment does not stop Codex from loading its own .env.
+            # The host also checks managed settings, ancestor dirs and login isolation.
+            root = home / (".codex" if codex else ".gemini")
+            forbidden = (".env", "config.toml", "hooks.json", "AGENTS.md") if codex else (
+                "antigravity-cli/settings.json", "config/hooks.json", "config/mcp_config.json")
+            if root.is_symlink() or any((root / name).exists() for name in forbidden):
+                return Reply(model, reason="launch-refused")
+            with tempfile.TemporaryDirectory(dir=home) as tmp:
+                cwd = Path(tmp) / "work"
+                cwd.mkdir()
+                env = {"HOME": str(home), "TMPDIR": tmp, "TZ": "UTC", "LC_ALL": "C"}
+                if codex:
+                    env["CODEX_HOME"] = str(home / ".codex")
+                raw = run(program, args, cwd=cwd, env=env, prompt=prompt, deadline=call.deadline, on_send=begin)
+                if raw.timed_out:
+                    return Reply(model, sent=sent, reason="timed-out")
+                if raw.oversized:
+                    return Reply(model, sent=sent, reason="cut-off")
+                if raw.status is None or cwd.is_symlink() or any(cwd.iterdir()):
+                    return Reply(model, sent=sent, reason="launch-refused")
+    except TimeoutError:
+        return Reply(model, sent=sent, reason="timed-out")
     except OSError:
         return Reply(model, sent=sent, reason="launch-refused")
     try:
