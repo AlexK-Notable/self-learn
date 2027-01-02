@@ -21,6 +21,7 @@ DATED = "meta/muse-ember-1.1-20261208"
 KEY = "sk-or-v1-" + "5e1f" * 8
 PROMPT = "a private question"
 NOW = datetime(2027, 1, 3, tzinfo=timezone.utc)
+GENERATION = "gen-1795430642-6gWd5yqNOcR4rpmZj49T"
 USAGE = {
     "prompt_tokens": 1200, "completion_tokens": 300, "total_tokens": 1500, "cost": 0.000175, "is_byok": False,
     "prompt_tokens_details": {"cached_tokens": 200, "audio_tokens": 0},
@@ -36,7 +37,7 @@ ROUTING = {
 
 
 def chunk(text="", finish=None, **more):
-    return {"id": "gen-1795430642-abc", "object": "chat.completion.chunk", "model": MODEL, "provider": "Google",
+    return {"id": GENERATION, "object": "chat.completion.chunk", "model": MODEL, "provider": "Google",
             "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": finish}], **more}
 
 
@@ -99,6 +100,9 @@ class App(Clock):
     def utc(self):
         return NOW
 
+    def wall_seconds(self):
+        return NOW.timestamp()
+
     def wait(self, seconds, cancelled):
         self.waits.append(seconds)
 
@@ -140,7 +144,7 @@ class App(Clock):
         return None
 
     def leave(self, scope, reason, until, *, model, deadline):
-        self.rested.append((scope, reason, model))
+        self.rested.append((scope, reason, model, until - NOW.timestamp()))
 
     def consider(self, work, seq, route, choice):
         return None
@@ -227,7 +231,7 @@ def test_named_destination(app):
     }
     attempt, = result.report.attempts
     assert (attempt.asked, attempt.actual) == (MODEL, DATED)  # the most exact name it gave
-    assert attempt.provider_request_id == "gen-1795430642-abc"
+    assert attempt.provider_request_id == GENERATION
     counts = attempt.usage
     assert (counts.input, counts.cache_read, counts.output, counts.reasoning) == (1000, 200, 300, 250)
     # The provider's own figure is on the receipt. The month is charged the larger of it and our table's.
@@ -255,6 +259,12 @@ def served(company, model=DATED):
     return routed(endpoints={"total": 1, "available": [{"provider": company, "model": model, "selected": True}]})
 
 
+def tries(*rows, **more):
+    """Nobody is marked as selected; each row is a company and the status it gave."""
+    return routed(**{"endpoints": {"total": 1, "available": []}, "attempt": len(rows), "attempts": [
+        {"provider": who, "model": DATED, "status": status} for who, status in rows], **more})
+
+
 PARTS = ("the answer", " itself")
 
 
@@ -273,6 +283,23 @@ PARTS = ("the answer", " itself")
     (every(answer(*PARTS, routing=None), provider=None), "unnamed-destination"),
     (every(answer(*PARTS, routing=None), model=None), "unnamed-destination"),
     (answer(*PARTS, routing=routed(pipeline=[{"type": "plugin", "name": "web-search"}])), "plugin-ran"),
+    # Only a success says who answered.
+    (every(answer(*PARTS), provider=None), None),
+    (every(answer(*PARTS, routing=tries(("Google", 200))), provider=None), None),
+    (answer(*PARTS, routing=tries(("Google", 502), ("Google", 200))), None),
+    (every(answer(*PARTS, routing=tries(("Google", 502))), provider=None), "unnamed-destination"),
+    (every(answer(*PARTS, routing=tries(("Google", 502))), model=None), "unnamed-destination"),
+    (answer(*PARTS, routing=tries(("Google", 502))), "unclear-destination"),
+    (answer(*PARTS, routing=tries(("Google", 200), ("Google", 502))), "unclear-destination"),
+    (answer(*PARTS, routing=tries(("Google", 200), attempt=2)), "unclear-destination"),
+    (answer(*PARTS, routing=routed(attempt=2)), "unclear-destination"),
+    (answer(*PARTS, routing=tries((None, 502), ("Google", 200))), "unclear-destination"),
+    (answer(*PARTS, routing=served(None)), "unclear-destination"),
+    (answer(*PARTS, routing=tries(("Azure", 502), ("Google", 200))), "wrong-provider"),
+    # The tier is part of which endpoint it was. None reported is fine.
+    (every(answer(*PARTS), service_tier="default"), None),
+    (changed(answer(*PARTS), -1, service_tier="priority"), "wrong-tier"),
+    (changed(answer(*PARTS), 1, service_tier="flex"), "wrong-tier"),
 ])
 def test_who_answered(app, events, problem):
     result = app.ask(good(events))
@@ -304,6 +331,7 @@ def midway(code, **meta):
     (http(403, limit_source="openrouter_key_limit", scope="key_limit"), "no-money", "moves on"),
     (midway(402, error_type="payment_required"), "no-money", "moves on"),
     (http(402, {"Retry-After": "3"}, limit_source="openrouter_in_flight_budget"), "busy", 3),
+    (http(402, limit_source="openrouter_in_flight_budget"), "busy", "rests"),
     (http(401), "refused-key", "rests"),
     (http(404), "no-model", "rests"),
     (midway(404, error_type="not_found"), "no-model", "rests"),
@@ -336,12 +364,35 @@ def test_failures(app, reply, reason, does):
     assert app.waits == ([does] if waits else [])
     # A second send is the router's own, to the same company.
     assert len(app.sent) == (2 if waits else 1) and all(s == app.sent[0] for s in app.sent)
-    assert app.rested == ([("openrouter", reason, MODEL if reason == "no-model" else None)]
+    seconds = {"refused-key": 86400, "no-model": 3600}.get(reason, 600)
+    assert app.rested == ([("openrouter", reason, MODEL if reason == "no-model" else None, seconds)]
                           if waits or does == "rests" else [])
+    # "stops": no Claude route is left here. With one, all but bad-request and timed-out may go on to it.
     if does == "stops":
         assert isinstance(result, mr.Failure) and result.code == reason and app.desk == 0
     else:
         assert isinstance(result, mr.Success) and result.value.text == "from the desk" and app.desk == 1
+
+
+@pytest.mark.parametrize("headers,waits,rest", [
+    ({"X-RateLimit-Reset": "+4"}, [4], 600),
+    ({"X-RateLimit-Reset": "+45"}, [], 600),  # later than this request can wait
+    ({"X-RateLimit-Reset": "+900"}, [], 900),
+    ({"X-RateLimit-Reset": "+4", "Retry-After": "2"}, [2], 600),
+    ({"X-RateLimit-Reset": "+4", "X-Should-Retry": "false"}, [], 600),
+    ({"X-RateLimit-Reset": "-4"}, [5], 600),
+    ({"X-RateLimit-Reset": "soon"}, [5], 600),
+    ({"X-RateLimit-Reset": "+9999999999"}, [], 86400),  # not the unit we expect
+])
+def test_when_to_try_again(app, monkeypatch, headers, waits, rest):
+    monkeypatch.setattr(openrouter, "time", SimpleNamespace(time=NOW.timestamp), raising=False)
+    reset = headers["X-RateLimit-Reset"]
+    if reset != "soon":
+        headers = {**headers, "X-RateLimit-Reset": str(int((NOW.timestamp() + int(reset)) * 1000))}
+    reply = http(429, headers)
+    result = app.ask(reply, reply)
+    assert app.waits == [pytest.approx(w) for w in waits] and len(app.sent) == 1 + len(waits)
+    assert app.rested == [("openrouter", "busy", None, pytest.approx(rest))] and result.value.text == "from the desk"
 
 
 def test_nothing_private_in_a_failure(app):
@@ -352,6 +403,26 @@ def test_nothing_private_in_a_failure(app):
         result = app.ask(reply, reply)
         told = said(result) + "".join(str(vars(e)) for e in app.evidence)
         assert "openrouter" in told and KEY not in told and PROMPT not in told
+
+
+@pytest.mark.parametrize("held,id,kept", [
+    (KEY, GENERATION, True),
+    (KEY, "gen-" + KEY, False),
+    (KEY, "gen-1795430642-" + KEY[9:29], False),  # part of the key, in the right shape
+    (KEY, "gen-" + PROMPT.replace(" ", "-"), False),
+    (GENERATION[15:], GENERATION, False),  # a held key that fits where the random part goes
+])
+@pytest.mark.parametrize("late_error", [False, True])
+def test_receipt_id(app, monkeypatch, held, id, kept, late_error):
+    monkeypatch.setitem(globals(), "KEY", held)
+    events = every(answer("yes"), id=id)
+    if late_error:
+        changed(events, -1, error={"code": 503, "message": ""})
+    result = app.ask(good(events), good(events))
+    assert isinstance(result, mr.Success) and len(app.sent) == 1 + late_error
+    for attempt in result.report.attempts[:len(app.sent)]:
+        assert attempt.provider_request_id == (id if kept else None)
+    assert kept or id not in said(result) + "".join(str(vars(e)) for e in app.evidence)
 
 
 def test_key_in_an_answer(app):
@@ -366,6 +437,7 @@ def test_key_in_an_answer(app):
     (dict(model="meta/muse-ember"), "no-price"),
     (dict(model=MODEL + ":online"), "no-price"),
     (dict(effort="none"), "policy"),
+    (dict(effort=""), "policy"),
     (dict(), None),
 ])
 def test_refused_before_sending(app, change, reason):
@@ -429,6 +501,53 @@ def test_cost(app, change, problem, charged):
         assert float(attempt.held_usd) == pytest.approx(((size + 1000) * 0.07 + 60000 * 0.35) / 1e6)
     else:
         assert app.charged == [charged] and attempt.held_usd is None
+
+
+def paid(**change):
+    return chunk(finish="stop", usage={**USAGE, **change})
+
+
+@pytest.mark.parametrize("events,problem", [
+    ([paid(), paid()], None),
+    ([paid(), paid(cost=None)], "no-cost"),
+    ([paid(), paid(total_tokens=9)], "incomplete-usage"),
+    ([paid(), paid(cost=0.5)], "conflicting-usage"),
+    ([paid(), chunk(finish="stop", usage={})], "no-cost"),
+    ([paid(cost=None), paid()], "no-cost"),
+    ([paid(), chunk(finish="stop", openrouter_metadata=routed(is_byok=True))], "own-provider-key"),
+    ([chunk(finish="stop", usage={k: v for k, v in USAGE.items() if k != "is_byok"},
+            openrouter_metadata=routed(is_byok=True))], "own-provider-key"),
+])
+def test_usage_counts_once_and_whole(app, events, problem):
+    result = app.ask(good([chunk("yes"), *events]))
+    assert isinstance(result, mr.Success) and result.value.text == "yes"
+    attempt, = result.report.attempts
+    if problem is None:
+        assert attempt.usage.input == 1000 and attempt.reported_usd and app.charged and not app.open
+        return
+    assert app.evidence[0].problem == problem
+    assert attempt.usage is attempt.reported_usd is attempt.charged_usd is None
+    assert not app.charged and app.open == {"b0": attempt.held_usd}
+
+
+@pytest.mark.parametrize("data,answered", [
+    (stream([chunk("yes"), chunk(finish="stop"), paid()]), True),
+    (stream([chunk("yes"), chunk(finish="length"), paid()]), False),
+    (stream([chunk("yes"), chunk(finish="content_filter"), paid()]), False),
+    (stream([chunk("yes"), chunk(finish="error"), paid()]), False),
+    (stream([chunk("yes"), paid(), chunk(finish="length")]), False),
+    (stream([chunk("yes"), paid()], end="data: {}\n\ndata: [DONE]\n\n"), True),
+    # No blank line after the last data, so its event was never finished.
+    (stream([chunk("yes"), paid()], end="data: {}\ndata: [DONE]\n\n"), False),
+    (stream([chunk("yes"), paid()], end='data: {"provider": "Azure"}\ndata: [DONE]\n\n'), False),
+], ids=["stop-twice", "length", "filtered", "error", "length-last", "finished-event", "pending", "pending-foreign"])
+def test_endings(app, data, answered):
+    result = app.ask((200, data, {}))
+    assert len(app.sent) == 1 and isinstance(result, mr.Success) == answered
+    if answered:
+        assert result.value.text == "yes"
+    else:
+        assert app.seen == [] and app.evidence[0].text == "" and not app.charged and len(app.open) == 1
 
 
 def test_price_belongs_to_one_endpoint():
