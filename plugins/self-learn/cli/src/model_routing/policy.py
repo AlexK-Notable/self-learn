@@ -48,9 +48,16 @@ WORDS = {
     "blocked": "the answer was blocked",
     "cut-off": "the answer was cut off",
     "no-text": "the model answered with nothing",
+    "wrong-destination": "the model or serving company did not match or could not be verified. Check the destination",
     "unknown": "The model could not answer.",
     "held-key": "The text contains a held API key. Nothing was sent.",
 }
+
+
+def words_for(route: str, reason: str, default: str = WORDS["unknown"]) -> str:
+    if reason == "no-login" and route in ("codex", "agy"):
+        return f"sign in to {'Codex' if route == 'codex' else 'agy'} in its private home"
+    return WORDS.get(reason, default)
 
 
 def matches(scope: str | None, reason: str, model: str) -> bool:
@@ -81,6 +88,7 @@ def rest(
             "quota": 43200,
             "refused-key": 3600 if other_4xx else 86400,
             "no-login": 3600,
+            "wrong-destination": 86400,
             "no-model": 3600,
         }.get(reason)
         if not seconds:

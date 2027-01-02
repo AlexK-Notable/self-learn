@@ -179,7 +179,10 @@ def _exclusive(home: Path, deadline: float) -> Iterator[None]:
                 time.sleep(min(left, 0.05))
         else:
             raise TimeoutError
-        yield
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 
@@ -213,26 +216,19 @@ def subscription(call: Dispatch, program: Path, home: Path, verify: Verify | Non
                 or home.resolve() != home or not home.is_dir() or home.stat().st_mode & 0o077
                 or home == Path.home()):
             return Reply(model, reason="launch-refused")
-        with _exclusive(home, call.deadline):
+        # Leave time for the next account when another job owns this home.
+        now = time.monotonic()
+        with _exclusive(home, min(now + 1, now + (call.deadline - now) / 4)):
             if verify(program, home, binding) is not True:
                 return Reply(model, reason="launch-refused")
-            # A clean environment does not stop Codex from loading its own .env.
-            # The host also checks managed settings, ancestor dirs and login isolation.
-            root = home / (".codex" if codex else ".gemini")
-            if root.is_symlink():
-                return unexpected(root.name)
-            if codex:
-                for name in (".env", "config.toml", "hooks.json", "AGENTS.md", "AGENTS.override.md"):
-                    if (root / name).exists():
-                        return unexpected(f".codex/{name}")
-            elif problem := _agy_config(root):
-                return unexpected(f".gemini/{problem}")
+            if problem := unexpected_file(home, codex=codex):
+                return unexpected(problem)
             with tempfile.TemporaryDirectory(dir=home) as tmp:
                 cwd = Path(tmp) / "work"
                 cwd.mkdir()
                 env = {"HOME": str(home), "TMPDIR": tmp, "TZ": "UTC", "LC_ALL": "C"}
                 if codex:
-                    env["CODEX_HOME"] = str(root)
+                    env["CODEX_HOME"] = str(home / ".codex")
                     env["CODEX_EXEC_SERVER_URL"] = "none"
                 else:
                     env["DBUS_SESSION_BUS_ADDRESS"] = bus_address
@@ -248,7 +244,7 @@ def subscription(call: Dispatch, program: Path, home: Path, verify: Verify | Non
                 if raw.status is None:
                     return Reply(model, sent=sent, reason="launch-refused")
     except TimeoutError:
-        return Reply(model, sent=sent, reason="timed-out")
+        return Reply(model, sent=sent, reason="timed-out", code="home-busy" if not sent else None)
     except OSError:
         return Reply(model, sent=sent, reason="launch-refused")
     try:
@@ -262,6 +258,20 @@ def subscription(call: Dispatch, program: Path, home: Path, verify: Verify | Non
         return reply
     except (KeyError, TypeError, AttributeError, ValueError, OverflowError, RecursionError):
         return Reply(model, sent=True, reason="unknown")
+
+
+def unexpected_file(home: Path, *, codex: bool) -> str | None:
+    """Use the same file checks before preview and under the launch lock."""
+    root = home / (".codex" if codex else ".gemini")
+    if root.is_symlink():
+        return root.name
+    if codex:
+        for name in (".env", "config.toml", "hooks.json", "AGENTS.md", "AGENTS.override.md"):
+            if (root / name).exists():
+                return f".codex/{name}"
+    elif problem := _agy_config(root):
+        return f".gemini/{problem}"
+    return None
 
 
 def _agy_config(root: Path) -> str | None:

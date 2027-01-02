@@ -72,9 +72,11 @@ def _failure(model: str, error: dict, result: dict, notices: list[str]) -> Reply
                 reason = "timed-out"
             if reason != "unknown":
                 break
-        if (reason == "unknown" and error.get("retryable") is True
-                and (status == "RESOURCEEXHAUSTED" or code in (8, 429))):
-            reason = "busy"
+        if reason == "unknown" and (status == "RESOURCEEXHAUSTED" or code in (8, 429)):
+            if error.get("retryable") is True:
+                reason = "busy"
+            elif error.get("retryable") is False:
+                reason = "out-of-usage"
     return Reply(model, sent=True, reason=reason, retry=error.get("retryable") is not False)
 
 

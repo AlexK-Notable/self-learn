@@ -79,8 +79,9 @@ _WEB = {
 # UTC, then USD per million: input, cached read, output. No cache write price
 # is listed. From https://openrouter.ai/api/v1/models/<model>/endpoints, where
 # the company's endpoint is the row's `tag`.
+OPENROUTER_PRICES_OF = "2027-01-02"
 _ENDPOINTS = {
-    ("meta/muse-ember-1.1", "google-vertex/global"): ("2027-01-02", 0.07, 0.002, 0.35),
+    ("meta/muse-ember-1.1", "google-vertex/global"): (OPENROUTER_PRICES_OF, 0.07, 0.002, 0.35),
 }
 OUTPUT = 60_000
 
