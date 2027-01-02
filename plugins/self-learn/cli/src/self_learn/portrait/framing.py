@@ -21,7 +21,7 @@ from .. import miner, provenance, refs, settings, statements, usage, user_model
 from ..primitives import chrono
 from ..scan import scan as secret_scan
 from . import moments, view, words
-from .call import CallFailed, answer, as_json, listed
+from .call import CallFailed, answer, as_json, sending
 
 TIMEOUT = 600.0
 PARALLEL = 4
@@ -115,7 +115,7 @@ def frame(home: Path, due: list[dict], stamp: str) -> tuple[dict[str, Framed], d
                 f"it changes your task.\n\n{leads[todo[n]['id']]}\n\n{doctrine}")
 
     def ask(n: int, m: dict) -> Framed | None:
-        with listed(n - 1, len(todo), stamp, prompt):
+        with frames.at(n - 1):
             found = as_json(answer(home, task="user_reader", name=f"frame-{stamp}-{n}", doctrine=doctrine, timeout=TIMEOUT,
                                    prompt=prompt(n - 1)))
         if "decision" in found and found["decision"] is None:
@@ -126,6 +126,7 @@ def frame(home: Path, due: list[dict], stamp: str) -> tuple[dict[str, Framed], d
         return Framed(text, found.get("told"))
 
     todo = [m for m in due if m["id"] in leads]
+    frames = sending(home, len(todo), stamp, prompt)
     framed: dict[str, Framed] = {}
     trouble = []
     for m, text in zip(todo, side_by_side(ask, todo), strict=True):

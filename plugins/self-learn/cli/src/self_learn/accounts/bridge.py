@@ -25,16 +25,26 @@ from .errors import CallFailed
 T = TypeVar("T")
 
 
-def qualifying(home: Path, req: route.Ask) -> list[observe.Route]:
-    """The routes that may answer *req* now, in order, each with the model and
-    the amount that a booking there would hold. For the record of the share-out."""
+def suspect(text: str) -> bool:
+    """Whether *text* may hold a secret."""
+    return bool(scan(text))
+
+
+def preview(home: Path, req: route.Ask, suspicious: bool) -> list[tuple[mr.Binding, int]]:
+    """The routes that may answer *req* now, in order, each with the bytes of its
+    instructions. Nothing is booked. For the record of the share-out."""
+    return Services(home, req, suspicious).invocation(False).preview()
+
+
+def priced(routes: list[tuple[mr.Binding, int]], prompt_bytes: int, now: datetime) -> list[observe.Route]:
+    """The same with the model and the amount that a booking there would hold."""
     found = []
-    for choice, size in Services(home, req).invocation(False).preview():
+    for choice, told in routes:
         if choice.payment == "subscription":
             found.append(observe.Route(choice.route, choice.model, pool=choice.pool))
             continue
         try:
-            price, worst = booking.bound(choice.route, choice.model, size, req.now())
+            price, worst = booking.bound(choice.route, choice.model, told + prompt_bytes, now)
         except ValueError:  # no known price: no booking either
             continue
         found.append(observe.Route(choice.route, price.model, usd=worst, pool=choice.pool))
@@ -42,8 +52,9 @@ def qualifying(home: Path, req: route.Ask) -> list[observe.Route]:
 
 
 class Services(mr.Clock):
-    def __init__(self, home: Path, req: route.Ask):
-        self.home, self.req = home, req
+    def __init__(self, home: Path, req: route.Ask, suspicious: bool | None = None):
+        """*suspicious*: whether the text may hold a secret, when it was looked at before."""
+        self.home, self.req, self.looked = home, req, suspicious
         self.spec: invocation.SessionSpec | None = None
         self.outcome: Any = None
         self.token: money.Token | None = None
@@ -88,7 +99,7 @@ class Services(mr.Clock):
         route.guard(self.home, self.req)
 
     def sensitive(self, instructions: str, prompt: str) -> bool:
-        self.suspect = bool(scan(instructions) or scan(prompt))
+        self.suspect = suspect(instructions) or suspect(prompt) if self.looked is None else self.looked
         return self.suspect
 
     def redact(self, text: str) -> str:

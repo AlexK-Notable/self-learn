@@ -13,7 +13,7 @@ from .. import settings, usage
 from ..primitives import chrono, fsops
 from ..scan import scan as secret_scan
 from . import moments, voice, words
-from .call import CallFailed, answer, as_json, cache_dir, listed
+from .call import CallFailed, answer, as_json, cache_dir, sending
 
 CHUNK_CHARS = 80_000
 TIMEOUT = 1200.0
@@ -173,8 +173,10 @@ def _read_chunks(home: Path, todo: list[list[words.Turn]], done: dict[str, Any],
     most = settings.resolve_int(home, "user_model.tries")
     stamp = f"{int(time.time()):x}"
 
+    stretches = sending(home, len(todo), stamp, lambda n: _prompt(todo[n]))
+
     def one(n: int) -> tuple[list[dict], int]:
-        with listed(n, len(todo), stamp, lambda k: _prompt(todo[k])):
+        with stretches.at(n):
             return read_chunk(home, todo[n], f"read-{stamp}-{n}")
 
     with ThreadPoolExecutor(max_workers=PARALLEL) as pool:

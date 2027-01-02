@@ -326,8 +326,10 @@ def run(home: Path, store: Store, now: datetime, calls: int | None = None, by_ha
         def prompt(n: int) -> str:
             return _prompt(batches[n], lessons, prefix(n), lists.opened)
 
+        sending = route.Sending(home, len(batches), run_id, prompt)
+
         def ask(n: int) -> call.Answer:
-            with route.listed(n, len(batches), run_id, prompt):
+            with sending.at(n):
                 return call.answer(home, job="reader", name=f"reader-{run_id}-{n}", doctrine=shared,
                                    prompt=prompt(n), by_hand=by_hand, cache_prefix=prefix(n))
 

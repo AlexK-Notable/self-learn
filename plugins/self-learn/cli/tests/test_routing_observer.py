@@ -200,6 +200,12 @@ def refused(home):
     return dict(table(home, "request, json_extract(sums, '$.refused.plan') FROM requests"))
 
 
+def read_at_once(home, reading, wait=0):
+    """In place of the process that reads: so that a test need not wait for it."""
+    if reading is not None:
+        observe._read(home, reading)
+
+
 def at_minutes(monkeypatch):
     """A clock to set, in minutes from now."""
     start, here = datetime.now(timezone.utc), [0]
@@ -641,11 +647,15 @@ def test_books_that_stop_being_whole_during_the_night_stop_the_credit(home, monk
     here, _now = at_minutes(monkeypatch)
     whole = [True]
     monkeypatch.setattr(observe, "_since", lambda *a: Fraction(1) if whole[0] else None)
+    monkeypatch.setattr(observe, "_launch", read_at_once)
     with observe.night(home, NIGHT):
-        for minute, whole[0] in ((0, True), (2, False), (4, True)):
+        ask(home, "0", BOTH[1:])
+        for minute, whole[0] in ((2, False), (4, True)):
             here[0] = minute
-            ask(home, str(minute), BOTH[1:])
-    budgets = [json.loads(i)["budgets"]["openai/credit"] for i, in table(home, "inputs FROM requests ORDER BY id")]
+            ask(home, f"{minute} looks again", BOTH[1:])
+            ask(home, str(minute), BOTH[1:])  # and the next one goes by what was found
+    budgets = [json.loads(i)["budgets"]["openai/credit"] for i, in
+               table(home, "inputs FROM requests WHERE request NOT LIKE '%again' ORDER BY id")]
     assert [(b["basis"], b["closed"]) for b in budgets] == [("renewal-day", None), ("renewal-day", "no-record"), ("renewal-day", None)]
 
 
@@ -845,7 +855,7 @@ def test_a_mistake_in_an_accounts_own_number_leaves_that_account_out(home, text,
 
 
 def test_a_mistake_in_the_programs_path_runs_nothing(home, monkeypatch):
-    monkeypatch.setattr(observe, "_launch", lambda home, reading: pytest.fail("run") if reading else None)
+    monkeypatch.setattr(observe, "_launch", lambda home, reading, *wait: pytest.fail("run") if reading else None)
     write(home, "  share_reader: helper")
     with observe.night(home, NIGHT):
         pass

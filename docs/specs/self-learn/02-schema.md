@@ -8516,7 +8516,7 @@ authority for spending. A second program must not book against the same credit i
 
 *(S-316.)* `accounts.order` decides every real call. Beside it, `accounts/observe.py` writes down where a share-out
 of the night's work would have sent each request. It books no money, notes no limit, sends nothing to a model and cannot
-fail a job; it adds a few hundredths of a second to a request. The arithmetic is `model_routing/share.py`, which reads no file, clock or setting;
+fail a job; it holds a request up for at most 50 ms, before and after it together. The arithmetic is `model_routing/share.py`, which reads no file, clock or setting;
 `model_routing/allowances.py` decides which figures of the allowance program are believed.
 
 **Where it looks.** `serve.py` puts `observe.passing` around a pass and `observe.night` around each job in it: the first
@@ -8527,8 +8527,10 @@ every route, on an invocation of its own, and books nothing; the highest cost is
 What only a booking finds is not in it: a spent month, which the credit's own budget covers, and a Claude login that
 would be billed. What the answering route charged is the router's settled amount. A trial, a request made by hand and
 anything outside a pass stay out. The reader, the search, the questions, and the You page's reading, framing and
-guessing say where each request sits in their list (`route.listed`); the checker cannot, because it finds its next batch
-only when a call is about to start. `self-learn doctor accounts` has one line, `share-out`, about the newest night.
+guessing say where each request sits in their list (`route.Sending`); the checker cannot, because it finds its next batch
+only when a call is about to start. All texts of a list are looked over before the first is sent. When the record is
+busy for longer than a request may be held up, that request, or its answer, is left out and counted as lost. The search
+for secrets is done once, for the record and the router. `self-learn doctor accounts` has one line, `share-out`, about the newest night.
 
 **The night's budget.** A subscription gives a night at most `min(share, 100 - used at the start - floor)` points of its
 week. From that comes off the larger of the rise seen since the start, whoever caused it, and what was already given out
@@ -8566,7 +8568,8 @@ expected to charge (above 0, at most 1). `--cost measured` takes that part, for 
 recorded calls were charged, and says how many calls each rests on, the rate really used and why where the two differ.
 
 **Readings.** One when a night's scheduled work begins, one when it ends, and one when a request or a job comes and the
-last is older than `accounts.share_refresh_secs`. The program in `accounts.share_reader` must be a regular file of the
+last is older than `accounts.share_refresh_secs`. No books are read while the record is locked, and a request never
+reads the usage database: a credit counted from its renewal day is then read by the process below. The program in `accounts.share_reader` must be a regular file of the
 user's own that nobody else may change. It runs with `--fresh`, without a shell, for at most 90 seconds and 1 MiB. A
 process of its own runs it and saves the answer, so nobody waits; both get a short list of environment variables and no
 key. It prints one JSON object with `schema_version` 1 and `services`; whatever is missing, from the future or at odds

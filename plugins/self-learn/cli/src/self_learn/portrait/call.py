@@ -100,9 +100,9 @@ def opened(prompt: str) -> str:
     return f"{SESSION_OPENING}\n\n{prompt}"
 
 
-def listed(position: int, total: int, batch: str, prompt: Callable[[int], str]):
-    """:func:`.route.listed` for the *prompt* that :func:`answer` is given."""
-    return route.listed(position, total, batch, lambda n: opened(prompt(n)))
+def sending(home: Path, total: int, batch: str, prompt: Callable[[int], str]) -> route.Sending:
+    """:class:`.route.Sending` for the *prompt* that :func:`answer` is given."""
+    return route.Sending(home, total, batch, lambda n: opened(prompt(n)))
 
 
 def answer(home: Path, *, task: str, name: str, doctrine: str, prompt: str, timeout: float,

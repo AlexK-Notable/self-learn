@@ -196,9 +196,11 @@ def _ask_all(home, store, now, batches, doctrine, prompt, take, result, by_hand,
     def text(n):
         return doctrine.splitlines()[0] + "\n" + prompt(batches[n])
 
+    sending = route.Sending(home, len(batches), names[0], text)
+
     def ask(n):
         try:
-            with route.listed(n, len(batches), names[0], text):
+            with sending.at(n):
                 return call.answer(home, job="search" if clues else "judge", name=names[n], doctrine=doctrine, by_hand=by_hand,
                                    cache_prefix="" if not clues and min(limit, len(batches)) > 1 else None, prompt=text(n))
         except call.CallFailed as exc:

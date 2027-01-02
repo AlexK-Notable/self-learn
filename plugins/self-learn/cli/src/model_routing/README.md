@@ -96,7 +96,7 @@ The private host cache still holds `occasions/api-spend.json`,
 Never start another spending counter against the same money.
 
 `Invocation.preview` lists every route a request may take at this moment, with the
-bytes it would send there. It asks the same questions as a real run and books, sends
+bytes of the instructions it would send there. It asks the same questions as a real run and books, sends
 and records nothing. Use a separate invocation for it. Self-learn uses it to write down
 where a share-out of the night's work would have sent a request.
 

@@ -117,9 +117,11 @@ def write(home: Path, store: Store) -> dict:
     def prompt(n):
         return "\n".join([QUESTION_OPENING, *map(lessons.row, batches[n])])
 
+    sending = route.Sending(home, len(batches), run_id, prompt)
+
     def ask(n):
         try:
-            with route.listed(n, len(batches), run_id, prompt):
+            with sending.at(n):
                 answer = call.answer(home, job="questions", name=f"questions-{uuid4().hex}", doctrine=_METHOD, prompt=prompt(n))
         except Exception as exc:
             # Even a stop at the allowance may carry earlier sends for this batch.

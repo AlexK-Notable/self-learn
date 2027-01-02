@@ -57,29 +57,29 @@ def allowance(take: Before, halt: threading.Event | None = None, *, release: Fut
         _halt.reset(event)
 
 
-@dataclass(frozen=True)
-class Listed:
-    """Where a request sits in the list its caller sends: its *position* from
-    zero, of *total*, in the list named *batch*. *prompt* gives the prompt at
-    any position. Only the record of the share-out asks (`observe.py`)."""
+class Sending:
+    """A list of requests that its caller sends, perhaps several at once: how many,
+    the list's own name, and the prompt at any position from zero. Only the record
+    of the share-out asks (`observe.py`). Made before the first is sent, since
+    looking over all their texts takes a while."""
 
-    position: int
-    total: int
-    batch: str
-    prompt: Callable[[int], str]
+    def __init__(self, home: Path, total: int, batch: str, prompt: Callable[[int], str]):
+        from . import observe
+
+        self.total, self.batch = total, batch
+        self.texts = observe.look_over(home, total, prompt)
+
+    @contextmanager
+    def at(self, position: int):
+        """Around the one request at *position*."""
+        token = _listed.set((self, position))
+        try:
+            yield
+        finally:
+            _listed.reset(token)
 
 
-_listed: ContextVar[Listed | None] = ContextVar("listed", default=None)
-
-
-@contextmanager
-def listed(position: int, total: int, batch: str, prompt: Callable[[int], str]):
-    """Around the one request of a list that is asked inside."""
-    token = _listed.set(Listed(position, total, batch, prompt))
-    try:
-        yield
-    finally:
-        _listed.reset(token)
+_listed: ContextVar[tuple[Sending, int] | None] = ContextVar("listed", default=None)
 
 
 @dataclass
@@ -265,14 +265,14 @@ def _answer(home: Path, req: Ask) -> Answer:
     from . import observe
 
     # Outside the call itself, so that its time limit and its duration are its own.
-    with observe.asking(home, req, _listed.get()) as attempts:
-        return _ask(home, req, attempts)
+    with observe.asking(home, req, _listed.get()) as seen:
+        return _ask(home, req, seen.attempts, seen.suspicious)
 
 
-def _ask(home: Path, req: Ask, attempts: list[Attempt]) -> Answer:
+def _ask(home: Path, req: Ask, attempts: list[Attempt], suspicious: bool | None) -> Answer:
     from .bridge import Services
 
-    host = Services(home, req)
+    host = Services(home, req, suspicious)
     run = host.invocation(req.step not in _TEXT if req.wants_json is None else req.wants_json)
     run.attempts = attempts
     result = run.run()

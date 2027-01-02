@@ -3,9 +3,10 @@
 # ruff: noqa: F811, F401  (shared pytest fixtures)
 import json
 import os
+import sqlite3
 import time
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from io import BytesIO
@@ -20,12 +21,12 @@ from test_accounts_route import BUSY, OK, ask_one, config, rows, wire
 from test_accounts_trials import web
 from test_occasions_billing import Sessions, home, said
 from test_occasions_reader import OTHER, desk, lesson
-from test_routing_observer import NIGHT, fresh, lost, printed, program, say, table
+from test_routing_observer import NIGHT, fresh, lost, printed, program, read_at_once, say, table
 
 from model_routing.ports import Denial
 from model_routing.router import Invocation
 from self_learn import attention, serve, settings, usage
-from self_learn.accounts import display, https, keys, money, observe, route
+from self_learn.accounts import bridge, display, https, keys, money, observe, route
 
 # The other files' recorded cases, run again below inside a night.
 from test_routing_parity import test_fixed_receipt
@@ -118,6 +119,144 @@ def test_what_the_router_refuses_is_not_offered(home, monkeypatch, wire, state):
     assert [o["route"] for o in json.loads(inputs)["offers"]] == ["plan", "gemini"]
 
 
+@contextmanager
+def held(home):
+    """Somebody else has the record, for as long as this lasts."""
+    with closing(sqlite3.connect(observe._path(home), timeout=0, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        yield
+        other.execute("ROLLBACK")
+
+
+@pytest.mark.parametrize("state", ["observe"], indirect=True)
+@pytest.mark.parametrize("when,kept", [("before", []), ("during", [(None,)])])
+def test_a_busy_record_does_not_hold_a_call_up(home, monkeypatch, state, when, kept):
+    """It gives up within the time it may cost a call, and counts what was lost."""
+    sessions = Sessions(home, monkeypatch, *(said() for _ in range(3)))
+    waits, connect, write = [], sqlite3.connect, sessions.write_session
+    locks = []
+
+    def timed(path, *a, timeout=5.0, **kw):
+        if "share.sqlite3" in str(path):
+            waits.append(timeout)
+        return connect(path, *a, timeout=timeout, **kw)
+
+    def busy_from_now(spec):
+        locks.append(held(home))
+        locks[-1].__enter__()
+        return write(spec)
+
+    def took():
+        began = time.monotonic()
+        assert ask_one(home).text == "An answer."
+        return time.monotonic() - began
+
+    with observe.night(home, NIGHT):
+        ask_one(home)  # whatever is done only once
+        usual = took()
+        if when == "before":
+            locks.append(held(home))
+            locks[-1].__enter__()
+        else:
+            monkeypatch.setattr(sessions, "write_session", busy_from_now)
+        monkeypatch.setattr(sqlite3, "connect", timed)
+        waiting = took()
+        monkeypatch.setattr(sqlite3, "connect", connect)
+        locks[-1].__exit__(None, None, None)
+    # Each wait is at most what is left of the time, and that is what the caller waited.
+    assert waits and max(waits) <= observe._CALL_SECS == 0.05 and waiting < usual + 0.25  # the record's old patience was twice half a second
+    assert table(home, "answered FROM requests ORDER BY id")[2:] == kept
+    assert table(home, "lost FROM nights") == [(1,)]
+
+
+@pytest.mark.parametrize("state", ["observe"], indirect=True)
+def test_a_long_list_does_not_hold_a_call_up(home, monkeypatch, wire, state):
+    """Working out a whole block is given up like a wait is."""
+    config(home, "openai,plan", share_block_requests=1000)
+    wire[0].extend([OK, OK])
+    priced, looked = bridge.priced, []
+    monkeypatch.setattr(bridge, "suspect", lambda text: looked.append(text) or False)
+    with observe.night(home, NIGHT):
+        sending = route.Sending(home, 1000, "list", lambda n: f"question {n}")
+        assert len(looked) == 1000  # before any request is sent
+        monkeypatch.setattr(bridge, "priced", lambda *a: time.sleep(0.002) or priced(*a))
+        began = time.monotonic()
+        with sending.at(0):
+            assert ask_one(home, prompt="question 0").account == "openai"
+        assert time.monotonic() - began < 1  # the whole block would take over two seconds
+        assert looked[1000:] == ["return JSON"]  # its own text was searched already
+        assert table(home, "count(*) FROM deals") == [(0,)]
+    assert table(home, "lost FROM nights") == [(1,)]
+
+
+@pytest.mark.parametrize("size", [1, 2])
+@pytest.mark.parametrize("state", ["observe"], indirect=True)
+def test_a_list_goes_on_after_a_lost_request_and_in_any_order(home, monkeypatch, state, size):
+    config(home, "plan", share_block_requests=size)
+    Sessions(home, monkeypatch, *(said() for _ in range(5)))
+    secret = "token = ghp_" + "a1B2" * 9
+    questions = ["zero", secret, "two", "three", "four"]
+    with observe.night(home, NIGHT):
+        sending = route.Sending(home, 5, "list", questions.__getitem__)
+
+        def ask(n, prompt=None):
+            with sending.at(n):
+                ask_one(home, prompt=prompt or questions[n])
+
+        with held(home):
+            ask(0)
+        ask(3)
+        ask(1)
+        ask(4)
+        seen = []
+        monkeypatch.setattr(bridge, "suspect", lambda text: seen.append(text) or False)
+        ask(2, "another text than was told")  # is searched itself, whatever was said of its place
+        assert seen == ["return JSON", "another text than was told"]
+    blocks = [name.rpartition("-")[2] for name, in table(home, "block FROM deals ORDER BY id")]
+    assert blocks == [str(n) for n in range(-(-5 // size))]  # in the order of the list
+    assert table(home, "count(*), count(answered) FROM requests") == [(4, 4)] and table(home, "lost FROM nights") == [(1,)]
+
+
+@pytest.mark.parametrize("renewal", [0, 15])
+@pytest.mark.parametrize("state", ["observe"], indirect=True)
+def test_the_books_are_read_while_the_record_is_free(home, monkeypatch, state, renewal):
+    config(home, "plan", share_openai_renewal_day=renewal, share_refresh_secs=60)
+    now, credit, spent, reads = [observe._now()], observe._credit, [], []
+
+    def read(home, account, *a):
+        with held(home):  # fails at once when the record is locked by the reader of the books itself
+            reads.append(account)
+        return credit(home, account, *a)
+
+    launched = []
+    monkeypatch.setattr(observe, "_now", lambda: now[0])
+    monkeypatch.setattr(observe, "_credit", read)
+    monkeypatch.setattr(observe, "_since", lambda *a: spent.append(1) or Fraction(1))
+    monkeypatch.setattr(observe, "_launch", lambda home, reading, *a: launched.append(reading))
+    Sessions(home, monkeypatch, said(), said())
+    with observe.night(home, NIGHT):
+        assert len(reads) == 3 and len(spent) == bool(renewal)
+        now[0] += timedelta(minutes=2)
+        ask_one(home)
+        # A request reads the small files, and leaves the usage database to the process it starts.
+        assert len(reads) == (5 if renewal else 6) and len(spent) == bool(renewal)
+        number, = [n for n in launched if n]
+        observe._read_books(home, number)
+        assert len(reads) == 6 and len(spent) == 2 * bool(renewal)
+        assert table(home, "count(*) FROM amounts WHERE reading = ?", number) == [(3,)]
+    assert len(reads) == 9 and lost(home) == 0
+
+
+def test_the_text_is_looked_over_once(home, monkeypatch, state):
+    """For secrets, which takes longer than all the rest: the record and the router share it."""
+    looked, scan = [], bridge.scan
+    monkeypatch.setattr(bridge, "scan", lambda text: looked.append(text) or scan(text))
+    Sessions(home, monkeypatch, said())
+    with observe.night(home, NIGHT):
+        ask_one(home)
+    assert looked == ["return JSON", "question"]
+
+
 def night_of(desk, monkeypatch, folder):
     """Four pieces of work in two projects, read three at a time; OpenAI refuses one of them."""
     monkeypatch.setattr(keys, "_held", {})
@@ -153,7 +292,7 @@ def night_of(desk, monkeypatch, folder):
     monkeypatch.setattr(money, "reserve", reserve)
     monkeypatch.setattr(https, "open_response", fake)
     # The reading arrives at once, so that the test need not wait for its process.
-    monkeypatch.setattr(observe, "_launch", lambda home, reading: reading and observe._read(home, reading))
+    monkeypatch.setattr(observe, "_launch", read_at_once)
     monkeypatch.setattr(serve, "_run_maintenance_job", lambda *a: {"status": "ok"})
     return sent, booked
 
@@ -165,10 +304,10 @@ def test_a_scripted_night(desk, tmp_path, monkeypatch, state):
     sent, booked = night_of(desk, monkeypatch, tmp_path)
     seats, answer = [], route._ask
 
-    def ask(home, req, attempts):
-        listed = route._listed.get()
-        seats.append((listed.position, listed.total, listed.prompt(listed.position) == req.prompt))
-        return answer(home, req, attempts)
+    def ask(home, req, *more):
+        listed, position = route._listed.get()
+        seats.append((position, listed.total, [t.size for t in listed.texts[position:position + 1]] == ([len(req.prompt.encode())] if state == "observe" else [])))
+        return answer(home, req, *more)
 
     monkeypatch.setattr(route, "_ask", ask)
     model = desk.model(lambda spec: {"occasions": []})

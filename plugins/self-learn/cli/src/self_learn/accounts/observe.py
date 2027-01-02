@@ -78,10 +78,11 @@ import sqlite3
 import stat
 import sys
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
 from functools import partial
@@ -100,14 +101,19 @@ from . import money
 if TYPE_CHECKING:
     from model_routing import Attempt
 
-    from .route import Ask, Listed
+    from .route import Ask, Sending
 
-__all__ = ["Route", "Seat", "asking", "block", "night", "passing"]
+__all__ = ["Route", "Seat", "asking", "block", "look_over", "night", "passing"]
 
 #: The longest a job may be held up by another writer of the record.
 _BUSY_SECS = 0.5
+#: The longest the record may hold up one request, before and after it together;
+#: what is kept of that for after it; and what a write takes once it has its turn.
+_CALL_SECS, _AFTER_SECS, _WRITE_SECS = 0.05, 0.02, 0.005
 #: The reading process has nobody waiting for it.
 _PATIENT_SECS = 20.0
+#: After this a reading that was asked for will not come any more.
+_OVERDUE = timedelta(seconds=allowances.HELPER_SECS + 2 * _PATIENT_SECS)
 #: The parts of a draw's identity that do not vary here.
 _SEED, _SCOPE, _PROJECT = "night", "local", "self-learn"
 #: One step that is always one block for the whole night, corrections included:
@@ -195,6 +201,30 @@ class _Night:
     work_date: str
 
 
+@dataclass(frozen=True)
+class Text:
+    """What the record needs of a prompt: how long it is, and whether it may hold a
+    secret. By its digest the same text is known again and need not be searched twice."""
+
+    size: int
+    digest: bytes
+    suspicious: bool
+
+
+@dataclass
+class Seen:
+    """What passes between the record and the one request it watches. The router
+    puts its *attempts* here. *suspicious*: whether the request's text may hold a
+    secret, when that was looked at already, so that it need not be again."""
+
+    attempts: list[Attempt] = field(default_factory=list)
+    suspicious: bool | None = None
+
+
+class _TooLate(Exception):
+    """The record has held up this request for as long as it may."""
+
+
 _guard = threading.Lock()
 _open: _Night | None = None
 #: Inside :func:`passing`: the night its first job opened, if one did.
@@ -224,10 +254,12 @@ def _path(home: Path) -> Path:
 
 
 @contextmanager
-def _record(home: Path, work_date: str | None = None, *, wait: float = _BUSY_SECS) -> Iterator[sqlite3.Connection]:
+def _record(home: Path, work_date: str | None = None, *, wait: float = _BUSY_SECS,
+            tidy: bool = True) -> Iterator[sqlite3.Connection]:
     """The record, in one short transaction. With *work_date* it also says how
     much of that night could not be saved before. A damaged record is put
-    aside: it is a cache, and the next use begins a new one."""
+    aside: it is a cache, and the next use begins a new one. Without *tidy* the
+    slow part of SQLite's housekeeping is left to somebody who has the time."""
     global _lost
     path = _path(home)
     fsops.ensure_private_parent(path.parent)
@@ -239,6 +271,10 @@ def _record(home: Path, work_date: str | None = None, *, wait: float = _BUSY_SEC
             db.row_factory = sqlite3.Row
             if db.execute("PRAGMA user_version").fetchone()[0] == 0:
                 db.execute("PRAGMA journal_mode = WAL")
+            if not tidy:
+                db.execute("PRAGMA wal_autocheckpoint = 0")
+                if sys.version_info >= (3, 12):
+                    db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
             db.execute("PRAGMA synchronous = NORMAL")
             db.execute("PRAGMA foreign_keys = ON")
             db.execute("BEGIN IMMEDIATE")
@@ -267,9 +303,9 @@ def _record(home: Path, work_date: str | None = None, *, wait: float = _BUSY_SEC
 
 
 @contextmanager
-def _reading(home: Path) -> Iterator[sqlite3.Connection]:
+def _reading(home: Path, wait: float = _PATIENT_SECS) -> Iterator[sqlite3.Connection]:
     """The record as it is at one moment, for a look that changes nothing."""
-    with closing(sqlite3.connect(f"{_path(home).absolute().as_uri()}?mode=ro", uri=True, timeout=_PATIENT_SECS)) as db:
+    with closing(sqlite3.connect(f"{_path(home).absolute().as_uri()}?mode=ro", uri=True, timeout=wait)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         yield db
@@ -382,21 +418,73 @@ def _environment() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k.upper() in _HELPER_ENV}
 
 
-def _look(home: Path, db: sqlite3.Connection, work_date: str, rules: Mapping[str, Any], phase: str, now: datetime) -> int | None:
-    """Ask for a reading. What self-learn's own books say is saved at once;
-    returns the reading's id when the owner's program is to be run for the rest."""
+def _look(db: sqlite3.Connection, work_date: str, phase: str, now: datetime) -> int:
+    """Note that a reading is asked for. Nothing is read while the record is locked."""
     db.execute("UPDATE readings SET status = 'missing', reason = 'never-came-back' WHERE status = 'asked' AND asked_at < ?",
-               (_stamp(now - timedelta(seconds=allowances.HELPER_SECS + 2 * _PATIENT_SECS)),))
-    command, why = _program(home)
-    reading = db.execute("INSERT INTO readings (work_date, phase, asked_at, done_at, status, reason) VALUES (?, ?, ?, ?, ?, ?)",
-                         (work_date, phase, _stamp(now), *((None, "asked", None) if command else
-                                                           (_stamp(now), "missing", why)))).lastrowid
+               (_stamp(now - _OVERDUE),))
+    reading = db.execute("INSERT INTO readings (work_date, phase, asked_at, status) VALUES (?, ?, ?, 'asked')",
+                         (work_date, phase, _stamp(now))).lastrowid
     assert reading is not None
-    basis = dict(db.execute("SELECT a.limit_name, a.basis FROM amounts a JOIN readings r ON r.id = a.reading "
-                            "WHERE r.work_date = ? AND a.basis IS NOT NULL AND a.reason IS NULL ORDER BY r.id DESC", (work_date,)).fetchall())
-    _keep(db, reading, [_credit(home, account, rules[f"{_setting_of(account)}_renewal_day"], now, basis.get(f"{account}/{share.CREDIT}"))
-                        for account in money.LIMITS])
-    return reading if command else None
+    return reading
+
+
+def _look_now(home: Path, reading: int) -> None:
+    """Between requests, when none waits: what self-learn's own
+    books say at once, and the owner's program, if there is one, on its own."""
+    try:
+        _read_books(home, reading)
+    except Exception:  # noqa: BLE001 -- the process started below tries again
+        _gone()
+    command, why = _program(home)
+    if command:
+        _launch(home, reading)
+    else:
+        _finish(home, reading, why, ())
+
+
+def _read_books(home: Path, reading: int, wait: float = _BUSY_SECS) -> None:
+    """What is left of each key, by self-learn's own books."""
+    with _reading(home) as db:
+        here = {row["limit_name"] for row in db.execute("SELECT limit_name FROM amounts WHERE reading = ?", (reading,))}
+        work_date = db.execute("SELECT work_date FROM readings WHERE id = ?", (reading,)).fetchone()[0]
+        rules, bases = json.loads(_night_settings(db, work_date)), _bases(db, work_date)
+    accounts = [account for account in money.LIMITS if f"{account}/{share.CREDIT}" not in here]
+    if accounts:
+        amounts = _books(home, accounts, rules, bases, _now())
+        with _record(home, wait=wait) as db:
+            _keep(db, reading, amounts)
+
+
+def _bases(db: sqlite3.Connection, work_date: str) -> dict[str, str]:
+    """How each credit is counted tonight, as far as that is settled."""
+    return dict(db.execute("SELECT a.limit_name, a.basis FROM amounts a JOIN readings r ON r.id = a.reading "
+                           "WHERE r.work_date = ? AND a.basis IS NOT NULL AND a.reason IS NULL ORDER BY r.id DESC",
+                           (work_date,)).fetchall())
+
+
+def _books(home: Path, accounts: Iterable[str], rules: Mapping[str, Any], bases: Mapping[str, str], now: datetime) -> list[Amount]:
+    return [_credit(home, account, rules[f"{_setting_of(account)}_renewal_day"], now, bases.get(f"{account}/{share.CREDIT}"))
+            for account in accounts]
+
+
+def _quick_books(here: _Night, until: float, now: datetime) -> list[Amount]:
+    """For a request that finds the last look old: the credits that one small file
+    tells of. One counted from its renewal day needs the usage database, which may
+    be busy, so that is left to the process."""
+    with _reading(here.home, _left(until)) as db:
+        rules = json.loads(_night_settings(db, here.work_date))
+        if not _old(db, here.work_date, rules, now):
+            return []
+        bases = _bases(db, here.work_date)
+    return _books(here.home, [account for account in money.LIMITS if rules[f"{_setting_of(account)}_renewal_day"] <= 1
+                         or bases.get(f"{account}/{share.CREDIT}") == _BY_MONTH], rules, bases, now)
+
+
+def _finish(home: Path, reading: int, reason: str | None, amounts: Iterable[Amount], wait: float = _BUSY_SECS) -> None:
+    with _record(home, wait=wait) as db:
+        if db.execute("UPDATE readings SET status = ?, reason = ?, done_at = ? WHERE id = ? AND status = 'asked'",
+                      ("missing" if reason else "read", reason, _stamp(_now()), reading)).rowcount:
+            _keep(db, reading, amounts)
 
 
 def _old(db: sqlite3.Connection, work_date: str, rules: Mapping[str, Any], now: datetime) -> bool:
@@ -404,21 +492,21 @@ def _old(db: sqlite3.Connection, work_date: str, rules: Mapping[str, Any], now: 
     return last is None or last < _stamp(now - timedelta(seconds=rules["refresh_secs"]))
 
 
-def _launch(home: Path, reading: int | None) -> None:
-    """Run the owner's program in a process that nobody waits for."""
+def _launch(home: Path, reading: int | None, wait: float = _BUSY_SECS) -> None:
+    """Read the books and run the owner's program in a process that nobody waits for."""
     if reading is None:
         return
     try:
         procs.spawn_detached([sys.executable, "-P", "-m", "self_learn.accounts.observe", "read", str(home), str(reading)],
                              env=_environment())
     except Exception:
-        with _record(home) as db:
-            db.execute("UPDATE readings SET status = 'missing', reason = 'could-not-start', done_at = ? WHERE id = ?",
-                       (_stamp(_now()), reading))
+        _finish(home, reading, "could-not-start", (), wait)
 
 
 def _read(home: Path, reading: int) -> None:
-    """In that process: one run of the program, and its answer into the record."""
+    """In that process: the books, one run of the program, and what they say into the record."""
+    with suppress(Exception):  # without them the credits keep what the last reading said
+        _read_books(home, reading, _PATIENT_SECS)
     amounts: tuple[Amount, ...] = ()
     command, reason = _program(home)
     try:
@@ -437,10 +525,7 @@ def _read(home: Path, reading: int) -> None:
         reason = "could-not-start"
     except ValueError as exc:
         reason = str(exc) if str(exc) in ("not-json", "unknown-shape") else "unknown-shape"
-    with _record(home, wait=_PATIENT_SECS) as db:
-        if db.execute("UPDATE readings SET status = ?, reason = ?, done_at = ? WHERE id = ? AND status = 'asked'",
-                      ("missing" if reason else "read", reason, _stamp(_now()), reading)).rowcount:
-            _keep(db, reading, amounts)
+    _finish(home, reading, reason, amounts, _PATIENT_SECS)
 
 
 # ------------------------------------------------------------------ the night
@@ -470,9 +555,9 @@ def _begin(home: Path, work_date: str, *, inside: bool) -> bool:
         if off is not None:
             return False
         rules = json.loads(written)
-        ask = (_look(home, db, work_date, rules, "refresh" if inside else "start", now)
-               if _old(db, work_date, rules, now) else None)
-    _launch(home, ask)
+        reading = _look(db, work_date, "refresh" if inside else "start", now) if _old(db, work_date, rules, now) else None
+    if reading is not None:
+        _look_now(home, reading)
     return True
 
 
@@ -481,10 +566,9 @@ def _end(home: Path, work_date: str) -> None:
         return
     now = _now()
     with _record(home, work_date) as db:
-        rules = json.loads(db.execute("SELECT settings FROM nights WHERE work_date = ?", (work_date,)).fetchone()["settings"])
         db.execute("UPDATE nights SET ended_at = ? WHERE work_date = ?", (_stamp(now), work_date))
-        ask = _look(home, db, work_date, rules, "end", now)
-    _launch(home, ask)
+        reading = _look(db, work_date, "end", now)
+    _look_now(home, reading)
 
 
 @contextmanager
@@ -812,20 +896,29 @@ def _place(db: sqlite3.Connection, work_date: str, rules: Mapping[str, Any], now
     return _deal(db, work_date, rules, now, work, str(before // rules["block_requests"]), own), 1
 
 
-def _offered(here: _Night, work: _Work, routes: Callable[..., Iterable[Route]]) -> dict[int, list[Route]]:
+def _offered(here: _Night, work: _Work, routes: Callable[..., Iterable[Route]], until: float) -> dict[int, list[Route]]:
     """Ask the caller for the routes, before the record is locked: of this request,
     and of the whole list up to the end of its block as far as it is not dealt yet."""
     if work.seat is None:
         return {-1: list(routes())}
     offered = {-1: list(routes(work.seat.position))}
     if work.part == 1:
-        with closing(sqlite3.connect(_path(here.home), timeout=_BUSY_SECS, isolation_level=None)) as db:
-            db.row_factory = sqlite3.Row
+        with _reading(here.home, _left(until)) as db:
             size = json.loads(_night_settings(db, here.work_date))["block_requests"]
             for name, positions in work.blocks(size):
                 if _dealt(db, here.work_date, work, name) is None:
-                    offered.update({n: offered[-1] if n == work.seat.position else list(routes(n)) for n in positions})
+                    for n in positions:
+                        _left(until)
+                        offered[n] = offered[-1] if n == work.seat.position else list(routes(n))
     return offered
+
+
+def _left(until: float) -> float:
+    """How long there is still to wait for a turn."""
+    left = until - _WRITE_SECS - time.monotonic()
+    if left <= 0:
+        raise _TooLate
+    return left
 
 
 def _night_settings(db: sqlite3.Connection, work_date: str) -> str:
@@ -837,24 +930,36 @@ def block(home: Path | str, *, job: str, step: str, request: str, routes: Callab
           answered: str | None = None, paid: float | None = None) -> None:
     """Write down where this work would have gone, and where it went. See the
     top of this module."""
+    _tell(home, _BUSY_SECS, job=job, step=step, request=request, routes=routes, part=part, requests=requests, group=group,
+          seat=seat, answered=answered, paid=paid)
+
+
+def _tell(home: Path | str, within: float, *, job: str, step: str, request: str, routes: Callable[..., Iterable[Route]] | None = None,
+          part: int = 1, requests: int = 1, group: str | None = None, seat: Seat | None = None,
+          answered: str | None = None, paid: float | None = None) -> bool:
+    """:func:`block` in *within* seconds or not at all: whatever takes longer is
+    left out and counted. Whether it was written down."""
+    until = time.monotonic() + within
     try:
         with _guard:
             here = _open
         if here is None or not context.same_ledger(here.home, Path(home)) or not _watching(here.home):
-            return
+            return False
         if seat is not None and step in _WHOLE_NIGHT:  # one block whatever the list says
             routes, seat = routes and partial(routes, seat.position), None
         work = _Work(job, step, request, part, requests, group, seat)
-        offered = None if routes is None else _offered(here, work, routes)
+        offered = None if routes is None else _offered(here, work, routes, until)
         now, ask = _now(), None
-        with _record(here.home, here.work_date) as db:
+        books = [] if routes is None else _quick_books(here, until, now)
+        with _record(here.home, here.work_date, wait=_left(until), tidy=False) as db:
             known = db.execute("SELECT 1 FROM requests WHERE request = ? AND part = ?", (request, part)).fetchone()
             if not known:
                 if offered is None:
                     raise LookupError("an answer to a request nobody mentioned")
                 rules = json.loads(_night_settings(db, here.work_date))
                 if _old(db, here.work_date, rules, now):
-                    ask = _look(here.home, db, here.work_date, rules, "refresh", now)
+                    ask = _look(db, here.work_date, "refresh", now)
+                    _keep(db, ask, books)
                 number, counted = _place(db, here.work_date, rules, now, work, offered)
                 highest = {route.route: str(Fraction(str(route.usd))) for route in reversed(offered[-1]) if route.usd is not None}
                 db.execute("INSERT INTO requests (work_date, deal, counted, request, part, at, highest) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -865,42 +970,82 @@ def block(home: Path | str, *, job: str, step: str, request: str, routes: Callab
                 db.execute("UPDATE requests SET paid_usd = coalesce(?, CASE WHEN answered = ? THEN paid_usd END), answered = ?, answered_at = ? "
                            "WHERE request = ? AND part = ?",
                            (str(Fraction(str(paid))) if charged else None, answered, answered, _stamp(now), request, part))
-        _launch(here.home, ask)
+        _launch(here.home, ask, max(0.0, until - time.monotonic()))
+        return True
     except Exception:  # noqa: BLE001 -- watching never fails a call
         _gone()
+        return False
+
+
+def _text(prompt: str, known: Text | None = None) -> Text:
+    from .bridge import suspect  # late: it needs this module
+
+    written = prompt.encode()
+    digest = hashlib.sha256(written).digest()
+    return known if known is not None and known.digest == digest else Text(len(written), digest, suspect(prompt))
+
+
+def look_over(home: Path, total: int, prompt: Callable[[int], str]) -> list[Text]:
+    """What the record needs of every prompt of a list. Called before the first is
+    sent, so that none of them waits while the others' texts are searched: blocks
+    are dealt in the order of the list, also when a later request comes first."""
+    try:
+        with _guard:
+            here = _open
+        if here is None or not context.same_ledger(here.home, home) or not _watching(here.home):
+            return []
+        return [_text(prompt(n)) for n in range(total)]
+    except Exception:  # noqa: BLE001 -- watching never fails a job
+        _gone()
+        return []
 
 
 @contextmanager
-def asking(home: Path, req: Ask, listed: Listed | None = None) -> Iterator[list[Attempt]]:
+def asking(home: Path, req: Ask, listed: tuple[Sending, int] | None = None) -> Iterator[Seen]:
     """Around one real request on its way through the fixed order
-    (:func:`.route.answer`): :func:`block` before it and after it. The router puts
-    its attempts in the list this gives. What a person asked for and a trial are
-    no part of a night."""
-    attempts: list[Attempt] = []
+    (:func:`.route.answer`): :func:`block` before it and after it, which together
+    hold it up for ``_CALL_SECS`` at most. The search for secrets in its text is not
+    counted, because the router then does without its own. What a person asked for
+    and a trial are no part of a night."""
+    seen = Seen()
     with _guard:
         here = _open
     run = context.current()
     if here is None or run is None or req.trial or req.by_hand:
-        yield attempts
+        yield seen
         return
+    from . import bridge  # late: it needs this module
+
+    try:
+        told = bridge.suspect(req.instructions)
+        own = _text(req.prompt, listed[0].texts[listed[1]] if listed is not None and listed[0].texts else None)
+    except Exception:  # noqa: BLE001 -- the router looks at the text itself then
+        _gone()
+        yield seen
+        return
+    seen.suspicious = told or own.suspicious
+    began = time.monotonic()
+    found: dict[bool, Any] = {}
 
     def routes(position: int | None = None) -> list[Route]:
-        from .bridge import qualifying  # late: it needs this module
+        text = own if listed is None or position is None or position == listed[1] else listed[0].texts[position]
+        suspicious = told or text.suspicious
+        if suspicious not in found:
+            found[suspicious] = bridge.preview(home, req, suspicious)
+        return bridge.priced(found[suspicious], text.size, req.now())
 
-        if listed is None or position is None or position == listed.position:
-            return qualifying(home, req)
-        return qualifying(home, replace(req, prompt=listed.prompt(position)))
-
-    seat = None if listed is None else Seat(listed.position, listed.total, listed.batch)
+    seat = None if listed is None else Seat(listed[1], listed[0].total, listed[0].batch)
     # A correction is a further send under the number the router goes on from.
     work = dict[str, Any](job=run.job, step=req.step, request=req.tag.request, part=req.tag.progress.attempts + 1, seat=seat)
-    block(home, **work, routes=routes)
+    written = _tell(home, _CALL_SECS - _AFTER_SECS, **work, routes=routes)
+    left = _CALL_SECS - (time.monotonic() - began)
     try:
-        yield attempts
+        yield seen
     finally:
-        last = attempts[-1] if attempts and attempts[-1].disposition == "answered" else None
-        block(home, **work, answered=last.route if last else "none",
-              paid=None if last is None or last.charged_usd is None else float(last.charged_usd))
+        last = seen.attempts[-1] if seen.attempts and seen.attempts[-1].disposition == "answered" else None
+        if written:  # else it is lost already, and there is nothing to add an answer to
+            _tell(home, left, **work, answered=last.route if last else "none",
+                  paid=None if last is None or last.charged_usd is None else float(last.charged_usd))
 
 
 # ------------------------------------------------------------- a night again
