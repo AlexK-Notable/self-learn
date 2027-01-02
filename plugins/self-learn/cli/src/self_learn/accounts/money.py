@@ -15,6 +15,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
 
+from model_routing import booking
+from model_routing.booking import valid_amount as _amount
+
 from .. import settings, usage
 from ..primitives import fsops, locks, names
 
@@ -75,10 +78,6 @@ def _path(home: Path | str, account: str = CLAUDE) -> Path:
     if account in ("openai", "gemini"):
         return _host_cache(home) / "accounts" / f"{account}-spend.json"
     return _host_cache(home) / "occasions" / "api-spend.json"
-
-
-def _amount(value: object) -> bool:
-    return type(value) in (int, float) and 0 <= cast(float, value) < 1e9
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -206,7 +205,7 @@ def _spent(
     home: Path | str, row: Mapping[str, Any], *, by_hand: bool = False, more: float = 0.0, account: str = CLAUDE
 ) -> str | None:
     cap, counted = _cap(home, account), _counted(row)
-    over = cap == 0 or counted >= cap or counted + more > cap
+    over = booking.over_limit(cap, counted, more)
     if over or by_hand or not row.get("provider_limit"):  # else it is Anthropic's own limit that holds
         usage.limit(
             LIMITS[account],
@@ -419,10 +418,7 @@ def reserve(
     if not paid:
         return Token(_month(now), secrets.token_hex(8), "subscription", model, account, home=str(home), finish_by=finish_by)
     try:
-        price = prices.price(model, now)
-        if account != price.account:
-            raise ValueError
-        worst = price.worst(size)
+        price, worst = booking.bound(account, model, size, now)
     except ValueError:
         raise CallFailed(f"No price is known for the model {model} on {account}.", environment=True, reason="no-price") from None
     token = Token(_month(now), secrets.token_hex(8), "api", price.model, account, price, str(home), size, finish_by)
@@ -465,24 +461,8 @@ def settle(
     """Only complete, consistent counts can replace a paid reservation."""
     _booked.pop(token.id, None)
     paid = token.route == "api"
-    try:
-        counts = prices.tokens(usage or {}, strict=paid, account=token.account)
-        if not any(counts) or (paid and (token.price is None or not counts[-1])):
-            raise ValueError
-        if token.price:
-            usd = token.price.cost(counts)
-        else:
-            try:
-                usd = prices.estimate(token.model, usage or {})
-            except ValueError:
-                usd = 0.0
-        if reported_usd is not None:
-            if not _amount(reported_usd):
-                raise ValueError
-            usd = max(usd, reported_usd)
-        if not _amount(usd):
-            raise ValueError
-    except (ValueError, TypeError, OverflowError):
+    result = booking.settlement(token.account, token.model, token.price, paid, usage, reported_usd)
+    if result is None:
         if paid:
             try:
                 with _changing(home, token.account, token.finish_by) as data:
@@ -490,6 +470,7 @@ def settle(
             except _UNREADABLE:
                 pass
         return None
+    counts, usd = result
     try:
         with _changing(home, token.account, token.finish_by) as data:
             row = _row(data, token.month)
@@ -552,7 +533,7 @@ def forget_provider_limit(home: Path | str, account: str = CLAUDE) -> None:
 
 def finish(home: Path | str, token: Token, reply: Any, now: datetime) -> float | None:
     """A stream error after HTTP 200 is never an HTTP refusal."""
-    refund = not reply.sent or (token.account == "gemini" and 400 <= (reply.status or 0) < 600)
+    refund = booking.refundable(token.account, reply.sent, reply.status)
     if reply.reason == "no-money":
         note_provider_limit(home, token, now, refund=refund, reason="provider-limit")
         return 0.0 if refund else None
