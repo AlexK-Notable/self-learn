@@ -272,13 +272,17 @@ def test_a_mine_only_a_person_asked_for_is_no_night(asked, monkeypatch, state, d
 
 
 @pytest.mark.parametrize("state", ["observe"], indirect=True)
-def test_what_a_persons_mine_brought_in_is_no_night_either(asked, monkeypatch, state):
-    monkeypatch.setattr(miner, "run", lambda home, *, trigger: miner.MineResult(status="ok", landed=["lrn-abc00001"]))
+@pytest.mark.parametrize("landed", [["lrn-abc00001"], []])
+def test_what_a_persons_mine_brought_in_is_no_night_either(asked, monkeypatch, state, landed):
+    """Drafting that was due without it is."""
+    only_mine = serve._due_or_hold
+    monkeypatch.setattr(serve, "_due_or_hold", lambda job, *a: job == "worker" or only_mine(job, *a))
+    monkeypatch.setattr(miner, "run", lambda home, *, trigger: miner.MineResult(status="ok", landed=landed))
     monkeypatch.setattr(settings, "worker_enabled", lambda home: True)
     monkeypatch.setattr(serve, "_run_worker_job", lambda home: SimpleNamespace(status="ok"))
     monkeypatch.setattr(serve.worker, "compare_pending_titles", lambda home: None)
     serve.request_mine(asked.cache)
-    assert [r.name for r in asked.tick()] == ["mine", "worker"] and not observe._path(asked.home).exists()
+    assert [r.name for r in asked.tick()] == ["mine", "worker"] and observe._path(asked.home).exists() == (not landed)
     monkeypatch.setattr(serve, "_mine_is_due", lambda *a, **k: True)
     assert [r.name for r in asked.tick()] == ["mine", "worker"] and observe._path(asked.home).exists()
 
@@ -430,7 +434,7 @@ def test_the_line_about_the_last_night(home, state):
     some = f"Night of {NIGHT} recorded, 1 request. 2 of 2 allowance readings missing (no program: 1, time limit: 1)."
     assert observe.last_night(home, NIGHT) == (False, some)
     with observe._record(home) as db:
-        db.execute("UPDATE readings SET status = 'read'")
+        db.execute("UPDATE readings SET status = 'read', reason = NULL")
         db.execute("UPDATE nights SET lost = 2")
     assert observe.last_night(home, NIGHT) == (False, f"Night of {NIGHT} recorded, 1 request. 0 of 2 allowance readings missing. "
                                                "2 things could not be saved.")
@@ -439,3 +443,34 @@ def test_the_line_about_the_last_night(home, state):
     assert observe.last_night(home, NIGHT) == (False, f"Night of {NIGHT} not recorded: unusable setting: refresh_secs.")
     config(home, "plan", share_mode="obsreve")
     assert observe.last_night(home, NIGHT)[0] is False and "share_mode" in observe.last_night(home, NIGHT)[1]
+
+
+@pytest.mark.parametrize("state", ["observe"], indirect=True)
+def test_the_line_tells_a_night_without_an_end_and_a_reading_that_never_came(home, monkeypatch, state):
+    config(home, "plan", share_reader="/some/program")
+    monkeypatch.setattr(observe, "_launch", lambda *a: None)  # the process died, or is not done yet
+    line = lambda: next(line for line in display.doctor_lines(home) if " share-out " in line)  # noqa: E731
+    day, folder, start = serve._work_date(home, time.time()), money._host_cache(home), observe._now()
+    with observe.night(home, day):
+        serve.write_heartbeat(folder, pid=os.getpid(), next_job=None, running="occasions", running_since=time.time())
+        assert line() == f"doctor: OK share-out — Night of {day} still being recorded, 0 requests. " \
+                         "0 of 1 allowance readings missing. 1 still on the way."
+        serve.write_heartbeat(folder, pid=os.getpid(), next_job=None)  # nothing runs any more
+        assert line() == f"doctor: WARN share-out — Night of {day} left unfinished, 0 requests. " \
+                         "0 of 1 allowance readings missing. 1 still on the way."
+    assert line() == f"doctor: OK share-out — Night of {day} recorded, 0 requests. 0 of 2 allowance readings missing. 2 still on the way."
+    monkeypatch.setattr(observe, "_now", lambda: start + timedelta(minutes=5))  # nobody has looked again since
+    assert line() == f"doctor: WARN share-out — Night of {day} recorded, 0 requests. " \
+                     "2 of 2 allowance readings missing (never came back: 2)."
+
+
+@pytest.mark.parametrize("state", ["observe"], indirect=True)
+def test_the_line_waits_for_nobody(home, state):
+    with observe.night(home, NIGHT):
+        pass
+    with closing(sqlite3.connect(observe._path(home), isolation_level=None)) as other:
+        other.execute("PRAGMA journal_mode = DELETE")  # without its log even a reader has to wait
+        other.execute("BEGIN EXCLUSIVE")
+        began = time.monotonic()
+        assert observe.last_night(home, NIGHT) == (False, "The record is busy just now. Ask again in a moment.")
+        assert time.monotonic() - began < 5  # it used to be twenty seconds

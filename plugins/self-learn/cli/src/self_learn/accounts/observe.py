@@ -16,8 +16,9 @@ become old, so that its first request finds a current one. A pass in which
 nothing is due leaves no trace.
 
 The entry point of every one-answer call (`route.py`) puts :func:`asking` around
-the call, which asks the router for the routes that qualify (`bridge.qualifying`)
-and uses:
+the call, which asks the router for the routes that qualify (`bridge.preview`).
+It holds the call up for 50 ms at most, before and after it together; what cannot
+be written down in that time is left out and counted. It works like this:
 
     observe.block(home, job="occasions", step="occasions.read", request=tag.request,
                   routes=lambda: [observe.Route("plan", model),
@@ -112,6 +113,8 @@ _BUSY_SECS = 0.5
 _CALL_SECS, _AFTER_SECS, _WRITE_SECS = 0.05, 0.02, 0.005
 #: The reading process has nobody waiting for it.
 _PATIENT_SECS = 20.0
+#: How long somebody who only wants to know how it goes waits.
+_GLANCE_SECS = 0.25
 #: After this a reading that was asked for will not come any more.
 _OVERDUE = timedelta(seconds=allowances.HELPER_SECS + 2 * _PATIENT_SECS)
 #: The parts of a draw's identity that do not vary here.
@@ -756,9 +759,10 @@ def _written(ask: share.Ask, dealt: Mapping[str, Fraction], rates: share.Rates, 
     })
 
 
-def last_night(home: Path, tonight: str) -> tuple[bool, str]:
+def last_night(home: Path, tonight: str, working: bool = False) -> tuple[bool, str]:
     """Whether all is well with the record of the newest night, *tonight* at the
-    latest, and a line about it. Only reads."""
+    latest, and a line about it. *working*: the background service runs a job now,
+    so that a night without an end is no trouble. Only reads, and waits for nobody."""
     rules, bad = settings.share_rules(home)
     if "mode" in bad:
         return False, "Not recording: accounts.share_mode holds something else than off or observe."
@@ -767,28 +771,34 @@ def last_night(home: Path, tonight: str) -> tuple[bool, str]:
     try:
         if not _path(home).exists():
             return True, "No night has been recorded yet."
-        with _reading(home) as db:
+        with _reading(home, _GLANCE_SECS) as db:
             night_ = db.execute("SELECT * FROM nights ORDER BY work_date DESC LIMIT 1").fetchone()
             if night_ is None:
                 return True, "No night has been recorded yet."
             day = night_["work_date"]
             requests = db.execute("SELECT count(*) FROM requests WHERE work_date = ?", (day,)).fetchone()[0]
-            readings = Counter(row["reason"] if row["status"] == "missing" else None
-                               for row in db.execute("SELECT status, reason FROM readings WHERE work_date = ?", (day,)))
-    except (sqlite3.Error, OSError):
-        return False, "The record cannot be read."
+            gone = _stamp(_now() - _OVERDUE)
+            readings = Counter("never-came-back" if row["status"] == "asked" and row["asked_at"] < gone else row["reason"] or row["status"]
+                               for row in db.execute("SELECT status, reason, asked_at FROM readings WHERE work_date = ?", (day,)))
+    except (sqlite3.Error, OSError) as exc:
+        busy = (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+        return False, "The record is busy just now. Ask again in a moment." if busy else "The record cannot be read."
     late = day < tonight
     said = [f"The night of {tonight} has no record. The last one that has:"] if late else []
     if night_["off"] is not None:
         return False, " ".join([*said, f"Night of {day} not recorded: {night_['off']}."])
-    missing = {why.replace("-", " "): n for why, n in readings.items() if why is not None}
+    missing = {why.replace("-", " "): n for why, n in readings.items() if why not in ("read", "asked")}
     why = f" ({', '.join(f'{name}: {n}' for name, n in sorted(missing.items()))})" if missing else ""
-    said.append(f"Night of {day} recorded, {requests} request{'' if requests == 1 else 's'}. "
+    unfinished = night_["ended_at"] is None and not working
+    state = "recorded" if night_["ended_at"] is not None else "left unfinished" if unfinished else "still being recorded"
+    said.append(f"Night of {day} {state}, {requests} request{'' if requests == 1 else 's'}. "
                 f"{sum(missing.values())} of {readings.total()} allowance readings missing{why}.")
+    if readings["asked"]:
+        said.append(f"{readings['asked']} still on the way.")
     if night_["lost"]:
         said.append(f"{night_['lost']} thing{'' if night_['lost'] == 1 else 's'} could not be saved.")
     # Without a program of the owner's there is nothing that could have been read.
-    return not late and not night_["lost"] and not missing.keys() - {"no program"}, " ".join(said)
+    return not late and not unfinished and not night_["lost"] and not missing.keys() - {"no program"}, " ".join(said)
 
 
 class Unknown(ValueError):

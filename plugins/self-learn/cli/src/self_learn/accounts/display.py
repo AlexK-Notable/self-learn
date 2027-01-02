@@ -397,7 +397,9 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
         rows.append(("WARN" if warning else "OK", account, keys.clean(" ".join(detail))))
     from .. import serve  # late: it is above this module
 
-    well, text = observe.last_night(home, serve._work_date(home, now.timestamp()))
+    folder = money._host_cache(home)
+    working = serve.host_is_alive(folder) and bool((serve.read_heartbeat(folder) or {}).get("running"))
+    well, text = observe.last_night(home, serve._work_date(home, now.timestamp()), working)
     rows.append(("OK" if well else "WARN", "share-out", text))
     names = {account: f"the {label} key" for account, label in LABELS.items()}
     names["plan"] = "the plan login"
