@@ -9,7 +9,7 @@ from itertools import count
 from typing import Any
 
 from . import prices
-from .policy import ACCOUNT, CLAUDE, TRANSIENT, WORDS, Totals, rest, when, words_for
+from .policy import ACCOUNT, CLAUDE, TRANSIENT, WORDS, Totals, rest, rest_message, words_for
 from .ports import Denial, Dispatch, NativeResult, Permit, Policy, Ports, Rest, Settlement
 from .registry import DriverSpec, Registry
 from .transport import Reply, destinations
@@ -217,7 +217,7 @@ class Invocation:
                 else:
                     if self.last_reason == "unknown":
                         self.last_reason, self.totals.account = held.reason, route
-                    self.notes[route] = words_for(route, held.reason, "resting") + when(held.until)
+                    self.notes[route] = rest_message(route, words_for(route, held.reason, "resting"), held.until)
                     self.skip(handle, route, choice, Denial(code="resting"))
                     continue
             if self.clock.monotonic() >= self.cutoff:
@@ -428,7 +428,9 @@ class Invocation:
                 words = f"check the private {route} home and run accounts prove {route}"
         if reason == "timed-out":
             words = f"The model did not answer within {self.work.timeout_s:g} seconds."
-        self.notes[route] = words.rstrip(".") + when(until)
+        self.notes[route] = rest_message(route, words, until)
+        if until and route in ("openrouter", "codex", "agy"):
+            words = self.notes[route]
         if self.visible or reason in ("bad-request", "timed-out", "undeclared-host"):
             return self.failure(reason, words, account_fault)
         if not account_fault:

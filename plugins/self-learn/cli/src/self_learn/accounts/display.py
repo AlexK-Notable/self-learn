@@ -14,7 +14,7 @@ from typing import Any
 from ruamel.yaml import YAMLError
 
 from model_routing import Denial
-from model_routing.policy import words_for
+from model_routing.policy import rest_message, words_for
 
 from .. import config, settings
 from ..primitives import yamlio
@@ -243,7 +243,7 @@ def _routes(
                     continue
                 chosen = found
             if rest := rests.active(home, account, chosen, now.timestamp()):
-                reasons[account] = (words_for(account, rest.reason) + route._when(rest.until)
+                reasons[account] = (rest_message(account, words_for(account, rest.reason), rest.until)
                                     if account in choices else "Resting.")
                 continue
             if account in money.LIMITS:
@@ -397,12 +397,14 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
             detail.append(f"Spending stopped by provider on {item['provider_limit']}.")
         for kept in item.get("kept", []):
             detail.append(f"Booking kept on {kept.get('at')} ({kept.get('reason')}).")
-        resting = [
-            f"{r.model or 'account'} ({r.reason})" + route._when(r.until)
-            for r in current
-            if r.account == account and r.until > now.timestamp()
-        ]
-        detail.append("Resting — " + ", ".join(resting) + "." if resting else "No rest.")
+        resting = [r for r in current if r.account == account and r.until > now.timestamp()]
+        if resting and account in destinations.NEW:
+            detail.extend(rest_message(account, words_for(account, r.reason), r.until) for r in resting)
+            if account == "openrouter":
+                detail.append("Use config set accounts.openrouter_monthly_usd with the agreed limit.")
+        else:
+            labels = [f"{r.model or 'account'} ({r.reason})" + route._when(r.until) for r in resting]
+            detail.append("Resting — " + ", ".join(labels) + "." if labels else "No rest.")
         if account in ("openai", "gemini", *destinations.NEW):
             opened = [
                 f"{STEPS[e.step].words} ({e.tier} on {e.model}, trial {e.run})" for e in entries if e.account == account
@@ -416,9 +418,14 @@ def doctor_rows(home: Path) -> list[tuple[str, str, str]]:
                         warning = True
                         detail.append(f"Trial {entry.run} has no matching answer on record. Check usage status.")
         if account not in rules.order:
-            detail.append(f"Closed. Add {account} to accounts.order." if account in destinations.NEW else "Outside the order.")
+            if account == "agy":
+                detail.append("Closed. Google’s terms restrict this use. Read drivers/agy/README.md before "
+                              "deciding whether to add agy to accounts.order.")
+            else:
+                detail.append(f"Closed. Add {account} to accounts.order." if account in destinations.NEW else "Outside the order.")
         elif account in active and account in destinations.NEW:
-            detail.append("Can answer approved jobs now.")
+            detail.append("Can answer approved jobs provided the program version still matches the proof."
+                          if account in destinations.LOGINS else "Can answer approved jobs now.")
         elif account not in active:
             warning = warning or present.get(account, True) or len(rules.order) == 1
             if account in money.LIMITS and not present[account] and item["usd"]:

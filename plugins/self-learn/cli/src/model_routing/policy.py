@@ -60,6 +60,14 @@ def words_for(route: str, reason: str, default: str = WORDS["unknown"]) -> str:
     return WORDS.get(reason, default)
 
 
+def rest_message(route: str, words: str, until: float | None) -> str:
+    if not until or route not in ("codex", "agy", "openrouter"):
+        return words.rstrip(".") + when(until)
+    action = ("After correcting the problem, set the monthly limit again to end the rest early."
+              if route == "openrouter" else "Try a job by hand. A successful answer ends the rest early.")
+    return f"{words.rstrip('.')}. Resting{when(until)}. {action}"
+
+
 def matches(scope: str | None, reason: str, model: str) -> bool:
     return (scope in (None, model)
             or (reason == "out-of-usage" and scope == prices._family(model))
@@ -78,7 +86,12 @@ def rest(
         for name in CLAUDE:
             rests.leave(name, reason, now + 3600, model=None, deadline=deadline)
         return now + 3600
-    if reason == "out-of-usage":
+    if account == "openrouter" and reason == "no-money":
+        # Every sent refusal keeps its booking. Avoid spending the cap on
+        # repeated checks while still letting a new budget take effect.
+        until = reply.reset if reply.reset and reply.reset > now else now + (reply.delay or 86400)
+        scope = None
+    elif reason == "out-of-usage":
         until = reply.reset if reply.reset and reply.reset > now else now + 3600
         scope = reply.limited_family
     else:

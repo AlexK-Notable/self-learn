@@ -94,13 +94,18 @@ class Unsettled(Exception):
     """Why this usage cannot replace the booking."""
 
 
-def until_reset(headers: Any) -> float | None:
-    """Seconds to the time in X-RateLimit-Reset, given in milliseconds since 1970."""
+def _reset_at(headers: Any) -> float | None:
+    """X-RateLimit-Reset is given in milliseconds since 1970."""
     value = next((v for k, v in headers.items() if k.lower() == "x-ratelimit-reset"), "")
     try:
-        left = float(value) / 1000 - time.time()
-    except ValueError:
+        reset = float(value) / 1000
+    except (TypeError, ValueError, OverflowError):
         return None
+    return reset if 0 < reset < 253402300800 else None
+
+
+def until_reset(headers: Any) -> float | None:
+    left = (_reset_at(headers) or 0) - time.time()
     return min(left, 86400) if left > 0 else None
 
 
@@ -272,6 +277,10 @@ class Completions(https.Stream):
         ), deadline)
         if ended:  # without this last line the connection was cut
             reason = self.ending()
+        if reason == "no-money" and not reply.delay:
+            # Unlike the delay before a second try, a budget reset can be
+            # more than a day away. Keep the absolute time when supplied.
+            reply.reset = _reset_at(response.headers)
         if reply.status == 429 and reply.delay is None:
             reply.delay = until_reset(response.headers)
         if reply.code == "openrouter_in_flight_budget" and reply.delay is None:
