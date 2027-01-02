@@ -52,8 +52,11 @@ else:
     print(result.code, result.message)
 ```
 
-Give each run and logical request a fresh opaque ID. Keep the request ID across
-corrections. Keep prompts, paths and personal details out of IDs. The caller parses
+Give each run and logical request a fresh opaque ID. Reuse the same router and
+request ID across corrections. Attempt and send numbers continue, while
+`report.sends` counts only this invocation. Scope the router to a job or batch
+so its request IDs and counters can be released when the work ends.
+Keep prompts, paths and personal details out of IDs. The caller parses
 the text and decides whether it was usable. `output="json_object"` asks for the
 provider's JSON option where available. The library never repairs a reply.
 For OpenAI, omit `cache_prefix` for a one-off, pass `""` to reuse instructions

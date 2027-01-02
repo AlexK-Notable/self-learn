@@ -55,6 +55,9 @@ def test_second_program():
     assert result.report.sends == 1 and result.report.last_route == "desk"
     attempt, = result.report.attempts
     assert attempt.asked == "small-1" and attempt.actual is None
+    correction = router.run(mr.One(work=WORK, instructions="Capitalize", prompt="revised"))
+    again, = correction.report.attempts
+    assert (again.seq, again.send_no, correction.report.sends) == (2, 2, 1)
 
 
 def forbidden(*args):

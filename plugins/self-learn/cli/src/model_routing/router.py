@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import replace
 from decimal import Decimal
+from itertools import count
 from typing import Any
 
 from . import prices
@@ -62,6 +63,9 @@ class Router:
     def __init__(self, ports: Ports, registry: Registry | None = None):
         self.ports = ports
         self.registry = registry or Registry()
+        # Retain only logical IDs and counters across corrections. The legacy
+        # host supplies its own offsets when it creates a fresh router.
+        self._numbers: dict[tuple[str, str], tuple[count[int], count[int]]] = {}
 
     def run(self, request: One | Tools | Decision, *, hooks: Hooks = Hooks()) -> Success | Failure:
         def refuse(code: str, message: str) -> Failure:
@@ -96,7 +100,10 @@ class Invocation:
                  trial: bool = False, legacy: bool = False):
         self.ports, self.registry = router.ports, router.registry
         self.one, self.work, self.hooks = one, one.work, hooks
-        self.seq, self.sends, self.trial, self.legacy = seq, sends, trial, legacy
+        self.trial, self.legacy = trial, legacy
+        self.routes, self.sends = router._numbers.setdefault(
+            (self.work.project, self.work.request_id), (count(seq + 1), count(sends + 1))
+        )
         self.clock = self.ports.clock
         self.start = self.clock.monotonic()
         self.cutoff = self.start + self.work.timeout_s
@@ -170,7 +177,7 @@ class Invocation:
             if route is None:
                 break
             self.visited.add(route)
-            self.seq += 1
+            self.seq = next(self.routes)
             choice = ports.policy.resolve(self.work, route)
             handle = ports.recorder.consider(self.work, self.seq, route, choice) if ports.recorder else None
             now = self.clock.utc()
@@ -242,10 +249,8 @@ class Invocation:
                reply: Reply, settled: Settlement = Settlement(), duration: float = 0,
                raised: BaseException | None = None) -> None:
         binding = choice if isinstance(choice, Binding) else None
-        if reply.sent:
-            self.sends += 1
         attempt = Attempt(
-            seq=self.seq, send_no=self.sends if reply.sent else None, id=uuid.uuid4().hex,
+            seq=self.seq, send_no=next(self.sends) if reply.sent else None, id=uuid.uuid4().hex,
             route=route, driver=binding.driver if binding else "unknown",
             payer=binding.payer if binding else "unknown", pool=binding.pool if binding else "unknown",
             asked=permit.model if permit else choice.model, actual=reply.actual_model,
